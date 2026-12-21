@@ -917,6 +917,64 @@ impl EditorWorkspaceState {
         changed
     }
 
+    /// Computes CapCut 10.0 `Video > Remove BG > Auto removal` checkbox state across selected clips.
+    #[must_use]
+    pub fn auto_removal_inspector_summary(&self) -> Option<UniformScaleCheckState> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        if clips.is_empty() {
+            return None;
+        }
+        let mut any_on = false;
+        let mut any_off = false;
+        for clip in &clips {
+            if clip.quick_tools.auto_removal {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+        }
+        Some(match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        })
+    }
+
+    /// Toggles `Video > Remove BG > Auto removal` across selected unlocked clips with full undo support.
+    pub fn set_auto_removal_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.auto_removal = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Snapshots the active `Video > Remove BG > Stroke` parameters for cache-key and matting use.
+    #[must_use]
+    pub fn current_remove_bg_stroke_style(&self) -> crate::auto_removal::AutoRemovalStrokeStyle {
+        crate::auto_removal::AutoRemovalStrokeStyle {
+            enabled: self.remove_bg_stroke_enabled,
+            preset_idx: self.remove_bg_stroke_idx,
+            size: self.remove_bg_stroke_size,
+            spacing: self.remove_bg_stroke_spacing,
+            texture: self.remove_bg_stroke_texture,
+        }
+    }
+
     /// Computes CapCut 10.0 `Video > Basic > Reduce image noise` state across selected timeline clips.
     #[must_use]
     pub fn reduce_image_noise_inspector_summary(

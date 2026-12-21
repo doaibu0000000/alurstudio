@@ -768,6 +768,45 @@ impl TimelineClip {
         h
     }
 
+    /// Computes a deterministic content-addressed FNV-1a cache key for
+    /// `Video > Remove BG > Auto removal` (`source_path`, `trim_in`, `trim_out`, `feather`,
+    /// `expand`, and optional active `Stroke` contour style), so unchecking and re-checking
+    /// `Auto removal` reuses the cached background-removed clip instantaneously.
+    #[must_use]
+    pub fn auto_removal_signature(
+        &self,
+        source_path: &str,
+        stroke: crate::auto_removal::AutoRemovalStrokeStyle,
+    ) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix_bytes(&mut h, b"auto_removal_rvm_v1:");
+        mix_bytes(&mut h, source_path.as_bytes());
+        mix_bytes(&mut h, &self.trim_in_secs.to_bits().to_le_bytes());
+        mix_bytes(&mut h, &self.trim_out_secs.to_bits().to_le_bytes());
+        mix_bytes(
+            &mut h,
+            &[
+                self.quick_tools.auto_removal_feather,
+                self.quick_tools.auto_removal_expand as u8,
+            ],
+        );
+        if stroke.is_active() {
+            mix_bytes(&mut h, &[1u8, stroke.preset_idx as u8]);
+            mix_bytes(&mut h, &(stroke.size.round() as u16).to_le_bytes());
+            mix_bytes(&mut h, &(stroke.spacing.round() as u16).to_le_bytes());
+            mix_bytes(&mut h, &(stroke.texture.round() as u16).to_le_bytes());
+        } else {
+            mix_bytes(&mut h, &[0u8]);
+        }
+        h
+    }
+
     /// Computes a deterministic content-addressed FNV-1a signature when this clip has one or more
     /// heavy FFmpeg pre-processing effects enabled (`Stabilize`, `Enhance quality`, `Reduce image noise`,
     /// `Optical flow`, `Remove flickers`, `Motion blur`, applied `AI remove` / `AI expand` / `AI remix`).

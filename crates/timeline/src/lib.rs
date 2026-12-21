@@ -2,6 +2,7 @@
 
 pub mod ai_avatar;
 pub mod audio_library;
+pub mod auto_removal;
 pub mod clip;
 pub mod clip_menu_ops;
 pub mod edit_ops;
@@ -26,6 +27,7 @@ mod tests;
 
 pub use ai_avatar::*;
 pub use audio_library::*;
+pub use auto_removal::*;
 pub use clip::*;
 pub use clip_menu_ops::*;
 pub use edit_ops::{EditCommand, PHOTO_MAX_DURATION_SECS, TIMELINE_MIN_CLIP_DURATION_SECS};
