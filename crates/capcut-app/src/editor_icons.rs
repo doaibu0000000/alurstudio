@@ -260,33 +260,19 @@ pub struct EditorIconTextures {
     pub proj_enhance_voice: TextureHandle,
     pub proj_retouch: TextureHandle,
     pub proj_enhance_quality: TextureHandle,
-    #[allow(dead_code)]
     pub rec_move_grip: TextureHandle,
-    #[allow(dead_code)]
     pub rec_camera_on: TextureHandle,
-    #[allow(dead_code)]
     pub rec_camera_off: TextureHandle,
-    #[allow(dead_code)]
     pub rec_mic_on: TextureHandle,
-    #[allow(dead_code)]
     pub rec_mic_off: TextureHandle,
-    #[allow(dead_code)]
     pub rec_start_dot: TextureHandle,
-    #[allow(dead_code)]
     pub rec_pause_circle: TextureHandle,
-    #[allow(dead_code)]
     pub rec_resume_play: TextureHandle,
-    #[allow(dead_code)]
     pub rec_stop_circle: TextureHandle,
-    #[allow(dead_code)]
     pub rec_range_slider_left: TextureHandle,
-    #[allow(dead_code)]
     pub rec_range_slider_right: TextureHandle,
-    #[allow(dead_code)]
     pub rec_arrow_down: TextureHandle,
-    #[allow(dead_code)]
     pub rec_little_star: TextureHandle,
-    #[allow(dead_code)]
     pub rec_tts_badge: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
