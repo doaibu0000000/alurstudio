@@ -551,6 +551,215 @@ pub(crate) fn reveal_recording_in_explorer(path: &Path) {
     }
 }
 
+/// Returns the current global cursor position in logical screen pixels (`GetCursorPos / ppp`).
+#[allow(dead_code)]
+pub(crate) fn current_cursor_pos_logical(ppp: f32) -> Option<(f32, f32)> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(lp_point: *mut Point) -> i32;
+        }
+        let mut pt = Point::default();
+        // SAFETY: `pt` is a valid stack `POINT` struct.
+        let ok = unsafe { GetCursorPos(&mut pt) };
+        if ok != 0 {
+            let scale = ppp.clamp(0.5, 4.0);
+            return Some((pt.x as f32 / scale, pt.y as f32 / scale));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = ppp;
+    }
+    None
+}
+
+/// Enumerates visible, non-cloaked top-level desktop windows in exact Windows Z-order
+/// (front-most first) using `DWMWA_EXTENDED_FRAME_BOUNDS` (shadow-free exact frame bounds),
+/// converted to logical screen pixels and excluding any window title in `skip_titles`.
+/// Matches CapCut 10.0 `RegionSelectViewModel::refreshWindowArea` (`RecordArea.qml:109-201`).
+#[allow(dead_code)]
+pub(crate) fn enumerate_visible_desktop_windows(
+    ppp: f32,
+    skip_titles: &[&str],
+) -> Vec<ScreenRecordRect> {
+    #[cfg(target_os = "windows")]
+    {
+        use core::ffi::c_void;
+
+        #[repr(C)]
+        #[derive(Default, Clone, Copy)]
+        struct WinRect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn EnumWindows(
+                lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+                l_param: isize,
+            ) -> i32;
+            fn IsWindowVisible(hwnd: isize) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
+            fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+            fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+            fn GetClassNameW(hwnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+            fn GetWindowRect(hwnd: isize, lp_rect: *mut WinRect) -> i32;
+        }
+
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmGetWindowAttribute(
+                hwnd: isize,
+                dw_attribute: u32,
+                pv_attribute: *mut c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+
+        struct EnumCtx<'a> {
+            scale: f64,
+            phys_w: i32,
+            phys_h: i32,
+            logical_w: f64,
+            logical_h: f64,
+            skip_titles: &'a [&'a str],
+            out: Vec<ScreenRecordRect>,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: isize, l_param: isize) -> i32 {
+            // SAFETY: `l_param` points to the live stack `EnumCtx` inside `EnumWindows`.
+            let ctx = unsafe { &mut *(l_param as *mut EnumCtx<'_>) };
+            // SAFETY: `hwnd` is provided directly by Win32 `EnumWindows`.
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                    return 1;
+                }
+                const GWL_EXSTYLE: i32 = -20;
+                const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+                const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0 {
+                    return 1;
+                }
+
+                // Skip Windows 10/11 cloaked UWP/shell windows (`DWMWA_CLOAKED = 14`).
+                const DWMWA_CLOAKED: u32 = 14;
+                let mut cloaked: u32 = 0;
+                if DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                ) == 0
+                    && cloaked != 0
+                {
+                    return 1;
+                }
+
+                // Read window title & skip untitled system helpers or our own recorder overlays.
+                let mut title_buf = [0u16; 256];
+                let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+                if tlen <= 0 {
+                    return 1;
+                }
+                let title = String::from_utf16_lossy(&title_buf[..tlen as usize]);
+                if ctx.skip_titles.iter().any(|s| *s == title) {
+                    return 1;
+                }
+
+                // Skip desktop wallpaper / taskbar / Windows shell chrome classes.
+                let mut class_buf = [0u16; 128];
+                let clen = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+                if clen > 0 {
+                    let cls = String::from_utf16_lossy(&class_buf[..clen as usize]);
+                    if matches!(
+                        cls.as_str(),
+                        "Progman"
+                            | "WorkerW"
+                            | "Shell_TrayWnd"
+                            | "Shell_SecondaryTrayWnd"
+                            | "Windows.UI.Core.CoreWindow"
+                            | "ApplicationManager_DesktopShellWindow"
+                            | "EdgeUiInputTopWndClass"
+                            | "DummyDWMListenerWindow"
+                            | "ForegroundStaging"
+                    ) {
+                        return 1;
+                    }
+                }
+
+                // Prefer shadow-free DWM extended frame bounds (`DWMWA_EXTENDED_FRAME_BOUNDS = 9`).
+                const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+                let mut wr = WinRect::default();
+                let dwm_ok = DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&mut wr as *mut WinRect).cast::<c_void>(),
+                    std::mem::size_of::<WinRect>() as u32,
+                ) == 0;
+                if !dwm_ok && GetWindowRect(hwnd, &mut wr) == 0 {
+                    return 1;
+                }
+
+                let left = wr.left.clamp(0, ctx.phys_w);
+                let top = wr.top.clamp(0, ctx.phys_h);
+                let right = wr.right.clamp(0, ctx.phys_w);
+                let bottom = wr.bottom.clamp(0, ctx.phys_h);
+                let pw = right - left;
+                let ph = bottom - top;
+                if pw < 64 || ph < 64 {
+                    return 1;
+                }
+
+                let rect = timeline::clamp_even_capture_rect(
+                    left as f64 / ctx.scale,
+                    top as f64 / ctx.scale,
+                    pw as f64 / ctx.scale,
+                    ph as f64 / ctx.scale,
+                    ctx.logical_w,
+                    ctx.logical_h,
+                );
+                ctx.out.push(rect);
+            }
+            1
+        }
+
+        let (pw, ph) = primary_screen_size_physical();
+        let scale = ppp.clamp(0.5, 4.0) as f64;
+        let mut ctx = EnumCtx {
+            scale,
+            phys_w: pw as i32,
+            phys_h: ph as i32,
+            logical_w: pw as f64 / scale,
+            logical_h: ph as f64 / scale,
+            skip_titles,
+            out: Vec::new(),
+        };
+        // SAFETY: `ctx` lives on the stack for the entire synchronous `EnumWindows` invocation.
+        unsafe {
+            let _ = EnumWindows(enum_cb, (&mut ctx as *mut EnumCtx<'_>) as isize);
+        }
+        ctx.out
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (ppp, skip_titles);
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,5 +794,22 @@ mod tests {
         let (lw, lh) = primary_screen_size_logical(1.0);
         assert_eq!(lw as u32, pw);
         assert_eq!(lh as u32, ph);
+    }
+
+    #[test]
+    fn visible_desktop_window_enumeration_produces_even_in_bounds_rects() {
+        let (lw, lh) = primary_screen_size_logical(1.0);
+        let wins = enumerate_visible_desktop_windows(
+            1.0,
+            &["AlurStudio Record Area", "AlurStudio Record Panel"],
+        );
+        for w in &wins {
+            assert!(w.x >= 0 && w.y >= 0);
+            assert!(w.w >= 64 && w.h >= 64);
+            assert_eq!(w.w % 2, 0);
+            assert_eq!(w.h % 2, 0);
+            assert!(w.right() <= lw.round() as i32 + 1);
+            assert!(w.bottom() <= lh.round() as i32 + 1);
+        }
     }
 }
