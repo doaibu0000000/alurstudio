@@ -2564,6 +2564,19 @@ pub(super) fn resolve_active_caption_box_layouts(
     playhead_secs: f64,
     state: &EditorWorkspaceState,
 ) -> Vec<CaptionPlayerBoxLayout> {
+    resolve_active_caption_box_layouts_with_preview(painter, frame_rect, playhead_secs, state, None)
+}
+
+/// Same as [`resolve_active_caption_box_layouts`], with optional live CapCut `Font` picker
+/// hover preview (`VEFontSpinComboBoxItemView.qml` `itemHoverd()`) applied transiently to the
+/// selected text/caption without mutating workspace state.
+pub(super) fn resolve_active_caption_box_layouts_with_preview(
+    painter: &egui::Painter,
+    frame_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    hovered_preview_font: Option<&str>,
+) -> Vec<CaptionPlayerBoxLayout> {
     let active: Vec<::timeline::CaptionClip> = state
         .active_captions_at(playhead_secs)
         .into_iter()
@@ -2579,8 +2592,22 @@ pub(super) fn resolve_active_caption_box_layouts(
     let mut stacked_auto_y: Option<f32> = None;
 
     for clip in active {
-        let style = clip.effective_style(fallback_style);
+        let mut style = clip.effective_style(fallback_style).clone();
         let is_text_overlay = clip.is_text_overlay();
+        if let Some(preview_font) = hovered_preview_font {
+            let apply_preview = if is_text_overlay {
+                state.selected_caption_clip_id == Some(clip.id)
+                    || state.selected_caption_clip_ids.contains(&clip.id)
+            } else {
+                !state
+                    .selected_text_clip()
+                    .is_some_and(|t| t.is_text_overlay())
+            };
+            if apply_preview {
+                style.font_family = preview_font.to_owned();
+            }
+        }
+        let style = &style;
         let (raw_base_px, _, cap_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
         let default_y_frac = if is_text_overlay { 0.50 } else { cap_y_frac };
         super::font_catalog::ensure_caption_font_loaded(
@@ -3304,7 +3331,18 @@ fn paint_player_caption_overlay(
     cleartype_text: &mut ClearTypeTextCache,
     marquee_dragging: bool,
 ) {
-    let layouts = resolve_active_caption_box_layouts(painter, frame_rect, playhead_secs, state);
+    let hover_font = if ui_state.font_picker.open {
+        ui_state.font_picker.hovered_preview_font.as_deref()
+    } else {
+        None
+    };
+    let layouts = resolve_active_caption_box_layouts_with_preview(
+        painter,
+        frame_rect,
+        playhead_secs,
+        state,
+        hover_font,
+    );
     if layouts.is_empty() {
         return;
     }
