@@ -27217,3 +27217,168 @@ fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_und
     assert!(st.redo_timeline());
     assert!(!st.timeline_clips[0].quick_tools.auto_removal);
 }
+
+#[test]
+fn capcut_10_auto_removal_real_rvm_worker_cache_player_and_export_e2e() {
+    use crate::export_dialog::{
+        ExportSettings, build_ffmpeg_video_args, build_timeline_export_snapshot,
+    };
+    use crate::video_transform_ui::VideoBasicAction;
+
+    // 1. Synthesize a small real MP4 test clip (`0.35s`, `320x180`, `15fps`) in temp dir.
+    let tmp_video = std::env::temp_dir().join("alur_rmbg_e2e_test.mp4");
+    let _ = std::fs::remove_file(&tmp_video);
+    let gen_ok = media::hidden_ffmpeg()
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=#38C868:s=320x180:r=15:d=0.35,drawbox=x=108:y=32:w=104:h=136:color=#E43838:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&tmp_video)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(gen_ok && tmp_video.is_file(), "FFmpeg must synthesize test video");
+
+    let mut st = EditorWorkspaceState::new_project("AutoRemovalE2E", "C:/Drafts");
+    let video_path = tmp_video.to_string_lossy().replace('\\', "/");
+    let mid = st.add_imported_media(
+        video_path.clone(),
+        "rmbg_e2e.mp4".to_owned(),
+        MediaAssetKind::Video,
+        0.35,
+        320,
+        180,
+        15.0,
+        "12:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+
+    let stroke = st.current_remove_bg_stroke_style();
+    let rmbg_sig = st.timeline_clips[0].auto_removal_signature(&video_path, stroke);
+    let cached_mp4 = auto_removal_engine::auto_removal_cache_path(rmbg_sig, false);
+    let _ = std::fs::remove_file(&cached_mp4);
+
+    let ctx = egui::Context::default();
+    let mut ui_st = EditorUiState::default();
+
+    // 2. Check `Auto removal` -> triggers real background worker (RVM ONNX or offline fallback).
+    assert!(st.set_auto_removal_enabled(true));
+    handle_video_basic_action(
+        VideoBasicAction::ToggleAutoRemoval(true),
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        1.0,
+    );
+    assert!(
+        ui_st.auto_removal_in_flight.contains(&(cid, rmbg_sig)),
+        "Enabling Auto removal must launch background matting worker"
+    );
+
+    // Poll async channel until worker finishes.
+    let start = std::time::Instant::now();
+    let mut now = 1.1;
+    while !ui_st.auto_removal_cache.contains_key(&rmbg_sig) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(45),
+            "Timed out waiting for Auto removal worker"
+        );
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(now),
+                ..Default::default()
+            },
+            |ui| {
+                poll_video_basic_async(ui, &mut st, &mut ui_st);
+            },
+        );
+        out.textures_delta.clear();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        now += 0.025;
+    }
+
+    assert!(
+        auto_removal_engine::has_valid_auto_removal_cache(&cached_mp4),
+        "Cached matted MP4 must exist on disk: {:?}",
+        cached_mp4
+    );
+    assert!(ui_st.auto_removal_in_flight.is_empty());
+    assert!(ui_st.auto_removal_progress.is_empty());
+    assert_eq!(
+        ui_st.task_center_last_finished.as_ref().map(|(l, _)| l.as_str()),
+        Some(::timeline::AUTO_REMOVAL_TASK_LABEL)
+    );
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::AUTO_REMOVAL_COMPLETED_TOAST),
+        "Completion must emit exact CapCut en.po toast 'Auto cutout completed'"
+    );
+
+    // 3. Player playback/scrubbing resolves cached matted MP4, and Export consumes it directly!
+    let asset = st.media_by_id(mid).cloned().expect("asset");
+    let resolved_on = resolve_clip_effective_video_path(&st.timeline_clips[0], &asset, &ui_st);
+    assert!(
+        resolved_on.contains(&format!("rmbg_{rmbg_sig:016x}.mp4")),
+        "Player effective path must point to matted cache MP4 (got {resolved_on})"
+    );
+
+    let snap = build_timeline_export_snapshot(&st);
+    let export_args = build_ffmpeg_video_args(
+        &snap,
+        &ExportSettings::default(),
+        &[true],
+        std::path::Path::new("C:/tmp/export_rmbg_test.mp4"),
+    );
+    assert!(
+        export_args
+            .iter()
+            .any(|a| a.contains(&format!("rmbg_{rmbg_sig:016x}.mp4"))),
+        "Export FFmpeg args must consume cached matted MP4 directly"
+    );
+
+    // 4. Uncheck -> immediately reverts to original source; re-check -> O(1) instant cache reuse!
+    assert!(st.set_auto_removal_enabled(false));
+    handle_video_basic_action(
+        VideoBasicAction::ToggleAutoRemoval(false),
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        5.0,
+    );
+    let resolved_off = resolve_clip_effective_video_path(&st.timeline_clips[0], &asset, &ui_st);
+    assert_eq!(resolved_off, video_path);
+
+    ui_st.timeline_toast = None;
+    assert!(st.set_auto_removal_enabled(true));
+    handle_video_basic_action(
+        VideoBasicAction::ToggleAutoRemoval(true),
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        6.0,
+    );
+    assert!(
+        ui_st.auto_removal_in_flight.is_empty(),
+        "Re-enabling Auto removal must hit persistent cache instantaneously without re-running RVM"
+    );
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::AUTO_REMOVAL_COMPLETED_TOAST)
+    );
+
+    let _ = std::fs::remove_file(&tmp_video);
+    let _ = std::fs::remove_file(&cached_mp4);
+}
