@@ -2,8 +2,10 @@
 //! CapCut `10.0.0.4298` `Cache/fontImage/<md5(effect_id)>.img` preview graphics.
 //!
 //! All GUIDs and COM vtable slot indices are verified directly from `wincodec.h`. Decoded images
-//! are horizontally alpha-trimmed so every font row aligns cleanly at the left text gutter and
-//! places CapCut's purple Pro diamond badge immediately right of the visible glyphs.
+//! preserve CapCut's exact `3:1` centered `fontNameImage` canvas (`VEFontSpinComboBoxItemView.qml`:
+//! `height: 28; fillMode: Image.PreserveAspectFit`) and undergo high-quality separable
+//! premultiplied-alpha area downsampling to exact native physical pixels (`28 * pixels_per_point`)
+//! so thin serif strokes render razor-sharp and free of GPU bilinear decimation aliasing.
 
 #![allow(dead_code)]
 
@@ -14,7 +16,7 @@ use std::sync::mpsc;
 use eframe::egui;
 use ::timeline::FONT_PREVIEW_TEXTURE_LRU_MAX;
 
-/// Decoded, horizontally alpha-trimmed RGBA8 `fontImage` bitmap ready for GPU upload.
+/// Decoded, DPI-native area-resampled RGBA8 `fontImage` bitmap ready for 1:1 GPU upload.
 #[derive(Clone, Debug)]
 pub struct DecodedFontPreview {
     pub width: usize,
@@ -22,12 +24,142 @@ pub struct DecodedFontPreview {
     pub rgba: Vec<u8>,
 }
 
-/// Decodes any PNG or WebP image file into straight RGBA8 using Windows Imaging Component (WIC),
-/// then trims redundant transparent left/right padding while preserving row vertical proportions.
+/// Decodes any PNG or WebP `fontImage` file into straight RGBA8 using Windows Imaging Component
+/// (WIC), preserving CapCut's centered `3:1` canvas and downsampling via separable premultiplied
+/// exact area integration to `target_height_px` (exact physical display pixels for `28pt` rows).
+#[must_use]
+pub fn decode_font_preview_image_scaled(
+    path: &Path,
+    target_height_px: usize,
+) -> Option<DecodedFontPreview> {
+    let (w, h, rgba) = decode_rgba_via_wic(path)?;
+    let src_w = w as usize;
+    let src_h = h as usize;
+    let dst_h = target_height_px.clamp(28, 112).min(src_h).max(1);
+    let dst_w = ((src_w as f64) * (dst_h as f64) / (src_h as f64))
+        .round()
+        .max(1.0) as usize;
+    if dst_w == src_w && dst_h == src_h {
+        Some(DecodedFontPreview {
+            width: src_w,
+            height: src_h,
+            rgba,
+        })
+    } else {
+        Some(resample_rgba_area_premul(src_w, src_h, &rgba, dst_w, dst_h))
+    }
+}
+
+/// Decodes any PNG or WebP image file into straight RGBA8 at default `56px` (2× CapCut `28pt`
+/// `sourceSize: Qt.size(width * 2, height * 2)`) resolution using WIC + area downsampling.
 #[must_use]
 pub fn decode_font_preview_image(path: &Path) -> Option<DecodedFontPreview> {
-    let (w, h, rgba) = decode_rgba_via_wic(path)?;
-    Some(trim_horizontal_alpha_margins(w as usize, h as usize, &rgba))
+    decode_font_preview_image_scaled(path, 56)
+}
+
+/// Separable exact box/area-integration resampler in premultiplied RGBA space.
+/// Eliminates GPU single-tap bilinear decimation artifacts when downscaling CapCut's `321×108`
+/// Retina `fontImage` graphics to `28..56px` physical height while keeping thin serif strokes crisp.
+#[must_use]
+pub fn resample_rgba_area_premul(
+    src_w: usize,
+    src_h: usize,
+    rgba: &[u8],
+    dst_w: usize,
+    dst_h: usize,
+) -> DecodedFontPreview {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || rgba.len() < src_w * src_h * 4 {
+        return DecodedFontPreview {
+            width: dst_w.max(1),
+            height: dst_h.max(1),
+            rgba: vec![0; dst_w.max(1) * dst_h.max(1) * 4],
+        };
+    }
+
+    // Pass 1: Horizontal area integration (`src_w -> dst_w`) in premultiplied float RGBA.
+    let mut horiz = vec![[0.0_f32; 4]; dst_w * src_h];
+    let scale_x = (src_w as f64) / (dst_w as f64);
+    for dx in 0..dst_w {
+        let sx0 = (dx as f64) * scale_x;
+        let sx1 = ((dx + 1) as f64) * scale_x;
+        let ix0 = (sx0.floor() as usize).min(src_w - 1);
+        let ix1 = ((sx1.ceil() as usize).saturating_sub(1)).min(src_w - 1);
+        let inv_span = 1.0 / (sx1 - sx0).max(1e-9);
+        for y in 0..src_h {
+            let mut acc = [0.0_f64; 4];
+            let row_base = y * src_w * 4;
+            for sx in ix0..=ix1 {
+                let left = (sx as f64).max(sx0);
+                let right = ((sx + 1) as f64).min(sx1);
+                let w = (right - left).max(0.0);
+                if w <= 0.0 {
+                    continue;
+                }
+                let p = row_base + sx * 4;
+                let a = (rgba[p + 3] as f64) / 255.0;
+                let wa = w * a;
+                acc[0] += (rgba[p] as f64) * wa;
+                acc[1] += (rgba[p + 1] as f64) * wa;
+                acc[2] += (rgba[p + 2] as f64) * wa;
+                acc[3] += wa;
+            }
+            let h_idx = y * dst_w + dx;
+            horiz[h_idx] = [
+                (acc[0] * inv_span) as f32,
+                (acc[1] * inv_span) as f32,
+                (acc[2] * inv_span) as f32,
+                (acc[3] * inv_span) as f32,
+            ];
+        }
+    }
+
+    // Pass 2: Vertical area integration (`src_h -> dst_h`) + clean unpremultiply.
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    let scale_y = (src_h as f64) / (dst_h as f64);
+    for dy in 0..dst_h {
+        let sy0 = (dy as f64) * scale_y;
+        let sy1 = ((dy + 1) as f64) * scale_y;
+        let iy0 = (sy0.floor() as usize).min(src_h - 1);
+        let iy1 = ((sy1.ceil() as usize).saturating_sub(1)).min(src_h - 1);
+        let inv_span = 1.0 / (sy1 - sy0).max(1e-9);
+        for dx in 0..dst_w {
+            let mut acc = [0.0_f64; 4];
+            for sy in iy0..=iy1 {
+                let top = (sy as f64).max(sy0);
+                let bot = ((sy + 1) as f64).min(sy1);
+                let w = (bot - top).max(0.0);
+                if w <= 0.0 {
+                    continue;
+                }
+                let px = horiz[sy * dst_w + dx];
+                acc[0] += (px[0] as f64) * w;
+                acc[1] += (px[1] as f64) * w;
+                acc[2] += (px[2] as f64) * w;
+                acc[3] += (px[3] as f64) * w;
+            }
+            let a_lin = (acc[3] * inv_span).clamp(0.0, 1.0);
+            let p = (dy * dst_w + dx) * 4;
+            if a_lin > 1e-4 {
+                let inv_a = 1.0 / a_lin;
+                let r = ((acc[0] * inv_span) * inv_a).round().clamp(0.0, 255.0) as u8;
+                let g = ((acc[1] * inv_span) * inv_a).round().clamp(0.0, 255.0) as u8;
+                let b = ((acc[2] * inv_span) * inv_a).round().clamp(0.0, 255.0) as u8;
+                // Gentle coverage boost (`pow(0.92)`) keeps 1px serif hairlines clearly legible
+                // against `#2F2F2F` matching Qt's gamma-corrected fontImage compositing.
+                let a_byte = (a_lin.powf(0.92) * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[p] = r;
+                out[p + 1] = g;
+                out[p + 2] = b;
+                out[p + 3] = a_byte;
+            }
+        }
+    }
+
+    DecodedFontPreview {
+        width: dst_w,
+        height: dst_h,
+        rgba: out,
+    }
 }
 
 /// Crops leading and trailing fully transparent columns (`alpha <= 8`) with a `2px` safety pad
@@ -87,8 +219,9 @@ pub struct FontPreviewTextureCache {
     lru_order: VecDeque<String>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
-    req_tx: Option<mpsc::Sender<(String, PathBuf, egui::Context)>>,
-    res_rx: Option<mpsc::Receiver<(String, Option<DecodedFontPreview>)>>,
+    target_height_px: usize,
+    req_tx: Option<mpsc::Sender<(String, PathBuf, usize, egui::Context)>>,
+    res_rx: Option<mpsc::Receiver<(String, usize, Option<DecodedFontPreview>)>>,
 }
 
 impl Default for FontPreviewTextureCache {
@@ -98,6 +231,7 @@ impl Default for FontPreviewTextureCache {
             lru_order: VecDeque::new(),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
+            target_height_px: 28,
             req_tx: None,
             res_rx: None,
         }
@@ -109,14 +243,14 @@ impl FontPreviewTextureCache {
         if self.req_tx.is_some() {
             return;
         }
-        let (req_tx, req_rx) = mpsc::channel::<(String, PathBuf, egui::Context)>();
-        let (res_tx, res_rx) = mpsc::channel::<(String, Option<DecodedFontPreview>)>();
+        let (req_tx, req_rx) = mpsc::channel::<(String, PathBuf, usize, egui::Context)>();
+        let (res_tx, res_rx) = mpsc::channel::<(String, usize, Option<DecodedFontPreview>)>();
         std::thread::Builder::new()
             .name("alur-font-preview-wic".to_owned())
             .spawn(move || {
-                while let Ok((key, path, ctx)) = req_rx.recv() {
-                    let decoded = decode_font_preview_image(&path);
-                    let _ = res_tx.send((key, decoded));
+                while let Ok((key, path, target_h, ctx)) = req_rx.recv() {
+                    let decoded = decode_font_preview_image_scaled(&path, target_h);
+                    let _ = res_tx.send((key, target_h, decoded));
                     ctx.request_repaint();
                 }
             })
@@ -125,16 +259,33 @@ impl FontPreviewTextureCache {
         self.res_rx = Some(res_rx);
     }
 
-    /// Drains any finished background WIC decodes and uploads them as linear GPU textures.
+    fn sync_target_height(&mut self, ctx: &egui::Context) -> usize {
+        let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+        let h = (::timeline::FONT_PICKER_ROW_HEIGHT * ppp).round().clamp(28.0, 112.0) as usize;
+        if h != self.target_height_px {
+            self.target_height_px = h;
+            self.textures.clear();
+            self.lru_order.clear();
+            self.in_flight.clear();
+            self.failed.clear();
+        }
+        h
+    }
+
+    /// Drains any finished background WIC decodes and uploads them as crisp 1:1 linear GPU textures.
     pub fn poll_uploads(&mut self, ctx: &egui::Context) {
+        let cur_target_h = self.sync_target_height(ctx);
         let mut ready = Vec::new();
         if let Some(ref rx) = self.res_rx {
             while let Ok(item) = rx.try_recv() {
                 ready.push(item);
             }
         }
-        for (key, decoded) in ready {
+        for (key, decoded_h, decoded) in ready {
             self.in_flight.remove(&key);
+            if decoded_h != cur_target_h {
+                continue;
+            }
             let Some(img) = decoded else {
                 self.failed.insert(key);
                 continue;
@@ -142,7 +293,7 @@ impl FontPreviewTextureCache {
             let dims = [img.width, img.height];
             let color_img = egui::ColorImage::from_rgba_unmultiplied(dims, &img.rgba);
             let tex = ctx.load_texture(
-                format!("ed_font_img_{key}"),
+                format!("ed_font_img_{key}_{cur_target_h}"),
                 color_img,
                 egui::TextureOptions::LINEAR,
             );
@@ -166,13 +317,14 @@ impl FontPreviewTextureCache {
     }
 
     /// Returns cached `(TextureId, [width, height])` for `key`, or enqueues an async WIC decode
-    /// from `image_path` if not yet decoded.
+    /// from `image_path` at exact DPI-native physical row height if not yet decoded.
     pub fn get_or_request(
         &mut self,
         ctx: &egui::Context,
         key: &str,
         image_path: &str,
     ) -> Option<(egui::TextureId, [usize; 2])> {
+        let target_h = self.sync_target_height(ctx);
         if image_path.is_empty() || self.failed.contains(key) {
             return None;
         }
@@ -185,7 +337,7 @@ impl FontPreviewTextureCache {
             self.ensure_worker();
             if let Some(ref tx) = self.req_tx {
                 self.in_flight.insert(key.to_owned());
-                let _ = tx.send((key.to_owned(), PathBuf::from(image_path), ctx.clone()));
+                let _ = tx.send((key.to_owned(), PathBuf::from(image_path), target_h, ctx.clone()));
             }
         }
         None
@@ -433,6 +585,37 @@ mod tests {
         assert_eq!(trimmed.width, 10);
         assert_eq!(trimmed.height, 4);
         assert_eq!(trimmed.rgba.len(), 10 * 4 * 4);
+    }
+
+    #[test]
+    fn area_resampler_preserves_thin_strokes_and_capcut_3to1_aspect() {
+        // Simulate a 321×108 CapCut fontImage containing a continuous 2px-wide horizontal white bar
+        // across the center (typical thin serif hairline). Naive downscaling drops it; area resampling preserves it.
+        let (sw, sh) = (321usize, 108usize);
+        let mut rgba = vec![0u8; sw * sh * 4];
+        for y in 52..54 {
+            for x in 60..260 {
+                let p = (y * sw + x) * 4;
+                rgba[p] = 255;
+                rgba[p + 1] = 255;
+                rgba[p + 2] = 255;
+                rgba[p + 3] = 255;
+            }
+        }
+        let dst = resample_rgba_area_premul(sw, sh, &rgba, 83, 28);
+        assert_eq!(dst.width, 83);
+        assert_eq!(dst.height, 28);
+        // Every column across the middle of the bar must retain smooth non-zero anti-aliased alpha!
+        for dx in 20..62 {
+            let max_col_a = (0..28)
+                .map(|dy| dst.rgba[(dy * 83 + dx) * 4 + 3])
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_col_a >= 80,
+                "Thin stroke broken at col {dx} (max_alpha={max_col_a})"
+            );
+        }
     }
 
     #[test]
