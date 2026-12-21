@@ -28723,3 +28723,187 @@ fn capcut_10_text_basic_long_textarea_autogrow_96px_scrollbar_and_font_favorites
         "Clicking yellow star in Favorites row must unfavorite and clear Favorites section"
     );
 }
+
+#[test]
+fn capcut_10_player_text_box_cursors_match_editcontrol_qml_rea() {
+    let mut st = EditorWorkspaceState::new_project("PlayerTextCursors", "C:/Drafts");
+    let tid = st.add_default_text_clip(0.0, 3.0).expect("add default text clip");
+    let c = st.caption_clips.iter_mut().find(|c| c.id == tid).unwrap();
+    c.text = "mendeseleksi klip Timeline".to_owned();
+    c.text_style.get_or_insert_with(|| st.caption_style.clone()).font_size = 5.0;
+    st.select_single_caption_clip(tid);
+    st.timeline_playhead_secs = 0.5;
+
+    let mut ui_st = EditorUiState::default();
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let player_rect = Rect::from_min_size(Pos2::new(260.0, 44.0), Vec2::new(760.0, 480.0));
+    let win_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+
+    let run_frame = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(win_rect);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // Resolve the exact on-screen geometry of the selected Player text box.
+    let _ = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let body_rect = Rect::from_min_max(
+        Pos2::new(player_rect.min.x, player_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+        player_rect.max,
+    );
+    let ctrl_min_y = (body_rect.max.y - EditorLayoutMetrics::PLAYER_CONTROL_HEIGHT).max(body_rect.min.y);
+    let canvas_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 1.0),
+        Pos2::new(body_rect.max.x - 8.0, (ctrl_min_y - 8.0).max(body_rect.min.y + 8.0)),
+    );
+    let (base_rect, _) = compute_player_frame_rect_zoomed(canvas_rect, 1920.0, 1080.0, 1.0, 1.0);
+    let layouts = {
+        let mut out_l = Vec::new();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(win_rect);
+        raw.time = Some(0.15);
+        let mut out = ctx.run_ui(raw, |ui| {
+            out_l = resolve_active_caption_box_layouts(ui.painter(), base_rect, 0.5, &st);
+        });
+        out.textures_delta.clear();
+        out_l
+    };
+    let sel = layouts.iter().find(|l| l.clip_id == tid).expect("selected text layout");
+    assert!(sel.geom.dots_visible, "single-line default text at desktop player size must show corner scale dots");
+
+    // 1. Hovering the text box body must keep `CursorIcon::Default` (standard white arrow, NOT `Move`).
+    let out_body = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![egui::Event::PointerMoved(sel.geom.center)],
+    );
+    assert_eq!(
+        out_body.platform_output.cursor_icon,
+        egui::CursorIcon::Default,
+        "Hovering Player text box body must use CapCut ArrowCursor (Default), not Move"
+    );
+
+    // 2. Dragging/moving the text box body must also keep `CursorIcon::Default`.
+    let _ = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.25,
+        vec![
+            egui::Event::PointerMoved(sel.geom.center),
+            egui::Event::PointerButton {
+                pos: sel.geom.center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let drag_pt = sel.geom.center + Vec2::new(14.0, -6.0);
+    let out_drag = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.30,
+        vec![egui::Event::PointerMoved(drag_pt)],
+    );
+    assert_eq!(
+        out_drag.platform_output.cursor_icon,
+        egui::CursorIcon::Default,
+        "Dragging Player text box body must keep CapCut ArrowCursor (Default), not Move"
+    );
+    // Cancel drag via Escape so box stays centered for handle checks.
+    let _ = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.35,
+        vec![
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: drag_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+
+    // 3. Hovering top-left `×` close button (`dotLT`) and bottom rotate button (`rotationBtn`) keep `Default`.
+    let out_close = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.40,
+        vec![egui::Event::PointerMoved(sel.geom.lt)],
+    );
+    assert_eq!(out_close.platform_output.cursor_icon, egui::CursorIcon::Default);
+
+    let out_rot = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.45,
+        vec![egui::Event::PointerMoved(sel.geom.rot_btn_center)],
+    );
+    assert_eq!(
+        out_rot.platform_output.cursor_icon,
+        egui::CursorIcon::Default,
+        "Hovering Player text rotate handle must keep CapCut ArrowCursor (Default), not Grab"
+    );
+
+    // 4. Hovering all 3 scale corner dots (`dotLB`, `dotRT`, `dotRB`) and both side width pills
+    //    (`leftHandle`, `rightHandle`) hides OS cursor (`CursorIcon::None`) to show rotated `cursor_shape.svg`.
+    for (i, (label, pt)) in [
+        ("dotLB", sel.geom.lb),
+        ("dotRT", sel.geom.rt),
+        ("dotRB", sel.geom.rb),
+        ("leftHandle", sel.left_pill_center),
+        ("rightHandle", sel.right_pill_center),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out_h = run_frame(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            0.55 + (i as f64) * 0.05,
+            vec![egui::Event::PointerMoved(pt)],
+        );
+        assert_eq!(
+            out_h.platform_output.cursor_icon,
+            egui::CursorIcon::None,
+            "Hovering {label} must hide OS cursor (`CursorIcon::None`) for rotated CapCut cursor_shape.svg"
+        );
+    }
+}
