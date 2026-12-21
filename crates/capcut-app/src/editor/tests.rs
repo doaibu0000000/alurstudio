@@ -10944,10 +10944,12 @@ fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
     assert!(ui_st.font_picker.open, "starring font must keep popup open");
     assert!(ui_st.font_picker.is_favorite("System"));
 
-    // 2. Clicking the first CapCut preset row (`Grainstorm`, right after `System`) commits it
-    //    and promotes it into `Recently used`; collapsing `Recently used` works cleanly.
+    // 2. Starring `System` immediately creates the CapCut `Favorites ▾` section (`24px` header +
+    //    `28px` `System` row = `52px`) above `Presets ▾`. Clicking the first CapCut preset row
+    //    (`Grainstorm`, right after `System` inside `Presets`) commits it & promotes it into `Recently used`.
+    let fav_section_h = 24.0 + 28.0;
     let first_preset_name = ui_st.font_picker.catalog[1].name.clone();
-    let first_preset_y = list_top + 24.0 + 28.0 + 14.0;
+    let first_preset_y = list_top + fav_section_h + 24.0 + 28.0 + 14.0;
     click_at(
         &ctx,
         &mut st,
@@ -10962,7 +10964,7 @@ fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
         Some(first_preset_name.as_str())
     );
 
-    // Reopen and click `Recently used` section header (row 0 at `list_top + 12`) to collapse it.
+    // Reopen and click `Recently used` section header (right below `Favorites` at `list_top + 52 + 12`) to collapse it.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, font_combo_pt);
     assert!(ui_st.font_picker.recently_used_expanded);
     click_at(
@@ -10971,7 +10973,7 @@ fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
         &mut ui_st,
         &mut ct,
         1.6,
-        Pos2::new(pop_rect.min.x + 60.0, list_top + 12.0),
+        Pos2::new(pop_rect.min.x + 60.0, list_top + fav_section_h + 12.0),
     );
     assert!(!ui_st.font_picker.recently_used_expanded);
 }
@@ -11163,14 +11165,13 @@ fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
         [255, 230, 0, 255]
     );
 
-    // Character & Line steppers (`+1` each) and Alignment (`Left` cell 0 + `VerticalCenter` cell 4).
+    // Character (`left_x + 68..+140`) & Line (`left_x + 202..+274`) steppers (`+1` each)
+    // matching CapCut `item_9d18cfa.qml` (`valueLeftMargin: 68`, `width: 72`, `line_lbl: +160`, `+42`).
     let left_x = panel_rect.min.x + 12.0;
     let right_x = panel_rect.max.x - 12.0;
-    let inner_w = right_x - left_x;
-    let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
     let spacing_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 5.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(half_mid - 8.0, spacing_y));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(right_x - 8.0, spacing_y));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(left_x + 68.0 + 72.0 - 8.0, spacing_y));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(left_x + 68.0 + 72.0 + 20.0 + 42.0 + 72.0 - 8.0, spacing_y));
     let align_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 11.0;
     let align_w = (right_x - ctrl_x).clamp(156.0, 208.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 12.0, align_y));
@@ -28419,12 +28420,13 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
                     ct: &mut ClearTypeTextCache,
                     t: f64,
                     pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
         step(
             ctx,
             st,
             ui_st,
             ct,
-            t,
+            t + 0.01,
             vec![
                 egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton {
@@ -28433,6 +28435,16 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
@@ -28447,9 +28459,7 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
 
     let left_x = panel_rect.min.x + 12.0;
     let right_x = panel_rect.max.x - 12.0;
-    let inner_w = right_x - left_x;
     let ctrl_x = (left_x + 104.0).round();
-    let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
     let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let divider_y = body_top + 12.0 + 24.0 + 12.0;
     let row0_y = divider_y + 1.0 + 9.0 + 64.0 + 28.0; // Font row top
@@ -28530,10 +28540,11 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
         1
     );
 
-    // 4. `Character` & `Line` steppers increment/decrement and double-click label resets to `0`.
-    let char_down_pt = Pos2::new(half_mid - 8.0, spacing_y + 5.0);
+    // 4. `Character` & `Line` steppers (`item_9d18cfa.qml`: `left_x+68..+140` & `left_x+202..+274`)
+    //    increment/decrement and double-click label resets to `0`.
+    let char_down_pt = Pos2::new(left_x + 68.0 + 72.0 - 8.0, spacing_y + 5.0);
     for k in 0..12 {
-        click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.50 + (k as f64) * 0.02, char_down_pt);
+        click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.50 + (k as f64) * 0.05, char_down_pt);
     }
     assert_eq!(
         st.selected_text_clip().unwrap().effective_style(&st.caption_style).char_spacing,
@@ -28542,8 +28553,8 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
     );
     // Double-click "Character" label resets back to `0`.
     let char_lbl_pt = Pos2::new(left_x + 24.0, spacing_y);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.80, char_lbl_pt);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.85, char_lbl_pt);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.20, char_lbl_pt);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.25, char_lbl_pt);
     assert_eq!(
         st.selected_text_clip().unwrap().effective_style(&st.caption_style).char_spacing,
         0.0
@@ -28552,7 +28563,7 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
     // 5. `Alignment` 6-mode `208×22` bar selects Vertical Bottom (index 5) and renders 2 vertical columns in Player!
     let align_w = (right_x - ctrl_x).clamp(156.0, 208.0);
     let vbot_pt = Pos2::new(ctrl_x + 6.0 + (align_w - 12.0) * (5.5 / 6.0), align_y);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.95, vbot_pt);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.35, vbot_pt);
     assert_eq!(
         st.selected_text_clip().unwrap().effective_style(&st.caption_style).alignment,
         ::timeline::CaptionTextAlignment::VerticalRight
@@ -28569,4 +28580,146 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
     });
     out.textures_delta.clear();
     assert_eq!(col_count, 2, "Vertical alignment must preserve 2 multi-line vertical columns");
+}
+
+#[test]
+fn capcut_10_text_basic_long_textarea_autogrow_96px_scrollbar_and_font_favorites_section_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAreaAndFavorites", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Short default text stays compact at `64px` with zero internal vertical scrollbar.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let short_r = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_text_basic_sticky_rect")))
+        .unwrap_or(Rect::NOTHING);
+    let short_scroll = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_text_basic_max_scroll")))
+        .unwrap_or(-1.0);
+    assert_eq!(short_r.height(), 64.0);
+    assert!(short_scroll <= 0.5);
+
+    // 2. Pasting a long paragraph expands the box cleanly to CapCut's exact `96px` max height
+    //    and enables the internal `6px` CapCut vertical scrollbar (`WrapAnywhere`).
+    let long_txt = "mendeseleksi klip Timeline, serta tombol < ◇ > aktif (tambah/hapus keyframe warna, lompat playhead ke keyframe sebelumnya/berikutnya, interpolasi warna real-time di Player, dan penanda diamond putih/cyan di bar klip Timeline).".repeat(2);
+    st.caption_clips
+        .iter_mut()
+        .find(|c| c.id == tid)
+        .unwrap()
+        .text = long_txt;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, vec![]);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.15, vec![]);
+    let long_r = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_text_basic_sticky_rect")))
+        .unwrap_or(Rect::NOTHING);
+    let long_scroll = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_text_basic_max_scroll")))
+        .unwrap_or(0.0);
+    assert_eq!(long_r.height(), 96.0, "Long text must auto-grow sticky TextArea to CapCut 96px");
+    assert!(
+        long_scroll > 25.0,
+        "Long text must have real scrollable overflow inside 96px box (got {long_scroll})"
+    );
+
+    // 3. Font Picker `Favorites ▾` collapsible section appears at the top as soon as a font is starred,
+    //    collapses/expands on header click, and disappears when the last star is toggled off.
+    ui_st.font_picker.open = true;
+    ui_st.font_picker.ensure_loaded();
+    ui_st.font_picker.toggle_favorite("Italianno");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, vec![]);
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!(pop_rect.is_positive());
+    assert!(ui_st.font_picker.favorites_expanded);
+
+    // Top section header is `Favorites ▾` at `list_rect.min.y` (`pop_rect.min.y + 76.0`).
+    let list_top = pop_rect.min.y + 76.0;
+    let fav_hdr_pt = Pos2::new(pop_rect.min.x + 60.0, list_top + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.25, fav_hdr_pt);
+    assert!(
+        !ui_st.font_picker.favorites_expanded,
+        "Clicking top Favorites header must collapse Favorites section"
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.30, fav_hdr_pt);
+    assert!(ui_st.font_picker.favorites_expanded);
+
+    // Clicking the yellow star on the first Favorites row (`Italianno`) unfavorites it immediately.
+    let fav_row_star = Pos2::new(
+        pop_rect.max.x - 19.5,
+        list_top + ::timeline::FONT_PICKER_SECTION_HEADER_HEIGHT + ::timeline::FONT_PICKER_ROW_HEIGHT * 0.5,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, fav_row_star);
+    assert!(
+        !ui_st.font_picker.is_favorite("Italianno")
+            && ui_st.font_picker.filtered_favorite_indices().is_empty(),
+        "Clicking yellow star in Favorites row must unfavorite and clear Favorites section"
+    );
 }

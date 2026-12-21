@@ -82,7 +82,6 @@ pub(super) struct FontPickerState {
     pub(super) open: bool,
     pub(super) search_query: String,
     pub(super) commercial_only: bool,
-    #[allow(dead_code)]
     pub(super) favorites_expanded: bool,
     pub(super) recently_used_expanded: bool,
     pub(super) presets_expanded: bool,
@@ -303,7 +302,6 @@ impl FontPickerState {
     /// Returns indices into `self.catalog` for `Favorites` entries (newest-favorited first,
     /// matching CapCut `VEFontSpinComboBoxEx.qml` top `Favorites ▾` section) matching active search
     /// & `Commercial` filter.
-    #[allow(dead_code)]
     #[must_use]
     pub(super) fn filtered_favorite_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim();
