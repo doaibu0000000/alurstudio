@@ -68,6 +68,7 @@ mod text_bubble_ui;
 mod text_effects_ui;
 mod text_to_speech_ui;
 mod text_tracking_ui;
+mod text_yours_layout;
 mod text_yours_ui;
 mod timeline;
 mod tts_worker;
