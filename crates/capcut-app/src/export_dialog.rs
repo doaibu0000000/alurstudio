@@ -1973,7 +1973,22 @@ pub fn build_timeline_export_snapshot_for_clips(
                 let q = &clip.quick_tools;
                 let fx = &clip.meta.basic_fx;
                 if q.stabilize && !is_photo {
-                    inline_vf_filters.push("deshake".to_owned());
+                    let motion_sig = clip.stabilize_motion_signature(&asset.path);
+                    let trf_path = fx_cache_dir.join(format!("stab_motion_{motion_sig:016x}.trf"));
+                    let stab_params = ::timeline::stabilize_level_params(q.stabilize_level);
+                    if trf_path.is_file() {
+                        let escaped = trf_path
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .replace(':', "\\:")
+                            .replace('\'', "\\'");
+                        inline_vf_filters.push(format!(
+                            "vidstabtransform=input='{escaped}':smoothing={}:zoom={}:interpol=bicubic",
+                            stab_params.vidstab_smoothing, stab_params.vidstab_zoom
+                        ));
+                    } else {
+                        inline_vf_filters.push("deshake".to_owned());
+                    }
                 }
                 if q.enhance_quality {
                     inline_vf_filters.push(

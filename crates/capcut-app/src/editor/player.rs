@@ -4325,6 +4325,33 @@ pub(super) fn format_capcut_player_rotation(deg: f32) -> String {
     }
 }
 
+/// Applies a border-free CapCut 10.0 `Video > Basic > Stabilize` UV crop + pan compensation
+/// strictly within `base_uv`, keeping the clip's Player transform bounding box (`EditControl`)
+/// completely unchanged with zero black edges.
+pub(super) fn apply_stabilize_uv_crop(
+    base_uv: Rect,
+    offset: ::timeline::StabilizeFrameOffset,
+) -> Rect {
+    let u0 = base_uv.min.x;
+    let v0 = base_uv.min.y;
+    let u1 = base_uv.max.x;
+    let v1 = base_uv.max.y;
+    let w = (u1 - u0).max(1e-4);
+    let h = (v1 - v0).max(1e-4);
+    let scale = offset.scale_mul.clamp(1.0, 2.5);
+    let cw = w / scale;
+    let ch = h / scale;
+    let cx = 0.5 * (u0 + u1);
+    let cy = 0.5 * (v0 + v1);
+    let max_dx = 0.5 * (w - cw);
+    let max_dy = 0.5 * (h - ch);
+    let dx = (offset.dx_norm * w).clamp(-max_dx, max_dx);
+    let dy = (offset.dy_norm * h).clamp(-max_dy, max_dy);
+    let u_min = (cx - 0.5 * cw - dx).clamp(u0, u1 - cw);
+    let v_min = (cy - 0.5 * ch - dy).clamp(v0, v1 - ch);
+    Rect::from_min_size(Pos2::new(u_min, v_min), Vec2::new(cw, ch))
+}
+
 /// Composites ALL active visible visual (`Video` / `Photo`) Timeline layers bottom-to-top
 /// (`Track 0 -> Track 1 -> Track 2 -> ...`) inside `base_rect` (strictly clipped to
 /// `visible_canvas_clip`), matching CapCut 10.0 `render_index_track_mode_on` multi-layer
@@ -4373,13 +4400,42 @@ fn paint_timeline_composited_layers(
         }
         let src_time = timeline_clip_effective_source_secs(clip, display_sample_secs);
         let mirror_primary = topmost_video_clip_id == Some(clip.id);
+        let motion_sig = clip.stabilize_motion_signature(&asset.path);
+        // Lazily hydrate cached `.trf` trajectory from disk if a stabilized project was reopened.
+        if clip.quick_tools.stabilize
+            && asset.kind != MediaAssetKind::Photo
+            && !ui_state.stabilize_trajectories.contains_key(&motion_sig)
+            && !ui_state.stabilize_in_flight.contains(&motion_sig)
+        {
+            let trf_path = stabilize_trf_cache_path(motion_sig);
+            if trf_path.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&trf_path)
+                && raw.starts_with("VID.STAB")
+            {
+                let traj = ::timeline::StabilizeTrajectory::from_vidstab_ascii_trf(
+                    &raw,
+                    asset.width,
+                    asset.height,
+                    asset.fps,
+                );
+                ui_state.stabilize_trajectories.insert(motion_sig, traj);
+            }
+        }
         let fx_sig = clip.video_fx_processing_signature(&asset.path);
         let prev_sig = ui_state.timeline_clip_fx_sigs.insert(clip.id, fx_sig);
         if prev_sig.is_some() && prev_sig != Some(fx_sig) {
             ui_state.timeline_clip_still_keys.remove(&clip.id);
             ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
             if fx_sig.is_some() {
-                trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
+                let is_photo = asset.kind == MediaAssetKind::Photo;
+                let stabilize_only_cached = clip.quick_tools.stabilize
+                    && !is_photo
+                    && ui_state.stabilize_trajectories.contains_key(&motion_sig)
+                    && build_video_fx_ffmpeg_plan(clip, asset.width, asset.height, is_photo)
+                        .is_some_and(|p| p.needs_vidstab && p.vf_chain.is_empty() && p.ai_expand_dims.is_none());
+                if !stabilize_only_cached {
+                    trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
+                }
             }
         }
         let effective_path = resolve_clip_effective_video_path(clip, asset, ui_state);
@@ -4521,11 +4577,22 @@ fn paint_timeline_composited_layers(
         let eff_opacity = eff_blend.effective_opacity();
         let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
         let crop = clip.meta.crop;
-        let clip_uv = if crop.is_full() {
+        let mut clip_uv = if crop.is_full() {
             uv
         } else {
             Rect::from_min_max(Pos2::new(crop.left, crop.top), Pos2::new(crop.right, crop.bottom))
         };
+        let mut stab_roll_deg = 0.0_f32;
+        if clip.quick_tools.stabilize
+            && asset.kind != MediaAssetKind::Photo
+            && !using_processed
+            && let Some(traj) = ui_state.stabilize_trajectories.get(&motion_sig)
+        {
+            let local_secs = (src_time - clip.trim_in_secs).max(0.0);
+            let stab = traj.sample_offset(local_secs, clip.quick_tools.stabilize_level);
+            clip_uv = apply_stabilize_uv_crop(clip_uv, stab);
+            stab_roll_deg = stab.rotate_deg;
+        }
         let eff_draw_rect = if crop.is_full() {
             draw_rect
         } else {
@@ -4606,15 +4673,31 @@ fn paint_timeline_composited_layers(
                         Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
                     )
                 };
-                if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
+                let total_rotate_deg = eff_tf.rotate_deg + stab_roll_deg;
+                if total_rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
                     clip_painter.image(paint_tex_id, eff_draw_rect, clip_uv, paint_tint);
+                } else if stab_roll_deg.abs() > 1e-3 {
+                    let roll_rad = stab_roll_deg.to_radians().abs();
+                    let roll_scale = 1.0 + roll_rad * 0.75;
+                    let roll_clip = visible_canvas_clip.intersect(eff_draw_rect);
+                    let roll_painter = ui.painter().with_clip_rect(roll_clip);
+                    paint_rotated_image_cropped_mirrored(
+                        &roll_painter,
+                        paint_tex_id,
+                        eff_draw_rect.center(),
+                        eff_draw_rect.size() * roll_scale,
+                        total_rotate_deg.to_radians(),
+                        clip.quick_tools.mirror_h,
+                        clip_uv,
+                        paint_tint,
+                    );
                 } else {
                     paint_rotated_image_cropped_mirrored(
                         &clip_painter,
                         paint_tex_id,
                         eff_draw_rect.center(),
                         eff_draw_rect.size(),
-                        eff_tf.rotate_deg.to_radians(),
+                        total_rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
                         clip_uv,
                         paint_tint,
