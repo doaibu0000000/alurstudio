@@ -28230,3 +28230,145 @@ fn capcut_10_player_default_text_scales_linearly_without_wrapping_clips_to_frame
         "hovering Default text card must render clean Previewing — Text overlay"
     );
 }
+
+#[test]
+fn capcut_10_font_picker_scrollbar_over_timeline_never_deselects_or_closes_popup_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FontPopupTimelineShield", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    assert!(st.is_caption_clip_selected(tid));
+
+    // Full 1268×650 docked workspace geometry where Font Picker popup overlaps the Timeline below.
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let inspector_rect = Rect::from_min_size(Pos2::new(480.0, 42.0), Vec2::new(368.0, 325.0));
+    let timeline_rect = Rect::from_min_size(Pos2::new(8.0, 373.0), Vec2::new(840.0, 269.0));
+    let player_rect = Rect::from_min_size(Pos2::new(854.0, 42.0), Vec2::new(406.0, 600.0));
+
+    let step_all_panels = |ctx: &egui::Context,
+                           st: &mut EditorWorkspaceState,
+                           ui_st: &mut EditorUiState,
+                           ct: &mut ClearTypeTextCache,
+                           t: f64,
+                           events: Vec<egui::Event>|
+     -> egui::CursorIcon {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            // Mirror exact `editor/mod.rs` frame order: reset flag -> Inspector (with Font Picker)
+            // -> Timeline -> Player -> final cursor guard.
+            ui_st.media_click_over_popup =
+                ui_st.font_picker.open || ui_st.font_picker.scrollbar_dragging;
+            if st.has_selected_caption_clips() {
+                caption_inspector_ui::show_caption_inspector_panel(
+                    ui,
+                    inspector_rect,
+                    st,
+                    ui_st,
+                    &icons,
+                    ct,
+                );
+            }
+            show_timeline_panel(ui, timeline_rect, st, ui_st, &icons, ct);
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            if ui_st.font_picker.open && ui_st.font_picker.scrollbar_dragging {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+            }
+        });
+        let cur = out.platform_output.cursor_icon;
+        out.textures_delta.clear();
+        cur
+    };
+
+    // 1. Open Font Picker popup and confirm it overlaps `timeline_rect`.
+    step_all_panels(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    ui_st.font_picker.open = true;
+    ui_st.font_picker.ensure_loaded();
+    step_all_panels(&ctx, &mut st, &mut ui_st, &mut ct, 1.05, vec![]);
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
+        .expect("font popup rect");
+    assert!(
+        pop_rect.max.y > timeline_rect.min.y + 100.0,
+        "Font Picker popup ({pop_rect:?}) must extend deeply over Timeline ({timeline_rect:?})"
+    );
+
+    // 2. Click directly on the right-edge scrollbar track at `y = timeline_rect.min.y + 80`
+    //    (right over the Timeline canvas!). Must NOT deselect the text clip, must NOT close popup,
+    //    must NOT start a timeline marquee, and must keep `CursorIcon::Default`.
+    let sb_over_timeline = Pos2::new(pop_rect.max.x - 4.0, timeline_rect.min.y + 80.0);
+    assert!(timeline_rect.contains(sb_over_timeline));
+    let c_press = step_all_panels(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.10,
+        vec![
+            egui::Event::PointerMoved(sb_over_timeline),
+            egui::Event::PointerButton {
+                pos: sb_over_timeline,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(c_press, egui::CursorIcon::Default);
+    assert!(
+        st.is_caption_clip_selected(tid),
+        "Clicking Font Picker scrollbar over Timeline MUST NOT deselect the text clip"
+    );
+    assert!(
+        ui_st.font_picker.open,
+        "Clicking Font Picker scrollbar over Timeline MUST NOT close the popup"
+    );
+    assert!(
+        ui_st.font_picker.scrollbar_dragging,
+        "Pressing scrollbar over Timeline must enter scrollbar_dragging"
+    );
+    assert!(
+        ui_st.timeline_marquee.is_none(),
+        "Timeline underneath popup must NOT start a marquee drag"
+    );
+
+    // 3. Drag smoothly down & right into Player area — stays open, keeps scrolling, arrow cursor.
+    let sb_drag_down = Pos2::new(pop_rect.max.x + 25.0, timeline_rect.min.y + 200.0);
+    let c_drag = step_all_panels(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.15,
+        vec![egui::Event::PointerMoved(sb_drag_down)],
+    );
+    assert_eq!(c_drag, egui::CursorIcon::Default);
+    assert!(st.is_caption_clip_selected(tid));
+    assert!(ui_st.font_picker.open);
+    assert!(ui_st.font_picker.scroll_y > 1000.0);
+
+    // 4. Release mouse outside popup over Timeline/Player -> popup stays open and clip stays selected.
+    step_all_panels(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.20,
+        vec![
+            egui::Event::PointerMoved(sb_drag_down),
+            egui::Event::PointerButton {
+                pos: sb_drag_down,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(st.is_caption_clip_selected(tid));
+    assert!(ui_st.font_picker.open);
+    assert!(!ui_st.font_picker.scrollbar_dragging);
+}

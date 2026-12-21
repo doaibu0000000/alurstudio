@@ -1669,6 +1669,7 @@ pub fn show_editor_workspace(
         || ui_state.auto_caption_job.is_some()
         || ui_state.editing_caption_clip.is_some()
         || ui_state.screen_recorder.is_active()
+        || ui_state.font_picker.open
         || ui_state.font_picker.scrollbar_dragging
         || pointer_over_voiceover;
 
@@ -1855,10 +1856,20 @@ pub fn show_editor_workspace(
     };
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
 
-    // Keep exact CapCut `Qt.ArrowCursor` (`CursorIcon::Default`) while dragging the floating Font
-    // Picker scrollbar even if the pointer drifts over Timeline/Player rendered later in the frame.
-    if ui_state.font_picker.open && ui_state.font_picker.scrollbar_dragging {
-        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    // Keep exact CapCut `Qt.ArrowCursor` (`CursorIcon::Default`) while the floating Font Picker
+    // popup is dragging its scrollbar or when the pointer is over the popup (even over Timeline/Player).
+    if ui_state.font_picker.open {
+        let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+        let pop_rect = ui
+            .ctx()
+            .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")));
+        let over_sb_or_list = ui_state.font_picker.scrollbar_dragging
+            || pop_rect.is_some_and(|pr| {
+                ptr.is_some_and(|p| pr.contains(p) && p.y > pr.min.y + 38.0)
+            });
+        if over_sb_or_list {
+            ui.ctx().set_cursor_icon(CursorIcon::Default);
+        }
     }
 
     // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`):
