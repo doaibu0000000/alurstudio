@@ -30,6 +30,124 @@ pub(super) enum FavoritesSubTab {
     TextTemplate,
 }
 
+/// Drag-to-timeline payload initiated from `Text > Yours` (`Favorites`, `Presets`, `AI fonts`)
+/// or `Text effects` / `Text template` cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TextYoursDragPayload {
+    Effect { index: usize, name: &'static str },
+    Template { id: &'static str, name: &'static str },
+    UserPreset { index: usize, name: String },
+    BrandPreset { index: usize, name: String },
+    AiFont { id: String, name: String },
+}
+
+impl TextYoursDragPayload {
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::Effect { name, .. } | Self::Template { name, .. } => name,
+            Self::UserPreset { name, .. }
+            | Self::BrandPreset { name, .. }
+            | Self::AiFont { name, .. } => name.as_str(),
+        }
+    }
+}
+
+/// Commits a dragged `Text > Yours` card onto the Timeline at `drop_secs`.
+pub(super) fn drop_text_yours_payload_on_timeline(
+    payload: TextYoursDragPayload,
+    drop_secs: f64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) -> bool {
+    match payload {
+        TextYoursDragPayload::Effect { index, name } => {
+            if state
+                .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
+                .is_some()
+            {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+                    st.apply_text_effect(Some(index));
+                }
+                state.auto_saved_time = Some(media_import::local_time_hms());
+                ui_state.reset_player_cache();
+                ui_state.show_toast(format!("Added effect \"{name}\" to track"), now);
+                return true;
+            }
+        }
+        TextYoursDragPayload::Template { id, name } => {
+            let spec = filter_text_templates(None, false).into_iter().find(|t| t.id == id);
+            if let Some(spec) = spec {
+                if state
+                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
+                    .is_some()
+                {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        apply_text_template_to_clip(clip, spec, true);
+                    }
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Added template \"{name}\" to track"), now);
+                    return true;
+                }
+            }
+        }
+        TextYoursDragPayload::UserPreset { index, name } => {
+            let preset = state.text_presets.get(index).cloned();
+            if let Some(preset) = preset {
+                if state
+                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
+                    .is_some()
+                {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        clip.text_style = Some(preset.style);
+                    }
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Added preset \"{name}\" to track"), now);
+                    return true;
+                }
+            }
+        }
+        TextYoursDragPayload::BrandPreset { index, name } => {
+            let bp = state.brand_text_presets.get(index).cloned();
+            if let Some(bp) = bp {
+                if state
+                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
+                    .is_some()
+                {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        apply_brand_preset_to_clip(clip, &bp, true);
+                    }
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Added brand preset \"{name}\" to track"), now);
+                    return true;
+                }
+            }
+        }
+        TextYoursDragPayload::AiFont { id, name } => {
+            let font = state.saved_ai_fonts.iter().find(|f| f.id == id).cloned();
+            if let Some(font) = font {
+                if state
+                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
+                    .is_some()
+                {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        apply_saved_ai_font_to_clip(clip, &font, true);
+                    }
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Added AI font \"{name}\" to track"), now);
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Persistent ephemeral UI state for `Text > Yours`.
 #[derive(Clone, Default)]
 pub(super) struct TextYoursUiState {
@@ -918,7 +1036,7 @@ pub(super) fn paint_text_effect_gallery_grid(
             let card_resp = ui.interact(
                 if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
                 egui::Id::NULL.with((id_salt, "card", spec_idx)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let star_resp = ui.interact(
                 star_r.intersect(body_r),
@@ -997,6 +1115,12 @@ pub(super) fn paint_text_effect_gallery_grid(
                 if add_resp.hovered() {
                     add_resp.clone().on_hover_text("Add to track");
                 }
+            }
+            if card_resp.drag_started() {
+                ui_state.dragging_text_item = Some(TextYoursDragPayload::Effect {
+                    index: spec_idx,
+                    name: spec.name,
+                });
             }
             if card_resp.secondary_clicked() {
                 let pos = ui
@@ -1139,7 +1263,7 @@ pub(super) fn paint_text_template_gallery_grid(
             let card_resp = ui.interact(
                 if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
                 egui::Id::NULL.with((id_salt, "card", spec.id)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let star_resp = ui.interact(
                 star_r.intersect(body_r),
@@ -1234,6 +1358,12 @@ pub(super) fn paint_text_template_gallery_grid(
                 panel_bg,
             );
 
+            if card_resp.drag_started() {
+                ui_state.dragging_text_item = Some(TextYoursDragPayload::Template {
+                    id: spec.id,
+                    name: spec.name,
+                });
+            }
             if card_resp.secondary_clicked() {
                 let pos = ui
                     .input(|i| i.pointer.interact_pos())
@@ -2165,7 +2295,7 @@ pub(super) fn show_text_yours_presets_panel(
                     let card_resp = ui.interact(
                         if over_add { Rect::NOTHING } else { cr.intersect(body_r) },
                         egui::Id::NULL.with(("ed_txt_my_preset_card", idx)),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
                     let add_resp = ui.interact(
                         add_r.intersect(body_r),
@@ -2270,6 +2400,12 @@ pub(super) fn show_text_yours_presets_panel(
                             add_resp.clone().on_hover_text("Add to track");
                         }
                     }
+                    if card_resp.drag_started() {
+                        ui_state.dragging_text_item = Some(TextYoursDragPayload::UserPreset {
+                            index: idx,
+                            name: preset.name.clone(),
+                        });
+                    }
                     if card_resp.secondary_clicked() {
                         let pos = ui
                             .input(|i| i.pointer.interact_pos())
@@ -2317,10 +2453,11 @@ pub(super) fn show_text_yours_presets_panel(
                     Pos2::new((cr.max.x - 22.0).round(), (cr.max.y - 22.0).round()),
                     Vec2::splat(18.0),
                 );
+                let over_add = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| add_r.contains(p)));
                 let c_resp = ui.interact(
-                    cr.intersect(body_r),
+                    if over_add { Rect::NOTHING } else { cr.intersect(body_r) },
                     egui::Id::NULL.with(("ed_txt_brand_preset", bidx)),
-                    Sense::click(),
+                    Sense::click_and_drag(),
                 );
                 let a_resp = ui.interact(
                     add_r.intersect(body_r),
@@ -2382,6 +2519,12 @@ pub(super) fn show_text_yours_presets_panel(
                     Color32::from_rgb(0xB4, 0xB4, 0xBE),
                     panel_bg,
                 );
+                if c_resp.drag_started() {
+                    ui_state.dragging_text_item = Some(TextYoursDragPayload::BrandPreset {
+                        index: bidx,
+                        name: bp.name.clone(),
+                    });
+                }
                 if a_resp.clicked() || c_resp.double_clicked() {
                     if state
                         .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
@@ -2931,7 +3074,7 @@ pub(super) fn show_text_yours_ai_fonts_panel(
                 let card_resp = ui.interact(
                     if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
                     egui::Id::NULL.with(("ed_txt_aifont_card", &font_item.id)),
-                    Sense::click(),
+                    Sense::click_and_drag(),
                 );
                 let del_resp = ui.interact(
                     del_r.intersect(body_r),
@@ -3036,6 +3179,12 @@ pub(super) fn show_text_yours_ai_fonts_panel(
                     cap_col,
                     panel_bg,
                 );
+                if card_resp.drag_started() {
+                    ui_state.dragging_text_item = Some(TextYoursDragPayload::AiFont {
+                        id: font_item.id.clone(),
+                        name: font_item.name.clone(),
+                    });
+                }
                 if card_resp.secondary_clicked() {
                     let pos = ui
                         .input(|i| i.pointer.interact_pos())

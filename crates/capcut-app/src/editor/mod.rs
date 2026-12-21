@@ -653,6 +653,8 @@ pub struct EditorUiState {
     pub dragging_media_ids: Vec<u64>,
     /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
     pub dragging_default_text: bool,
+    /// Active drag payload from `Text > Yours` (`Favorites`, `Presets`, `AI fonts`) onto the Timeline.
+    dragging_text_item: Option<text_yours_ui::TextYoursDragPayload>,
     /// CapCut 10.0 `Font` picker popup state (search, `All`/`Commercial`, `Recently used`, `Presets`, stars).
     font_picker: font_catalog::FontPickerState,
     /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
@@ -1982,6 +1984,90 @@ pub fn show_editor_workspace(
                     ui,
                     pill_r.center().round(),
                     "Default text",
+                    10.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    fill,
+                );
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if let Some(payload) = ui_state.dragging_text_item.clone() {
+        let timeline_drop = Rect::from_min_max(
+            Pos2::new(
+                effective_timeline_rect.min.x,
+                effective_timeline_rect.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+            ),
+            effective_timeline_rect.max,
+        );
+        let (pointer, released, cancel) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                !i.pointer.any_down(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
+        let over_media = pointer.is_some_and(|p| rects.media.contains(p));
+        if cancel {
+            ui_state.dragging_text_item = None;
+        } else if released {
+            ui_state.dragging_text_item = None;
+            if over_timeline {
+                let drop_secs = if let Some(p) = pointer {
+                    let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
+                    let header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
+                    let origin_x = effective_timeline_rect.min.x + header_w + left_margin - ui_state.timeline_scroll_x;
+                    let pps = timeline_layout::timeline_px_per_sec(state.timeline.zoom_level).max(0.001);
+                    f64::from((p.x - origin_x) / pps).max(0.0)
+                } else {
+                    state.timeline_playhead_secs
+                };
+                text_yours_ui::drop_text_yours_payload_on_timeline(
+                    payload,
+                    drop_secs,
+                    state,
+                    ui_state,
+                    ui.input(|i| i.time),
+                );
+            }
+        } else {
+            if over_timeline || over_media {
+                ui.ctx().set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            } else {
+                ui.ctx().set_cursor_image(None);
+                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
+            }
+            if let Some(p) = pointer {
+                let fill = Color32::from_rgb(0x9C, 0x49, 0x37);
+                let label = payload.label();
+                let label_w = cleartype_text.measure_width(
+                    ui,
+                    label,
+                    10.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    fill,
+                );
+                let pill_w = (label_w + 20.0).clamp(84.0, 160.0).round();
+                let pill_r = Rect::from_center_size(p + Vec2::new(14.0, 14.0), Vec2::new(pill_w, 24.0));
+                ui.painter().rect_filled(pill_r, CornerRadius::same(4), fill);
+                let disp = text_yours_ui::fit_label_ellipsis(
+                    ui,
+                    cleartype_text,
+                    label,
+                    10.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    fill,
+                    pill_w - 14.0,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    pill_r.center().round(),
+                    &disp,
                     10.5,
                     CtWeight::Medium,
                     Color32::WHITE,
