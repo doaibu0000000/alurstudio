@@ -843,6 +843,15 @@ pub struct EditorUiState {
     pub stabilize_in_flight: HashSet<u64>,
     /// Per-clip cancellation flags for active `Stabilize` background workers.
     pub stabilize_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// Live CapCut 10.0 `Video > Basic > Enhance quality` phase per `clip_id`
+    /// (`Waiting` -> `Enhancing(0.0..=100.0)`).
+    pub enhance_quality_progress: HashMap<u64, ::timeline::EnhanceQualityPhase>,
+    /// Active `(clip_id, eq_sig)` enhance-quality FFmpeg passes in flight.
+    pub enhance_quality_in_flight: HashSet<(u64, u64)>,
+    /// Per-clip cancellation flags for active `Enhance quality` background workers.
+    pub enhance_quality_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// Cached enhanced media path keyed by `clip.enhance_quality_signature(&asset.path)`.
+    pub enhance_quality_cache: HashMap<u64, std::path::PathBuf>,
     /// CapCut 10.0 `TaskCenterComboBox.qml` recently completed feature `(label, completed_at_secs)`
     /// held for 3.0s (`"Stabilize applied"`) before returning Player header to `"Player-Timeline 01"`.
     pub task_center_last_finished: Option<(String, f64)>,

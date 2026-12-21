@@ -18,15 +18,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use capcut_core::editor::{
-    ImportedMediaAsset, MediaAssetKind, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
-    VideoReduceNoiseLevel,
+    ImportedMediaAsset, MediaAssetKind, VideoOpticalFlowFps, VideoReduceNoiseLevel,
 };
 use media::hidden_command;
 #[cfg(not(test))]
 use ::timeline::{parse_relight_presets_json, serialize_relight_presets_json};
 use ::timeline::{
-    RelightPresetRecord, STABILIZE_SWITCHED_TOAST, StabilizeTrajectory, TimelineClip,
-    analyze_saliency_centers_luma, detect_local_ai_remix_style, stabilize_level_params,
+    ENHANCE_QUALITY_APPLIED_TOAST, ENHANCE_QUALITY_CANCELED_TOAST, ENHANCE_QUALITY_FAILED_TOAST,
+    ENHANCE_QUALITY_TASK_LABEL, EnhanceQualityPhase, RelightPresetRecord, STABILIZE_SWITCHED_TOAST,
+    StabilizeTrajectory, TimelineClip, analyze_saliency_centers_luma,
+    detect_local_ai_remix_style, enhance_quality_level_params, stabilize_level_params,
     target_aspect_for_ai_expand_idx, target_aspect_for_auto_reframe_idx,
     track_template_sequence_luma,
 };
@@ -67,6 +68,23 @@ pub enum VideoFxAsyncEvent {
     StabilizeFailed {
         clip_id: u64,
         motion_sig: u64,
+        message: String,
+    },
+    EnhanceQualityPhaseChanged {
+        clip_id: u64,
+        eq_sig: u64,
+        phase: EnhanceQualityPhase,
+    },
+    EnhanceQualityReady {
+        clip_id: u64,
+        eq_sig: u64,
+        fx_sig: Option<u64>,
+        path: PathBuf,
+        is_photo: bool,
+    },
+    EnhanceQualityFailed {
+        clip_id: u64,
+        eq_sig: u64,
         message: String,
     },
     AutoReframeDone {
@@ -385,6 +403,258 @@ pub(super) fn cancel_stabilize_for_clip(
     ui_state.show_timeline_toast("Video stabilization canceled", now);
 }
 
+/// Resolves the per-level cached enhanced media path for `eq_sig`.
+#[must_use]
+pub(super) fn enhance_quality_cache_path(eq_sig: u64, is_photo: bool) -> PathBuf {
+    let ext = if is_photo { "png" } else { "mp4" };
+    video_basic_cache_dir().join(format!("eq_{eq_sig:016x}.{ext}"))
+}
+
+/// Returns `true` when `clip` has `Enhance quality` enabled and NO other heavy FFmpeg
+/// pre-processing effects (so the dedicated CapCut 10.0 `Enhance quality` pipeline owns it).
+#[must_use]
+pub(super) fn is_enhance_quality_only_clip(clip: &TimelineClip, is_photo: bool) -> bool {
+    let q = &clip.quick_tools;
+    let fx = &clip.meta.basic_fx;
+    q.enhance_quality
+        && !(q.stabilize && !is_photo)
+        && !q.reduce_image_noise
+        && !(q.optical_flow && !is_photo)
+        && !(fx.remove_flickers_enabled && !is_photo)
+        && !(fx.motion_blur_enabled && !is_photo)
+        && !(fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty())
+        && !(fx.ai_expand_enabled && fx.ai_expand_applied)
+        && !(fx.ai_remix_enabled && fx.ai_remix_local_style.is_some())
+}
+
+/// Triggers CapCut `10.0.0.4298` `Video > Basic > Enhance quality` background processing
+/// (`Waiting...` -> `Enhancing image quality... %.1f%`, cooperative cancel, persistent per-level
+/// cache `eq_{eq_sig:016x}.{mp4|png}`, and `"Enhance quality applied"` TaskCenter + white `VEToast`).
+pub(super) fn trigger_enhance_quality_for_clip(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+) {
+    // Cancel any stale enhance-quality job for this clip (e.g., rapid UHD -> HD -> AI HD switch).
+    if let Some(prev_flag) = ui_state.enhance_quality_cancel_flags.remove(&clip.id) {
+        prev_flag.store(true, Ordering::Relaxed);
+    }
+    ui_state
+        .enhance_quality_in_flight
+        .retain(|(cid, _)| *cid != clip.id);
+
+    if !clip.quick_tools.enhance_quality || !Path::new(&asset.path).is_file() {
+        ui_state.enhance_quality_progress.remove(&clip.id);
+        return;
+    }
+
+    let is_photo = asset.kind == MediaAssetKind::Photo;
+    let eq_sig = clip.enhance_quality_signature(&asset.path);
+    let fx_sig = clip.video_fx_processing_signature(&asset.path);
+    let out_path = enhance_quality_cache_path(eq_sig, is_photo);
+
+    if let Some(cached) = ui_state
+        .enhance_quality_cache
+        .get(&eq_sig)
+        .cloned()
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            (out_path.is_file() && std::fs::metadata(&out_path).is_ok_and(|m| m.len() > 256))
+                .then_some(out_path.clone())
+        })
+    {
+        ui_state.enhance_quality_cache.insert(eq_sig, cached.clone());
+        if let Some(sig) = fx_sig
+            && is_enhance_quality_only_clip(clip, is_photo)
+        {
+            ui_state.video_fx_cache.insert((clip.id, sig), cached.clone());
+            if is_photo {
+                load_processed_photo_texture(ctx, ui_state, clip.id, sig, &cached);
+            }
+        }
+        ui_state.enhance_quality_progress.remove(&clip.id);
+        ui_state.timeline_clip_still_keys.remove(&clip.id);
+        ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+        ui_state.timeline_still_key = None;
+        ui_state.timeline_seek_dirty = true;
+        ui_state.task_center_last_finished = Some((ENHANCE_QUALITY_TASK_LABEL.to_owned(), now));
+        ui_state.show_timeline_toast(ENHANCE_QUALITY_APPLIED_TOAST, now);
+        return;
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    ui_state.enhance_quality_in_flight.insert((clip.id, eq_sig));
+    ui_state
+        .enhance_quality_progress
+        .insert(clip.id, EnhanceQualityPhase::Waiting);
+    ui_state
+        .enhance_quality_cancel_flags
+        .insert(clip.id, Arc::clone(&cancel));
+
+    let tx = ensure_video_fx_async_sender(ui_state);
+    let clip_id = clip.id;
+    let src_path = asset.path.clone();
+    let total_secs = asset.duration_secs.max(0.2);
+    let level = clip.quick_tools.enhance_quality_level;
+    let vf_chain = enhance_quality_level_params(level).ffmpeg_vf_chain();
+    let dir = video_basic_cache_dir();
+    let ext = if is_photo { "png" } else { "mp4" };
+    let tmp_path = dir.join(format!("eq_{eq_sig:016x}.tmp.{ext}"));
+    let ctx_clone = ctx.clone();
+
+    std::thread::spawn(move || {
+        if let Err(_) = std::fs::create_dir_all(&dir) {
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityFailed {
+                clip_id,
+                eq_sig,
+                message: ENHANCE_QUALITY_FAILED_TOAST.to_owned(),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        let mut args: Vec<String> = vec![
+            "-y".to_owned(),
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-progress".to_owned(),
+            "pipe:1".to_owned(),
+            "-nostats".to_owned(),
+            "-i".to_owned(),
+            src_path,
+            "-vf".to_owned(),
+            vf_chain,
+        ];
+        if is_photo {
+            args.extend(["-frames:v".to_owned(), "1".to_owned()]);
+        } else {
+            args.extend([
+                "-c:v".to_owned(),
+                "libx264".to_owned(),
+                "-preset".to_owned(),
+                "veryfast".to_owned(),
+                "-crf".to_owned(),
+                "19".to_owned(),
+                "-pix_fmt".to_owned(),
+                "yuv420p".to_owned(),
+                "-c:a".to_owned(),
+                "copy".to_owned(),
+            ]);
+        }
+        args.push(tmp_path.to_string_lossy().into_owned());
+
+        let spawn_res = hidden_command("ffmpeg")
+            .current_dir(&dir)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+
+        let mut ok = false;
+        if let Ok(mut child) = spawn_res {
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
+                clip_id,
+                eq_sig,
+                phase: EnhanceQualityPhase::Enhancing(0.0),
+            });
+            ctx_clone.request_repaint();
+
+            let mut last_pct = 0.0_f32;
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = child.kill();
+                        break;
+                    }
+                    if let Some(us_str) = line.strip_prefix("out_time_us=")
+                        && let Ok(us) = us_str.trim().parse::<u64>()
+                    {
+                        let pct = (((us as f64) / 1_000_000.0 / total_secs) * 100.0)
+                            .clamp(0.1, 99.9) as f32;
+                        if pct >= last_pct + 0.3 {
+                            last_pct = pct;
+                            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
+                                clip_id,
+                                eq_sig,
+                                phase: EnhanceQualityPhase::Enhancing(pct),
+                            });
+                            ctx_clone.request_repaint();
+                        }
+                    }
+                }
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                ok = child
+                    .wait_with_output()
+                    .is_ok_and(|o| o.status.success() && tmp_path.is_file());
+            } else {
+                let _ = child.wait();
+            }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityFailed {
+                clip_id,
+                eq_sig,
+                message: String::new(),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        if ok && std::fs::rename(&tmp_path, &out_path).is_ok() {
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
+                clip_id,
+                eq_sig,
+                phase: EnhanceQualityPhase::Enhancing(100.0),
+            });
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityReady {
+                clip_id,
+                eq_sig,
+                fx_sig,
+                path: out_path,
+                is_photo,
+            });
+        } else {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityFailed {
+                clip_id,
+                eq_sig,
+                message: ENHANCE_QUALITY_FAILED_TOAST.to_owned(),
+            });
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+/// Cancels an active `Enhance quality` job for `clip_id` (e.g. via TaskCenter `[×]` button).
+#[allow(dead_code)]
+pub(super) fn cancel_enhance_quality_for_clip(
+    clip_id: u64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) {
+    if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&clip_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.enhance_quality_progress.remove(&clip_id);
+    ui_state
+        .enhance_quality_in_flight
+        .retain(|(cid, _)| *cid != clip_id);
+    let prev_sel = state.selected_timeline_clip_id;
+    state.selected_timeline_clip_id = Some(clip_id);
+    let _ = state.set_enhance_quality_enabled(false);
+    state.selected_timeline_clip_id = prev_sel;
+    ui_state.timeline_still_key = None;
+    ui_state.timeline_seek_dirty = true;
+    ui_state.show_timeline_toast(ENHANCE_QUALITY_CANCELED_TOAST, now);
+}
+
 /// Resolves the effective media path for `clip` in Player / Playback / Export:
 /// returns the content-addressed cached `.mp4` if a heavy FFmpeg `Video > Basic` effect
 /// has finished processing for this clip's current signature, otherwise returns `asset.path`.
@@ -399,6 +669,19 @@ pub(super) fn resolve_clip_effective_video_path(
         && cached.is_file()
     {
         return cached.to_string_lossy().into_owned();
+    }
+    let is_photo = asset.kind == MediaAssetKind::Photo;
+    if is_enhance_quality_only_clip(clip, is_photo) {
+        let eq_sig = clip.enhance_quality_signature(&asset.path);
+        if let Some(cached) = ui_state.enhance_quality_cache.get(&eq_sig)
+            && cached.is_file()
+        {
+            return cached.to_string_lossy().into_owned();
+        }
+        let disk = enhance_quality_cache_path(eq_sig, is_photo);
+        if disk.is_file() && std::fs::metadata(&disk).is_ok_and(|m| m.len() > 256) {
+            return disk.to_string_lossy().into_owned();
+        }
     }
     asset.path.clone()
 }
@@ -428,19 +711,9 @@ pub(super) fn build_video_fx_ffmpeg_plan(
     }
 
     if q.enhance_quality {
-        let f = match q.enhance_quality_level {
-            VideoEnhanceQualityLevel::Hd => {
-                "hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.75:3:3:0.3,eq=contrast=1.04:saturation=1.05"
-            }
-            VideoEnhanceQualityLevel::Uhd => {
-                "hqdn3d=2:1.5:4:3,unsharp=5:5:1.25:5:5:0.5,eq=contrast=1.07:saturation=1.08"
-            }
-            VideoEnhanceQualityLevel::AiHd => {
-                "hqdn3d=2.5:2:5:4,unsharp=7:7:1.5:5:5:0.6,eq=contrast=1.09:saturation=1.10"
-            }
-        };
-        vf_chain.push(f.to_owned());
-        labels.push("Enhancing");
+        let f = enhance_quality_level_params(q.enhance_quality_level).ffmpeg_vf_chain();
+        vf_chain.push(f);
+        labels.push(ENHANCE_QUALITY_TASK_LABEL);
     }
 
     if q.reduce_image_noise {
@@ -625,6 +898,12 @@ pub(super) fn trigger_video_fx_processing_for_clip(
     // so switching `Recommended` / `Minimum cut` / `Most stable` never triggers a slow re-encode.
     if plan.needs_vidstab && plan.vf_chain.is_empty() && plan.ai_expand_dims.is_none() {
         trigger_stabilize_analysis_for_clip(clip, asset, ui_state, ctx, ctx.input(|i| i.time));
+        return;
+    }
+    // Enhance-quality-only clips use our dedicated CapCut 10.0 Enhance quality pipeline with
+    // `Waiting...` -> 1-decimal `Enhancing image quality... %.1f%`, cancel `[×]`, and per-level cache.
+    if is_enhance_quality_only_clip(clip, is_photo) {
+        trigger_enhance_quality_for_clip(clip, asset, ui_state, ctx, ctx.input(|i| i.time));
         return;
     }
 
@@ -1234,6 +1513,64 @@ pub(super) fn handle_video_basic_action(
                 start_timeline_playback_engine(state, ui_state, ctx);
             }
         }
+        VideoBasicAction::ToggleEnhanceQuality(enabled) => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    let is_photo = asset.kind == MediaAssetKind::Photo;
+                    if enabled {
+                        if is_enhance_quality_only_clip(&clip, is_photo) {
+                            trigger_enhance_quality_for_clip(&clip, &asset, ui_state, ctx, now);
+                        } else {
+                            trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                        }
+                    } else {
+                        if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&cid) {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                        ui_state.enhance_quality_progress.remove(&cid);
+                        ui_state
+                            .enhance_quality_in_flight
+                            .retain(|(c, _)| *c != cid);
+                        if build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo).is_some() {
+                            trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                        }
+                    }
+                    ui_state.timeline_clip_still_keys.remove(&cid);
+                    ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
+                }
+            }
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            if state.is_playing {
+                start_timeline_playback_engine(state, ui_state, ctx);
+            }
+        }
+        VideoBasicAction::EnhanceQualityLevelSwitched => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && clip.quick_tools.enhance_quality
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    let is_photo = asset.kind == MediaAssetKind::Photo;
+                    if is_enhance_quality_only_clip(&clip, is_photo) {
+                        trigger_enhance_quality_for_clip(&clip, &asset, ui_state, ctx, now);
+                    } else {
+                        trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                    }
+                    ui_state.timeline_clip_still_keys.remove(&cid);
+                    ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
+                }
+            }
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            if state.is_playing {
+                start_timeline_playback_engine(state, ui_state, ctx);
+            }
+        }
         VideoBasicAction::RunAiRemove => {
             if let Some(clip) = state.selected_timeline_clip().cloned() {
                 if clip.meta.basic_fx.ai_remove_strokes.is_empty() {
@@ -1497,6 +1834,63 @@ pub(super) fn poll_video_basic_async(
                 ui_state.stabilize_cancel_flags.remove(&clip_id);
                 if !message.is_empty() {
                     ui_state.show_timeline_toast(message, now);
+                }
+            }
+            VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
+                clip_id,
+                eq_sig,
+                phase,
+            } => {
+                let cancelled = ui_state
+                    .enhance_quality_cancel_flags
+                    .get(&clip_id)
+                    .is_some_and(|f| f.load(Ordering::Relaxed));
+                if !cancelled && ui_state.enhance_quality_in_flight.contains(&(clip_id, eq_sig)) {
+                    ui_state.enhance_quality_progress.insert(clip_id, phase);
+                }
+            }
+            VideoFxAsyncEvent::EnhanceQualityReady {
+                clip_id,
+                eq_sig,
+                fx_sig,
+                path,
+                is_photo,
+            } => {
+                let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
+                ui_state.enhance_quality_cache.insert(eq_sig, path.clone());
+                if let Some(sig) = fx_sig {
+                    ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
+                    if is_photo {
+                        load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);
+                    }
+                }
+                if was_active {
+                    ui_state.enhance_quality_progress.remove(&clip_id);
+                    ui_state.enhance_quality_cancel_flags.remove(&clip_id);
+                    ui_state.task_center_last_finished =
+                        Some((ENHANCE_QUALITY_TASK_LABEL.to_owned(), now));
+                    ui_state.show_timeline_toast(ENHANCE_QUALITY_APPLIED_TOAST, now);
+                    ui_state.timeline_clip_still_keys.remove(&clip_id);
+                    ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
+                    ui_state.timeline_still_key = None;
+                    ui_state.timeline_seek_dirty = true;
+                    if state.is_playing {
+                        start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
+                }
+            }
+            VideoFxAsyncEvent::EnhanceQualityFailed {
+                clip_id,
+                eq_sig,
+                message,
+            } => {
+                let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
+                if was_active {
+                    ui_state.enhance_quality_progress.remove(&clip_id);
+                    ui_state.enhance_quality_cancel_flags.remove(&clip_id);
+                    if !message.is_empty() {
+                        ui_state.show_timeline_toast(message, now);
+                    }
                 }
             }
             VideoFxAsyncEvent::AutoReframeDone {

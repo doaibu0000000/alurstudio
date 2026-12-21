@@ -615,7 +615,16 @@ pub(super) fn show_left_toolbar_hover_popup(
                                     );
                                 }
                             } else {
-                                let _ = state.mutate_selected_clip_quick_tools(true, |q| q.enhance_quality = !q.enhance_quality);
+                                let new_enh = !qt.enhance_quality;
+                                if state.mutate_selected_clip_quick_tools(true, |q| q.enhance_quality = new_enh) {
+                                    handle_video_basic_action(
+                                        crate::video_transform_ui::VideoBasicAction::ToggleEnhanceQuality(new_enh),
+                                        state,
+                                        ui_state,
+                                        ui.ctx(),
+                                        now,
+                                    );
+                                }
                             }
                         }
                     }
