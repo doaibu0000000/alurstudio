@@ -407,13 +407,13 @@ pub(super) fn poll_media_imports_and_playback(
                     }
                 }
             }
-        } else if !state.timeline_clips.is_empty() {
+        } else if state.has_any_timeline_content() {
             drive_timeline_playback(ui, state, ui_state, dt);
         } else {
             state.is_playing = false;
             ui_state.stop_playback();
         }
-    } else if ui_state.shuttle_speed.abs() > 0.01 && !state.timeline_clips.is_empty() {
+    } else if ui_state.shuttle_speed.abs() > 0.01 && state.has_any_timeline_content() {
         if ui_state.playback.is_some() || ui_state.timeline_playback.is_some() {
             ui_state.stop_playback();
         }
@@ -875,7 +875,7 @@ pub(super) fn handle_play_pause_action(
         ui_state.media_preview_axis_suppressed = true;
         ui_state.media_preview_axis_last_pos = pointer_pos;
         toggle_media_preview_playback(state, ui_state, ctx);
-    } else if !state.timeline_clips.is_empty() {
+    } else if state.has_any_timeline_content() {
         let hovered = ui_state.preview_axis_hover_secs.take();
         ui_state.preview_axis_last_audio_secs = None;
         ui_state.audio_scrub_worker.clear();
@@ -933,7 +933,7 @@ pub(super) fn dispatch_editor_shortcuts(
         }
         return;
     }
-    if pressed("tl_shuttle_right") && !state.timeline_clips.is_empty() {
+    if pressed("tl_shuttle_right") && state.has_any_timeline_content() {
         state.clear_media_selection();
         let next_speed: f32 = if state.is_playing && ui_state.shuttle_speed == 0.0 {
             2.0
@@ -960,7 +960,7 @@ pub(super) fn dispatch_editor_shortcuts(
         }
         return;
     }
-    if pressed("tl_shuttle_left") && !state.timeline_clips.is_empty() {
+    if pressed("tl_shuttle_left") && state.has_any_timeline_content() {
         state.clear_media_selection();
         if state.is_playing {
             state.is_playing = false;
@@ -1026,7 +1026,7 @@ pub(super) fn dispatch_editor_shortcuts(
     if pressed("pl_fullscreen") {
         if ui_state.player_fullscreen_active {
             exit_player_fullscreen(ui, ui_state);
-        } else if state.selected_media().is_some() || !state.timeline_clips.is_empty() {
+        } else if state.selected_media().is_some() || state.has_any_timeline_content() {
             enter_player_fullscreen(ui, ui_state);
         }
         return;
@@ -1075,7 +1075,7 @@ pub(super) fn dispatch_editor_shortcuts(
     let fps = f64::from(active_timeline_fps(state)).max(1.0);
     let total = state.timeline_duration_secs();
     let mut jump_to: Option<f64> = None;
-    if !state.timeline_clips.is_empty() || !state.caption_clips.is_empty() {
+    if state.has_any_timeline_content() {
         if pressed("tl_prev_frame") {
             jump_to = Some((state.timeline_playhead_secs - 1.0 / fps).max(0.0));
         } else if pressed("tl_next_frame") {

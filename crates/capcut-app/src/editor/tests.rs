@@ -29271,3 +29271,165 @@ fn capcut_10_first_default_text_insert_shows_full_headers_placeholder_pill_and_a
     );
     assert!(has_text_label_pill, "Default text clip must render CapCut's subtle 14px #A65C4B label pill");
 }
+
+#[test]
+fn capcut_10_text_only_timeline_plays_pauses_shuttles_and_restarts_from_end() {
+    use super::playback::{
+        handle_play_pause_action, poll_media_imports_and_playback,
+    };
+    use super::player::show_player_panel;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextOnlyPlay", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st
+        .add_default_text_clip(0.0, ::timeline::DEFAULT_TEXT_DURATION_SECS)
+        .expect("default text clip");
+    assert!(st.timeline_clips.is_empty());
+    assert!(st.has_any_timeline_content());
+    assert!((st.timeline_duration_secs() - 3.0).abs() < 1e-4);
+
+    // 1. Locate exact painted Play (`▶`) button in `show_player_panel` and click it!
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 8.0), Vec2::new(420.0, 620.0));
+    let mut out0 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = show_player_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    let play_center = out0
+        .shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Mesh(m) if m.texture_id == icons.player_play.id() => {
+                let min_x = m.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                let max_x = m.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+                let min_y = m.vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+                let max_y = m.vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+                Some(Pos2::new((min_x + max_x) * 0.5, (min_y + max_y) * 0.5))
+            }
+            _ => None,
+        })
+        .expect("Player control bar must paint Play icon on text-only Timeline");
+    out0.textures_delta.clear();
+
+    let mut click_play = |t: f64, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState| {
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+                time: Some(t),
+                events: vec![
+                    egui::Event::PointerMoved(play_center),
+                    egui::Event::PointerButton {
+                        pos: play_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_player_panel(ui, panel_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out1.textures_delta.clear();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+                time: Some(t + 0.02),
+                events: vec![egui::Event::PointerButton {
+                    pos: play_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show_player_panel(ui, panel_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out2.textures_delta.clear();
+    };
+
+    click_play(0.10, &mut st, &mut ui_st);
+    assert!(
+        st.is_playing,
+        "Clicking Play on a text-only Timeline must start playback (CapCut parity)"
+    );
+    assert!(ui_st.timeline_playback.is_some());
+
+    // 2. Advancing playback on subsequent frames must keep `is_playing == true`, flip icon to
+    //    Pause (`⏸`), and advance `timeline_playhead_secs` smoothly!
+    std::thread::sleep(std::time::Duration::from_millis(45));
+    let mut out_playing = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+            time: Some(0.18),
+            ..Default::default()
+        },
+        |ui| {
+            poll_media_imports_and_playback(ui, &mut st, &mut ui_st);
+            let _ = show_player_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    let shows_pause = out_playing.shapes.iter().any(|cs| {
+        matches!(&cs.shape, egui::Shape::Mesh(m) if m.texture_id == icons.player_pause.id())
+    });
+    out_playing.textures_delta.clear();
+    assert!(
+        st.is_playing && shows_pause,
+        "poll_media_imports_and_playback must keep text-only playback active and show Pause icon"
+    );
+    assert!(
+        st.timeline_playhead_secs > 0.01 && st.timeline_playhead_secs < 3.0,
+        "Playhead must advance smoothly during text-only playback (got {:.4}s)",
+        st.timeline_playhead_secs
+    );
+
+    // 3. Spacebar / Play button toggles pause cleanly.
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, None);
+    assert!(!st.is_playing);
+    assert!(ui_st.timeline_playback.is_none());
+
+    // 4. Parked at the end (`3.0s`), pressing Play restarts cleanly from `0.0s`.
+    st.timeline_playhead_secs = 3.0;
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, None);
+    assert!(st.is_playing);
+    assert!(
+        st.timeline_playhead_secs < 0.05,
+        "Playing from end of text-only Timeline must restart from 0.0s"
+    );
+
+    // Clean stop so background handles drop neatly.
+    ui_st.stop_playback();
+    st.is_playing = false;
+
+    // 5. J/L shuttle (`shuttle_speed = 2.0`) also advances playhead on text-only Timeline.
+    ui_st.shuttle_speed = 2.0;
+    st.timeline_playhead_secs = 0.5;
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+            time: Some(0.30),
+            predicted_dt: 0.1,
+            ..Default::default()
+        },
+        |ui| {
+            poll_media_imports_and_playback(ui, &mut st, &mut ui_st);
+        },
+    )
+    .textures_delta
+    .clear();
+    assert!(
+        st.timeline_playhead_secs > 0.5,
+        "Shuttle playback must advance playhead on text-only Timeline (got {})",
+        st.timeline_playhead_secs
+    );
+}
