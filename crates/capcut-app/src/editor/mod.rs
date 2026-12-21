@@ -60,6 +60,7 @@ mod media_panel;
 mod onnx_rvm;
 mod playback;
 mod player;
+mod preset_style_thumbs;
 mod sticker_raster;
 mod stickers_panel_ui;
 mod template_thumbs;

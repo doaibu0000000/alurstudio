@@ -302,6 +302,9 @@ pub struct EditorIconTextures {
     pub text_align_vcenter_def: TextureHandle,
     pub text_align_vbottom_sel: TextureHandle,
     pub text_align_vbottom_def: TextureHandle,
+    pub preset_style_none: TextureHandle,
+    pub preset_style_unfold: TextureHandle,
+    pub preset_style_fold: TextureHandle,
     pub kf_left_active: TextureHandle,
     pub kf_left_inactive: TextureHandle,
     pub kf_right_active: TextureHandle,
@@ -652,6 +655,9 @@ impl EditorIconTextures {
             text_align_vcenter_def: upload("ed_text_align_vcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_DEF),
             text_align_vbottom_sel: upload("ed_text_align_vbottom_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_SEL),
             text_align_vbottom_def: upload("ed_text_align_vbottom_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_DEF),
+            preset_style_none: upload_linear("ed_preset_style_none", 25.0, 25.0, 24, 24, OPS_PRESET_STYLE_NONE),
+            preset_style_unfold: upload_linear("ed_preset_style_unfold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_UNFOLD),
+            preset_style_fold: upload_linear("ed_preset_style_fold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD),
             kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
             kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
             kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
@@ -3459,6 +3465,35 @@ const OPS_KF_ADDED_HOVERED: &[DrawOp] = &[
     },
 ];
 
+/// CapCut 10.0 `FunctionPanel/resources/Text/Template/ic_no_n.svg` (`25×25` viewBox, rendered at `24×24`,
+/// `#AEAEB2` `1.5px` stroke circle + 45° diagonal slash).
+const OPS_PRESET_STYLE_NONE: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M12.41 1.25C15.493 1.25 18.283 2.5 20.302 4.519C22.322 6.539 23.572 9.329 23.572 12.411C23.572 15.493 22.322 18.283 20.302 20.302C18.282 22.322 15.492 23.572 12.411 23.572C9.329 23.572 6.539 22.322 4.519 20.302C2.499 18.282 1.25 15.492 1.25 12.411C1.25 9.329 2.5 6.539 4.519 4.519C6.539 2.499 9.329 1.25 12.41 1.25Z",
+        width: 1.5,
+        color: rgba(0xAE, 0xAE, 0xB2, 0xFF),
+    },
+    DrawOp::Stroke {
+        path: "M4.12 4.12L20.234 20.234",
+        width: 1.5,
+        color: rgba(0xAE, 0xAE, 0xB2, 0xFF),
+    },
+];
+
+/// CapCut 10.0 `FunctionPanel/resources/Text/Align/defaultStyleUnfold.svg` (`12×12` solid rounded
+/// downward triangle `▾`; white base tinted `#808080` / hover `#B8B8B8` at draw time).
+const OPS_PRESET_STYLE_UNFOLD: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M6.30277 9.69813L10.1967 5.8042C10.5117 5.48922 10.2886 4.95065 9.84315 4.95064L2.05529 4.95064C1.60984 4.95064 1.38675 5.48921 1.70174 5.8042L5.59566 9.69813C5.79093 9.89339 6.10751 9.89339 6.30277 9.69813Z",
+    color: Color32::WHITE,
+}];
+
+/// CapCut 10.0 `FunctionPanel/resources/Text/Align/defaultStyleFold.svg` (`12×12` solid rounded
+/// upward triangle `▴`; white base tinted `#808080` / hover `#B8B8B8` at draw time).
+const OPS_PRESET_STYLE_FOLD: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M5.59566 2.35266L1.70174 6.24658C1.38675 6.56157 1.60984 7.10014 2.05529 7.10014L9.84314 7.10014C10.2886 7.10014 10.5117 6.56157 10.1967 6.24658L6.30277 2.35266C6.10751 2.15739 5.79093 2.15739 5.59566 2.35266Z",
+    color: Color32::WHITE,
+}];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3890,5 +3925,17 @@ mod tests {
         assert!(top_rim.a() > 160 && top_rim.r() >= 0xA0 && top_rim.r() <= 0xD2);
         // Outside the cursor must remain fully transparent.
         assert_eq!(scale_cur.pixels()[0].a(), 0);
+
+        // CapCut 10.0 `TextPresetPanel.qml` icons (`ic_no_n.svg`, `defaultStyleUnfold.svg`, `defaultStyleFold.svg`):
+        let ps_none = rasterize_linear_rect(25.0, 25.0, 24, 24, OPS_PRESET_STYLE_NONE);
+        assert_eq!(ps_none.resolution(), [24, 24]);
+        assert!(ps_none.pixels()[12 * 24 + 12].a() > 160, "diagonal slash must cross center");
+        assert_eq!(ps_none.pixels()[0].a(), 0, "corner outside circle must be transparent");
+        let ps_unfold = rasterize_linear_rect(12.0, 12.0, 12, 12, OPS_PRESET_STYLE_UNFOLD);
+        assert!(ps_unfold.pixels()[6 * 12 + 6].a() > 220, "unfold triangle center must be solid");
+        assert_eq!(ps_unfold.pixels()[2 * 12 + 6].a(), 0, "above unfold triangle must be transparent");
+        let ps_fold = rasterize_linear_rect(12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD);
+        assert!(ps_fold.pixels()[5 * 12 + 6].a() > 220, "fold triangle center must be solid");
+        assert_eq!(ps_fold.pixels()[9 * 12 + 6].a(), 0, "below fold triangle must be transparent");
     }
 }

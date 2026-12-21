@@ -3248,19 +3248,52 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!((style.opacity - 100.0).abs() < 1e-6);
     assert_eq!(TEXT_PRESET_STYLES.len(), 22);
 
-    // Selecting preset style 4 (`Yellow Comic`: yellow fill + black outline) toggles stroke cleanly.
+    // Card 2 (idx 1, `Black letters and white edges`): black fill + white 30px stroke (`VECreator.dll`).
+    style.apply_preset_style(Some(1));
+    assert_eq!(style.preset_style_index, Some(1));
+    assert_eq!(style.color_rgba, [0x00, 0x00, 0x00, 0xFF]);
+    assert!(style.stroke_enabled);
+    assert_eq!(style.stroke_color_rgba, [0xFF, 0xFF, 0xFF, 0xFF]);
+    assert!((style.stroke_thickness - 30.0).abs() < 1e-4);
+
+    // Card 3 (idx 2, `Black Shadow of White`): crisp offset drop shadow (`opacity=65, blur=0, dist=8, angle=-45`).
+    style.apply_preset_style(Some(2));
+    assert!(!style.stroke_enabled);
+    assert!(style.shadow_enabled);
+    assert!((style.shadow_opacity - 65.0).abs() < 1e-4);
+    assert!((style.shadow_blur - 0.0).abs() < 1e-4);
+    assert!((style.shadow_distance - 8.0).abs() < 1e-4);
+    assert!((style.shadow_angle_deg - (-45.0)).abs() < 1e-4);
+
+    // Card 4 (idx 3, `Black fuzzy shadows in white`): centered fuzzy shadow (`opacity=100, blur=50, dist=0`).
+    style.apply_preset_style(Some(3));
+    assert!(style.shadow_enabled);
+    assert!((style.shadow_opacity - 100.0).abs() < 1e-4);
+    assert!((style.shadow_blur - 50.0).abs() < 1e-4);
+    assert!((style.shadow_distance - 0.0).abs() < 1e-4);
+
+    // Card 5 (idx 4, `Yellow black edge`): `#F0FF00` fill + black stroke (`thickness=30`).
     style.apply_preset_style(Some(4));
     assert_eq!(style.preset_style_index, Some(4));
-    assert_eq!(style.color_rgba, [255, 234, 0, 255]);
+    assert_eq!(style.color_rgba, [0xF0, 0xFF, 0x00, 0xFF]);
     assert!(style.stroke_enabled);
-    assert_eq!(style.stroke_color_rgba, [0, 0, 0, 255]);
-    assert!(!style.background_enabled);
+    assert_eq!(style.stroke_color_rgba, [0x00, 0x00, 0x00, 0xFF]);
+    assert!(!style.background_enabled && !style.shadow_enabled);
 
-    // Selecting preset style 19 (`Magenta Glow`) swaps stroke for glow cleanly.
+    // Card 10 (idx 9, `Black letters and white translucent bottom`): white 50% opacity plate.
+    style.apply_preset_style(Some(9));
+    assert!(style.background_enabled);
+    assert_eq!(style.color_rgba, [0x00, 0x00, 0x00, 0xFF]);
+    assert_eq!(style.background_color_rgba, [0xFF, 0xFF, 0xFF, 0xFF]);
+    assert!((style.background_opacity - 50.0).abs() < 1e-4);
+
+    // Card 20 (idx 19, `White letters red glow`): `#FF0855` glow (`intensity=40, range=45`).
     style.apply_preset_style(Some(19));
-    assert!(!style.stroke_enabled);
+    assert!(!style.stroke_enabled && !style.background_enabled);
     assert!(style.glow_enabled);
-    assert_eq!(style.glow_color_rgba, [255, 24, 140, 255]);
+    assert_eq!(style.glow_color_rgba, [0xFF, 0x08, 0x55, 0xFF]);
+    assert!((style.glow_intensity - 40.0).abs() < 1e-4);
+    assert!((style.glow_range - 45.0).abs() < 1e-4);
 
     // Selecting None (`⊘`) clears preset effects and restores opaque white fill.
     style.apply_preset_style(None);

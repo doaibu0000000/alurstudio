@@ -11303,30 +11303,42 @@ fn capcut_10_text_basic_preset_styles_grid_and_render_work() {
     let left_x = (panel_rect.min.x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
     let inner_w = (right_x - left_x).max(160.0);
-    let card_w = ((inner_w - 6.0 * 6.0 - 2.0) / 7.0).floor().clamp(28.0, 44.0);
+    // Exact CapCut `TextPresetPanel.qml` geometry (`40×40` tiles, `gap_x = (inner_w - 280)/6`, `gap_y = 10`).
+    let card_sz = 40.0_f32;
+    let gap_x = ((inner_w - 7.0 * card_sz) / 6.0).clamp(6.0, 16.0);
     let base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_val;
-    // Font (38) + Font size (51) + Pattern (38) + Case (38) + Color (38) + Char/Line (38) + Alignment (38) + div+hdr (35) = +314
-    let grid_y = base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 35.0;
+    // Font (38) + Font size (51) + Pattern (38) + Case (38) + Color (38) + Char/Line (38) + Alignment (38) + div+hdr (16+32=48)
+    let grid_y = base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0;
 
-    // 1. Click card 5 (`Yellow Comic`, col 5 row 0 -> spec idx 4) -> stroke enabled + yellow fill.
-    let card5_pt = Pos2::new(left_x + 5.0 * (card_w + 6.0) + card_w * 0.5, grid_y + 17.0);
+    // 1. Click card 5 (`Yellow black edge`, col 5 row 0 -> spec idx 4) -> stroke enabled + `#F0FF00` fill.
+    let card5_pt = Pos2::new((left_x + 5.0 * (card_sz + gap_x)).round() + 20.0, grid_y + 20.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, card5_pt);
     let ts1 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
     assert_eq!(ts1.preset_style_index, Some(4));
     assert!(ts1.stroke_enabled);
-    assert_eq!(ts1.color_rgba, [255, 234, 0, 255]);
+    assert_eq!(ts1.color_rgba, [0xF0, 0xFF, 0x00, 0xFF]);
+    assert!(
+        ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with("ed_cap_stroke_expanded")))
+            .unwrap_or(false),
+        "Selecting a stroke preset must auto-expand the Stroke section"
+    );
 
-    // 2. Click expand chevron (`▾` below row 2: grid_h = 34 + 7 + 34 = 75 -> +4 +9 = +88) to expand all 23 cards.
+    // 2. Clicking the faded Row 2 peek / `▾` unfold mask expands all 23 cards without selecting Row 2!
     let expand_id = egui::Id::NULL.with("ed_cap_preset_styles_expanded");
     assert!(!ctx.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false));
-    let tog_pt = Pos2::new(left_x + inner_w * 0.5, grid_y + 75.0 + 4.0 + 9.0);
+    let tog_pt = Pos2::new(left_x + inner_w * 0.5, grid_y + 50.0 + 28.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, tog_pt);
     assert!(
         ctx.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false),
-        "Preset style chevron must expand full 4-row gallery"
+        "Preset style fade mask / unfold triangle must expand full 4-row gallery"
+    );
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).preset_style_index,
+        Some(4),
+        "Clicking faded Row 2 mask while collapsed must expand rather than picking a masked tile"
     );
 
-    // Scroll down after expanding so Row 3 (`Gold Glow`) sits cleanly inside `scroll_rect`.
+    // Scroll down after expanding so Row 4 (`White word green glow`) + `▴` fold bar sit cleanly inside `scroll_rect`.
     step(
         &ctx,
         &mut st,
@@ -11337,7 +11349,7 @@ fn capcut_10_text_basic_preset_styles_grid_and_render_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -120.0),
+                delta: Vec2::new(0.0, -160.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11349,25 +11361,95 @@ fn capcut_10_text_basic_preset_styles_grid_and_render_work() {
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
     let grid_y_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_after
-        + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 35.0);
+        + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0);
 
-    // 3. Click card 22 (spec idx 21 = `Gold Glow`, row 3 col 1) -> glow enabled cleanly!
+    // 3. Click card 22 (spec idx 21 = `White word green glow`, row 3 col 1) -> `#00E200` glow enabled!
     let card22_pt = Pos2::new(
-        left_x + 1.0 * (card_w + 6.0) + card_w * 0.5,
-        grid_y_after + 3.0 * (34.0 + 7.0) + 17.0,
+        (left_x + 1.0 * (card_sz + gap_x)).round() + 20.0,
+        grid_y_after + 3.0 * (card_sz + 10.0) + 20.0,
     );
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, card22_pt);
     let ts2 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
     assert_eq!(ts2.preset_style_index, Some(21));
     assert!(ts2.glow_enabled);
+    assert_eq!(ts2.glow_color_rgba, [0x00, 0xE2, 0x00, 0xFF]);
     assert!(!ts2.stroke_enabled);
+    assert!(
+        ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with("ed_cap_glow_expanded")))
+            .unwrap_or(false),
+        "Selecting a glow preset must auto-expand Glow and collapse Stroke"
+    );
 
-    // 4. Click card 0 (`⊘` clear) -> resets preset_style_index to None and clears glow.
-    let clear_pt = Pos2::new(left_x + card_w * 0.5, grid_y_after + 17.0);
+    // 4. Undo restores previous preset (`Some(4)`) in a single step!
+    assert!(
+        st.undo_timeline(),
+        "Applying a Preset style card must push a clean Undo snapshot"
+    );
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).preset_style_index,
+        Some(4)
+    );
+    assert!(st.redo_timeline());
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).preset_style_index,
+        Some(21)
+    );
+
+    // 5. Click card 0 (`⊘` clear) -> resets preset_style_index to None and clears glow.
+    let clear_pt = Pos2::new(left_x + 20.0, grid_y_after + 20.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, clear_pt);
     let ts3 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
     assert_eq!(ts3.preset_style_index, None);
     assert!(!ts3.glow_enabled);
+
+    // 6. Click `▴` fold bar below Row 4 -> collapses back cleanly!
+    // Re-read settled `scroll_y` after clearing glow (which collapses the Glow section and may clamp scroll).
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.55, vec![]);
+    let scroll_for_fold = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let grid_y_for_fold = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_for_fold
+        + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0);
+    let fold_pt = Pos2::new(left_x + inner_w * 0.5, grid_y_for_fold + 190.0 + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, fold_pt);
+    assert!(
+        !ctx.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(true),
+        "Clicking upward triangle fold bar must collapse Preset style gallery"
+    );
+}
+
+#[test]
+fn capcut_10_preset_style_procedural_thumbs_all_22_match_rea_spec() {
+    use ::timeline::TEXT_PRESET_STYLES;
+    assert_eq!(TEXT_PRESET_STYLES.len(), 22);
+    for (idx, spec) in TEXT_PRESET_STYLES.iter().enumerate() {
+        let img = super::preset_style_thumbs::rasterize_preset_style_card_image(spec);
+        assert_eq!(img.resolution(), [80, 80], "Preset card {idx} must be 80x80 (2x HiDPI)");
+        // Outer rounded corner `(0, 0)` must be clipped transparent by `r=8` (`16px` @ 2x) OpacityMask.
+        assert_eq!(img.pixels()[0].a(), 0, "Preset card {idx} corner (0,0) must be transparent");
+        // Interior safe sample `(20, 6)` (top margin inside rounded corner, above `Aa`) matches card bg.
+        let bg = img.pixels()[6 * 80 + 20];
+        assert_eq!(bg.a(), 255, "Preset card {idx} interior must be fully opaque");
+        assert!(
+            (bg.r() as i32 - spec.card_bg_rgba[0] as i32).abs() <= 4
+                && (bg.g() as i32 - spec.card_bg_rgba[1] as i32).abs() <= 4
+                && (bg.b() as i32 - spec.card_bg_rgba[2] as i32).abs() <= 4,
+            "Preset card {idx} ({}) bg {:?} != expected {:?}",
+            spec.label,
+            bg,
+            spec.card_bg_rgba
+        );
+    }
+    // Verify Card 2 (`Black letters and white edges`) has pure black interior glyph + bright white rim!
+    let c2 = super::preset_style_thumbs::rasterize_preset_style_card_image(&TEXT_PRESET_STYLES[1]);
+    let white_rim_px = c2.pixels().iter().filter(|p| p.a() == 255 && p.r() > 230 && p.g() > 230 && p.b() > 230).count();
+    let black_fill_px = c2.pixels().iter().filter(|p| p.a() == 255 && p.r() < 20 && p.g() < 20 && p.b() < 20).count();
+    assert!(white_rim_px > 250 && black_fill_px > 350, "Card 2 must have black Aa + solid white stroke");
+
+    // Verify Card 20 (`White letters red glow`) has glowing pink/red halo pixels around white Aa!
+    let c20 = super::preset_style_thumbs::rasterize_preset_style_card_image(&TEXT_PRESET_STYLES[19]);
+    let pink_halo_px = c20.pixels().iter().filter(|p| p.a() == 255 && p.r() > 160 && p.g() < 90 && p.b() > 40).count();
+    assert!(pink_halo_px > 400, "Card 20 must render smooth red/pink neon glow halo");
 }
 
 #[test]
@@ -11455,7 +11537,7 @@ fn capcut_10_text_basic_transform_scale_position_rotation_and_snap_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -275.0),
+                delta: Vec2::new(0.0, -295.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11477,8 +11559,8 @@ fn capcut_10_text_basic_transform_scale_position_rotation_and_snap_work() {
     let ctrl_x = (left_x + 104.0).round();
 
     let base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_y;
-    // Transform starts after Preset style collapsed (`75 + 4 + 18 + 12 = 109`, plus 10px padding after divider).
-    let tf_hdr_y = base_y + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 34.0 + 97.0 + 12.0 + 10.0);
+    // Transform starts after Preset style collapsed (`16 + 32` header + `96` collapsed grid + `12` gap + `10` divider pad).
+    let tf_hdr_y = base_y + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0 + 96.0 + 12.0 + 10.0);
     let scale_y = tf_hdr_y + 26.0;
     let unif_y = scale_y + 42.0;
     let pos_y = unif_y + 32.0;
@@ -11625,8 +11707,8 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let right_x = (panel_rect.max.x - 12.0).round();
     let ctrl_x = (left_x + 104.0).round();
 
-    // Base up to end of collapsed `Transform`: `20 + 38 + 51 + 38*5 + 34 + 109 + 10 + 26 = 478`.
-    let blend_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_y + 478.0 + 10.0;
+    // Base up to end of collapsed `Transform`: `20 + 38 + 51 + 38*5 + 48 + 96 + 12 + 10 + 26 = 491`.
+    let blend_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_y + 491.0 + 10.0;
     let op_y = blend_hdr_y + 26.0;
     let stroke_hdr_y = op_y + 42.0 + 10.0;
 
@@ -11664,7 +11746,7 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let scroll_after = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let stroke_hdr_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_after + 556.0 + 10.0;
+    let stroke_hdr_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_after + 569.0 + 10.0;
 
     let stroke_color_y = stroke_hdr_after + 26.0 + 11.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 28.0, stroke_color_y));
@@ -11689,7 +11771,7 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let scroll_th = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let stroke_th_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_th + 556.0 + 10.0 + 26.0 + 36.0;
+    let stroke_th_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_th + 569.0 + 10.0 + 26.0 + 36.0;
     let th_pt = Pos2::new(right_x - 38.0 - 8.0, stroke_th_y + 14.0 + 5.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, th_pt);
     let th_val = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness;
@@ -11808,11 +11890,11 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     let scroll_base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0;
 
     // Offsets when Transform, Blend, Stroke, Background, Glow, Shadow, Curve start collapsed:
-    // End of collapsed Stroke = 478 (Transform end) + 36 (Blend) + 36 (Stroke) = 550.
+    // End of collapsed Stroke = 491 (Transform end) + 36 (Blend) + 36 (Stroke) = 563.
     let sy = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let bg_hdr_y = scroll_base_y - sy + 550.0 + 10.0;
+    let bg_hdr_y = scroll_base_y - sy + 563.0 + 10.0;
     let glow_hdr_y = bg_hdr_y + 26.0 + 10.0;
     let shadow_hdr_y = glow_hdr_y + 26.0 + 10.0;
     let curve_hdr_y = shadow_hdr_y + 26.0 + 10.0;
@@ -11845,7 +11927,7 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     let sy2 = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let curve_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 36.0 + 36.0 + 10.0;
+    let curve_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 36.0 + 36.0 + 10.0;
     click_at(
         &ctx,
         &mut st,
@@ -11860,15 +11942,15 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     );
 
     // 2. Toggle `Shadow`, `Glow`, and `Background` enable checkboxes cleanly and test Player curved render.
-    let shadow_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 36.0 + 10.0;
+    let shadow_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 36.0 + 10.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(left_x + 7.0, shadow_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).shadow_enabled);
 
-    let glow_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 10.0;
+    let glow_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 10.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(left_x + 7.0, glow_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).glow_enabled);
 
-    let bg_hdr_2 = scroll_base_y - sy2 + 550.0 + 10.0;
+    let bg_hdr_2 = scroll_base_y - sy2 + 563.0 + 10.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, Pos2::new(left_x + 7.0, bg_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).background_enabled);
 
