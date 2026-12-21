@@ -3422,223 +3422,230 @@ pub fn compute_text_tracking_keyframes_from_luma(
         .collect()
 }
 
-/// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
+/// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`),
+/// extracted directly from `VECreator.dll` (`ic_font_update_two_cc_001..022.png`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
     pub label: &'static str,
     pub fill_rgba: [u8; 4],
+    /// `(stroke_rgba, thickness_0_100)`
     pub stroke_rgba: Option<([u8; 4], f32)>,
+    /// `(background_rgba, opacity_0_100)`
     pub background_rgba: Option<([u8; 4], f32)>,
+    /// `(glow_rgba, intensity_0_100, range_0_100)`
     pub glow_rgba: Option<([u8; 4], f32, f32)>,
-    pub shadow_rgba: Option<([u8; 4], f32, f32, f32)>,
-    /// Card surface tint inside Inspector thumbnail grid (subtle dark card or bright fill card).
+    /// `(shadow_rgba, opacity_0_100, blur_0_100, distance_0_100, angle_deg)`
+    pub shadow_rgba: Option<([u8; 4], f32, f32, f32, f32)>,
+    /// Card surface tint inside Inspector thumbnail grid (`LVColor.Fill_Background_Level5` = `#3B3B3B`,
+    /// or alpha-composited background fill for background presets).
     pub card_bg_rgba: [u8; 4],
 }
 
 /// All 22 non-empty CapCut 10.0 `Preset style` cards after the clear (`⊘`) card (matching the
-/// 4-row 7-column gallery across CapCut's `Text > Basic > Preset style` inspector section).
+/// 4-row 7-column gallery in CapCut's `Text > Basic > Preset style` inspector section,
+/// `VECreator.dll` `0x18045a440..0x18045b570`).
 pub const TEXT_PRESET_STYLES: &[TextPresetStyleSpec] = &[
-    // Row 1 (cards 1..=6 after clear)
+    // Row 1 (cards 1..=6 after clear `⊘`)
     TextPresetStyleSpec {
-        label: "White Black Outline",
-        fill_rgba: [255, 255, 255, 255],
-        stroke_rgba: Some(([0, 0, 0, 255], 38.0)),
+        label: "White word black edge",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+        stroke_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "White Crisp Stroke",
-        fill_rgba: [255, 255, 255, 255],
-        stroke_rgba: Some(([16, 16, 18, 255], 26.0)),
+        label: "Black letters and white edges",
+        fill_rgba: [0x00, 0x00, 0x00, 0xFF],
+        stroke_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "White Soft Shadow",
-        fill_rgba: [255, 255, 255, 255],
-        stroke_rgba: Some(([0, 0, 0, 255], 16.0)),
-        background_rgba: None,
-        glow_rgba: None,
-        shadow_rgba: Some(([0, 0, 0, 255], 90.0, 14.0, -45.0)),
-        card_bg_rgba: [58, 58, 62, 255],
-    },
-    TextPresetStyleSpec {
-        label: "White Hard Drop",
-        fill_rgba: [255, 255, 255, 255],
+        label: "Black Shadow of White",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
         glow_rgba: None,
-        shadow_rgba: Some(([0, 0, 0, 255], 100.0, 22.0, -45.0)),
-        card_bg_rgba: [58, 58, 62, 255],
+        shadow_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 65.0, 0.0, 8.0, -45.0)),
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Yellow Comic",
-        fill_rgba: [255, 234, 0, 255],
-        stroke_rgba: Some(([0, 0, 0, 255], 34.0)),
+        label: "Black fuzzy shadows in white",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 100.0, 50.0, 0.0, 0.0)),
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
+    },
+    TextPresetStyleSpec {
+        label: "Yellow black edge",
+        fill_rgba: [0xF0, 0xFF, 0x00, 0xFF],
+        stroke_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Red White Rim",
-        fill_rgba: [232, 32, 42, 255],
-        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        label: "Red letters and white edges",
+        fill_rgba: [0xEC, 0x1D, 0x1D, 0xFF],
+        stroke_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     // Row 2 (cards 7..=13)
     TextPresetStyleSpec {
-        label: "Orange White Rim",
-        fill_rgba: [255, 114, 24, 255],
-        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        label: "Orange word white edge",
+        fill_rgba: [0xFF, 0x80, 0x00, 0xFF],
+        stroke_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Blue White Rim",
-        fill_rgba: [26, 136, 245, 255],
-        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        label: "Blue word white edge",
+        fill_rgba: [0x00, 0x8E, 0xFF, 0xFF],
+        stroke_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Neon Green Outline",
-        fill_rgba: [32, 232, 68, 255],
-        stroke_rgba: Some(([0, 0, 0, 255], 34.0)),
+        label: "Green black edge",
+        fill_rgba: [0x00, 0xFF, 0x18, 0xFF],
+        stroke_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 30.0)),
         background_rgba: None,
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Slate Plate Black",
-        fill_rgba: [12, 12, 14, 255],
+        label: "Black letters and white translucent bottom",
+        fill_rgba: [0x00, 0x00, 0x00, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([162, 162, 168, 255], 100.0)),
+        background_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 50.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [162, 162, 168, 255],
+        card_bg_rgba: [0x9D, 0x9D, 0x9D, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Slate Plate White",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White letter white translucent bottom",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([148, 148, 154, 255], 100.0)),
+        background_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 50.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [148, 148, 154, 255],
+        card_bg_rgba: [0x9D, 0x9D, 0x9D, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Yellow Plate Black",
-        fill_rgba: [15, 15, 15, 255],
+        label: "Black letter yellow bottom",
+        fill_rgba: [0x00, 0x00, 0x00, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([248, 214, 0, 255], 100.0)),
+        background_rgba: Some(([0xFF, 0xDC, 0x00, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [248, 214, 0, 255],
+        card_bg_rgba: [0xFF, 0xDC, 0x00, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Purple Plate White",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White-shaped purple background",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([142, 0, 255, 255], 100.0)),
+        background_rgba: Some(([0x81, 0x00, 0xFF, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [142, 0, 255, 255],
+        card_bg_rgba: [0x81, 0x00, 0xFF, 0xFF],
     },
     // Row 3 (cards 14..=20)
     TextPresetStyleSpec {
-        label: "White Plate Purple",
-        fill_rgba: [128, 18, 255, 255],
+        label: "Purple letters white background",
+        fill_rgba: [0x81, 0x00, 0xFF, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([255, 255, 255, 255], 100.0)),
+        background_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [255, 255, 255, 255],
+        card_bg_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "White Plate Black",
-        fill_rgba: [14, 14, 16, 255],
+        label: "Black letters on white",
+        fill_rgba: [0x00, 0x00, 0x00, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([255, 255, 255, 255], 100.0)),
+        background_rgba: Some(([0xFF, 0xFF, 0xFF, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [255, 255, 255, 255],
+        card_bg_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Black Plate White",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White black background",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([8, 8, 10, 255], 100.0)),
+        background_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [8, 8, 10, 255],
+        card_bg_rgba: [0x00, 0x00, 0x00, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Black Plate Green",
-        fill_rgba: [32, 240, 72, 255],
+        label: "Green word black background",
+        fill_rgba: [0x00, 0xFF, 0x18, 0xFF],
         stroke_rgba: None,
-        background_rgba: Some(([8, 8, 10, 255], 100.0)),
+        background_rgba: Some(([0x00, 0x00, 0x00, 0xFF], 100.0)),
         glow_rgba: None,
         shadow_rgba: None,
-        card_bg_rgba: [8, 8, 10, 255],
+        card_bg_rgba: [0x00, 0x00, 0x00, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Black Neon Offset",
-        fill_rgba: [12, 12, 14, 255],
+        label: "Black letter green shadow",
+        fill_rgba: [0x00, 0x00, 0x00, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
         glow_rgba: None,
-        shadow_rgba: Some(([28, 240, 92, 255], 100.0, 24.0, -35.0)),
-        card_bg_rgba: [58, 58, 62, 255],
+        shadow_rgba: Some(([0x00, 0xFF, 0x18, 0xFF], 100.0, 0.0, 8.0, -45.0)),
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Gold Red 3D",
-        fill_rgba: [255, 200, 28, 255],
+        label: "Dark yellow characters dark red shadow",
+        fill_rgba: [0xF4, 0xC7, 0x0F, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
         glow_rgba: None,
-        shadow_rgba: Some(([212, 24, 34, 255], 100.0, 24.0, -35.0)),
-        card_bg_rgba: [58, 58, 62, 255],
+        shadow_rgba: Some(([0xB6, 0x1B, 0x1C, 0xFF], 100.0, 0.0, 8.0, -45.0)),
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Magenta Glow",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White letters red glow",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
-        glow_rgba: Some(([255, 24, 140, 255], 85.0, 48.0)),
+        glow_rgba: Some(([0xFF, 0x08, 0x55, 0xFF], 40.0, 45.0)),
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     // Row 4 (cards 21..=22)
     TextPresetStyleSpec {
-        label: "Gold Glow",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White word yellow glow",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
-        glow_rgba: Some(([255, 212, 24, 255], 85.0, 48.0)),
+        glow_rgba: Some(([0xFF, 0xDC, 0x00, 0xFF], 40.0, 45.0)),
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
     TextPresetStyleSpec {
-        label: "Emerald Glow",
-        fill_rgba: [255, 255, 255, 255],
+        label: "White word green glow",
+        fill_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
         stroke_rgba: None,
         background_rgba: None,
-        glow_rgba: Some(([32, 240, 88, 255], 85.0, 48.0)),
+        glow_rgba: Some(([0x00, 0xE2, 0x00, 0xFF], 40.0, 45.0)),
         shadow_rgba: None,
-        card_bg_rgba: [58, 58, 62, 255],
+        card_bg_rgba: [0x3B, 0x3B, 0x3B, 0xFF],
     },
 ];
 
@@ -3887,6 +3894,9 @@ impl CaptionStyle {
             self.background_enabled = true;
             self.background_color_rgba = col;
             self.background_opacity = op;
+            self.background_radius = 12.0;
+            self.background_padding_w = 14.0;
+            self.background_padding_h = 14.0;
         }
         if let Some((col, intensity, range)) = spec.glow_rgba {
             self.glow_enabled = true;
@@ -3894,13 +3904,13 @@ impl CaptionStyle {
             self.glow_intensity = intensity;
             self.glow_range = range;
         }
-        if let Some((col, op, dist, ang)) = spec.shadow_rgba {
+        if let Some((col, op, blur, dist, ang)) = spec.shadow_rgba {
             self.shadow_enabled = true;
             self.shadow_color_rgba = col;
             self.shadow_opacity = op;
+            self.shadow_blur = blur;
             self.shadow_distance = dist;
             self.shadow_angle_deg = ang;
-            self.shadow_blur = 12.0;
         }
     }
 

@@ -2460,62 +2460,77 @@ fn paint_centered_caption_line(
 
     if style.glow_enabled {
         let [gr, gg, gb, ga] = style.glow_color_rgba;
-        let glow_alpha = mod_alpha(((ga as f32) * (style.glow_intensity / 100.0) * 0.34).round() as u8);
-        let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, glow_alpha);
-        let glow_galley = layout_caption_line_scaled(
-            painter,
-            line,
-            font_id,
-            gpu_scale,
-            glow_col,
-            italic,
-            char_spacing_px,
-        );
-        let r = (style.glow_range * 0.08 * (desired_px / 18.0).clamp(0.7, 3.0)).clamp(1.2, 10.0);
-        for (dx, dy) in [
-            (-r, 0.0),
-            (r, 0.0),
-            (0.0, -r),
-            (0.0, r),
-            (-r * 0.7, -r * 0.7),
-            (r * 0.7, -r * 0.7),
-            (-r * 0.7, r * 0.7),
-            (r * 0.7, r * 0.7),
-        ] {
-            draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(dx, dy));
-        }
-    } else if style.shadow_enabled {
-        let [sr, sg, sb, sa] = style.shadow_color_rgba;
-        let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round() as u8);
-        let rad = style.shadow_angle_deg.to_radians();
-        let dist = (style.shadow_distance * 0.16 * (desired_px / 18.0).clamp(0.6, 3.0)).clamp(0.5, 24.0);
-        let base_off = Vec2::new(rad.cos() * dist, -rad.sin() * dist);
-        let blur = (style.shadow_blur * 0.06).clamp(0.0, 6.0);
-        if blur > 0.6 {
-            let pass_col = Color32::from_rgba_unmultiplied(sr, sg, sb, ((sh_a as f32) * 0.45) as u8);
-            let sg_gal = layout_caption_line_scaled(
+        let intensity_mul = (style.glow_intensity / 40.0).clamp(0.15, 2.2);
+        let max_r = (style.glow_range * 0.11 * (desired_px / 18.0).clamp(0.7, 3.2)).clamp(2.0, 14.0);
+        // Three concentric luminous halo rings (12 samples each) for smooth neon glow without ghosting.
+        for (rad_frac, alpha_base) in [(1.05_f32, 0.13_f32), (0.68, 0.22), (0.36, 0.34)] {
+            let a = mod_alpha(((ga as f32) * alpha_base * intensity_mul).round().clamp(0.0, 220.0) as u8);
+            if a == 0 {
+                continue;
+            }
+            let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
+            let glow_galley = layout_caption_line_scaled(
                 painter,
                 line,
                 font_id,
                 gpu_scale,
-                pass_col,
+                glow_col,
                 italic,
                 char_spacing_px,
             );
-            for (bx, by) in [(-blur, 0.0), (blur, 0.0), (0.0, -blur), (0.0, blur)] {
-                draw_galley_at(sg_gal.clone(), local_pos + base_off + Vec2::new(bx, by));
+            let r = max_r * rad_frac;
+            for k in 0..12 {
+                let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
+                let (sy, cx) = theta.sin_cos();
+                draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(cx * r, sy * r));
             }
         }
-        let sh_gal = layout_caption_line_scaled(
-            painter,
-            line,
-            font_id,
-            gpu_scale,
-            Color32::from_rgba_unmultiplied(sr, sg, sb, sh_a),
-            italic,
-            char_spacing_px,
-        );
-        draw_galley_at(sh_gal, local_pos + base_off);
+    } else if style.shadow_enabled {
+        let [sr, sg, sb, sa] = style.shadow_color_rgba;
+        let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round().clamp(0.0, 255.0) as u8);
+        let scale_f = (desired_px / 18.0).clamp(0.6, 3.2);
+        let base_off = if style.shadow_distance <= 0.05 {
+            Vec2::ZERO
+        } else {
+            let rad = style.shadow_angle_deg.to_radians();
+            let dist = (style.shadow_distance * 0.22 * scale_f).clamp(0.8, 28.0);
+            Vec2::new(rad.cos() * dist, -rad.sin() * dist)
+        };
+        let blur = (style.shadow_blur * 0.08 * scale_f).clamp(0.0, 10.0);
+        if blur > 0.5 {
+            // Multi-ring soft Gaussian-like fuzzy shadow (handles CapCut Preset 04 `blur=50, distance=0`).
+            for (rad_frac, alpha_frac) in [(1.0_f32, 0.20_f32), (0.55, 0.36)] {
+                let pass_a = ((sh_a as f32) * alpha_frac).round().clamp(0.0, 255.0) as u8;
+                let pass_col = Color32::from_rgba_unmultiplied(sr, sg, sb, pass_a);
+                let sg_gal = layout_caption_line_scaled(
+                    painter,
+                    line,
+                    font_id,
+                    gpu_scale,
+                    pass_col,
+                    italic,
+                    char_spacing_px,
+                );
+                let br = blur * rad_frac;
+                for k in 0..12 {
+                    let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
+                    let (sy, cx) = theta.sin_cos();
+                    draw_galley_at(sg_gal.clone(), local_pos + base_off + Vec2::new(cx * br, sy * br));
+                }
+            }
+        }
+        if blur <= 0.5 || base_off.length_sq() > 0.01 {
+            let sh_gal = layout_caption_line_scaled(
+                painter,
+                line,
+                font_id,
+                gpu_scale,
+                Color32::from_rgba_unmultiplied(sr, sg, sb, sh_a),
+                italic,
+                char_spacing_px,
+            );
+            draw_galley_at(sh_gal, local_pos + base_off);
+        }
     } else if !style.background_enabled && style.bubble_style_index.is_none() && effect_plan.is_none() {
         let ambient = layout_caption_line_scaled(
             painter,
@@ -2563,18 +2578,20 @@ fn paint_centered_caption_line(
             italic,
             char_spacing_px,
         );
-        let t = (style.stroke_thickness * 0.055 * (desired_px / 18.0).clamp(0.7, 3.0)).clamp(0.8, 6.0);
-        for (dx, dy) in [
-            (-t, 0.0),
-            (t, 0.0),
-            (0.0, -t),
-            (0.0, t),
-            (-t * 0.72, -t * 0.72),
-            (t * 0.72, -t * 0.72),
-            (-t * 0.72, t * 0.72),
-            (t * 0.72, t * 0.72),
-        ] {
-            draw_galley_at(st_gal.clone(), local_pos + Vec2::new(dx, dy));
+        let t = (style.stroke_thickness * 0.062 * (desired_px / 18.0).clamp(0.7, 3.2)).clamp(0.8, 7.0);
+        // 16-angle outer ring (plus 8-angle inner fill ring for thick strokes) eliminates corner notches.
+        for k in 0..16 {
+            let theta = (k as f32) * (std::f32::consts::TAU / 16.0);
+            let (sy, cx) = theta.sin_cos();
+            draw_galley_at(st_gal.clone(), local_pos + Vec2::new(cx * t, sy * t));
+        }
+        if t > 2.0 {
+            let inner = t * 0.52;
+            for k in 0..8 {
+                let theta = (k as f32) * (std::f32::consts::TAU / 8.0);
+                let (sy, cx) = theta.sin_cos();
+                draw_galley_at(st_gal.clone(), local_pos + Vec2::new(cx * inner, sy * inner));
+            }
         }
     }
 

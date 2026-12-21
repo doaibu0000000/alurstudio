@@ -19,7 +19,7 @@ use eframe::egui::{
 };
 use timeline::{
     caption_word_time_span, CaptionCaseMode, CaptionTextAlignment, EditorWorkspaceState,
-    TEXT_PRESET_STYLES, TextPresetStyleSpec,
+    TEXT_PRESET_STYLES,
 };
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
@@ -1983,13 +1983,14 @@ fn show_caption_text_tab(
             }
             y += align_h + 16.0;
 
-            // 9. `Preset style` 7-column collapsible card grid (`⊘` Clear + 22 CapCut style presets).
+            // 9. `Preset style` 7-column collapsible card grid (`⊘` Clear + 22 CapCut style presets,
+            //    matching `TextEditSettingPanel.qml` + `TextPresetPanel.qml` 1:1).
             ui.painter().rect_filled(
                 Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            y += 12.0;
+            y += 16.0;
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, (y + 8.0).round()),
@@ -1999,7 +2000,7 @@ fn show_caption_text_tab(
                 lbl_fg,
                 panel_bg,
             );
-            y += 22.0;
+            y += 32.0;
 
             let (preset_grid_h, picked_preset) = paint_preset_style_grid(
                 ui,
@@ -2007,10 +2008,32 @@ fn show_caption_text_tab(
                 inner_w,
                 cur_style.preset_style_index,
                 scroll_rect,
+                panel_bg,
+                editor_icons,
             );
             if let Some(opt_idx) = picked_preset {
                 cur_style.apply_preset_style(opt_idx);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::NULL.with("ed_cap_stroke_expanded"),
+                        cur_style.stroke_enabled,
+                    );
+                    d.insert_temp(
+                        egui::Id::NULL.with("ed_cap_bg_expanded"),
+                        cur_style.background_enabled,
+                    );
+                    d.insert_temp(
+                        egui::Id::NULL.with("ed_cap_glow_expanded"),
+                        cur_style.glow_enabled,
+                    );
+                    d.insert_temp(
+                        egui::Id::NULL.with("ed_cap_shadow_expanded"),
+                        cur_style.shadow_enabled,
+                    );
+                });
                 style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
             }
             y += preset_grid_h + 12.0;
 
@@ -4541,29 +4564,48 @@ fn paint_alignment_bar(
 }
 
 /// Paints the 7-column collapsible `Preset style` thumbnail grid (`⊘` clear + 22 `TEXT_PRESET_STYLES`
-/// cards) matching CapCut 10.0 (`Basic` Inspector) and returns `(height_consumed, Option<Option<usize>>)`
-/// when a tile is clicked.
+/// cards) matching CapCut 10.0 `TextPresetPanel.qml` 1:1 (`40×40` `r=8` square cards, `10px` row
+/// spacing, collapsed Row 2 peek masked with `new_color_table_defaultStyleItemMask.svg` linear fade +
+/// centered `12×12` `▾`/`▴` triangle bar) and returns `(height_consumed, Option<Option<usize>>)`.
 fn paint_preset_style_grid(
     ui: &mut egui::Ui,
     origin: Pos2,
     inner_w: f32,
     active_index: Option<usize>,
     clip_bounds: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> (f32, Option<Option<usize>>) {
     let expand_id = egui::Id::NULL.with("ed_cap_preset_styles_expanded");
     let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false);
 
     const COLS: usize = 7;
+    const GAP_Y: f32 = 10.0;
     let total_items = 1 + TEXT_PRESET_STYLES.len(); // 23 cards (`⊘` + 22 styled cards)
-    let visible_items = if expanded { total_items } else { (COLS * 2).min(total_items) };
-    let rows = visible_items.div_ceil(COLS);
+    let total_rows = total_items.div_ceil(COLS);
+    let need_unfold = total_rows > 2;
+    let collapsed = need_unfold && !expanded;
 
-    let gap_x = 6.0_f32;
-    let gap_y = 7.0_f32;
-    let card_w = ((inner_w - 6.0 * gap_x - 2.0) / (COLS as f32))
-        .floor()
-        .clamp(28.0, 44.0);
-    let card_h = 34.0_f32;
+    // Exact CapCut `TextPresetPanel.qml` `styleIconSize: 40`, distributed evenly across `inner_w`.
+    let (card_sz, gap_x) = if inner_w >= 316.0 {
+        let sz = 40.0_f32;
+        let gx = ((inner_w - (COLS as f32) * sz) / ((COLS - 1) as f32)).clamp(6.0, 16.0);
+        (sz, gx)
+    } else {
+        let sz = ((inner_w - ((COLS - 1) as f32) * 6.0) / (COLS as f32))
+            .floor()
+            .clamp(28.0, 40.0);
+        let gx = ((inner_w - (COLS as f32) * sz) / ((COLS - 1) as f32)).max(4.0);
+        (sz, gx)
+    };
+
+    let preset_thumbs = super::preset_style_thumbs::preset_style_textures(ui.ctx());
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let visible_items = if collapsed {
+        (COLS * 2).min(total_items)
+    } else {
+        total_items
+    };
     let mut picked: Option<Option<usize>> = None;
 
     for idx in 0..visible_items {
@@ -4571,151 +4613,188 @@ fn paint_preset_style_grid(
         let c = idx % COLS;
         let cr = Rect::from_min_size(
             Pos2::new(
-                (origin.x + (c as f32) * (card_w + gap_x)).round(),
-                (origin.y + (r as f32) * (card_h + gap_y)).round(),
+                (origin.x + (c as f32) * (card_sz + gap_x)).round(),
+                (origin.y + (r as f32) * (card_sz + GAP_Y)).round(),
             ),
-            Vec2::new(card_w, card_h),
+            Vec2::splat(card_sz),
         );
         let vis = cr.intersect(clip_bounds);
-        let resp = if vis.is_positive() {
-            ui.interact(vis, egui::Id::NULL.with(("ed_cap_preset_tile", idx)), Sense::click())
-        } else {
+        if !vis.is_positive() {
             continue;
-        };
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        // In CapCut `TextPresetPanel.qml`, Row 1 tiles (`r == 1`) are masked by `maskImg` while
+        // collapsed (`__focusable = false`); clicking the faded peek strip expands the grid.
+        let tile_interactive = !(collapsed && r >= 1);
+        let (hovered, clicked) = if tile_interactive {
+            let resp = ui.interact(
+                vis,
+                egui::Id::NULL.with(("ed_cap_preset_tile", idx)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            (resp.hovered(), resp.clicked())
+        } else {
+            (false, false)
+        };
 
         if idx == 0 {
             let selected = active_index.is_none();
-            let card_bg = Color32::from_rgb(0x2A, 0x2A, 0x2E);
-            ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
-            let center = cr.center();
-            let rad = 8.0;
-            let icon_col = Color32::from_rgb(0x98, 0x98, 0xA2);
-            ui.painter().circle_stroke(center, rad, Stroke::new(1.4, icon_col));
-            let d = rad * 0.707;
-            ui.painter().line_segment(
-                [Pos2::new(center.x - d, center.y - d), Pos2::new(center.x + d, center.y + d)],
-                Stroke::new(1.4, icon_col),
-            );
-            let border = if selected {
-                Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
-            } else if resp.hovered() {
-                Stroke::new(1.2, Color32::from_rgb(0x88, 0x88, 0x92))
-            } else {
-                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42))
-            };
-            ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
-            if resp.clicked() {
+            // `LVColor.Fill_Background_Level5` (`#3B3B3B`) + centered `24×24` `ic_no_n.svg`.
+            ui.painter()
+                .rect_filled(cr, CornerRadius::same(8), Color32::from_rgb(0x3B, 0x3B, 0x3B));
+            let icon_sz = (card_sz * 0.60).round().clamp(18.0, 24.0);
+            let icon_r = Rect::from_center_size(cr.center().round(), Vec2::splat(icon_sz));
+            ui.painter()
+                .image(editor_icons.preset_style_none.id(), icon_r, uv, Color32::WHITE);
+            paint_preset_style_card_border(ui.painter(), cr, selected, hovered);
+            if clicked {
                 picked = Some(None);
             }
         } else {
             let spec_idx = idx - 1;
-            let spec = &TEXT_PRESET_STYLES[spec_idx];
             let selected = active_index == Some(spec_idx);
-            paint_preset_style_thumbnail_aa(ui, cr, spec, selected, resp.hovered());
-            if resp.clicked() {
+            if let Some(tex) = preset_thumbs.get(spec_idx) {
+                ui.painter().image(tex.id(), cr, uv, Color32::WHITE);
+            }
+            paint_preset_style_card_border(ui.painter(), cr, selected, hovered);
+            if clicked {
                 picked = Some(Some(spec_idx));
             }
         }
     }
 
-    let grid_h = (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap_y;
-    let tog_h = 18.0_f32;
-    if total_items > COLS * 2 {
-        let tog_r = Rect::from_min_size(
-            Pos2::new(origin.x, origin.y + grid_h + 4.0),
-            Vec2::new(inner_w, tog_h),
+    if collapsed {
+        // Exact CapCut `TextPresetPanel.qml` `maskImg` (`new_color_table_defaultStyleItemMask.svg`):
+        // sits at `topMargin: styleIconSize + 10` (`+50px`), `height: styleIconSize + 2` (`42px`),
+        // fading smoothly from `panel_bg` alpha `0 -> 255` over top `51.8%` and solid `panel_bg`
+        // over bottom `48.2%`, with centered `12×12` `defaultStyleUnfold.svg` (`▾`) at `topMargin: 24`.
+        let mask_y = (origin.y + card_sz + GAP_Y).round();
+        let mask_h = card_sz + 2.0;
+        let mask_r = Rect::from_min_size(
+            Pos2::new(origin.x - 1.0, mask_y),
+            Vec2::new(inner_w + 2.0, mask_h),
         );
-        let vis_tog = tog_r.intersect(clip_bounds);
+        paint_preset_style_fade_mask(ui.painter(), mask_r, panel_bg);
+
+        let hit_r = Rect::from_min_size(Pos2::new(origin.x, mask_y), Vec2::new(inner_w, mask_h));
+        let vis_tog = hit_r.intersect(clip_bounds);
+        let mut hovered_tog = false;
         if vis_tog.is_positive() {
-            let tr = ui.interact(vis_tog, egui::Id::NULL.with("ed_cap_preset_tog"), Sense::click());
-            let col = if tr.hovered() {
+            let tr = ui.interact(
+                vis_tog,
+                egui::Id::NULL.with("ed_cap_preset_tog"),
+                Sense::click(),
+            );
+            hovered_tog = tr.hovered();
+            if hovered_tog {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(0x9A, 0x9A, 0xA4)
-            };
-            paint_chevron(ui.painter(), tog_r.center(), expanded, col);
+            }
             if tr.clicked() {
-                expanded = !expanded;
+                expanded = true;
                 ui.ctx().data_mut(|d| d.insert_temp(expand_id, expanded));
             }
         }
-        (grid_h + 4.0 + tog_h, picked)
+        let arrow_tint = if hovered_tog {
+            Color32::from_rgb(0xB8, 0xB8, 0xB8)
+        } else {
+            Color32::from_rgb(0x80, 0x80, 0x80)
+        };
+        let arrow_r = Rect::from_min_size(
+            Pos2::new((origin.x + inner_w * 0.5 - 6.0).round(), (mask_y + 24.0).round()),
+            Vec2::splat(12.0),
+        );
+        ui.painter()
+            .image(editor_icons.preset_style_unfold.id(), arrow_r, uv, arrow_tint);
+
+        // `TextPresetPanel.qml` L67: `styleIconSize * 2 + rowSpacing (16)` -> `96px` at `40px` tiles.
+        (card_sz * 2.0 + 16.0, picked)
     } else {
-        (grid_h, picked)
+        let grid_h =
+            (total_rows as f32) * card_sz + ((total_rows.saturating_sub(1)) as f32) * GAP_Y;
+        if need_unfold {
+            // Exact CapCut `TextPresetPanel.qml` L198-236: `foldRect` height `24px`, `foldeImage`
+            // `12×12` at `topMargin: 12`, horizontally centered.
+            let fold_r = Rect::from_min_size(
+                Pos2::new(origin.x, origin.y + grid_h),
+                Vec2::new(inner_w, 24.0),
+            );
+            let vis_tog = fold_r.intersect(clip_bounds);
+            let mut hovered_tog = false;
+            if vis_tog.is_positive() {
+                let tr = ui.interact(
+                    vis_tog,
+                    egui::Id::NULL.with("ed_cap_preset_tog"),
+                    Sense::click(),
+                );
+                hovered_tog = tr.hovered();
+                if hovered_tog {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if tr.clicked() {
+                    expanded = false;
+                    ui.ctx().data_mut(|d| d.insert_temp(expand_id, expanded));
+                }
+            }
+            let arrow_tint = if hovered_tog {
+                Color32::from_rgb(0xB8, 0xB8, 0xB8)
+            } else {
+                Color32::from_rgb(0x80, 0x80, 0x80)
+            };
+            let arrow_r = Rect::from_min_size(
+                Pos2::new(
+                    (origin.x + inner_w * 0.5 - 6.0).round(),
+                    (origin.y + grid_h + 12.0).round(),
+                ),
+                Vec2::splat(12.0),
+            );
+            ui.painter()
+                .image(editor_icons.preset_style_fold.id(), arrow_r, uv, arrow_tint);
+            (grid_h + 24.0, picked)
+        } else {
+            (grid_h, picked)
+        }
     }
 }
 
-fn paint_preset_style_thumbnail_aa(
-    ui: &mut egui::Ui,
-    cr: Rect,
-    spec: &TextPresetStyleSpec,
-    selected: bool,
-    hovered: bool,
-) {
-    let [crgba_r, crgba_g, crgba_b, crgba_a] = spec.card_bg_rgba;
-    let card_bg = Color32::from_rgba_unmultiplied(crgba_r, crgba_g, crgba_b, crgba_a);
-    ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
-
-    let font_id = egui::FontId::new(15.5, egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into()));
-    let fill_col = Color32::from_rgba_unmultiplied(
-        spec.fill_rgba[0],
-        spec.fill_rgba[1],
-        spec.fill_rgba[2],
-        spec.fill_rgba[3],
-    );
-    let fg_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), fill_col);
-    let pos = Pos2::new(
-        (cr.center().x - fg_gal.size().x * 0.5).round(),
-        (cr.center().y - fg_gal.size().y * 0.5).round(),
-    );
-
-    if let Some((sh_rgba, _, _, _)) = spec.shadow_rgba {
-        let sh_col = Color32::from_rgba_unmultiplied(sh_rgba[0], sh_rgba[1], sh_rgba[2], sh_rgba[3]);
-        let sh_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), sh_col);
-        ui.painter()
-            .galley(pos + Vec2::new(2.0, 2.0), sh_gal, Color32::TRANSPARENT);
-    }
-    if let Some((gl_rgba, _, _)) = spec.glow_rgba {
-        let gl_col = Color32::from_rgba_unmultiplied(gl_rgba[0], gl_rgba[1], gl_rgba[2], 95);
-        let gl_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), gl_col);
-        for (dx, dy) in [(-1.8, 0.0), (1.8, 0.0), (0.0, -1.8), (0.0, 1.8)] {
-            ui.painter()
-                .galley(pos + Vec2::new(dx, dy), gl_gal.clone(), Color32::TRANSPARENT);
-        }
-    }
-    if let Some((st_rgba, _)) = spec.stroke_rgba {
-        let st_col = Color32::from_rgba_unmultiplied(st_rgba[0], st_rgba[1], st_rgba[2], st_rgba[3]);
-        let st_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id, st_col);
-        for (dx, dy) in [
-            (-1.2, 0.0),
-            (1.2, 0.0),
-            (0.0, -1.2),
-            (0.0, 1.2),
-            (-0.9, -0.9),
-            (0.9, -0.9),
-            (-0.9, 0.9),
-            (0.9, 0.9),
-        ] {
-            ui.painter()
-                .galley(pos + Vec2::new(dx, dy), st_gal.clone(), Color32::TRANSPARENT);
-        }
-    }
-    ui.painter().galley(pos, fg_gal, Color32::TRANSPARENT);
-
+fn paint_preset_style_card_border(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
     let border = if selected {
-        Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
+        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
     } else if hovered {
         Stroke::new(1.2, Color32::from_rgb(0x90, 0x90, 0x9A))
     } else {
         Stroke::NONE
     };
     if border != Stroke::NONE {
-        ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+        painter.rect_stroke(cr, CornerRadius::same(8), border, StrokeKind::Inside);
     }
+}
+
+/// Paints CapCut 10.0's `new_color_table_defaultStyleItemMask.svg` vertical linear fade overlay
+/// (`offset 0..0.5182`: `#262626` alpha `0 -> 255`; `offset 0.5182..1.0`: solid `#262626`).
+fn paint_preset_style_fade_mask(painter: &egui::Painter, rect: Rect, panel_bg: Color32) {
+    let top_col = Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), 0);
+    let mid_y = rect.min.y + rect.height() * (1.0 - 0.481_812);
+
+    let mut mesh = egui::epaint::Mesh::default();
+    let push_v = |m: &mut egui::epaint::Mesh, pos: Pos2, color: Color32| {
+        m.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    };
+    // 6 vertices: top-left (0), top-right (1), mid-left (2), mid-right (3), bot-left (4), bot-right (5).
+    push_v(&mut mesh, Pos2::new(rect.min.x, rect.min.y), top_col);
+    push_v(&mut mesh, Pos2::new(rect.max.x, rect.min.y), top_col);
+    push_v(&mut mesh, Pos2::new(rect.min.x, mid_y), panel_bg);
+    push_v(&mut mesh, Pos2::new(rect.max.x, mid_y), panel_bg);
+    push_v(&mut mesh, Pos2::new(rect.min.x, rect.max.y), panel_bg);
+    push_v(&mut mesh, Pos2::new(rect.max.x, rect.max.y), panel_bg);
+    mesh.indices
+        .extend_from_slice(&[0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 struct SectionHeaderAction {
