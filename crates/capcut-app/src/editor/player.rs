@@ -7048,7 +7048,7 @@ pub(super) fn show_player_fullscreen_overlay(
     ui.painter().rect_filled(full, CornerRadius::ZERO, Color32::BLACK);
 
     let selected_asset = state.selected_media().cloned();
-    let has_timeline = !state.timeline_clips.is_empty();
+    let has_timeline = state.has_any_timeline_content();
     let display_timeline_secs = ui_state
         .preview_axis_hover_secs
         .unwrap_or(state.timeline_playhead_secs);
@@ -7235,11 +7235,14 @@ pub(super) fn show_player_fullscreen_overlay(
             }
         }
     } else if has_timeline {
-        let canvas_dims = state.timeline_canvas_dimensions().or_else(|| {
-            active_layers
-                .first()
-                .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
-        });
+        let canvas_dims = state
+            .timeline_canvas_dimensions()
+            .or_else(|| {
+                active_layers
+                    .first()
+                    .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
+            })
+            .or_else(|| (!state.caption_clips.is_empty()).then_some((1920, 1080)));
         let (canvas_w, canvas_h) = canvas_dims.map_or((0.0, 0.0), |(w, h)| (w as f32, h as f32));
         let safe_area_valid =
             is_draft_ratio_valid_for_safe_area(canvas_w as f64, canvas_h as f64);
@@ -7270,6 +7273,19 @@ pub(super) fn show_player_fullscreen_overlay(
                 base_rect,
                 display_timeline_secs,
                 state,
+            );
+            paint_player_caption_overlay(
+                ui,
+                &stage_painter,
+                full,
+                base_rect,
+                display_timeline_secs,
+                state,
+                ui_state,
+                None,
+                editor_icons,
+                cleartype_text,
+                true,
             );
             let active_social = if safe_area_valid {
                 ui_state.player_safe_area
