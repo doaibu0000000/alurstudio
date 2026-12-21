@@ -2593,7 +2593,7 @@ enum FontPickerRow {
         is_recent: bool,
     },
     FontEntry {
-        entry: FontCatalogEntry,
+        catalog_idx: usize,
         is_recent_section: bool,
     },
 }
@@ -2786,7 +2786,7 @@ fn show_font_picker_popup(
             let search_id = egui::Id::NULL.with("ed_cap_font_search");
             let search_focused = ui.ctx().memory(|m| m.has_focus(search_id));
             let search_border = if search_focused {
-                Color32::from_rgb(0x00, 0xC1, 0xCD)
+                Color32::from_rgb(0x52, 0x52, 0x58)
             } else {
                 Color32::from_rgb(0x37, 0x37, 0x37)
             };
@@ -2858,20 +2858,26 @@ fn show_font_picker_popup(
                     egui::Id::NULL.with("ed_cap_font_search_clr"),
                     Sense::click(),
                 );
-                let clr_col = if clr_resp.hovered() {
+                let c = clr_r.center();
+                let circle_bg = if clr_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x4E, 0x4E, 0x54)
+                } else {
+                    Color32::from_rgb(0x36, 0x36, 0x3B)
+                };
+                ui.painter().circle_filled(c, 6.2, circle_bg);
+                let clr_col = if clr_resp.hovered() {
                     Color32::WHITE
                 } else {
-                    Color32::from_rgb(0x88, 0x88, 0x92)
+                    Color32::from_rgb(0x9C, 0x9C, 0xA4)
                 };
-                let c = clr_r.center();
                 ui.painter().line_segment(
-                    [Pos2::new(c.x - 3.0, c.y - 3.0), Pos2::new(c.x + 3.0, c.y + 3.0)],
-                    Stroke::new(1.25, clr_col),
+                    [Pos2::new(c.x - 2.4, c.y - 2.4), Pos2::new(c.x + 2.4, c.y + 2.4)],
+                    Stroke::new(1.15, clr_col),
                 );
                 ui.painter().line_segment(
-                    [Pos2::new(c.x + 3.0, c.y - 3.0), Pos2::new(c.x - 3.0, c.y + 3.0)],
-                    Stroke::new(1.25, clr_col),
+                    [Pos2::new(c.x + 2.4, c.y - 2.4), Pos2::new(c.x - 2.4, c.y + 2.4)],
+                    Stroke::new(1.15, clr_col),
                 );
                 if clr_resp.clicked() {
                     ui_state.font_picker.search_query.clear();
@@ -2928,44 +2934,35 @@ fn show_font_picker_popup(
                 Pos2::new(rect.min.x, comm_rect.max.y + 8.0),
                 Pos2::new(rect.max.x, rect.max.y - 8.0),
             );
-            let recent_entries: Vec<FontCatalogEntry> = ui_state
-                .font_picker
-                .filtered_recent()
-                .into_iter()
-                .cloned()
-                .collect();
-            let preset_entries: Vec<FontCatalogEntry> = ui_state
-                .font_picker
-                .filtered_presets()
-                .into_iter()
-                .cloned()
-                .collect();
-            let mut rows: Vec<FontPickerRow> = Vec::with_capacity(recent_entries.len() + preset_entries.len() + 2);
-            if !recent_entries.is_empty() {
+            let recent_indices = ui_state.font_picker.filtered_recent_indices();
+            let preset_indices = ui_state.font_picker.filtered_preset_indices();
+            let mut rows: Vec<FontPickerRow> =
+                Vec::with_capacity(recent_indices.len() + preset_indices.len() + 2);
+            if !recent_indices.is_empty() {
                 rows.push(FontPickerRow::SectionHeader {
                     label: "Recently used",
                     expanded: ui_state.font_picker.recently_used_expanded,
                     is_recent: true,
                 });
                 if ui_state.font_picker.recently_used_expanded {
-                    for entry in recent_entries {
+                    for catalog_idx in recent_indices {
                         rows.push(FontPickerRow::FontEntry {
-                            entry,
+                            catalog_idx,
                             is_recent_section: true,
                         });
                     }
                 }
             }
-            if !preset_entries.is_empty() || rows.is_empty() {
+            if !preset_indices.is_empty() || rows.is_empty() {
                 rows.push(FontPickerRow::SectionHeader {
                     label: "Presets",
                     expanded: ui_state.font_picker.presets_expanded,
                     is_recent: false,
                 });
                 if ui_state.font_picker.presets_expanded {
-                    for entry in &preset_entries {
+                    for &catalog_idx in &preset_indices {
                         rows.push(FontPickerRow::FontEntry {
-                            entry: entry.clone(),
+                            catalog_idx,
                             is_recent_section: false,
                         });
                     }
@@ -2990,7 +2987,13 @@ fn show_font_picker_popup(
                 let cur_pos = font_row_indices
                     .iter()
                     .position(|&ri| {
-                        matches!(&rows[ri], FontPickerRow::FontEntry { entry, .. } if entry.name.eq_ignore_ascii_case(anchor_name))
+                        matches!(
+                            &rows[ri],
+                            FontPickerRow::FontEntry { catalog_idx, .. }
+                                if ui_state.font_picker.catalog[*catalog_idx]
+                                    .name
+                                    .eq_ignore_ascii_case(anchor_name)
+                        )
                     })
                     .unwrap_or(0);
                 let next_pos = ::timeline::step_font_index(
@@ -2999,8 +3002,9 @@ fn show_font_picker_popup(
                     if key_down { 1 } else { -1 },
                 );
                 let target_ri = font_row_indices[next_pos];
-                if let FontPickerRow::FontEntry { entry, .. } = &rows[target_ri] {
-                    ui_state.font_picker.keyboard_focus_name = Some(entry.name.clone());
+                if let FontPickerRow::FontEntry { catalog_idx, .. } = &rows[target_ri] {
+                    ui_state.font_picker.keyboard_focus_name =
+                        Some(ui_state.font_picker.catalog[*catalog_idx].name.clone());
                     let row_top: f32 = rows[..target_ri].iter().map(FontPickerRow::height).sum();
                     let row_bot = row_top + ::timeline::FONT_PICKER_ROW_HEIGHT;
                     if row_top < ui_state.font_picker.scroll_y {
@@ -3148,7 +3152,7 @@ fn show_font_picker_popup(
             let mut last_vis_row_idx: Option<usize> = None;
             let sb_dragging_now = ui_state.font_picker.scrollbar_dragging;
 
-            if preset_entries.is_empty() && rows.len() <= 1 {
+            if preset_indices.is_empty() && rows.len() <= 1 {
                 cleartype_text.paint_center_w(
                     ui,
                     list_rect.center().round(),
@@ -3159,6 +3163,12 @@ fn show_font_picker_popup(
                     pop_bg,
                 );
             } else {
+                let catalog = &ui_state.font_picker.catalog;
+                let preview_textures = &mut ui_state.font_picker.preview_textures;
+                let favorites = &ui_state.font_picker.favorites;
+                let downloaded_presets = &ui_state.font_picker.downloaded_presets;
+                let kb_focus_name = ui_state.font_picker.keyboard_focus_name.as_deref();
+
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
                     ui.set_clip_rect(list_rect);
                     // Rows span `rect.min.x + 8 .. rect.max.x - 14`, leaving a clean `14px` right gutter for the scrollbar.
@@ -3197,9 +3207,9 @@ fn show_font_picker_popup(
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     Color32::from_rgb(0xBA, 0xBA, 0xC4)
                                 } else {
-                                    Color32::from_rgb(0x86, 0x86, 0x90)
+                                    Color32::from_rgb(0x80, 0x80, 0x88)
                                 };
-                                let tx = (rect.min.x + 14.0).round();
+                                let tx = (rect.min.x + 28.0).round();
                                 let ty = (rr.center().y - 1.0).round();
                                 let lbl_w = cleartype_text.measure_width(
                                     ui,
@@ -3218,24 +3228,30 @@ fn show_font_picker_popup(
                                     h_col,
                                     pop_bg,
                                 );
-                                let ch_c = Pos2::new((tx + lbl_w + 10.0).round(), ty);
-                                if *expanded {
-                                    paint_chevron(ui.painter(), ch_c, false, h_col);
+                                // Exact CapCut Screenshot 1 filled small downward/right triangle next to section label.
+                                let tri_c = Pos2::new((tx + lbl_w + 10.0).round(), ty);
+                                let tri_pts = if *expanded {
+                                    vec![
+                                        Pos2::new(tri_c.x - 3.5, tri_c.y - 1.5),
+                                        Pos2::new(tri_c.x + 3.5, tri_c.y - 1.5),
+                                        Pos2::new(tri_c.x, tri_c.y + 2.5),
+                                    ]
                                 } else {
-                                    let st = Stroke::new(1.3, h_col);
-                                    ui.painter().line_segment(
-                                        [Pos2::new(ch_c.x - 1.5, ch_c.y - 3.0), Pos2::new(ch_c.x + 2.0, ch_c.y)],
-                                        st,
-                                    );
-                                    ui.painter().line_segment(
-                                        [Pos2::new(ch_c.x + 2.0, ch_c.y), Pos2::new(ch_c.x - 1.5, ch_c.y + 3.0)],
-                                        st,
-                                    );
-                                }
+                                    vec![
+                                        Pos2::new(tri_c.x - 1.5, tri_c.y - 3.5),
+                                        Pos2::new(tri_c.x + 2.5, tri_c.y),
+                                        Pos2::new(tri_c.x - 1.5, tri_c.y + 3.5),
+                                    ]
+                                };
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    tri_pts,
+                                    h_col,
+                                    Stroke::NONE,
+                                ));
                                 ui.painter().line_segment(
                                     [
                                         Pos2::new(rect.min.x + 12.0, rr.max.y - 1.0),
-                                        Pos2::new(rect.max.x - 14.0, rr.max.y - 1.0),
+                                        Pos2::new(rect.max.x - 24.0, rr.max.y - 1.0),
                                     ],
                                     Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x45)),
                                 );
@@ -3248,12 +3264,14 @@ fn show_font_picker_popup(
                                 }
                             }
                             FontPickerRow::FontEntry {
-                                entry,
+                                catalog_idx,
                                 is_recent_section,
                             } => {
-                                let downloaded = ui_state.font_picker.is_downloaded(entry);
+                                let entry = &catalog[*catalog_idx];
+                                let downloaded =
+                                    entry.has_local_font_file() || downloaded_presets.contains(&entry.name);
                                 let show_dl = !*is_recent_section && entry.is_preset && !downloaded;
-                                let is_fav = ui_state.font_picker.is_favorite(&entry.name);
+                                let is_fav = favorites.contains(&entry.name);
 
                                 // Exact CapCut `frame_012.png` star column (`local x = 217..226`, center `max.x - 18.5`).
                                 let star_center_x = (rect.max.x - 18.5).round();
@@ -3297,10 +3315,7 @@ fn show_font_picker_popup(
                                     )
                                 });
 
-                                let kb_focused = ui_state
-                                    .font_picker
-                                    .keyboard_focus_name
-                                    .as_deref()
+                                let kb_focused = kb_focus_name
                                     .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name));
                                 let any_hovered = !sb_dragging_now
                                     && (row_resp.hovered()
@@ -3351,7 +3366,7 @@ fn show_font_picker_popup(
                                 let label_right_x = paint_font_picker_row_label(
                                     ui,
                                     cleartype_text,
-                                    &mut ui_state.font_picker.preview_textures,
+                                    preview_textures,
                                     entry,
                                     img_x,
                                     text_x,
@@ -3416,15 +3431,15 @@ fn show_font_picker_popup(
                         if (first..=last).contains(&ri) {
                             continue;
                         }
-                        if let FontPickerRow::FontEntry { entry, .. } = &rows[ri]
-                            && !entry.preview_image_path.is_empty()
-                            && !entry.effect_id.is_empty()
-                        {
-                            let _ = ui_state.font_picker.preview_textures.get_or_request(
-                                ui.ctx(),
-                                &entry.effect_id,
-                                &entry.preview_image_path,
-                            );
+                        if let FontPickerRow::FontEntry { catalog_idx, .. } = &rows[ri] {
+                            let entry = &catalog[*catalog_idx];
+                            if !entry.preview_image_path.is_empty() && !entry.effect_id.is_empty() {
+                                let _ = preview_textures.get_or_request(
+                                    ui.ctx(),
+                                    &entry.effect_id,
+                                    &entry.preview_image_path,
+                                );
+                            }
                         }
                     }
                 }
