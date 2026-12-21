@@ -2060,6 +2060,7 @@ pub(super) fn show_timeline_clips_pass(
         if !track_locked
             && resp.as_ref().is_some_and(egui::Response::clicked)
             && !marquee_in_progress
+            && !ui_state.media_click_over_popup
         {
             out.clicked_clip = Some(clip.id);
             out.clicked_clip_x = resp
@@ -2132,7 +2133,7 @@ pub(super) fn show_timeline_clips_pass(
                     let anchor = eresp.interact_pointer_pos().or(pointer).unwrap_or(edge_vis.center());
                     out.right_clicked_clip = Some((clip.id, anchor));
                 }
-                if eresp.clicked() && !marquee_in_progress {
+                if eresp.clicked() && !marquee_in_progress && !ui_state.media_click_over_popup {
                     out.clicked_clip = Some(clip.id);
                     out.clicked_clip_x = eresp.interact_pointer_pos().or(pointer).map(|p| p.x);
                 }
@@ -4205,7 +4206,10 @@ pub(super) fn show_main_track_content(
 
     // Surrender any lingering Inspector `TextEdit` focus when the user clicks in the Timeline
     // canvas so single-key shortcuts (`D`, `C`, `Q`, `W`, `Space`) fire immediately.
-    if primary_pressed && pointer.is_some_and(|p| canvas_clip.contains(p)) {
+    if primary_pressed
+        && !ui_state.media_click_over_popup
+        && pointer.is_some_and(|p| canvas_clip.contains(p))
+    {
         if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
             ui.ctx().memory_mut(|m| m.surrender_focus(focused));
         }
@@ -6909,6 +6913,7 @@ fn render_timeline_caption_tracks(
                             || marquee_active
                             || edge_hovered
                             || ui_state.trimming_caption.is_some()
+                            || ui_state.media_click_over_popup
                         {
                             Sense::hover()
                         } else {
@@ -6919,6 +6924,7 @@ fn render_timeline_caption_tracks(
                         if !state.caption_track_locked
                             && !marquee_active
                             && !edge_hovered
+                            && !ui_state.media_click_over_popup
                             && ui_state.trimming_caption.is_none()
                             && resp.hovered()
                         {
@@ -6927,6 +6933,7 @@ fn render_timeline_caption_tracks(
                         if !state.caption_track_locked
                             && !marquee_active
                             && !edge_hovered
+                            && !ui_state.media_click_over_popup
                             && ui_state.trimming_caption.is_none()
                         {
                             if resp.double_clicked() {
@@ -6992,6 +6999,7 @@ fn render_timeline_caption_tracks(
                         let sense = if state.caption_track_locked
                             || marquee_active
                             || ui_state.trimming_caption.is_some()
+                            || ui_state.media_click_over_popup
                         {
                             Sense::hover()
                         } else {
@@ -7004,6 +7012,7 @@ fn render_timeline_caption_tracks(
                         );
                         if !state.caption_track_locked
                             && !marquee_active
+                            && !ui_state.media_click_over_popup
                             && ui_state.trimming_caption.is_none()
                             && resp.hovered()
                         {
@@ -7011,6 +7020,7 @@ fn render_timeline_caption_tracks(
                         }
                         if !state.caption_track_locked
                             && !marquee_active
+                            && !ui_state.media_click_over_popup
                             && ui_state.trimming_caption.is_none()
                         {
                             let run_slice = &lane_indices[first_lane_pos..=last_lane_pos];

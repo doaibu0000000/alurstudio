@@ -2807,6 +2807,9 @@ fn show_font_picker_popup(
 ) {
     ui_state.font_picker.ensure_loaded();
     ui_state.font_picker.poll_async(ui.ctx());
+    // Block Timeline / Media / Player background click-through on the same frame the popup is open
+    // (including the frame it opens or is dragged over the Timeline canvas).
+    ui_state.media_click_over_popup = true;
     let screen = ui.ctx().content_rect();
     let (pop_x, pop_y, pop_w, pop_h) = ::timeline::compute_font_popup_geometry(
         font_combo_rect.max.x,
@@ -2822,13 +2825,19 @@ fn show_font_picker_popup(
         d.insert_temp(egui::Id::NULL.with("ed_cap_font_popup_rect"), pop_rect);
     });
 
+    // Include 2px right-edge scrollbar grace so clicking right on the outer edge of the 6px pill
+    // initiates scrollbar drag cleanly instead of dismissing the popup.
+    let pop_hit_rect = Rect::from_min_max(
+        pop_rect.min,
+        Pos2::new(pop_rect.max.x + 2.0, pop_rect.max.y),
+    );
     let pop_bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
     let pop_border = Color32::from_rgb(0x3D, 0x3D, 0x41);
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ui.input(|i| i.pointer.any_pressed())
         && !ui_state.font_picker.scrollbar_dragging
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        && !pop_rect.contains(pos)
+        && !pop_hit_rect.contains(pos)
         && !font_combo_rect.contains(pos)
     {
         close = true;
@@ -3131,7 +3140,7 @@ fn show_font_picker_popup(
                 let track_h = (list_rect.height() - sb_pad * 2.0).max(sb_ctrl_w);
                 let track_hit = Rect::from_min_max(
                     Pos2::new(rect.max.x - sb_ctrl_w, list_rect.min.y + sb_pad),
-                    Pos2::new(rect.max.x, list_rect.max.y - sb_pad),
+                    Pos2::new(rect.max.x + 2.0, list_rect.max.y - sb_pad),
                 );
                 let sb_resp = ui.interact(
                     track_hit,
