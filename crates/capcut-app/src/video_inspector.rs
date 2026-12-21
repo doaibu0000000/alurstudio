@@ -950,34 +950,8 @@ pub fn show_video_inspector_panel(
     feedback
 }
 
-/// Paints CapCut's `< ◇ >` keyframe indicator cluster (`VEKeyFrame.qml`).
-fn paint_keyframe_cluster(painter: &egui::Painter, rect: Rect) {
-    let cy = rect.center().y.round();
-    let cx = rect.center().x.round();
-    let chevron_c = Color32::from_rgb(0x64, 0x64, 0x6C);
-    let stroke = Stroke::new(1.1, chevron_c);
-    // Left `<`
-    painter.line_segment([Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)], stroke);
-    // Right `>`
-    painter.line_segment([Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)], stroke);
-    // Center hollow diamond `◇`
-    let d = 3.8;
-    let d_stroke = Stroke::new(1.2, Color32::from_rgb(0xA4, 0xA4, 0xAE));
-    let pts = [
-        Pos2::new(cx, cy - d),
-        Pos2::new(cx + d, cy),
-        Pos2::new(cx, cy + d),
-        Pos2::new(cx - d, cy),
-    ];
-    for i in 0..4 {
-        painter.line_segment([pts[i], pts[(i + 1) % 4]], d_stroke);
-    }
-}
-
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 enum BasicBadge {
     None,
     Pro,
@@ -985,8 +959,8 @@ enum BasicBadge {
     TryFree,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 enum BasicRight {
     None,
     ResetAndKeyframe,
@@ -995,6 +969,7 @@ enum BasicRight {
     ApplyToAll,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VideoBasicSectionSpec {
     label: &'static str,
@@ -1003,196 +978,6 @@ struct VideoBasicSectionSpec {
     badge: BasicBadge,
     has_caret: bool,
     right: BasicRight,
-}
-
-/// Shared CapCut 9.9 `44px` collapsible section row renderer used by `Video > Basic` and `Video > Remove BG`.
-#[allow(clippy::too_many_arguments)]
-fn render_inspector_section_rows(
-    ui: &mut egui::Ui,
-    id_prefix: &str,
-    sections: &[VideoBasicSectionSpec],
-    divider_before_first: bool,
-    scroll_rect: Rect,
-    left_x: f32,
-    right_x: f32,
-    content_w: f32,
-    y: &mut f32,
-    panel_bg: Color32,
-    editor_icons: &EditorIconTextures,
-    cleartype_text: &mut ClearTypeTextCache,
-    uv: Rect,
-) {
-    const ROW_H: f32 = 44.0;
-    let kf_w = 34.0;
-    let div_color = Color32::from_rgb(0x37, 0x37, 0x37);
-    for (idx, sec) in sections.iter().enumerate() {
-        if divider_before_first || idx > 0 {
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
-                CornerRadius::ZERO,
-                div_color,
-            );
-        }
-
-        let row_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, ROW_H));
-        let row_cy = row_rect.center().y.round();
-        let chk_id = egui::Id::NULL.with((id_prefix, "chk", idx));
-        let mut checked = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(chk_id))
-            .unwrap_or(sec.default_checked);
-
-        let chk_rect = Rect::from_min_size(
-            Pos2::new(left_x, (row_cy - 6.0).round()),
-            Vec2::splat(12.0),
-        );
-        let chk_hit = chk_rect.expand(4.0).intersect(scroll_rect);
-        if chk_hit.is_positive() {
-            let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with((id_prefix, "chk_btn", idx)), Sense::click());
-            if chk_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if chk_resp.clicked() {
-                checked = !checked;
-                ui.ctx().data_mut(|d| d.insert_temp(chk_id, checked));
-            }
-        }
-        if checked {
-            ui.painter().rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
-            let c = chk_rect.center();
-            ui.painter().line_segment(
-                [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
-                Stroke::new(1.4, Color32::WHITE),
-            );
-            ui.painter().line_segment(
-                [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
-                Stroke::new(1.4, Color32::WHITE),
-            );
-        } else {
-            ui.painter().rect_filled(
-                chk_rect,
-                CornerRadius::same(3),
-                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58),
-            );
-        }
-
-        let mut tx = (chk_rect.max.x + 8.0).round();
-        let lbl_fg = rgb(EditorPalette::TEXT_PRIMARY);
-        let lbl_w = cleartype_text.measure_width(ui, sec.label, 11.5, CtWeight::Medium, lbl_fg, panel_bg);
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(tx, row_cy),
-            sec.label,
-            11.5,
-            CtWeight::Medium,
-            lbl_fg,
-            panel_bg,
-        );
-        tx += lbl_w + 6.0;
-
-        if sec.has_help {
-            ui.painter().image(
-                editor_icons.help_tip.id(),
-                Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 5.0).round()), Vec2::splat(10.0)),
-                uv,
-                Color32::from_rgb(0x88, 0x88, 0x90),
-            );
-            tx += 15.0;
-        }
-
-        match sec.badge {
-            BasicBadge::None => {}
-            BasicBadge::Pro => {
-                ui.painter().image(
-                    editor_icons.proj_vip_diamond.id(),
-                    Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::splat(14.0)),
-                    uv,
-                    Color32::WHITE,
-                );
-                tx += 18.0;
-            }
-            BasicBadge::Free | BasicBadge::TryFree => {
-                let btxt = if matches!(sec.badge, BasicBadge::Free) { "Free" } else { "Try free" };
-                let bfill = Color32::from_rgb(0x87, 0x7B, 0xF4);
-                let bw = cleartype_text.measure_width(ui, btxt, 9.5, CtWeight::SemiBold, Color32::WHITE, bfill) + 10.0;
-                let brect = Rect::from_min_size(
-                    Pos2::new(tx.round(), (row_cy - 7.0).round()),
-                    Vec2::new(bw.round(), 14.0),
-                );
-                ui.painter().rect_filled(brect, CornerRadius::same(4), bfill);
-                cleartype_text.paint_center_w(
-                    ui,
-                    brect.center().round(),
-                    btxt,
-                    9.5,
-                    CtWeight::SemiBold,
-                    Color32::WHITE,
-                    bfill,
-                );
-                tx += brect.width() + 5.0;
-            }
-        }
-
-        if sec.has_caret {
-            paint_small_caret(
-                ui.painter(),
-                Pos2::new((tx + 2.0).round(), row_cy),
-                false,
-                Color32::from_rgb(0x98, 0x98, 0xA0),
-            );
-        }
-
-        match sec.right {
-            BasicRight::None => {}
-            BasicRight::ResetAndKeyframe => {
-                let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-                paint_keyframe_cluster(ui.painter(), kfr);
-                let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
-                ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
-            }
-            BasicRight::KeyframeOnly => {
-                let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-                paint_keyframe_cluster(ui.painter(), kfr);
-            }
-            BasicRight::ResetMuted => {
-                let rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
-                ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
-            }
-            BasicRight::ApplyToAll => {
-                let blbl = "Apply to all";
-                let enabled = checked;
-                let bfill = if enabled {
-                    Color32::from_rgb(0x4F, 0x4F, 0x4F)
-                } else {
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 10)
-                };
-                let bfg = if enabled {
-                    Color32::from_rgb(0xEB, 0xEB, 0xEB)
-                } else {
-                    Color32::from_rgb(0x62, 0x62, 0x68)
-                };
-                let bw = cleartype_text.measure_width(ui, blbl, 10.5, CtWeight::Regular, bfg, bfill) + 14.0;
-                let brect = Rect::from_min_size(
-                    Pos2::new((right_x - bw).round(), (row_cy - 11.0).round()),
-                    Vec2::new(bw.round(), 22.0),
-                );
-                ui.painter().rect_filled(brect, CornerRadius::same(4), bfill);
-                cleartype_text.paint_center_w(
-                    ui,
-                    brect.center().round(),
-                    blbl,
-                    10.5,
-                    CtWeight::Regular,
-                    bfg,
-                    if enabled { bfill } else { Color32::from_rgb(0x2E, 0x2E, 0x30) },
-                );
-            }
-        }
-
-        *y += ROW_H;
-    }
 }
 
 /// Exact CapCut 9.9 `Video > Mask` preset grid items (`label`, `is_pro`).
