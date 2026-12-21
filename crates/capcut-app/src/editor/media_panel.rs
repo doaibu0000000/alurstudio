@@ -5731,9 +5731,10 @@ pub(super) fn show_media_panel(
     }
 }
 
-/// CapCut 10.0 `Text` tab left navigation sidebar (`NewTextInspector.qml` L48-111 & L320-353):
+/// CapCut 10.0 `Text` tab left navigation sidebar (`NewTextInspector.qml` L48-111 & L320-353,
+/// `NewVETree.qml`, `VETreeNewMainCellItem.qml`, and `VETreeNewSubCellItem.qml`):
 /// `Add text` (leaf, active cyan), `Yours v`, `Text effects v`, `Text template v`,
-/// `Auto captions` (leaf), `Local captions` (leaf).
+/// `Auto captions` (leaf), `Local captions` (leaf), `Generate AI font` (leaf).
 pub(super) fn show_text_left_tree(
     ui: &mut egui::Ui,
     tree_rect: Rect,
@@ -5749,16 +5750,12 @@ pub(super) fn show_text_left_tree(
             tree_row_count += g.children().len();
         }
     }
-    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
-    let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
-    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.1 {
-            ui_state.text_tree_scroll_y = (ui_state.text_tree_scroll_y - dy).clamp(0.0, tree_max_scroll);
-        }
-    } else {
-        ui_state.text_tree_scroll_y = ui_state.text_tree_scroll_y.clamp(0.0, tree_max_scroll);
-    }
+    let (tree_content_h, tree_max_scroll) = super::text_yours_ui::update_left_tree_scroll(
+        ui,
+        tree_rect,
+        tree_row_count,
+        &mut ui_state.text_tree_scroll_y,
+    );
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
@@ -5781,6 +5778,7 @@ pub(super) fn show_text_left_tree(
             if resp.clicked() {
                 state.click_text_group(group);
             }
+            // `VETreeNewMainCellItem.qml`: `#3B3B3B` (`Fill_Button_Level2`), `#454548` hover (`Black6_Btn_Level3`), `radius: 4`.
             let group_bg = if resp.hovered() {
                 Color32::from_rgb(0x45, 0x45, 0x48)
             } else {
@@ -5793,23 +5791,25 @@ pub(super) fn show_text_left_tree(
             } else {
                 rgb(EditorPalette::TEXT_PRIMARY)
             };
-            let weight = if is_group_active { CtWeight::Medium } else { CtWeight::Regular };
+            // `VETreeNewMainCellItem.qml` L23: `LVFont.SubtitleSemibold11`.
+            let weight = if is_group_active {
+                CtWeight::SemiBold
+            } else {
+                CtWeight::Medium
+            };
             let right_reserve = if group.has_children() { 22.0 } else { 10.0 };
             let max_lbl_w = (group_rect.width() - right_reserve).max(24.0);
             let raw_lbl = group.label();
-            let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, text_fg, group_bg) <= max_lbl_w {
-                raw_lbl.to_owned()
-            } else {
-                let mut s = String::new();
-                for ch in raw_lbl.chars() {
-                    let cand = format!("{s}{ch}...");
-                    if cleartype_text.measure_width(ui, &cand, 11.0, weight, text_fg, group_bg) > max_lbl_w {
-                        break;
-                    }
-                    s.push(ch);
-                }
-                format!("{s}...")
-            };
+            let disp_lbl = super::text_yours_ui::fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                raw_lbl,
+                11.0,
+                weight,
+                text_fg,
+                group_bg,
+                max_lbl_w,
+            );
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
@@ -5819,6 +5819,9 @@ pub(super) fn show_text_left_tree(
                 text_fg,
                 group_bg,
             );
+            if disp_lbl != raw_lbl && resp.hovered() {
+                resp.clone().on_hover_text(raw_lbl);
+            }
             // Disclosure chevron only on expandable groups (`Yours`, `Text effects`, `Text template`),
             // matching `NewTextInspector.qml` L345 `setMarkAlwaysVisibleKeys`.
             if group.has_children() {
@@ -5851,42 +5854,40 @@ pub(super) fn show_text_left_tree(
                     if cresp.clicked() {
                         state.select_text_child(group, child);
                     }
-                    let cbg = if selected {
-                        let c = if cresp.hovered() {
-                            Color32::from_rgb(0x45, 0x45, 0x48)
-                        } else {
-                            rgb(EditorPalette::TREE_ACTIVE_BG)
-                        };
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else if cresp.hovered() {
-                        let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
+                    // `VETreeNewSubCellItem.qml` L90-93 + CapCut 10.0 `Text > Yours`:
+                    // sub-items stay transparent (`panel_bg`) when idle (including active cyan item)
+                    // and show a subtle `#353538` rounded pill (`Black5_Btn_Level2`) only on hover.
+                    let cbg = if cresp.hovered() {
+                        let c = Color32::from_rgb(0x35, 0x35, 0x38);
                         ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                         c
                     } else {
                         panel_bg
                     };
+                    // `VETreeNewSubCellItem.qml` L99-100: `SubtitleSemibold11`, cyan when selected,
+                    // crisp `Text_Primary` when unselected.
                     let cfg = if selected {
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
+                        rgb(EditorPalette::TEXT_PRIMARY)
                     };
-                    let cweight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                    let cweight = if selected {
+                        CtWeight::SemiBold
+                    } else {
+                        CtWeight::Medium
+                    };
                     let cmax_w = (child_rect.width() - 14.0).max(24.0);
                     let craw = child.label();
-                    let cdisp = if cleartype_text.measure_width(ui, craw, 11.0, cweight, cfg, cbg) <= cmax_w {
-                        craw.to_owned()
-                    } else {
-                        let mut s = String::new();
-                        for ch in craw.chars() {
-                            let cand = format!("{s}{ch}...");
-                            if cleartype_text.measure_width(ui, &cand, 11.0, cweight, cfg, cbg) > cmax_w {
-                                break;
-                            }
-                            s.push(ch);
-                        }
-                        format!("{s}...")
-                    };
+                    let cdisp = super::text_yours_ui::fit_label_ellipsis(
+                        ui,
+                        cleartype_text,
+                        craw,
+                        11.0,
+                        cweight,
+                        cfg,
+                        cbg,
+                        cmax_w,
+                    );
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
@@ -5896,10 +5897,34 @@ pub(super) fn show_text_left_tree(
                         cfg,
                         cbg,
                     );
+                    if cdisp != craw && cresp.hovered() {
+                        cresp.clone().on_hover_text(craw);
+                    }
                     y += 32.0;
                 }
             }
         }
+
+        // `NewVETree.qml` L52-64: 12px top fade cap when scrolled + slim vertical scrollbar.
+        if ui_state.text_tree_scroll_y > 0.5 {
+            super::text_yours_ui::paint_vertical_scroll_fade(
+                ui.painter(),
+                tree_rect.min.x,
+                tree_rect.max.x,
+                tree_rect.min.y,
+                (tree_rect.min.y + 12.0).min(tree_rect.max.y),
+                6,
+                220.0,
+                panel_bg,
+            );
+        }
+        super::text_yours_ui::paint_left_tree_scrollbar(
+            ui,
+            tree_rect,
+            tree_content_h,
+            tree_max_scroll,
+            ui_state.text_tree_scroll_y,
+        );
     });
 }
 
