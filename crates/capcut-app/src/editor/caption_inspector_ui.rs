@@ -2831,8 +2831,11 @@ fn show_font_picker_popup(
         pop_rect.min,
         Pos2::new(pop_rect.max.x + 2.0, pop_rect.max.y),
     );
-    let pop_bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
-    let pop_border = Color32::from_rgb(0x3D, 0x3D, 0x41);
+    // Exact CapCut 10.0 `LVPopupWindow` + `VEFontSpinComboBoxEx.qml` surface measured pixel-for-pixel:
+    // `#303030` interior fill, subtle thin `1px #272729` hairline border (no bright outer outline),
+    // and silky smooth GPU feathered drop shadow (no thick black stepped halo).
+    let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let pop_border = Color32::from_rgb(0x27, 0x27, 0x29);
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ui.input(|i| i.pointer.any_pressed())
         && !ui_state.font_picker.scrollbar_dragging
@@ -2861,21 +2864,16 @@ fn show_font_picker_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
 
-            // Soft CapCut `LVPopupWindow` outer drop shadow (`shadowWidth: 25`, `Alpha50B`)
-            // so the popup lifts cleanly above the Inspector & Player without harsh edges.
-            for (spread, y_off, alpha) in [
-                (10.0_f32, 6.0_f32, 16u8),
-                (7.0, 4.0, 24u8),
-                (4.0, 2.0, 34u8),
-                (2.0, 1.0, 46u8),
-            ] {
-                let sh_r = rect.expand(spread).translate(Vec2::new(0.0, y_off));
-                ui.painter().rect_filled(
-                    sh_r,
-                    CornerRadius::same((8.0 + spread * 0.5) as u8),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
-                );
-            }
+            // Exact CapCut `LVPopupWindow` smooth feathered drop shadow (matching pixel scan
+            // `#232323 -> #1D1D1D` over ~16px with zero dark black band) + `#303030` surface +
+            // subtle `1px #272729` hairline border.
+            let shadow = egui::Shadow {
+                offset: [0, 6],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
             ui.painter().rect(
                 rect,
                 CornerRadius::same(8),
@@ -3387,16 +3385,17 @@ fn show_font_picker_popup(
                                 let show_dl = !*is_recent_section && entry.is_preset && !downloaded;
                                 let is_fav = favorites.contains(&entry.name);
 
-                                // Exact CapCut star column (`center max.x - 19.5`, `16×16` hit rect
+                                // Exact CapCut `VEFontSpinComboBoxItemView.qml` `16×16` star icon
+                                // (`favoriteFalseBtn.svg` / `favoriteTrueBtn.svg`, centered at `max.x - 19.5`,
                                 // ending at `max.x - 11.5`, cleanly separated from `10px` scrollbar).
                                 let star_center_x = (rect.max.x - 19.5).round();
                                 let star_r = Rect::from_center_size(
                                     Pos2::new(star_center_x, rr.center().y.round()),
                                     Vec2::splat(16.0),
                                 );
-                                let dl_r = Rect::from_min_size(
-                                    Pos2::new((star_r.min.x - 20.0).round(), (rr.center().y - 9.0).round()),
-                                    Vec2::splat(18.0),
+                                let dl_r = Rect::from_center_size(
+                                    Pos2::new((star_r.min.x - 11.0).round(), rr.center().y.round()),
+                                    Vec2::splat(16.0),
                                 );
                                 let action_left_x = if show_dl { dl_r.min.x } else { star_r.min.x };
                                 let click_rr = Rect::from_min_max(
@@ -3454,15 +3453,15 @@ fn show_font_picker_popup(
 
                                 let sel = active_family.eq_ignore_ascii_case(&entry.name);
                                 if sel {
-                                    let c = Pos2::new((rect.min.x + 22.0).round(), rr.center().y.round());
-                                    let cst = Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN));
-                                    ui.painter().line_segment(
-                                        [Pos2::new(c.x - 3.6, c.y + 0.1), Pos2::new(c.x - 1.0, c.y + 2.8)],
-                                        cst,
+                                    let pick_r = Rect::from_center_size(
+                                        Pos2::new((rect.min.x + 22.0).round(), rr.center().y.round()),
+                                        Vec2::splat(28.0),
                                     );
-                                    ui.painter().line_segment(
-                                        [Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 4.0, c.y - 2.6)],
-                                        cst,
+                                    ui.painter().image(
+                                        editor_icons.font_pick_check.id(),
+                                        pick_r,
+                                        uv,
+                                        Color32::WHITE,
                                     );
                                 }
 
@@ -3508,23 +3507,23 @@ fn show_font_picker_popup(
                                 }
 
                                 if let Some(ref dr) = dl_resp {
-                                    paint_font_download_icon(
-                                        ui.painter(),
-                                        dl_r.center(),
-                                        !sb_dragging_now && dr.hovered(),
+                                    ui.painter().image(
+                                        editor_icons.font_download.id(),
+                                        dl_r,
+                                        uv,
+                                        Color32::WHITE,
                                     );
                                     if !sb_dragging_now && dr.clicked() {
                                         download_font = Some(entry.name.clone());
                                     }
                                 }
                                 if let Some(ref sr) = star_resp {
-                                    paint_font_star_icon(
-                                        ui.painter(),
-                                        star_r.center(),
-                                        5.0,
-                                        is_fav,
-                                        !sb_dragging_now && sr.hovered(),
-                                    );
+                                    let star_tex = if is_fav {
+                                        &editor_icons.font_fav_true
+                                    } else {
+                                        &editor_icons.font_fav_false
+                                    };
+                                    ui.painter().image(star_tex.id(), star_r, uv, Color32::WHITE);
                                     if !sb_dragging_now && sr.clicked() {
                                         toggle_star_font = Some(entry.name.clone());
                                     }
@@ -3586,11 +3585,10 @@ fn show_font_picker_popup(
                 );
             }
 
-            // CapCut `VEFontSpinComboBoxEx.qml:741-869` `scrollUpItem` (`▲`, visible when `!atYBeginning`)
-            // and `scrollDownItem` (`▼`, visible when `!atYEnd`), hovering smoothly scrolls list.
+            // CapCut `VEFontSpinComboBoxEx.qml:741-869` `scrollUpItem` (`upBtn.svg`, visible when
+            // `!atYBeginning`) and `scrollDownItem` (`dnBtn.svg`, visible when `!atYEnd`).
             if max_scroll > 0.5 {
                 let ptr_pos = ui.input(|i| i.pointer.latest_pos());
-                let tri_col = Color32::from_rgb(0x64, 0x64, 0x68);
                 let bar_w = (rect.width() - 24.0).max(40.0);
                 if ui_state.font_picker.scroll_y > 0.5 {
                     let top_zone = Rect::from_min_size(
@@ -3598,17 +3596,12 @@ fn show_font_picker_popup(
                         Vec2::new(bar_w, 12.0),
                     );
                     ui.painter().rect_filled(top_zone, CornerRadius::same(4), pop_bg);
-                    let cx = top_zone.center().x.round();
-                    let cy = (top_zone.center().y + 1.0).round();
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            Pos2::new(cx, cy - 2.5),
-                            Pos2::new(cx + 4.0, cy + 1.5),
-                            Pos2::new(cx - 4.0, cy + 1.5),
-                        ],
-                        tri_col,
-                        Stroke::NONE,
-                    ));
+                    let icon_r = Rect::from_center_size(
+                        Pos2::new(top_zone.center().x.round(), (top_zone.min.y + 8.0).round()),
+                        Vec2::splat(8.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.font_scroll_up.id(), icon_r, uv, Color32::WHITE);
                     if !sb_dragging_now && ptr_pos.is_some_and(|p| top_zone.contains(p)) {
                         ui_state.font_picker.scroll_y =
                             (ui_state.font_picker.scroll_y - 6.0).clamp(0.0, max_scroll);
@@ -3621,17 +3614,12 @@ fn show_font_picker_popup(
                         Vec2::new(bar_w, 12.0),
                     );
                     ui.painter().rect_filled(bot_zone, CornerRadius::same(4), pop_bg);
-                    let cx = bot_zone.center().x.round();
-                    let cy = (bot_zone.center().y - 1.0).round();
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            Pos2::new(cx - 4.0, cy - 1.5),
-                            Pos2::new(cx + 4.0, cy - 1.5),
-                            Pos2::new(cx, cy + 2.5),
-                        ],
-                        tri_col,
-                        Stroke::NONE,
-                    ));
+                    let icon_r = Rect::from_center_size(
+                        Pos2::new(bot_zone.center().x.round(), (bot_zone.max.y - 8.0).round()),
+                        Vec2::splat(8.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.font_scroll_down.id(), icon_r, uv, Color32::WHITE);
                     if !sb_dragging_now && ptr_pos.is_some_and(|p| bot_zone.contains(p)) {
                         ui_state.font_picker.scroll_y =
                             (ui_state.font_picker.scroll_y + 6.0).clamp(0.0, max_scroll);
@@ -3711,59 +3699,6 @@ fn paint_up_down_stepper(
         Some(-1)
     } else {
         None
-    }
-}
-
-/// Paints a subtle tray-download `[↓]` glyph for un-downloaded CapCut font presets.
-fn paint_font_download_icon(painter: &egui::Painter, center: Pos2, hovered: bool) {
-    let col = if hovered {
-        Color32::WHITE
-    } else {
-        Color32::from_rgb(0xAE, 0xAE, 0xB8)
-    };
-    let st = Stroke::new(1.25, col);
-    let c = Pos2::new(center.x.round(), center.y.round());
-    // Downward shaft + arrow head.
-    painter.line_segment([Pos2::new(c.x, c.y - 4.5), Pos2::new(c.x, c.y + 2.0)], st);
-    painter.line_segment([Pos2::new(c.x - 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.2)], st);
-    painter.line_segment([Pos2::new(c.x + 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.2)], st);
-    // U-shaped tray base.
-    painter.line_segment([Pos2::new(c.x - 4.5, c.y + 2.0), Pos2::new(c.x - 4.5, c.y + 4.5)], st);
-    painter.line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], st);
-    painter.line_segment([Pos2::new(c.x + 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y + 2.0)], st);
-}
-
-/// Paints a crisp 5-point vector star (`☆` outline when unfavorited, `★` solid gold when favorited).
-fn paint_font_star_icon(painter: &egui::Painter, center: Pos2, outer_r: f32, filled: bool, hovered: bool) {
-    let inner_r = outer_r * 0.44;
-    let mut pts = Vec::with_capacity(10);
-    for i in 0..10 {
-        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
-        let r = if i % 2 == 0 { outer_r } else { inner_r };
-        pts.push(Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin()));
-    }
-    if filled {
-        let fill = if hovered {
-            Color32::from_rgb(0xFF, 0xDB, 0x64)
-        } else {
-            Color32::from_rgb(0xF5, 0xB8, 0x36)
-        };
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(center, fill);
-        for &p in &pts {
-            mesh.colored_vertex(p, fill);
-        }
-        for i in 0..10u32 {
-            mesh.add_triangle(0, i + 1, ((i + 1) % 10) + 1);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    } else {
-        let stroke_col = if hovered {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xC8, 0xC8, 0xCE)
-        };
-        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.25, stroke_col)));
     }
 }
 
