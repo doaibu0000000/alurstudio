@@ -738,9 +738,10 @@ fn show_player_task_center_header(
     egui::Area::new(egui::Id::NULL.with("ed_player_task_center_panel"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup_rect.min)
+        .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::click());
+            let (rect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::hover());
             let shadow = egui::Shadow {
                 offset: [0, 6],
                 blur: 16,
@@ -766,16 +767,11 @@ fn show_player_task_center_header(
                         Pos2::new(rect.min.x, rect.min.y + v_margin + (idx as f32) * cell_h),
                         Vec2::new(rect.width(), cell_h),
                     );
-                    let row_resp = ui.interact(
-                        row_rect,
-                        egui::Id::NULL.with(("ed_tc_row", idx)),
-                        Sense::hover(),
-                    );
                     let row_hovered = ui.input(|i| {
                         i.pointer
                             .hover_pos()
                             .is_some_and(|p| row_rect.contains(p))
-                    }) || row_resp.hovered();
+                    });
                     let rbg = if row_hovered {
                         ui.painter().rect_filled(row_rect, CornerRadius::ZERO, row_hover_bg);
                         row_hover_bg

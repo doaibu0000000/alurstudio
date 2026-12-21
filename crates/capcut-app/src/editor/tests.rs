@@ -25520,3 +25520,309 @@ fn capcut_10_text_yours_drag_to_timeline_drops_styled_clips_parity() {
     assert_eq!(st.selected_text_clip().unwrap().text, ai_font_name);
     assert!((st.selected_text_clip().unwrap().start_secs - 20.0).abs() < 1e-5);
 }
+
+#[test]
+fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
+    use crate::video_transform_ui::VideoBasicAction;
+
+    let mut st = EditorWorkspaceState::new_project("StabilizeUiParity", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/shaky_handheld.mp4".to_owned(),
+        "shaky_handheld.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "10:00:01".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+    st.transform_expanded = false;
+    st.blend_expanded = false;
+    st.stabilize_expanded = true;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let insp_rect = Rect::from_min_size(Pos2::new(500.0, 44.0), Vec2::new(360.0, 460.0));
+    let player_rect = Rect::from_min_size(Pos2::new(868.0, 44.0), Vec2::new(560.0, 460.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 512.0), Vec2::new(1424.0, 360.0));
+
+    // 1. Exact CapCut 10.0 formatting contracts (`PanelSettingsGroup.qml` & `TaskCenterComboBox.qml`).
+    assert_eq!(
+        ::timeline::format_stabilize_processing_summary(1.8),
+        "Processing 1.8%"
+    );
+    assert_eq!(
+        ::timeline::format_stabilize_processing_summary(44.8),
+        "Processing 44.8%"
+    );
+    assert_eq!(
+        ::timeline::format_task_center_header(1, None),
+        "Applying 1 feature..."
+    );
+    assert_eq!(
+        ::timeline::format_task_center_header(0, Some("Stabilize")),
+        "Stabilize applied"
+    );
+
+    // 2. Clicking the `Stabilize` checkbox in Inspector emits `VideoBasicAction::ToggleStabilize(true)`
+    //    and enables `quick_tools.stabilize`.
+    // Layout inside `insp_rect`: header 42px + subtabs 40px + 14px top pad + Transform(44px collapsed)
+    // + Blend(44px collapsed) => Stabilize header starts at `insp_rect.min.y + 42 + 40 + 14 + 44 + 44`
+    // (we first run one frame so egui registers widget rects and we locate the exact checkbox center).
+    let mut click_stabilize_cb = |st: &mut EditorWorkspaceState,
+                                  ui_st: &mut EditorUiState,
+                                  prog: Option<f32>,
+                                  click_pos: Option<Pos2>,
+                                  t: f64|
+     -> video_inspector::VideoInspectorFeedback {
+        let mut fb_out = video_inspector::VideoInspectorFeedback::default();
+        let mut events = Vec::new();
+        if let Some(p) = click_pos {
+            events.push(egui::Event::PointerMoved(p));
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                fb_out = video_inspector::show_video_inspector_panel(
+                    ui,
+                    insp_rect,
+                    st,
+                    &mut ui_st.video_inspector_scroll_y,
+                    &mut ui_st.video_inspector_tab_scroll_x,
+                    &[],
+                    prog,
+                    &icons,
+                    &mut ct,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        fb_out
+    };
+
+    // Warm up frame & query exact checkbox hit rect registered by `ed_vstab_chk`.
+    let _ = click_stabilize_cb(&mut st, &mut ui_st, None, None, 1.0);
+    let cb_center = ctx
+        .read_response(egui::Id::NULL.with("ed_vstab_chk"))
+        .expect("Stabilize checkbox response registered")
+        .rect
+        .center();
+    let fb_on = click_stabilize_cb(&mut st, &mut ui_st, None, Some(cb_center), 1.1);
+    assert_eq!(fb_on.action, Some(VideoBasicAction::ToggleStabilize(true)));
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.stabilize);
+    assert!(st.stabilize_expanded);
+
+    // Render Inspector while live progress `44.8%` is streaming (`Processing 44.8%`).
+    let _ = click_stabilize_cb(&mut st, &mut ui_st, Some(44.8), None, 1.2);
+
+    // 3. Player header `TaskCenterComboBox` -> open `TaskCenterPanel` -> click `[×]` cancel button.
+    ui_st.stabilize_progress_pct.insert(cid, 44.8);
+    let mut run_player_and_tl = |st: &mut EditorWorkspaceState,
+                             ui_st: &mut EditorUiState,
+                             events: Vec<egui::Event>,
+                             t: f64| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_player_panel(ui, player_rect, st, ui_st, &icons, &mut ct);
+                show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out.textures_delta.clear();
+    };
+
+    // Initial render while stabilizing: Player header shows TaskCenterComboBox, Timeline shows `Applying...`.
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 10.0);
+    assert!(!ui_st.task_center_popup_open);
+    let tc_combo_rect = ctx
+        .read_response(egui::Id::NULL.with("ed_player_task_center_combo"))
+        .expect("TaskCenterComboBox registered in Player header")
+        .rect;
+    assert!(
+        tc_combo_rect.height() >= 21.0 && tc_combo_rect.height() <= 23.0,
+        "TaskCenterComboBox height must match 22px QML spec: {:?}",
+        tc_combo_rect
+    );
+
+    // Click TaskCenterComboBox -> opens `TaskCenterPanel` dropdown.
+    let p_combo = tc_combo_rect.center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(p_combo),
+            egui::Event::PointerButton {
+                pos: p_combo,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p_combo,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.1,
+    );
+    assert!(
+        ui_st.task_center_popup_open,
+        "Clicking TaskCenterComboBox must open TaskCenterPanel"
+    );
+
+    // Render one frame with panel open so `[×]` cancel button registers its rect, then click `[×]`.
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 10.2);
+    let cancel_center = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_cancel", cid)))
+        .expect("TaskCenterPanel [x] cancel button registered")
+        .rect
+        .center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(cancel_center)],
+        10.25,
+    );
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_center),
+            egui::Event::PointerButton {
+                pos: cancel_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.28,
+    );
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_center),
+            egui::Event::PointerButton {
+                pos: cancel_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.31,
+    );
+    assert!(
+        ui_st.stabilize_progress_pct.is_empty(),
+        "Cancel [x] must remove stabilize_progress_pct"
+    );
+    assert!(
+        !st.timeline_clips[0].quick_tools.stabilize,
+        "Cancel [x] must disable clip stabilize"
+    );
+    assert!(
+        !ui_st.task_center_popup_open,
+        "TaskCenterPanel must auto-close once no running tasks remain"
+    );
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Video stabilization canceled"),
+        "Cancel [x] must emit CapCut en.po cancel toast"
+    );
+
+    // 4. Completion hold (`Stabilize applied` for 3.0s) -> Escape closes popup -> returns to `Player-Timeline 01`.
+    st.timeline_clips[0].quick_tools.stabilize = true;
+    ui_st.task_center_last_finished = Some(("Stabilize".to_owned(), 20.0));
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 21.5);
+    assert!(
+        ui_st.task_center_last_finished.is_some(),
+        "Completion banner must stay active while elapsed < 3.0s"
+    );
+    // Open popup while completed banner is visible -> popup holds banner alive past 3.0s.
+    let p_done = ctx
+        .read_response(egui::Id::NULL.with("ed_player_task_center_combo"))
+        .expect("TaskCenterComboBox visible during Stabilize applied hold")
+        .rect
+        .center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(p_done),
+            egui::Event::PointerButton {
+                pos: p_done,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p_done,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        21.6,
+    );
+    assert!(ui_st.task_center_popup_open);
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 24.5);
+    assert!(
+        ui_st.task_center_last_finished.is_some(),
+        "Completion state stays alive while TaskCenterPanel is open"
+    );
+    // Press Escape -> closes popup; next frame >= 3.0s expires back to `Player-Timeline 01`.
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        24.6,
+    );
+    assert!(!ui_st.task_center_popup_open);
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 24.7);
+    assert!(
+        ui_st.task_center_last_finished.is_none(),
+        "After >= 3.0s and popup closed, Player header must return to Player-Timeline 01"
+    );
+    assert!(
+        st.timeline_clips[0]
+            .active_effect_badges()
+            .contains(&"Stabilize"),
+        "Completed stabilized clip must expose Stabilize badge on Timeline"
+    );
+}
