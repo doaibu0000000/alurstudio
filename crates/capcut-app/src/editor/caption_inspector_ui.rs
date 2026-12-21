@@ -1366,7 +1366,10 @@ fn show_caption_text_tab(
 
             let f_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
             if let Some(dir) = paint_up_down_stepper(ui, f_step, "ed_cap_font_step", ctrl_fill, ctrl_hover) {
-                cur_style.font_family = ui_state.font_picker.step_font(&cur_style.font_family, dir);
+                let next_font = ui_state.font_picker.step_font(&cur_style.font_family, dir);
+                ui_state.font_picker.select_font(&next_font);
+                super::font_catalog::ensure_caption_font_loaded(ui.ctx(), &next_font, cur_style.bold);
+                cur_style.font_family = next_font;
                 style_changed = true;
             }
             y += row_h + 16.0;
@@ -2557,7 +2560,8 @@ fn show_caption_text_tab(
         }
     }
 
-    // CapCut 10.0 `Font` picker popup (`Recently used`, `Presets` + Windows fonts, `[◆]`, `[↓]`, `[☆]`).
+    // CapCut 10.0 `Font` picker popup (`Recently used`, `Presets` + 4,523 CapCut fonts + Windows faces,
+    // real WIC `fontImage` graphics, live hover preview, draggable scrollbar, `[◆]`, `[↓]`, `[☆]`).
     if ui_state.font_picker.open && font_combo_rect.is_positive() {
         show_font_picker_popup(
             ui,
@@ -2569,6 +2573,9 @@ fn show_caption_text_tab(
             is_text,
         );
     } else {
+        ui_state.font_picker.hovered_preview_font = None;
+        ui_state.font_picker.keyboard_focus_name = None;
+        ui_state.font_picker.scrollbar_dragging = false;
         ui.ctx().data_mut(|d| {
             d.insert_temp(egui::Id::NULL.with("ed_cap_font_popup_rect"), Rect::NOTHING);
         });
@@ -2590,24 +2597,27 @@ enum FontPickerRow {
 impl FontPickerRow {
     fn height(&self) -> f32 {
         match self {
-            Self::SectionHeader { .. } => 24.0,
-            Self::FontEntry { .. } => 28.0,
+            Self::SectionHeader { .. } => ::timeline::FONT_PICKER_SECTION_HEADER_HEIGHT,
+            Self::FontEntry { .. } => ::timeline::FONT_PICKER_ROW_HEIGHT,
         }
     }
 }
 
-/// Paints a font row's preview name in its live typeface (Windows DirectWrite TTF/OTF for installed
-/// fonts, styled representative typography for cloud presets, or crisp `System` UI sans) and returns
-/// the rendered width for positioning trailing badges.
+/// Paints a font row's preview graphic (`VEFontSpinComboBoxItemView.qml`: real WIC-decoded
+/// CapCut `fontImage` with `PreserveAspectFit` when present, else real Windows DirectWrite /
+/// `.ttf`/`.otf` typeface label, or crisp `System` UI sans) and returns the rendered width for
+/// positioning the purple Pro diamond badge snugly right after the visible glyphs.
 #[allow(clippy::too_many_arguments)]
 fn paint_font_picker_row_label(
     ui: &mut egui::Ui,
     cleartype_text: &mut ClearTypeTextCache,
+    preview_textures: &mut super::font_preview_wic::FontPreviewTextureCache,
     entry: &FontCatalogEntry,
     pos: Pos2,
     fg: Color32,
     bg: Color32,
     max_text_w: f32,
+    uv: Rect,
 ) -> f32 {
     if entry.name == "System" {
         cleartype_text.paint_left_center_w(ui, pos, &entry.name, 11.5, CtWeight::Regular, fg, bg);
@@ -2616,6 +2626,27 @@ fn paint_font_picker_row_label(
             .min(max_text_w);
     }
 
+    // 1. Real CapCut `fontImage/<md5(eid)>.img` PNG/WebP graphic (`VEFontSpinComboBoxItemView.qml:45-66`).
+    if !entry.preview_image_path.is_empty() && !entry.effect_id.is_empty() {
+        if let Some((tex_id, [iw, ih])) =
+            preview_textures.get_or_request(ui.ctx(), &entry.effect_id, &entry.preview_image_path)
+        {
+            let (dw, dh) = ::timeline::compute_font_preview_draw_size(
+                iw as f32,
+                ih as f32,
+                max_text_w,
+                20.0,
+            );
+            let img_rect = Rect::from_min_size(
+                Pos2::new(pos.x.round(), (pos.y - dh * 0.5).round()),
+                Vec2::new(dw, dh),
+            );
+            ui.painter().image(tex_id, img_rect, uv, fg);
+            return dw;
+        }
+    }
+
+    // 2. Real DirectWrite / `.ttf`/`.otf` typeface preview (for Windows system faces & while WIC decodes).
     let (fam, italic) = super::font_catalog::resolve_picker_preview_font(ui.ctx(), entry);
     let mut job = egui::text::LayoutJob::default();
     job.wrap = egui::text::TextWrapping {
@@ -2641,9 +2672,11 @@ fn paint_font_picker_row_label(
     w
 }
 
-/// Renders CapCut 10.0's floating `Font` picker popup (`240×518` `#2F2F2F` panel with search bar,
-/// `All` / `Commercial` filter pills, collapsible `Recently used` & `Presets`, Pro diamond, `[↓]`,
-/// `[☆]` stars, thin scrollbar, and bottom scroll cue).
+/// Renders CapCut `10.0.0.4298`'s floating `Font` picker popup (`240×518` `#2F2F2F` panel with
+/// `"Search for text"`, `All` / `Commercial` filter pills, collapsible `Recently used` & `Presets`,
+/// real CapCut `fontImage` graphics + Windows DirectWrite multi-face rows, live hover preview on
+/// the Player canvas, keyboard `Up`/`Down`/`Enter`/`Escape`, draggable thin scrollbar, top `▲` /
+/// bottom `▾` hover-scroll cues, Pro diamond `[◆]`, `[↓]`, and `[☆]` stars).
 #[allow(clippy::too_many_arguments)]
 fn show_font_picker_popup(
     ui: &mut egui::Ui,
@@ -2655,18 +2688,17 @@ fn show_font_picker_popup(
     is_text: bool,
 ) {
     ui_state.font_picker.ensure_loaded();
+    ui_state.font_picker.poll_async(ui.ctx());
     let screen = ui.ctx().content_rect();
-    let pop_w = 240.0_f32.min((screen.width() - 12.0).max(180.0));
-    let pop_h = 518.0_f32.min((screen.height() - 12.0).max(220.0));
-    let pop_x = (font_combo_rect.max.x - pop_w + 16.0).clamp(
-        screen.min.x + 6.0,
-        (screen.max.x - pop_w - 6.0).max(screen.min.x + 6.0),
+    let (pop_x, pop_y, pop_w, pop_h) = ::timeline::compute_font_popup_geometry(
+        font_combo_rect.max.x,
+        font_combo_rect.max.y,
+        screen.min.x,
+        screen.min.y,
+        screen.max.x,
+        screen.max.y,
     );
-    let pop_y = (font_combo_rect.max.y + 4.0).clamp(
-        screen.min.y + 6.0,
-        (screen.max.y - pop_h - 6.0).max(screen.min.y + 6.0),
-    );
-    let pop_pos = Pos2::new(pop_x.round(), pop_y.round());
+    let pop_pos = Pos2::new(pop_x, pop_y);
     let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
     ui.ctx().data_mut(|d| {
         d.insert_temp(egui::Id::NULL.with("ed_cap_font_popup_rect"), pop_rect);
@@ -2675,12 +2707,13 @@ fn show_font_picker_popup(
     let pop_bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
     let pop_border = Color32::from_rgb(0x3A, 0x3A, 0x3E);
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if ui.input(|i| i.pointer.any_pressed()) {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-            if !pop_rect.contains(pos) && !font_combo_rect.contains(pos) {
-                close = true;
-            }
-        }
+    if ui.input(|i| i.pointer.any_pressed())
+        && !ui_state.font_picker.scrollbar_dragging
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        && !pop_rect.contains(pos)
+        && !font_combo_rect.contains(pos)
+    {
+        close = true;
     }
 
     let active_family = if is_text {
@@ -2692,6 +2725,7 @@ fn show_font_picker_popup(
         state.caption_style.font_family.clone()
     };
     let mut chosen_font: Option<String> = None;
+    let mut frame_hovered_font: Option<String> = None;
 
     egui::Area::new(egui::Id::NULL.with("ed_cap_font_popup"))
         .order(egui::Order::Foreground)
@@ -2760,6 +2794,7 @@ fn show_font_picker_popup(
             });
             if ui_state.font_picker.search_query != prev_query {
                 ui_state.font_picker.scroll_y = 0.0;
+                ui_state.font_picker.keyboard_focus_name = None;
             }
             if has_query {
                 let clr_r = Rect::from_min_size(
@@ -2789,6 +2824,7 @@ fn show_font_picker_popup(
                 if clr_resp.clicked() {
                     ui_state.font_picker.search_query.clear();
                     ui_state.font_picker.scroll_y = 0.0;
+                    ui_state.font_picker.keyboard_focus_name = None;
                 }
             }
 
@@ -2831,10 +2867,11 @@ fn show_font_picker_popup(
                 if pr_resp.clicked() && ui_state.font_picker.commercial_only != is_comm {
                     ui_state.font_picker.commercial_only = is_comm;
                     ui_state.font_picker.scroll_y = 0.0;
+                    ui_state.font_picker.keyboard_focus_name = None;
                 }
             }
 
-            // 3. Scrollable sections (`Recently used`, `Presets` + Windows fonts) + wheel isolation + `▾` cue.
+            // 3. Scrollable virtualized sections (`Recently used`, `Presets` + 4,523 CapCut fonts + Windows faces).
             let footer_cue_h = 16.0;
             let list_rect = Rect::from_min_max(
                 Pos2::new(rect.min.x + 6.0, comm_rect.max.y + 8.0),
@@ -2884,6 +2921,52 @@ fn show_font_picker_popup(
                 }
             }
 
+            // Keyboard Up / Down / Enter navigation (`VEFontSpinComboBox.qml:926-948`).
+            let key_up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+            let key_down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+            let key_enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let font_row_indices: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| matches!(r, FontPickerRow::FontEntry { .. }).then_some(i))
+                .collect();
+            if (key_up || key_down) && !font_row_indices.is_empty() {
+                let anchor_name = ui_state
+                    .font_picker
+                    .keyboard_focus_name
+                    .as_deref()
+                    .unwrap_or(&active_family);
+                let cur_pos = font_row_indices
+                    .iter()
+                    .position(|&ri| {
+                        matches!(&rows[ri], FontPickerRow::FontEntry { entry, .. } if entry.name.eq_ignore_ascii_case(anchor_name))
+                    })
+                    .unwrap_or(0);
+                let next_pos = ::timeline::step_font_index(
+                    cur_pos,
+                    font_row_indices.len(),
+                    if key_down { 1 } else { -1 },
+                );
+                let target_ri = font_row_indices[next_pos];
+                if let FontPickerRow::FontEntry { entry, .. } = &rows[target_ri] {
+                    ui_state.font_picker.keyboard_focus_name = Some(entry.name.clone());
+                    let row_top: f32 = rows[..target_ri].iter().map(FontPickerRow::height).sum();
+                    let row_bot = row_top + ::timeline::FONT_PICKER_ROW_HEIGHT;
+                    if row_top < ui_state.font_picker.scroll_y {
+                        ui_state.font_picker.scroll_y = row_top;
+                    } else if row_bot > ui_state.font_picker.scroll_y + list_rect.height() {
+                        ui_state.font_picker.scroll_y = (row_bot - list_rect.height()).max(0.0);
+                    }
+                }
+            }
+            if key_enter {
+                if let Some(ref kname) = ui_state.font_picker.keyboard_focus_name {
+                    chosen_font = Some(kname.clone());
+                } else if let Some(ref hname) = ui_state.font_picker.hovered_preview_font {
+                    chosen_font = Some(hname.clone());
+                }
+            }
+
             let total_h: f32 = rows.iter().map(FontPickerRow::height).sum();
             let max_scroll = (total_h - list_rect.height()).max(0.0);
 
@@ -2919,6 +3002,8 @@ fn show_font_picker_popup(
             let mut toggle_presets = false;
             let mut download_font: Option<String> = None;
             let mut toggle_star_font: Option<String> = None;
+            let mut first_vis_row_idx: Option<usize> = None;
+            let mut last_vis_row_idx: Option<usize> = None;
 
             if preset_entries.is_empty() && rows.len() <= 1 {
                 cleartype_text.paint_center_w(
@@ -2942,6 +3027,11 @@ fn show_font_picker_popup(
                         if ry + rh < list_rect.min.y || ry > list_rect.max.y {
                             continue;
                         }
+                        if first_vis_row_idx.is_none() {
+                            first_vis_row_idx = Some(idx);
+                        }
+                        last_vis_row_idx = Some(idx);
+
                         let rr = Rect::from_min_size(Pos2::new(list_rect.min.x, ry), Vec2::new(row_w, rh));
                         let vis_rr = rr.intersect(list_rect);
                         if !vis_rr.is_positive() {
@@ -2987,7 +3077,6 @@ fn show_font_picker_popup(
                                 if *expanded {
                                     paint_chevron(ui.painter(), ch_c, false, h_col);
                                 } else {
-                                    // Compact right-pointing triangle chevron (`▸`) when collapsed.
                                     let st = Stroke::new(1.3, h_col);
                                     ui.painter().line_segment(
                                         [Pos2::new(ch_c.x - 1.5, ch_c.y - 3.0), Pos2::new(ch_c.x + 2.0, ch_c.y)],
@@ -3061,11 +3150,24 @@ fn show_font_picker_popup(
                                     )
                                 });
 
+                                let kb_focused = ui_state
+                                    .font_picker
+                                    .keyboard_focus_name
+                                    .as_deref()
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name));
                                 let any_hovered = row_resp.hovered()
                                     || star_resp.as_ref().is_some_and(egui::Response::hovered)
                                     || dl_resp.as_ref().is_some_and(egui::Response::hovered);
-                                let bg = if any_hovered {
+                                if any_hovered {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    frame_hovered_font = Some(entry.name.clone());
+                                    super::font_catalog::ensure_caption_font_loaded(
+                                        ui.ctx(),
+                                        &entry.name,
+                                        false,
+                                    );
+                                }
+                                let bg = if any_hovered || kb_focused {
                                     let c = Color32::from_rgb(0x3B, 0x3B, 0x3F);
                                     ui.painter().rect_filled(rr, CornerRadius::same(4), c);
                                     c
@@ -3073,7 +3175,7 @@ fn show_font_picker_popup(
                                     pop_bg
                                 };
 
-                                let sel = active_family == entry.name;
+                                let sel = active_family.eq_ignore_ascii_case(&entry.name);
                                 if sel {
                                     let c = Pos2::new((rr.min.x + 11.0).round(), rr.center().y.round());
                                     let cst = Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN));
@@ -3089,7 +3191,7 @@ fn show_font_picker_popup(
 
                                 let text_x = (rr.min.x + 24.0).round();
                                 let text_y = rr.center().y.round();
-                                let fg = if sel {
+                                let fg = if sel || any_hovered {
                                     Color32::WHITE
                                 } else {
                                     Color32::from_rgb(0xDC, 0xDC, 0xE2)
@@ -3098,11 +3200,13 @@ fn show_font_picker_popup(
                                 let label_w = paint_font_picker_row_label(
                                     ui,
                                     cleartype_text,
+                                    &mut ui_state.font_picker.preview_textures,
                                     entry,
                                     Pos2::new(text_x, text_y),
                                     fg,
                                     bg,
                                     max_text_w,
+                                    uv,
                                 );
 
                                 if entry.is_pro {
@@ -3140,6 +3244,27 @@ fn show_font_picker_popup(
                         }
                     }
                 });
+
+                // Prefetch WIC `fontImage` graphics for 6 rows above & below the visible viewport.
+                if let (Some(first), Some(last)) = (first_vis_row_idx, last_vis_row_idx) {
+                    let pre_lo = first.saturating_sub(6);
+                    let pre_hi = (last + 6).min(rows.len().saturating_sub(1));
+                    for ri in pre_lo..=pre_hi {
+                        if (first..=last).contains(&ri) {
+                            continue;
+                        }
+                        if let FontPickerRow::FontEntry { entry, .. } = &rows[ri]
+                            && !entry.preview_image_path.is_empty()
+                            && !entry.effect_id.is_empty()
+                        {
+                            let _ = ui_state.font_picker.preview_textures.get_or_request(
+                                ui.ctx(),
+                                &entry.effect_id,
+                                &entry.preview_image_path,
+                            );
+                        }
+                    }
+                }
             }
 
             if toggle_recent {
@@ -3156,40 +3281,142 @@ fn show_font_picker_popup(
                 ui_state.font_picker.toggle_favorite(&star_name);
             }
 
+            // 4. Draggable thin scrollbar thumb (`frame_010`..`frame_019` smooth fast scrub through 4,775+ fonts).
             if max_scroll > 0.5 {
-                let track = Rect::from_min_size(
-                    Pos2::new(list_rect.max.x - 4.0, list_rect.min.y + 2.0),
-                    Vec2::new(3.0, (list_rect.height() - 4.0).max(20.0)),
+                let track_h = (list_rect.height() - 4.0).max(20.0);
+                let track_hit = Rect::from_min_size(
+                    Pos2::new(list_rect.max.x - 10.0, list_rect.min.y + 2.0),
+                    Vec2::new(10.0, track_h),
                 );
-                let thumb_h = ((list_rect.height() / total_h) * track.height()).clamp(18.0, track.height());
-                let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
-                let thumb_y = track.min.y + (track.height() - thumb_h) * ratio;
+                let sb_resp = ui.interact(
+                    track_hit,
+                    egui::Id::NULL.with("ed_cap_font_scrollbar"),
+                    Sense::click_and_drag(),
+                );
+                let (_, thumb_h) = ::timeline::compute_font_scrollbar_thumb(
+                    list_rect.height(),
+                    total_h,
+                    track_h,
+                    ui_state.font_picker.scroll_y,
+                );
+                if sb_resp.hovered() || sb_resp.dragged() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if sb_resp.dragged() || sb_resp.clicked() {
+                    ui_state.font_picker.scrollbar_dragging = sb_resp.dragged();
+                    if let Some(pos) = sb_resp.interact_pointer_pos() {
+                        let local_y = pos.y - track_hit.min.y;
+                        ui_state.font_picker.scroll_y = ::timeline::scroll_y_from_scrollbar_drag(
+                            local_y,
+                            thumb_h,
+                            track_h,
+                            max_scroll,
+                        );
+                    }
+                } else {
+                    ui_state.font_picker.scrollbar_dragging = false;
+                }
+                let (thumb_off, thumb_h) = ::timeline::compute_font_scrollbar_thumb(
+                    list_rect.height(),
+                    total_h,
+                    track_h,
+                    ui_state.font_picker.scroll_y,
+                );
+                let active_sb = sb_resp.hovered() || sb_resp.dragged();
+                let visual_w = if active_sb { 5.0 } else { 3.0 };
+                let visual_x = list_rect.max.x - 1.0 - visual_w;
                 ui.painter().rect_filled(
-                    Rect::from_min_size(Pos2::new(track.min.x, thumb_y), Vec2::new(track.width(), thumb_h)),
+                    Rect::from_min_size(
+                        Pos2::new(visual_x, track_hit.min.y + thumb_off),
+                        Vec2::new(visual_w, thumb_h),
+                    ),
                     CornerRadius::same(2),
-                    Color32::from_rgb(0x58, 0x58, 0x60),
+                    if active_sb {
+                        Color32::from_rgb(0x88, 0x88, 0x94)
+                    } else {
+                        Color32::from_rgb(0x58, 0x58, 0x60)
+                    },
                 );
+            } else {
+                ui_state.font_picker.scrollbar_dragging = false;
             }
 
-            if scroll_y < max_scroll - 0.5 {
-                let cue_c = Pos2::new(rect.center().x, rect.max.y - footer_cue_h * 0.5);
+            // 5. Top `▲` & bottom `▾` hover-scroll cues (`VEFontSpinComboBox.qml:741-869`).
+            if ui_state.font_picker.scroll_y > 0.5 {
+                let top_cue_r = Rect::from_min_size(
+                    Pos2::new(list_rect.min.x, list_rect.min.y - 2.0),
+                    Vec2::new((list_rect.width() - 10.0).max(40.0), 12.0),
+                );
+                let top_resp = ui.interact(
+                    top_cue_r,
+                    egui::Id::NULL.with("ed_cap_font_scroll_up_cue"),
+                    Sense::hover(),
+                );
+                ui.painter().rect_filled(top_cue_r, CornerRadius::same(4), pop_bg);
                 paint_chevron(
                     ui.painter(),
-                    cue_c,
-                    false,
-                    Color32::from_rgb(0x88, 0x88, 0x92),
+                    top_cue_r.center(),
+                    true,
+                    if top_resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(0x88, 0x88, 0x92)
+                    },
                 );
+                if top_resp.hovered() {
+                    ui_state.font_picker.scroll_y =
+                        (ui_state.font_picker.scroll_y - 6.0).clamp(0.0, max_scroll);
+                    ui.ctx().request_repaint();
+                }
+            }
+            if ui_state.font_picker.scroll_y < max_scroll - 0.5 {
+                let bot_cue_r = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 6.0, rect.max.y - footer_cue_h),
+                    Vec2::new((rect.width() - 12.0).max(40.0), footer_cue_h),
+                );
+                let bot_resp = ui.interact(
+                    bot_cue_r,
+                    egui::Id::NULL.with("ed_cap_font_scroll_dn_cue"),
+                    Sense::hover(),
+                );
+                paint_chevron(
+                    ui.painter(),
+                    bot_cue_r.center(),
+                    false,
+                    if bot_resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(0x88, 0x88, 0x92)
+                    },
+                );
+                if bot_resp.hovered() {
+                    ui_state.font_picker.scroll_y =
+                        (ui_state.font_picker.scroll_y + 6.0).clamp(0.0, max_scroll);
+                    ui.ctx().request_repaint();
+                }
             }
         });
 
+    // Update live hover preview (`itemHoverd()` / `itemLeaver()`) for real-time Player rendering.
+    if frame_hovered_font.is_some() {
+        ui_state.font_picker.keyboard_focus_name = None;
+    }
+    ui_state.font_picker.hovered_preview_font =
+        frame_hovered_font.or_else(|| ui_state.font_picker.keyboard_focus_name.clone());
+
     if let Some(fam) = chosen_font {
         ui_state.font_picker.select_font(&fam);
+        super::font_catalog::ensure_caption_font_loaded(ui.ctx(), &fam, false);
         if is_text {
+            let prev = state.caption_clips.clone();
             if let Some(clip) = state.selected_text_clip_mut() {
                 let ts = clip
                     .text_style
                     .get_or_insert_with(::timeline::CaptionClip::default_text_style);
                 ts.font_family = fam;
+            }
+            if state.caption_clips != prev {
+                state.push_caption_undo_snapshot(prev);
             }
         } else {
             state.caption_style.font_family = fam;
@@ -3199,6 +3426,9 @@ fn show_font_picker_popup(
 
     if close {
         ui_state.font_picker.open = false;
+        ui_state.font_picker.hovered_preview_font = None;
+        ui_state.font_picker.keyboard_focus_name = None;
+        ui_state.font_picker.scrollbar_dragging = false;
     }
 }
 
