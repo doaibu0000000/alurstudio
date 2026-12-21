@@ -14,17 +14,19 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use capcut_core::editor::{
     ImportedMediaAsset, MediaAssetKind, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
-    VideoReduceNoiseLevel, VideoStabilizeLevel,
+    VideoReduceNoiseLevel,
 };
 use media::hidden_command;
 #[cfg(not(test))]
 use ::timeline::{parse_relight_presets_json, serialize_relight_presets_json};
 use ::timeline::{
-    RelightPresetRecord, TimelineClip, analyze_saliency_centers_luma, detect_local_ai_remix_style,
+    RelightPresetRecord, STABILIZE_SWITCHED_TOAST, StabilizeTrajectory, TimelineClip,
+    analyze_saliency_centers_luma, detect_local_ai_remix_style, stabilize_level_params,
     target_aspect_for_ai_expand_idx, target_aspect_for_auto_reframe_idx,
     track_template_sequence_luma,
 };
@@ -51,6 +53,20 @@ pub enum VideoFxAsyncEvent {
     ProcessedClipFailed {
         clip_id: u64,
         sig: u64,
+        message: String,
+    },
+    StabilizeProgress {
+        clip_id: u64,
+        pct: f32,
+    },
+    StabilizeTrajectoryReady {
+        clip_id: u64,
+        motion_sig: u64,
+        trajectory: StabilizeTrajectory,
+    },
+    StabilizeFailed {
+        clip_id: u64,
+        motion_sig: u64,
         message: String,
     },
     AutoReframeDone {
@@ -160,6 +176,216 @@ pub(super) fn ensure_video_fx_async_sender(
     tx
 }
 
+/// Resolves the level-independent cached `.trf` motion file path for `motion_sig`.
+#[must_use]
+pub(super) fn stabilize_trf_cache_path(motion_sig: u64) -> PathBuf {
+    video_basic_cache_dir().join(format!("stab_motion_{motion_sig:016x}.trf"))
+}
+
+/// Triggers real CapCut 10.0 `Video > Basic > Stabilize` motion trajectory analysis
+/// (`ffmpeg vidstabdetect=fileformat=ascii`) with 1-decimal live progress (`Processing %.1f%%`)
+/// and persistent `.trf` caching so subsequent `Level` switches are O(1) instant.
+pub(super) fn trigger_stabilize_analysis_for_clip(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+) {
+    if !clip.quick_tools.stabilize
+        || asset.kind == MediaAssetKind::Photo
+        || !Path::new(&asset.path).is_file()
+    {
+        if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&clip.id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        ui_state.stabilize_progress_pct.remove(&clip.id);
+        return;
+    }
+
+    let motion_sig = clip.stabilize_motion_signature(&asset.path);
+    if ui_state.stabilize_trajectories.contains_key(&motion_sig) {
+        ui_state.stabilize_progress_pct.remove(&clip.id);
+        ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+        ui_state.timeline_still_key = None;
+        ui_state.timeline_seek_dirty = true;
+        return;
+    }
+
+    let trf_path = stabilize_trf_cache_path(motion_sig);
+    if trf_path.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&trf_path)
+        && raw.starts_with("VID.STAB")
+    {
+        let traj = StabilizeTrajectory::from_vidstab_ascii_trf(&raw, asset.width, asset.height, asset.fps);
+        ui_state.stabilize_trajectories.insert(motion_sig, traj);
+        ui_state.stabilize_progress_pct.remove(&clip.id);
+        ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+        ui_state.timeline_still_key = None;
+        ui_state.timeline_seek_dirty = true;
+        return;
+    }
+
+    if ui_state.stabilize_in_flight.contains(&motion_sig) {
+        ui_state.stabilize_progress_pct.entry(clip.id).or_insert(0.0);
+        return;
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    ui_state.stabilize_in_flight.insert(motion_sig);
+    ui_state.stabilize_progress_pct.insert(clip.id, 0.0);
+    ui_state.stabilize_cancel_flags.insert(clip.id, Arc::clone(&cancel));
+
+    let tx = ensure_video_fx_async_sender(ui_state);
+    let clip_id = clip.id;
+    let src_path = asset.path.clone();
+    let src_w = asset.width.max(16);
+    let src_h = asset.height.max(16);
+    let src_fps = if asset.fps > 1.0 { asset.fps } else { 30.0 };
+    let trim_in = clip.trim_in_secs.max(0.0);
+    let clip_dur = (clip.trim_out_secs - clip.trim_in_secs).max(0.2);
+    let dir = video_basic_cache_dir();
+    let tmp_name = format!("stab_motion_{motion_sig:016x}.tmp.trf");
+    let final_name = format!("stab_motion_{motion_sig:016x}.trf");
+    let ctx_clone = ctx.clone();
+
+    std::thread::spawn(move || {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let _ = tx.send(VideoFxAsyncEvent::StabilizeFailed {
+                clip_id,
+                motion_sig,
+                message: format!("Cannot create cache folder: {e}"),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        let vf = format!("vidstabdetect=shakiness=6:accuracy=9:fileformat=ascii:result={tmp_name}");
+        let args = vec![
+            "-y".to_owned(),
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-progress".to_owned(),
+            "pipe:1".to_owned(),
+            "-nostats".to_owned(),
+            "-ss".to_owned(),
+            format!("{trim_in:.3}"),
+            "-t".to_owned(),
+            format!("{clip_dur:.3}"),
+            "-i".to_owned(),
+            src_path,
+            "-an".to_owned(),
+            "-vf".to_owned(),
+            vf,
+            "-f".to_owned(),
+            "null".to_owned(),
+            "-".to_owned(),
+        ];
+
+        let spawn_res = hidden_command("ffmpeg")
+            .current_dir(&dir)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+
+        let tmp_path = dir.join(&tmp_name);
+        let final_path = dir.join(&final_name);
+
+        let mut ok = false;
+        if let Ok(mut child) = spawn_res {
+            let mut last_pct = 0.0_f32;
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = child.kill();
+                        break;
+                    }
+                    if let Some(us_str) = line.strip_prefix("out_time_us=")
+                        && let Ok(us) = us_str.trim().parse::<u64>()
+                    {
+                        let pct = (((us as f64) / 1_000_000.0 / clip_dur) * 100.0)
+                            .clamp(0.1, 99.9) as f32;
+                        if pct >= last_pct + 0.3 {
+                            last_pct = pct;
+                            let _ = tx.send(VideoFxAsyncEvent::StabilizeProgress { clip_id, pct });
+                            ctx_clone.request_repaint();
+                        }
+                    }
+                }
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                ok = child
+                    .wait_with_output()
+                    .is_ok_and(|o| o.status.success() && tmp_path.is_file());
+            } else {
+                let _ = child.wait();
+            }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::StabilizeFailed {
+                clip_id,
+                motion_sig,
+                message: String::new(),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        if ok && std::fs::rename(&tmp_path, &final_path).is_ok() {
+            let raw = std::fs::read_to_string(&final_path).unwrap_or_default();
+            let trajectory = StabilizeTrajectory::from_vidstab_ascii_trf(&raw, src_w, src_h, src_fps);
+            let _ = tx.send(VideoFxAsyncEvent::StabilizeProgress {
+                clip_id,
+                pct: 100.0,
+            });
+            let _ = tx.send(VideoFxAsyncEvent::StabilizeTrajectoryReady {
+                clip_id,
+                motion_sig,
+                trajectory,
+            });
+        } else {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::StabilizeFailed {
+                clip_id,
+                motion_sig,
+                message: "Couldn't stabilize video. Try again.".to_owned(),
+            });
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+/// Cancels an active `Stabilize` job for `clip_id` (e.g. via TaskCenter `[×]` or unchecking).
+#[allow(dead_code)]
+pub(super) fn cancel_stabilize_for_clip(
+    clip_id: u64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) {
+    if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&clip_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.stabilize_progress_pct.remove(&clip_id);
+    if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == clip_id).cloned()
+        && let Some(asset) = state.media_by_id(clip.media_id)
+    {
+        let motion_sig = clip.stabilize_motion_signature(&asset.path);
+        ui_state.stabilize_in_flight.remove(&motion_sig);
+    }
+    let prev_sel = state.selected_timeline_clip_id;
+    state.selected_timeline_clip_id = Some(clip_id);
+    let _ = state.set_stabilize_enabled(false);
+    state.selected_timeline_clip_id = prev_sel;
+    ui_state.timeline_still_key = None;
+    ui_state.timeline_seek_dirty = true;
+    ui_state.show_timeline_toast("Video stabilization canceled", now);
+}
+
 /// Resolves the effective media path for `clip` in Player / Playback / Export:
 /// returns the content-addressed cached `.mp4` if a heavy FFmpeg `Video > Basic` effect
 /// has finished processing for this clip's current signature, otherwise returns `asset.path`.
@@ -196,11 +422,9 @@ pub(super) fn build_video_fx_ffmpeg_plan(
 
     if q.stabilize && !is_photo {
         needs_vidstab = true;
-        (vidstab_smoothing, vidstab_zoom) = match q.stabilize_level {
-            VideoStabilizeLevel::Recommended => (10, 4),
-            VideoStabilizeLevel::MinimumCut => (6, 0),
-            VideoStabilizeLevel::MostStable => (24, 8),
-        };
+        let p = stabilize_level_params(q.stabilize_level);
+        vidstab_smoothing = p.vidstab_smoothing;
+        vidstab_zoom = p.vidstab_zoom;
         labels.push("Stabilizing");
     }
 
@@ -398,6 +622,12 @@ pub(super) fn trigger_video_fx_processing_for_clip(
     let Some(plan) = build_video_fx_ffmpeg_plan(clip, asset.width, asset.height, is_photo) else {
         return;
     };
+    // Stabilize-only clips use our level-independent `.trf` motion analyzer + O(1) live warp
+    // so switching `Recommended` / `Minimum cut` / `Most stable` never triggers a slow re-encode.
+    if plan.needs_vidstab && plan.vf_chain.is_empty() && plan.ai_expand_dims.is_none() {
+        trigger_stabilize_analysis_for_clip(clip, asset, ui_state, ctx, ctx.input(|i| i.time));
+        return;
+    }
 
     let dir = video_basic_cache_dir();
     let ext = if is_photo { "png" } else { "mp4" };
@@ -421,6 +651,7 @@ pub(super) fn trigger_video_fx_processing_for_clip(
 
     let tx = ensure_video_fx_async_sender(ui_state);
     let clip_id = clip.id;
+    let clip_motion_sig = clip.stabilize_motion_signature(&asset.path);
     let src_path = asset.path.clone();
     let total_secs = asset.duration_secs.max(0.2);
     let ctx_clone = ctx.clone();
@@ -438,25 +669,36 @@ pub(super) fn trigger_video_fx_processing_for_clip(
 
         let mut filters = Vec::new();
         let trf_name = format!("stab_{sig:016x}.trf");
+        let shared_trf = stabilize_trf_cache_path(clip_motion_sig);
         if plan.needs_vidstab {
-            let pass1 = hidden_command("ffmpeg")
-                .current_dir(&dir)
-                .args([
-                    "-y",
-                    "-v",
-                    "error",
-                    "-i",
-                    &src_path,
-                    "-vf",
-                    &format!("vidstabdetect=shakiness=6:accuracy=9:result={trf_name}"),
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .output();
-            if pass1.is_ok_and(|o| o.status.success()) && dir.join(&trf_name).is_file() {
+            let active_trf = if shared_trf.is_file() {
+                shared_trf.file_name().map(|n| n.to_string_lossy().into_owned())
+            } else {
+                let pass1 = hidden_command("ffmpeg")
+                    .current_dir(&dir)
+                    .args([
+                        "-y",
+                        "-v",
+                        "error",
+                        "-i",
+                        &src_path,
+                        "-vf",
+                        &format!("vidstabdetect=shakiness=6:accuracy=9:fileformat=ascii:result={trf_name}"),
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .output();
+                if pass1.is_ok_and(|o| o.status.success()) && dir.join(&trf_name).is_file() {
+                    let _ = std::fs::copy(dir.join(&trf_name), &shared_trf);
+                    Some(trf_name.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(trf_file) = active_trf {
                 filters.push(format!(
-                    "vidstabtransform=input={trf_name}:smoothing={}:zoom={}:interpol=bicubic",
+                    "vidstabtransform=input={trf_file}:smoothing={}:zoom={}:interpol=bicubic",
                     plan.vidstab_smoothing, plan.vidstab_zoom
                 ));
             } else {
@@ -931,6 +1173,68 @@ pub(super) fn handle_video_basic_action(
                 start_timeline_playback_engine(state, ui_state, ctx);
             }
         }
+        VideoBasicAction::ToggleStabilize(enabled) => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    if enabled {
+                        trigger_stabilize_analysis_for_clip(&clip, &asset, ui_state, ctx, now);
+                    } else {
+                        if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&cid) {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                        ui_state.stabilize_progress_pct.remove(&cid);
+                        let msig = clip.stabilize_motion_signature(&asset.path);
+                        ui_state.stabilize_in_flight.remove(&msig);
+                    }
+                    // Also refresh combined cache if other heavy effects are active on this clip.
+                    let is_photo = asset.kind == MediaAssetKind::Photo;
+                    if let Some(plan) = build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
+                        && (!plan.vf_chain.is_empty() || plan.ai_expand_dims.is_some())
+                    {
+                        trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                    }
+                }
+            }
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            if state.is_playing {
+                start_timeline_playback_engine(state, ui_state, ctx);
+            }
+        }
+        VideoBasicAction::StabilizeLevelSwitched => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            let mut any_stabilize_active = false;
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && clip.quick_tools.stabilize
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    any_stabilize_active = true;
+                    let msig = clip.stabilize_motion_signature(&asset.path);
+                    if !ui_state.stabilize_trajectories.contains_key(&msig) {
+                        trigger_stabilize_analysis_for_clip(&clip, &asset, ui_state, ctx, now);
+                    }
+                    // Refresh combined heavy cache only when another heavy effect is also enabled.
+                    let is_photo = asset.kind == MediaAssetKind::Photo;
+                    if let Some(plan) = build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
+                        && (!plan.vf_chain.is_empty() || plan.ai_expand_dims.is_some())
+                    {
+                        trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                    }
+                }
+            }
+            if any_stabilize_active {
+                ui_state.show_timeline_toast(STABILIZE_SWITCHED_TOAST, now);
+            }
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            if state.is_playing {
+                start_timeline_playback_engine(state, ui_state, ctx);
+            }
+        }
         VideoBasicAction::RunAiRemove => {
             if let Some(clip) = state.selected_timeline_clip().cloned() {
                 if clip.meta.basic_fx.ai_remove_strokes.is_empty() {
@@ -1145,6 +1449,7 @@ pub(super) fn poll_video_basic_async(
                 if state.is_playing {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
+                ui_state.task_center_last_finished = Some((label.clone(), now));
                 ui_state.show_toast(format!("{label} applied"), now);
             }
             VideoFxAsyncEvent::ProcessedClipFailed {
@@ -1155,6 +1460,45 @@ pub(super) fn poll_video_basic_async(
                 ui_state.video_fx_in_flight.remove(&(clip_id, sig));
                 ui_state.video_fx_progress.remove(&clip_id);
                 ui_state.show_toast(message, now);
+            }
+            VideoFxAsyncEvent::StabilizeProgress { clip_id, pct } => {
+                let cancelled = ui_state
+                    .stabilize_cancel_flags
+                    .get(&clip_id)
+                    .is_some_and(|f| f.load(Ordering::Relaxed));
+                if !cancelled {
+                    ui_state.stabilize_progress_pct.insert(clip_id, pct);
+                }
+            }
+            VideoFxAsyncEvent::StabilizeTrajectoryReady {
+                clip_id,
+                motion_sig,
+                trajectory,
+            } => {
+                ui_state.stabilize_in_flight.remove(&motion_sig);
+                ui_state.stabilize_progress_pct.remove(&clip_id);
+                ui_state.stabilize_cancel_flags.remove(&clip_id);
+                ui_state.stabilize_trajectories.insert(motion_sig, trajectory);
+                ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+                ui_state.timeline_clip_still_keys.remove(&clip_id);
+                ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
+                ui_state.timeline_still_key = None;
+                ui_state.timeline_seek_dirty = true;
+                if state.is_playing {
+                    start_timeline_playback_engine(state, ui_state, ui.ctx());
+                }
+            }
+            VideoFxAsyncEvent::StabilizeFailed {
+                clip_id,
+                motion_sig,
+                message,
+            } => {
+                ui_state.stabilize_in_flight.remove(&motion_sig);
+                ui_state.stabilize_progress_pct.remove(&clip_id);
+                ui_state.stabilize_cancel_flags.remove(&clip_id);
+                if !message.is_empty() {
+                    ui_state.show_timeline_toast(message, now);
+                }
             }
             VideoFxAsyncEvent::AutoReframeDone {
                 clip_id,

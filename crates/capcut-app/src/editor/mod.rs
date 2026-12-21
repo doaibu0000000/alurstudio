@@ -835,6 +835,20 @@ pub struct EditorUiState {
     pub video_fx_cache: HashMap<(u64, u64), std::path::PathBuf>,
     pub video_fx_in_flight: HashSet<(u64, u64)>,
     pub video_fx_progress: HashMap<u64, (String, u8)>,
+    /// Live 1-decimal `Video > Basic > Stabilize` analysis progress per `clip_id` (`0.0..=100.0`).
+    pub stabilize_progress_pct: HashMap<u64, f32>,
+    /// Cached level-independent `StabilizeTrajectory` keyed by `clip.stabilize_motion_signature`.
+    pub stabilize_trajectories: HashMap<u64, ::timeline::StabilizeTrajectory>,
+    /// Active `motion_sig` currently being analyzed by FFmpeg `vidstabdetect`.
+    pub stabilize_in_flight: HashSet<u64>,
+    /// Per-clip cancellation flags for active `Stabilize` background workers.
+    pub stabilize_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// CapCut 10.0 `TaskCenterComboBox.qml` recently completed feature `(label, completed_at_secs)`
+    /// held for 3.0s (`"Stabilize applied"`) before returning Player header to `"Player-Timeline 01"`.
+    pub task_center_last_finished: Option<(String, f64)>,
+    /// True while CapCut 10.0 `TaskCenterPanel.qml` dropdown is open beneath the Player header.
+    #[allow(dead_code)]
+    pub task_center_popup_open: bool,
     pub video_fx_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
     pub timeline_clip_fx_sigs: HashMap<u64, Option<u64>>,
     pub relight_saved_presets: Vec<::timeline::RelightPresetRecord>,
