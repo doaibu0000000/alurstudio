@@ -3701,6 +3701,8 @@ pub struct CaptionStyle {
     pub case_mode: CaptionCaseMode,
     /// Primary text fill color (`[R, G, B, A]`, default opaque white `#FFFFFF`).
     pub color_rgba: [u8; 4],
+    /// Keyframed primary text fill color stops (`KFTypeTextColor`, sorted by clip-local seconds).
+    pub color_keyframes: Vec<crate::text_basic_ops::TextColorKeyframe>,
     /// Extra horizontal glyph tracking (`Character` spacing in UI units, default `0.0`).
     pub char_spacing: f32,
     /// Extra vertical line spacing (`Line` spacing in UI units, default `0.0`).
@@ -3798,6 +3800,7 @@ impl Default for CaptionStyle {
             italic: false,
             case_mode: CaptionCaseMode::Original,
             color_rgba: [255, 255, 255, 255],
+            color_keyframes: Vec::new(),
             char_spacing: 0.0,
             line_spacing: 0.0,
             alignment: CaptionTextAlignment::Center,
@@ -4113,21 +4116,7 @@ impl CaptionStyle {
             CaptionCaseMode::Original => raw.to_owned(),
             CaptionCaseMode::Upper => raw.to_uppercase(),
             CaptionCaseMode::Lower => raw.to_lowercase(),
-            CaptionCaseMode::Title => raw
-                .split_whitespace()
-                .map(|w| {
-                    let mut chars = w.chars();
-                    match chars.next() {
-                        Some(first) => {
-                            let mut s = first.to_uppercase().to_string();
-                            s.push_str(&chars.as_str().to_lowercase());
-                            s
-                        }
-                        None => String::new(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
+            CaptionCaseMode::Title => crate::text_basic_ops::transform_text_title_case(raw),
         }
     }
 }
