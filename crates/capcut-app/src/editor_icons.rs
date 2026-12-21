@@ -91,10 +91,20 @@ pub struct EditorIconTextures {
     pub import_from_device: TextureHandle,
     pub import_from_library: TextureHandle,
     pub favorites_empty_box: TextureHandle,
+    #[allow(dead_code)]
+    pub text_collection_empty: TextureHandle,
+    #[allow(dead_code)]
+    pub media_common_empty: TextureHandle,
     pub presets_empty_icon: TextureHandle,
     pub brand_assets_empty_icon: TextureHandle,
     pub brand_refresh: TextureHandle,
     pub brand_settings: TextureHandle,
+    #[allow(dead_code)]
+    pub panel_refresh_exact: TextureHandle,
+    #[allow(dead_code)]
+    pub panel_settings_exact: TextureHandle,
+    #[allow(dead_code)]
+    pub ai_font_delete_trash: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
     pub media_bar_search: TextureHandle,
     pub media_bar_search_btn: TextureHandle,
@@ -373,10 +383,15 @@ impl EditorIconTextures {
             import_from_device: upload("ed_import_from_device", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_DEVICE),
             import_from_library: upload("ed_import_from_library", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_LIBRARY),
             favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            text_collection_empty: upload("ed_text_collection_empty", 48.0, 48.0, 48, 48, OPS_TEXT_COLLECTION_EMPTY),
+            media_common_empty: upload("ed_media_common_empty", 49.0, 48.0, 49, 48, OPS_MEDIA_COMMON_EMPTY),
             presets_empty_icon: upload("ed_presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
             brand_assets_empty_icon: upload("ed_brand_assets_empty_icon", 36.0, 32.0, 36, 32, OPS_BRAND_ASSETS_EMPTY_ICON),
             brand_refresh: upload("ed_brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
             brand_settings: upload("ed_brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
+            panel_refresh_exact: upload("ed_panel_refresh_exact", 16.0, 16.0, 16, 16, OPS_PANEL_REFRESH_EXACT),
+            panel_settings_exact: upload("ed_panel_settings_exact", 18.0, 18.0, 18, 18, OPS_PANEL_SETTINGS_EXACT),
+            ai_font_delete_trash: upload("ed_ai_font_delete_trash", 24.0, 24.0, 18, 18, OPS_AI_FONT_DELETE_TRASH),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             media_bar_search: upload("ed_media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
             media_bar_search_btn: upload("ed_media_bar_search_btn", 25.0, 25.0, 24, 24, OPS_MEDIA_BAR_SEARCH_BTN),
@@ -1396,6 +1411,63 @@ const OPS_BRAND_SETTINGS: &[DrawOp] = &[
         path: "M8.0 2.2L13.0 5.1L13.0 10.9L8.0 13.8L3.0 10.9L3.0 5.1ZM8.0 6.1C9.05 6.1 9.9 6.95 9.9 8.0C9.9 9.05 9.05 9.9 8.0 9.9C6.95 9.9 6.1 9.05 6.1 8.0C6.1 6.95 6.95 6.1 8.0 6.1Z",
         width: 1.35,
         color: Color32::from_rgb(0xC8, 0xC8, 0xCE),
+    },
+];
+
+// CapCut 10.0.0.4298 REA SVG: `MaterialPanel/resource/Base/collection_empty_icon.svg` (`48×48`, `#6C6C6C`).
+const OPS_TEXT_COLLECTION_EMPTY: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M36 13V11.5C36 10.3954 35.1046 9.5 34 9.5H13.5C12.3954 9.5 11.5 10.3954 11.5 11.5V13H13.5V11.5H34V13H36ZM37 17H11L11 34H37V17ZM11 15C9.89543 15 9 15.8954 9 17V34C9 35.1046 9.89543 36 11 36H37C38.1046 36 39 35.1046 39 34V17C39 15.8954 38.1046 15 37 15H11ZM24.8471 21.2274C24.7078 20.9355 24.2922 20.9355 24.1529 21.2274L23.1498 23.3295C23.0938 23.447 22.982 23.5282 22.853 23.5452L20.5438 23.8496C20.2231 23.8919 20.0947 24.2871 20.3293 24.5098L22.0185 26.1134C22.1129 26.203 22.1556 26.3343 22.1319 26.4624L21.7078 28.7525C21.6489 29.0706 21.9852 29.3149 22.2695 29.1606L24.3165 28.0496C24.431 27.9875 24.569 27.9875 24.6835 28.0496L26.7305 29.1606C27.0148 29.3149 27.3511 29.0706 27.2922 28.7525L26.8681 26.4624C26.8444 26.3343 26.8871 26.203 26.9815 26.1134L28.6707 24.5098C28.9053 24.2871 28.7769 23.8919 28.4562 23.8496L26.147 23.5452C26.018 23.5282 25.9062 23.447 25.8502 23.3295L24.8471 21.2274Z",
+        color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
+    },
+];
+
+// CapCut 10.0.0.4298 REA SVG: `MaterialPanel/resource/Base/media_common_empty_icon.svg` (`49×48`, `#6C6C6C`).
+const OPS_MEDIA_COMMON_EMPTY: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M38.5 25.0003V32.8002C38.5 33.9048 37.6046 34.8002 36.5 34.8002H12.5C11.3954 34.8002 10.5 33.9048 10.5 32.8002V25.0003H18.4763L20.0218 26.1867C20.3712 26.4549 20.7993 26.6003 21.2397 26.6003H27.7605C28.201 26.6003 28.6291 26.4549 28.9784 26.1867L30.5239 25.0003H38.5ZM38.3359 23.0003C38.2879 22.8892 38.2298 22.7822 38.1618 22.6807L32.4073 14.0874C32.0361 13.533 31.4128 13.2002 30.7455 13.2002H18.2545C17.5872 13.2002 16.9639 13.533 16.5927 14.0874L10.8382 22.6807C10.7702 22.7822 10.7121 22.8892 10.6641 23.0003H18.4763C18.9167 23.0003 19.3449 23.1456 19.6942 23.4138L21.2397 24.6003H27.7605L29.306 23.4138C29.6554 23.1456 30.0835 23.0003 30.5239 23.0003H38.3359ZM40.5 32.8002V23.7936C40.5 23.0011 40.2646 22.2264 39.8236 21.5679L34.0691 12.9746C33.3266 11.8657 32.08 11.2002 30.7455 11.2002H18.2545C16.92 11.2002 15.6734 11.8657 14.9309 12.9745L9.17637 21.5679C8.73541 22.2264 8.5 23.0011 8.5 23.7936V32.8002C8.5 35.0093 10.2909 36.8002 12.5 36.8002H36.5C38.7091 36.8002 40.5 35.0093 40.5 32.8002Z",
+        color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
+    },
+];
+
+// CapCut 10.0.0.4298 REA SVG: `MaterialPanel/resource/Base/panel_refresh.svg` (`16×16`, `#D4D4D4`).
+const OPS_PANEL_REFRESH_EXACT: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M3.15723 6.19304C3.89006 4.2305 5.78174 2.83301 7.99983 2.83301C10.8538 2.83301 13.1674 5.14659 13.1674 8.00054L14.3701 6.19304",
+        width: 1.25,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M12.8428 9.805C12.1099 11.7675 10.2183 13.165 8.00017 13.165C5.14622 13.165 2.83264 10.8515 2.83264 7.99751L1.62992 9.80501",
+        width: 1.25,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// CapCut 10.0.0.4298 REA SVG: `MaterialPanel/resource/Base/panel_settings.svg` (`18×18`, `#D4D4D4`).
+const OPS_PANEL_SETTINGS_EXACT: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M14.4655 6.52481V6.16397L14.153 5.98355L9.21662 3.13355L8.90412 2.95312L8.59162 3.13355L3.65527 5.98355L3.34277 6.16397L3.34277 6.52481L3.34277 12.2248L3.34277 12.5857L3.65527 12.7661L8.59162 15.6161L8.90412 15.7965L9.21662 15.6161L14.153 12.7661L14.4655 12.5857V12.2248V6.52481ZM4.59277 6.88566L8.90412 4.3965L13.2155 6.88566V11.864L8.90412 14.3531L4.59277 11.864L4.59277 6.88566ZM7.7291 9.37479C7.7291 8.72586 8.25517 8.19979 8.9041 8.19979C9.55304 8.19979 10.0791 8.72586 10.0791 9.37479C10.0791 10.0237 9.55304 10.5498 8.9041 10.5498C8.25517 10.5498 7.7291 10.0237 7.7291 9.37479ZM8.9041 6.94979C7.56481 6.94979 6.4791 8.0355 6.4791 9.37479C6.4791 10.7141 7.56481 11.7998 8.9041 11.7998C10.2434 11.7998 11.3291 10.7141 11.3291 9.37479C11.3291 8.0355 10.2434 6.94979 8.9041 6.94979Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// CapCut 10.0.0.4298 REA SVG: `MaterialPanel/resource/ai_generate/ai_generate_delete.svg` (`24×24`, `#D4D4D4`).
+const OPS_AI_FONT_DELETE_TRASH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M7.47949 7.00342H16.5784V17.7053H7.47949V7.00342Z",
+        width: 1.4256,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M12.0292 4.78101V7.00343",
+        width: 1.4256,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M5.20508 7.00332H18.8534",
+        width: 1.4256,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
     },
 ];
 
@@ -2859,10 +2931,15 @@ mod tests {
             ("import_from_device", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_DEVICE),
             ("import_from_library", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_LIBRARY),
             ("favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            ("text_collection_empty", 48.0, 48.0, 48, 48, OPS_TEXT_COLLECTION_EMPTY),
+            ("media_common_empty", 49.0, 48.0, 49, 48, OPS_MEDIA_COMMON_EMPTY),
             ("presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
             ("brand_assets_empty_icon", 36.0, 32.0, 36, 32, OPS_BRAND_ASSETS_EMPTY_ICON),
             ("brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
             ("brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
+            ("panel_refresh_exact", 16.0, 16.0, 16, 16, OPS_PANEL_REFRESH_EXACT),
+            ("panel_settings_exact", 18.0, 18.0, 18, 18, OPS_PANEL_SETTINGS_EXACT),
+            ("ai_font_delete_trash", 24.0, 24.0, 18, 18, OPS_AI_FONT_DELETE_TRASH),
             ("filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ("ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
