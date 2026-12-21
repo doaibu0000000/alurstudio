@@ -1048,7 +1048,10 @@ pub(super) fn show_player_panel(
             });
         }
     }
+    let text_card_previewing =
+        selected_asset.is_none() && ui_state.default_text_card_hovered && !ui_state.dragging_default_text;
     let show_task_center = selected_asset.is_none()
+        && !text_card_previewing
         && (!tc_tasks.is_empty() || ui_state.task_center_last_finished.is_some());
     if !show_task_center {
         ui_state.task_center_popup_open = false;
@@ -1069,9 +1072,13 @@ pub(super) fn show_player_panel(
             now,
         );
     } else {
-        let header_title: &str = selected_asset
-            .as_ref()
-            .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label());
+        let header_title: &str = if text_card_previewing {
+            "Previewing — Text"
+        } else {
+            selected_asset
+                .as_ref()
+                .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label())
+        };
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round()),
@@ -1176,7 +1183,46 @@ pub(super) fn show_player_panel(
     let mut timeline_canvas_safe_area_valid = false;
     let mut active_zoomed_frame: Option<Rect> = None;
 
-    if let Some(ref asset) = selected_asset {
+    if text_card_previewing {
+        ui_state.player_edit_drag = None;
+        ui_state.player_caption_edit_drag = None;
+        if canvas_rect.is_positive() {
+            let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+            let (pw, ph) = state
+                .timeline_canvas_dimensions()
+                .map_or((1920.0_f32, 1080.0_f32), |(w, h)| (w as f32, h as f32));
+            let (preview_rect, _) =
+                compute_player_frame_rect_zoomed(canvas_rect, pw, ph, 1.0, ppp);
+            let frame_painter = ui.painter().with_clip_rect(preview_rect.intersect(canvas_rect));
+            frame_painter.rect_filled(preview_rect, CornerRadius::ZERO, Color32::BLACK);
+            let desired_px = ::timeline::text_overlay_em_px(
+                preview_rect.width(),
+                preview_rect.height(),
+                ::timeline::TEXT_FONT_SIZE_DEFAULT,
+                1.0,
+            );
+            let (raster_px, gpu_scale) = ::timeline::quantize_text_raster_px(desired_px);
+            let font_id = egui::FontId::new(
+                raster_px,
+                resolve_caption_font_family("System", false),
+            );
+            let gal = layout_caption_line_scaled(
+                &frame_painter,
+                "Default text",
+                &font_id,
+                gpu_scale,
+                Color32::WHITE,
+                false,
+                0.0,
+            );
+            let sz = gal.size();
+            let pos = Pos2::new(
+                (preview_rect.center().x - sz.x * 0.5).round(),
+                (preview_rect.center().y - sz.y * 0.5).round(),
+            );
+            frame_painter.galley(pos, gal, Color32::TRANSPARENT);
+        }
+    } else if let Some(ref asset) = selected_asset {
         ui_state.player_edit_drag = None;
         ui_state.player_caption_edit_drag = None;
         if asset.kind == MediaAssetKind::Audio {
@@ -2182,11 +2228,66 @@ fn layout_caption_line(
     painter.layout_job(job)
 }
 
+fn scale_caption_galley(
+    galley: std::sync::Arc<egui::Galley>,
+    scale: f32,
+) -> std::sync::Arc<egui::Galley> {
+    if (scale - 1.0).abs() < 1e-4 || galley.is_empty() {
+        return galley;
+    }
+    let scale_rect = |r: Rect| {
+        if r.min.x.is_finite() && r.max.x.is_finite() && r.min.y.is_finite() && r.max.y.is_finite()
+        {
+            Rect::from_min_max(
+                Pos2::new(r.min.x * scale, r.min.y * scale),
+                Pos2::new(r.max.x * scale, r.max.y * scale),
+            )
+        } else {
+            r
+        }
+    };
+    let mut scaled = (*galley).clone();
+    scaled.rect = scale_rect(scaled.rect);
+    scaled.mesh_bounds = scale_rect(scaled.mesh_bounds);
+    for placed in &mut scaled.rows {
+        placed.pos = Pos2::new(placed.pos.x * scale, placed.pos.y * scale);
+        let row = std::sync::Arc::make_mut(&mut placed.row);
+        row.size *= scale;
+        row.visuals.mesh_bounds = scale_rect(row.visuals.mesh_bounds);
+        // Leave `v.uv` untouched in texel coordinates so epaint's Tessellator normalizes
+        // against the final end-of-frame font atlas resolution.
+        for v in &mut row.visuals.mesh.vertices {
+            v.pos = Pos2::new(v.pos.x * scale, v.pos.y * scale);
+        }
+    }
+    std::sync::Arc::new(scaled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_caption_line_scaled(
+    painter: &egui::Painter,
+    line: &str,
+    font_id: &egui::FontId,
+    gpu_scale: f32,
+    color: Color32,
+    italic: bool,
+    char_spacing_px: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let raster_spacing = if gpu_scale > 1e-4 {
+        char_spacing_px / gpu_scale
+    } else {
+        char_spacing_px
+    };
+    let gal = layout_caption_line(painter, line, font_id, color, italic, raster_spacing);
+    scale_caption_galley(gal, gpu_scale)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_centered_caption_line(
     painter: &egui::Painter,
     line: &str,
     font_id: &egui::FontId,
+    gpu_scale: f32,
     center_x: f32,
     y: f32,
     pivot_center: Pos2,
@@ -2201,11 +2302,12 @@ fn paint_centered_caption_line(
     style: &::timeline::CaptionStyle,
     opacity_mul: f32,
 ) -> Vec2 {
+    let desired_px = font_id.size * gpu_scale.max(0.01);
     let active_effect = style
         .text_effect_index
         .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx));
     let effect_plan = active_effect.map(|spec| {
-        let fx_scale = (font_id.size / 18.0).clamp(0.75, 4.5);
+        let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
         super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
     });
     let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
@@ -2213,7 +2315,15 @@ fn paint_centered_caption_line(
         || Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a())),
         |p| p.fill_color,
     );
-    let fg_galley = layout_caption_line(painter, line, font_id, eff_fill, italic, char_spacing_px);
+    let fg_galley = layout_caption_line_scaled(
+        painter,
+        line,
+        font_id,
+        gpu_scale,
+        eff_fill,
+        italic,
+        char_spacing_px,
+    );
     let sz = fg_galley.size();
     let aligned_x = match alignment {
         ::timeline::CaptionTextAlignment::Left => box_left_x,
@@ -2240,6 +2350,7 @@ fn paint_centered_caption_line(
             painter,
             line,
             font_id,
+            gpu_scale,
             local_pos,
             sz,
             pivot_center,
@@ -2263,7 +2374,15 @@ fn paint_centered_caption_line(
 
     if let Some(plan) = effect_plan.as_ref() {
         for pass in &plan.passes {
-            let p_gal = layout_caption_line(painter, line, font_id, pass.color, italic, char_spacing_px);
+            let p_gal = layout_caption_line_scaled(
+                painter,
+                line,
+                font_id,
+                gpu_scale,
+                pass.color,
+                italic,
+                char_spacing_px,
+            );
             if pass.ring_radius > 0.05 {
                 let r = pass.ring_radius;
                 for (dx, dy) in [
@@ -2288,8 +2407,16 @@ fn paint_centered_caption_line(
         let [gr, gg, gb, ga] = style.glow_color_rgba;
         let glow_alpha = mod_alpha(((ga as f32) * (style.glow_intensity / 100.0) * 0.34).round() as u8);
         let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, glow_alpha);
-        let glow_galley = layout_caption_line(painter, line, font_id, glow_col, italic, char_spacing_px);
-        let r = (style.glow_range * 0.08 * (font_id.size / 18.0).clamp(0.7, 3.0)).clamp(1.2, 10.0);
+        let glow_galley = layout_caption_line_scaled(
+            painter,
+            line,
+            font_id,
+            gpu_scale,
+            glow_col,
+            italic,
+            char_spacing_px,
+        );
+        let r = (style.glow_range * 0.08 * (desired_px / 18.0).clamp(0.7, 3.0)).clamp(1.2, 10.0);
         for (dx, dy) in [
             (-r, 0.0),
             (r, 0.0),
@@ -2306,46 +2433,58 @@ fn paint_centered_caption_line(
         let [sr, sg, sb, sa] = style.shadow_color_rgba;
         let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round() as u8);
         let rad = style.shadow_angle_deg.to_radians();
-        let dist = (style.shadow_distance * 0.16 * (font_id.size / 18.0).clamp(0.6, 3.0)).clamp(0.5, 24.0);
+        let dist = (style.shadow_distance * 0.16 * (desired_px / 18.0).clamp(0.6, 3.0)).clamp(0.5, 24.0);
         let base_off = Vec2::new(rad.cos() * dist, -rad.sin() * dist);
         let blur = (style.shadow_blur * 0.06).clamp(0.0, 6.0);
         if blur > 0.6 {
             let pass_col = Color32::from_rgba_unmultiplied(sr, sg, sb, ((sh_a as f32) * 0.45) as u8);
-            let sg_gal = layout_caption_line(painter, line, font_id, pass_col, italic, char_spacing_px);
+            let sg_gal = layout_caption_line_scaled(
+                painter,
+                line,
+                font_id,
+                gpu_scale,
+                pass_col,
+                italic,
+                char_spacing_px,
+            );
             for (bx, by) in [(-blur, 0.0), (blur, 0.0), (0.0, -blur), (0.0, blur)] {
                 draw_galley_at(sg_gal.clone(), local_pos + base_off + Vec2::new(bx, by));
             }
         }
-        let sh_gal = layout_caption_line(
+        let sh_gal = layout_caption_line_scaled(
             painter,
             line,
             font_id,
+            gpu_scale,
             Color32::from_rgba_unmultiplied(sr, sg, sb, sh_a),
             italic,
             char_spacing_px,
         );
         draw_galley_at(sh_gal, local_pos + base_off);
     } else if !style.background_enabled && style.bubble_style_index.is_none() && effect_plan.is_none() {
-        let ambient = layout_caption_line(
+        let ambient = layout_caption_line_scaled(
             painter,
             line,
             font_id,
+            gpu_scale,
             Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(18)),
             italic,
             char_spacing_px,
         );
-        let drop_near = layout_caption_line(
+        let drop_near = layout_caption_line_scaled(
             painter,
             line,
             font_id,
+            gpu_scale,
             Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(44)),
             italic,
             char_spacing_px,
         );
-        let drop_far = layout_caption_line(
+        let drop_far = layout_caption_line_scaled(
             painter,
             line,
             font_id,
+            gpu_scale,
             Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(22)),
             italic,
             char_spacing_px,
@@ -2360,8 +2499,16 @@ fn paint_centered_caption_line(
     if style.stroke_enabled && style.stroke_thickness > 0.1 {
         let [kr, kg, kb, ka] = style.stroke_color_rgba;
         let st_col = Color32::from_rgba_unmultiplied(kr, kg, kb, mod_alpha(ka));
-        let st_gal = layout_caption_line(painter, line, font_id, st_col, italic, char_spacing_px);
-        let t = (style.stroke_thickness * 0.055 * (font_id.size / 18.0).clamp(0.7, 3.0)).clamp(0.8, 6.0);
+        let st_gal = layout_caption_line_scaled(
+            painter,
+            line,
+            font_id,
+            gpu_scale,
+            st_col,
+            italic,
+            char_spacing_px,
+        );
+        let t = (style.stroke_thickness * 0.055 * (desired_px / 18.0).clamp(0.7, 3.0)).clamp(0.8, 6.0);
         for (dx, dy) in [
             (-t, 0.0),
             (t, 0.0),
@@ -2393,13 +2540,14 @@ fn paint_centered_caption_line(
         }
     }
     if underline {
-        let uy = local_pos.y + sz.y - 1.5;
+        let ul_thickness = (desired_px * 0.065).max(1.2);
+        let uy = local_pos.y + sz.y - (desired_px * 0.08).max(1.5);
         painter.line_segment(
             [
                 rot_pt(Pos2::new(local_pos.x, uy)),
                 rot_pt(Pos2::new(local_pos.x + sz.x, uy)),
             ],
-            Stroke::new(1.2, eff_fill),
+            Stroke::new(ul_thickness, eff_fill),
         );
     }
     sz
@@ -2411,6 +2559,7 @@ fn paint_curved_caption_line(
     painter: &egui::Painter,
     line: &str,
     font_id: &egui::FontId,
+    gpu_scale: f32,
     local_pos: Pos2,
     sz: Vec2,
     pivot_center: Pos2,
@@ -2423,7 +2572,15 @@ fn paint_curved_caption_line(
 ) -> Vec2 {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= 1 || sz.x <= 1.0 {
-        let gal = layout_caption_line(painter, line, font_id, fill, italic, char_spacing_px);
+        let gal = layout_caption_line_scaled(
+            painter,
+            line,
+            font_id,
+            gpu_scale,
+            fill,
+            italic,
+            char_spacing_px,
+        );
         painter.galley(local_pos, gal, Color32::TRANSPARENT);
         return sz;
     }
@@ -2438,7 +2595,7 @@ fn paint_curved_caption_line(
     for ch in chars {
         let mut sbuf = [0u8; 4];
         let gs = ch.encode_utf8(&mut sbuf);
-        let cgal = layout_caption_line(painter, gs, font_id, fill, italic, 0.0);
+        let cgal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, fill, italic, 0.0);
         let gw = cgal.size().x.max(2.0);
         let u = ((adv_x + gw * 0.5) / sz.x.max(1.0)) - 0.5;
         let theta = u * sweep;
@@ -2460,7 +2617,15 @@ fn paint_curved_caption_line(
         );
         if let Some(plan) = effect_plan {
             for pass in plan.passes.iter().take(2) {
-                let pgal = layout_caption_line(painter, gs, font_id, pass.color, italic, 0.0);
+                let pgal = layout_caption_line_scaled(
+                    painter,
+                    gs,
+                    font_id,
+                    gpu_scale,
+                    pass.color,
+                    italic,
+                    0.0,
+                );
                 let off = pass.offset
                     + if pass.ring_radius > 0.05 {
                         Vec2::new(pass.ring_radius * 0.55, pass.ring_radius * 0.55)
@@ -2537,10 +2702,16 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) primary_lines: Vec<String>,
     bi_lines: Vec<String>,
     pub(super) font_id: egui::FontId,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) desired_font_px: f32,
+    pub(super) font_gpu_scale: f32,
     bi_font_id: egui::FontId,
+    bi_gpu_scale: f32,
     line_pitch: f32,
     bi_pitch: f32,
     bi_gap: f32,
+    side_pad: f32,
+    top_pad: f32,
     scale: f32,
     pos_offset_norm: [f32; 2],
     pub(super) default_y_frac: f32,
@@ -2635,15 +2806,36 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         let fixed_width_norm = clip.effective_fixed_width_norm(style);
         let rotation_deg = clip.effective_rotation_deg(style) + anim_frame.rotation_delta_deg;
 
-        let scaled_base_px = (raw_base_px * scale).clamp(6.0, 260.0);
+        let desired_base_px = if is_text_overlay {
+            ::timeline::text_overlay_em_px(
+                frame_rect.width(),
+                frame_rect.height(),
+                style.font_size,
+                scale,
+            )
+        } else {
+            (raw_base_px * scale).clamp(6.0, 260.0)
+        };
+        let (raster_px, font_gpu_scale) = ::timeline::quantize_text_raster_px(desired_base_px);
         let char_spacing_px = (style.char_spacing * 0.28 * scale).clamp(-18.0, 48.0);
-        let line_pitch = (scaled_base_px * 1.10 + style.line_spacing * 0.45 * scale)
-            .round()
-            .max(6.0);
-        let bi_px = (scaled_base_px * 0.84).clamp(5.5, 220.0);
-        let bi_pitch = (bi_px * 1.12).round().max(5.5);
-        let font_id = egui::FontId::new(scaled_base_px, family.clone());
-        let bi_font_id = egui::FontId::new(bi_px, family);
+        let line_pitch = if is_text_overlay {
+            (desired_base_px * 1.15 + style.line_spacing * 0.45 * scale)
+                .round()
+                .max(6.0)
+        } else {
+            (desired_base_px * 1.10 + style.line_spacing * 0.45 * scale)
+                .round()
+                .max(6.0)
+        };
+        let bi_desired_px = if is_text_overlay {
+            (desired_base_px * 0.84).max(5.5)
+        } else {
+            (desired_base_px * 0.84).clamp(5.5, 220.0)
+        };
+        let (bi_raster_px, bi_gpu_scale) = ::timeline::quantize_text_raster_px(bi_desired_px);
+        let bi_pitch = (bi_desired_px * 1.12).round().max(5.5);
+        let font_id = egui::FontId::new(raster_px, family.clone());
+        let bi_font_id = egui::FontId::new(bi_raster_px, family);
 
         let display_primary = style.transform_text(&clip.text);
         let (primary_lines, explicit_inner_w) = if style.alignment.is_vertical() {
@@ -2661,10 +2853,11 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         } else if let Some(fw_norm) = fixed_width_norm {
             let inner_w = (fw_norm * frame_rect.width() * scale).max(22.0);
             let lines = wrap_caption_to_fixed_width(&display_primary, inner_w, |s| {
-                layout_caption_line(
+                layout_caption_line_scaled(
                     painter,
                     s,
                     &font_id,
+                    font_gpu_scale,
                     Color32::WHITE,
                     style.italic,
                     char_spacing_px,
@@ -2673,14 +2866,26 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
                 .x
             });
             (lines, Some(inner_w))
+        } else if is_text_overlay {
+            // CapCut 10.0 Text overlays never auto-wrap unless the user explicitly drags
+            // a left/right wrap-width pill (`fixed_width_norm.is_some()`): split strictly
+            // on explicit `\n` newlines so single-line text expands smoothly past frame edges.
+            let lines: Vec<String> = display_primary.split('\n').map(str::to_owned).collect();
+            let lines = if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines
+            };
+            (lines, None)
         } else {
             let auto_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                 .max(60.0 * scale);
             let lines = split_caption_balanced_lines(&display_primary, auto_w, |s| {
-                layout_caption_line(
+                layout_caption_line_scaled(
                     painter,
                     s,
                     &font_id,
+                    font_gpu_scale,
                     Color32::WHITE,
                     style.italic,
                     char_spacing_px,
@@ -2693,10 +2898,11 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         let primary_metrics: Vec<Vec2> = primary_lines
             .iter()
             .map(|l| {
-                layout_caption_line(
+                layout_caption_line_scaled(
                     painter,
                     l,
                     &font_id,
+                    font_gpu_scale,
                     Color32::WHITE,
                     style.italic,
                     char_spacing_px,
@@ -2714,10 +2920,11 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
                 let txt = style.transform_text(s);
                 if let Some(inner_w) = explicit_inner_w {
                     wrap_caption_to_fixed_width(&txt, inner_w, |seg| {
-                        layout_caption_line(
+                        layout_caption_line_scaled(
                             painter,
                             seg,
                             &bi_font_id,
+                            bi_gpu_scale,
                             Color32::WHITE,
                             style.italic,
                             char_spacing_px * 0.84,
@@ -2725,15 +2932,23 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
                         .size()
                         .x
                     })
+                } else if is_text_overlay {
+                    let lines: Vec<String> = txt.split('\n').map(str::to_owned).collect();
+                    if lines.is_empty() {
+                        vec![String::new()]
+                    } else {
+                        lines
+                    }
                 } else {
                     let auto_w =
                         (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                             .max(60.0 * scale);
                     split_caption_balanced_lines(&txt, auto_w, |seg| {
-                        layout_caption_line(
+                        layout_caption_line_scaled(
                             painter,
                             seg,
                             &bi_font_id,
+                            bi_gpu_scale,
                             Color32::WHITE,
                             style.italic,
                             char_spacing_px * 0.84,
@@ -2747,10 +2962,11 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         let bi_metrics: Vec<Vec2> = bi_lines
             .iter()
             .map(|l| {
-                layout_caption_line(
+                layout_caption_line_scaled(
                     painter,
                     l,
                     &bi_font_id,
+                    bi_gpu_scale,
                     Color32::WHITE,
                     style.italic,
                     char_spacing_px * 0.84,
@@ -2760,14 +2976,14 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             .collect();
 
         let p_w = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let p_first_h = primary_metrics.first().map_or(scaled_base_px, |s| s.y);
+        let p_first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
         let p_h = if primary_metrics.is_empty() {
             0.0
         } else {
             p_first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
         };
         let b_w = bi_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let b_first_h = bi_metrics.first().map_or(bi_px, |s| s.y);
+        let b_first_h = bi_metrics.first().map_or(bi_desired_px, |s| s.y);
         let b_h = if bi_metrics.is_empty() {
             0.0
         } else {
@@ -2783,8 +2999,15 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             .bubble_style_index
             .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
             .is_some();
-        let pad_x = if has_bubble { 26.0 * scale } else { 14.0 };
-        let pad_y = if has_bubble { 18.0 * scale } else { 8.0 };
+        let (pad_x, pad_y) = if is_text_overlay {
+            ::timeline::text_overlay_box_padding(desired_base_px, has_bubble, scale)
+        } else if has_bubble {
+            (26.0 * scale, 18.0 * scale)
+        } else {
+            (14.0, 8.0)
+        };
+        let side_pad = (pad_x * 0.5).round();
+        let top_pad = (pad_y * 0.5).round();
         let box_w = content_w + pad_x;
         let box_h = content_h + pad_y;
         let center_x = frame_rect.center().x + pos_offset_norm[0] * frame_rect.width();
@@ -2817,10 +3040,15 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             primary_lines,
             bi_lines,
             font_id,
+            desired_font_px: desired_base_px,
+            font_gpu_scale,
             bi_font_id,
+            bi_gpu_scale,
             line_pitch,
             bi_pitch,
             bi_gap,
+            side_pad,
+            top_pad,
             scale,
             pos_offset_norm,
             default_y_frac,
@@ -3413,8 +3641,12 @@ fn paint_player_caption_overlay(
     }
 
     let mut selected_gizmo: Option<&CaptionPlayerBoxLayout> = None;
+    // CapCut 10.0 clips rendered text glyphs, bubbles, and backgrounds strictly to the video
+    // frame rect while keeping the white `EditControl.qml` selection frame & handles visible
+    // inside the wider `canvas_rect` margins (`frame_024.png`, `frame_028.png`, `frame_030.png`).
+    let frame_painter = painter.with_clip_rect(frame_rect.intersect(canvas_rect));
 
-    // 2. Render all active caption & text overlay lines.
+    // 2. Render all active caption & text overlay lines strictly clipped inside the video frame.
     for layout in &layouts {
         let opacity_mul = if layout.style.blend_enabled {
             ((layout.style.opacity / 100.0) * layout.anim_frame.alpha_mul).clamp(0.0, 1.0)
@@ -3426,26 +3658,16 @@ fn paint_player_caption_overlay(
                 .style
                 .bubble_style_index
                 .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i));
-            let top_pad = if active_bubble.is_some() {
-                (9.0 * layout.scale).round()
-            } else {
-                4.0
-            };
-            let mut cursor_y = (layout.draw_rect.min.y + top_pad).round();
+            let mut cursor_y = (layout.draw_rect.min.y + layout.top_pad).round();
             let cx = layout.draw_rect.center().x;
-            let side_pad = if active_bubble.is_some() {
-                (13.0 * layout.scale).round()
-            } else {
-                7.0
-            };
-            let box_left_x = layout.draw_rect.min.x + side_pad;
-            let box_right_x = layout.draw_rect.max.x - side_pad;
+            let box_left_x = layout.draw_rect.min.x + layout.side_pad;
+            let box_right_x = layout.draw_rect.max.x - layout.side_pad;
             let pivot = layout.geom.center;
             let rot_deg = layout.geom.rotation_deg;
 
             if let Some(spec) = active_bubble {
                 super::text_bubble_ui::paint_bubble_shape(
-                    painter,
+                    &frame_painter,
                     layout.draw_rect,
                     spec,
                     rot_deg,
@@ -3476,7 +3698,7 @@ fn paint_player_caption_overlay(
                 let bg_rect = layout.draw_rect.expand2(Vec2::new(pad_x, pad_y));
                 let radius = (layout.style.background_radius * 0.35).clamp(0.0, 16.0);
                 if rot_deg.abs() < 1e-4 {
-                    painter.rect_filled(bg_rect, CornerRadius::same(radius.round() as u8), plate_col);
+                    frame_painter.rect_filled(bg_rect, CornerRadius::same(radius.round() as u8), plate_col);
                 } else {
                     let ang = rot_deg.to_radians();
                     let (sa, ca_ang) = ang.sin_cos();
@@ -3490,7 +3712,7 @@ fn paint_player_caption_overlay(
                         rot_c(bg_rect.right_bottom()),
                         rot_c(bg_rect.left_bottom()),
                     ];
-                    painter.add(egui::Shape::convex_polygon(corners, plate_col, Stroke::NONE));
+                    frame_painter.add(egui::Shape::convex_polygon(corners, plate_col, Stroke::NONE));
                 }
             }
 
@@ -3502,9 +3724,10 @@ fn paint_player_caption_overlay(
                     layout.anim_frame.show_typewriter_cursor && is_last_line,
                 );
                 let sz = paint_centered_caption_line(
-                    painter,
+                    &frame_painter,
                     &revealed,
                     &layout.font_id,
+                    layout.font_gpu_scale,
                     cx,
                     cursor_y,
                     pivot,
@@ -3529,9 +3752,10 @@ fn paint_player_caption_overlay(
                 cursor_y += layout.bi_gap;
                 for (idx, line) in layout.bi_lines.iter().enumerate() {
                     let sz = paint_centered_caption_line(
-                        painter,
+                        &frame_painter,
                         line,
                         &layout.bi_font_id,
+                        layout.bi_gpu_scale,
                         cx,
                         cursor_y,
                         pivot,

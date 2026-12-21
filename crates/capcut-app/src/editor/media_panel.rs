@@ -1878,6 +1878,7 @@ pub(super) fn show_media_panel(
     let (header_rect, body_rect) =
         paint_panel_shell(ui.painter(), rect, EditorLayoutMetrics::PANEL_HEADER_HEIGHT);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui_state.default_text_card_hovered = false;
     let header_bg = rgb(EditorPalette::PANEL_HEADER_BG);
     let now = ui.input(|i| i.time);
 
@@ -6006,6 +6007,7 @@ pub(super) fn show_text_panel_content(
 
                 let add_hovered = add_resp.hovered();
                 let card_hovered = card_resp.hovered() || add_hovered;
+                ui_state.default_text_card_hovered = card_hovered && !ui_state.dragging_default_text;
                 if card_hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
