@@ -5321,6 +5321,35 @@ pub(super) fn paint_timeline_clip(
             if !is_audio_only {
                 let stab_processing = ui_state.stabilize_progress_pct.contains_key(&clip.id);
                 let enh_phase = ui_state.enhance_quality_progress.get(&clip.id).copied();
+                let rmbg_processing = ui_state.auto_removal_progress.contains_key(&clip.id);
+                if rmbg_processing {
+                    let rmbg_txt = ::timeline::AUTO_REMOVAL_CLIP_BANNER;
+                    let rw = cleartype_text.measure_width(
+                        ui,
+                        rmbg_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    if cursor_x < vis_head.max.x {
+                        let r_rect = Rect::from_min_size(
+                            Pos2::new(cursor_x, pill_y),
+                            Vec2::new((rw + 6.0).round(), pill_h),
+                        );
+                        ui.painter().rect_filled(r_rect, CornerRadius::same(2), pill_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(r_rect.min.x + 3.0, r_rect.center().y.round()),
+                            rmbg_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        cursor_x = (r_rect.max.x + 4.0).round();
+                    }
+                }
                 if stab_processing {
                     let applying_txt = "Applying...";
                     let aw = cleartype_text.measure_width(
@@ -5410,6 +5439,7 @@ pub(super) fn paint_timeline_clip(
                 for badge in clip.active_effect_badges() {
                     if (stab_processing && badge == "Stabilize")
                         || (enh_phase.is_some() && badge == "Enhance quality")
+                        || (rmbg_processing && badge == "Auto removal")
                     {
                         continue;
                     }

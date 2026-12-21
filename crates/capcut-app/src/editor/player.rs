@@ -564,6 +564,7 @@ fn paint_task_center_arc(
 enum TaskCenterCancelTarget {
     Stabilize(u64),
     EnhanceQuality(u64),
+    AutoRemoval(u64),
 }
 
 /// One live background row shown in CapCut 10.0 `TaskCenterPanel.qml`.
@@ -873,6 +874,9 @@ fn show_player_task_center_header(
                             TaskCenterCancelTarget::EnhanceQuality(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_enhance", cid))
                             }
+                            TaskCenterCancelTarget::AutoRemoval(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_auto_removal", cid))
+                            }
                         };
                         let close_resp = ui
                             .interact(close_rect.expand(4.0), btn_id, Sense::click())
@@ -952,9 +956,13 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::EnhanceQuality(cid) => {
                 cancel_enhance_quality_for_clip(cid, state, ui_state, now);
             }
+            TaskCenterCancelTarget::AutoRemoval(cid) => {
+                cancel_auto_removal_for_clip(cid, state, ui_state, now);
+            }
         }
         if ui_state.stabilize_progress_pct.is_empty()
             && ui_state.enhance_quality_progress.is_empty()
+            && ui_state.auto_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
         {
             ui_state.task_center_popup_open = false;
@@ -1012,6 +1020,18 @@ pub(super) fn show_player_panel(
                 name: ::timeline::ENHANCE_QUALITY_TASK_LABEL.to_owned(),
                 pct: phase.progress_pct(),
                 desc: ::timeline::format_enhance_quality_task_desc(phase),
+            });
+        }
+    }
+    let mut rmbg_ids: Vec<u64> = ui_state.auto_removal_progress.keys().copied().collect();
+    rmbg_ids.sort_unstable();
+    for cid in rmbg_ids {
+        if let Some(&phase) = ui_state.auto_removal_progress.get(&cid) {
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::AutoRemoval(cid)),
+                name: ::timeline::AUTO_REMOVAL_TASK_LABEL.to_owned(),
+                pct: phase.progress_pct(),
+                desc: ::timeline::format_auto_removal_task_desc(phase),
             });
         }
     }
