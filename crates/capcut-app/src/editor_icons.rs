@@ -280,6 +280,64 @@ pub struct EditorIconTextures {
     pub font_scroll_up: TextureHandle,
     pub font_scroll_down: TextureHandle,
     pub font_pick_check: TextureHandle,
+    #[allow(dead_code)]
+    pub text_spin_up: TextureHandle,
+    #[allow(dead_code)]
+    pub text_spin_down: TextureHandle,
+    #[allow(dead_code)]
+    pub text_color_chevron: TextureHandle,
+    #[allow(dead_code)]
+    pub text_pat_bold: TextureHandle,
+    #[allow(dead_code)]
+    pub text_pat_underline: TextureHandle,
+    #[allow(dead_code)]
+    pub text_pat_italic: TextureHandle,
+    #[allow(dead_code)]
+    pub text_case_upper: TextureHandle,
+    #[allow(dead_code)]
+    pub text_case_lower: TextureHandle,
+    #[allow(dead_code)]
+    pub text_case_title: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_left_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_left_def: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_hcenter_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_hcenter_def: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_right_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_right_def: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vtop_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vtop_def: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vcenter_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vcenter_def: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vbottom_sel: TextureHandle,
+    #[allow(dead_code)]
+    pub text_align_vbottom_def: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_left_active: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_left_inactive: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_right_active: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_right_inactive: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_add_unhovered: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_add_hovered: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_added_unhovered: TextureHandle,
+    #[allow(dead_code)]
+    pub kf_added_hovered: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -600,6 +658,35 @@ impl EditorIconTextures {
             font_scroll_up: upload("ed_font_scroll_up", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_UP),
             font_scroll_down: upload("ed_font_scroll_down", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_DOWN),
             font_pick_check: upload("ed_font_pick_check", 28.0, 28.0, 28, 28, OPS_FONT_PICK_CHECK),
+            text_spin_up: upload("ed_text_spin_up", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_UP),
+            text_spin_down: upload("ed_text_spin_down", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_DOWN),
+            text_color_chevron: upload("ed_text_color_chevron", 14.0, 8.0, 14, 8, OPS_TEXT_COLOR_CHEVRON),
+            text_pat_bold: upload("ed_text_pat_bold", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_BOLD),
+            text_pat_underline: upload("ed_text_pat_underline", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_UNDERLINE),
+            text_pat_italic: upload("ed_text_pat_italic", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_ITALIC),
+            text_case_upper: upload("ed_text_case_upper", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_UPPER),
+            text_case_lower: upload("ed_text_case_lower", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_LOWER),
+            text_case_title: upload("ed_text_case_title", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_TITLE),
+            text_align_left_sel: upload("ed_text_align_left_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_SEL),
+            text_align_left_def: upload("ed_text_align_left_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_DEF),
+            text_align_hcenter_sel: upload("ed_text_align_hcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_SEL),
+            text_align_hcenter_def: upload("ed_text_align_hcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_DEF),
+            text_align_right_sel: upload("ed_text_align_right_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_SEL),
+            text_align_right_def: upload("ed_text_align_right_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_DEF),
+            text_align_vtop_sel: upload("ed_text_align_vtop_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_SEL),
+            text_align_vtop_def: upload("ed_text_align_vtop_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_DEF),
+            text_align_vcenter_sel: upload("ed_text_align_vcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_SEL),
+            text_align_vcenter_def: upload("ed_text_align_vcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_DEF),
+            text_align_vbottom_sel: upload("ed_text_align_vbottom_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_SEL),
+            text_align_vbottom_def: upload("ed_text_align_vbottom_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_DEF),
+            kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
+            kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
+            kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
+            kf_right_inactive: upload("ed_kf_right_inactive", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_INACTIVE),
+            kf_add_unhovered: upload("ed_kf_add_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_UNHOVERED),
+            kf_add_hovered: upload("ed_kf_add_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_HOVERED),
+            kf_added_unhovered: upload("ed_kf_added_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_UNHOVERED),
+            kf_added_hovered: upload("ed_kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
@@ -3172,6 +3259,205 @@ const OPS_FONT_PICK_CHECK: &[DrawOp] = &[DrawOp::Stroke {
     color: Color32::from_rgb(0x00, 0xC1, 0xCD),
 }];
 
+// CapCut 10.0 REA SVGs (`VECreator.dll` `new_color_table_upPull.svg` / `downPull.svg`, `14×8`):
+// Crisp `1.75px` rounded `#EBEBEB` chevrons for `VESpinBox` (`Font`, `Font size`, `Character`, `Line`)
+// and `VEColorComboBox` dropdown arrows.
+const OPS_TEXT_SPIN_UP: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M4.066 5.419L6.839 3.232L9.612 5.419",
+    width: 1.75,
+    color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+}];
+
+const OPS_TEXT_SPIN_DOWN: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M4.066 1.919L6.839 4.107L9.612 1.919",
+    width: 1.75,
+    color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+}];
+
+const OPS_TEXT_COLOR_CHEVRON: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M4.066 2.919L6.839 5.107L9.612 2.919",
+    width: 1.75,
+    color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+}];
+
+// CapCut 10.0 REA SVGs (`VECreator.dll` `FunctionPanel/resources/Text/Align/`):
+// `boldHov.svg`, `undersHov.svg`, `ltalicHov.svg` (`26×22`, `#FAFAFA`).
+const OPS_TEXT_PAT_BOLD: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M9.63892 5.33325H8.88892V6.08325V9.99992V10.7499V11.4999V15.4166V16.1666H9.63892H13.5278C15.2307 16.1666 16.6111 14.7861 16.6111 13.0833C16.6111 11.9505 16.0003 10.9604 15.0901 10.4244C15.5534 9.88497 15.8334 9.18347 15.8334 8.41659C15.8334 6.71371 14.4529 5.33325 12.75 5.33325H9.63892ZM12.75 9.99992C13.6245 9.99992 14.3334 9.29104 14.3334 8.41659C14.3334 7.54213 13.6245 6.83325 12.75 6.83325H10.3889V9.99992H12.75ZM10.3889 11.4999V14.6666H13.5278C14.4023 14.6666 15.1111 13.9577 15.1111 13.0833C15.1111 12.2088 14.4023 11.4999 13.5278 11.4999H12.75H10.3889Z",
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+const OPS_TEXT_PAT_UNDERLINE: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M10.7501 10V6H9.25007V10C9.25007 12.0711 10.929 13.75 13.0001 13.75C15.0711 13.75 16.7501 12.0711 16.7501 10V6H15.2501V10C15.2501 11.2426 14.2427 12.25 13.0001 12.25C11.7574 12.25 10.7501 11.2426 10.7501 10ZM9.1272 16.3846H16.9853V14.8846H9.1272V16.3846Z",
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+const OPS_TEXT_PAT_ITALIC: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M16.1111 6.83325H14.4132L13.1076 14.6666H15.3334V16.1666H9.88892V14.6666H11.5869L12.8925 6.83325H10.6667V5.33325H16.1111V6.83325Z",
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+// CapCut 10.0 REA SVGs (`upper_TT.svg`, `lower_tt.svg`, `up_and_down_Tt.svg`, `26×22`, `#FFFFFF`).
+const OPS_TEXT_CASE_UPPER: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M12.5011 8.19434L10.0011 8.19434L10.0011 15.3054H8.5011L8.5011 8.19434L6.0011 8.19434V6.69434H12.5011V8.19434ZM19.9989 8.19434L17.4989 8.19434V15.3054H15.9989V8.19434L13.4989 8.19434V6.69434H19.9989V8.19434Z",
+    color: Color32::WHITE,
+}];
+
+const OPS_TEXT_CASE_LOWER: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M9.60791 8.85764V7.483L10.347 7.23L11.1049 6.98462L11.1079 6.98462V8.85764L12.5746 8.85764V10.3576H11.1079V13.2652C11.1079 13.4033 11.2198 13.5152 11.3579 13.5152H12.4254V15.0152H11.3579C10.3914 15.0152 9.60791 14.2317 9.60791 13.2652V10.3576H8.57458V8.85764L9.60791 8.85764ZM14.4587 8.85764V7.483L15.1978 7.23L15.9558 6.98462L15.9587 6.98462V8.85764L17.4254 8.85764V10.3576H15.9587V13.2652C15.9587 13.4033 16.0707 13.5152 16.2087 13.5152H17.2762V15.0152H16.2087C15.2422 15.0152 14.4587 14.2317 14.4587 13.2652V10.3576H13.4254V8.85764L14.4587 8.85764Z",
+    color: Color32::WHITE,
+}];
+
+const OPS_TEXT_CASE_TITLE: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M14.3444 8.19434L11.5802 8.19434L11.5802 15.3054H10.0802L10.0802 8.19434L7.31616 8.19434V6.69434H14.3444V8.19434ZM17.3663 9.1478V7.27478H17.3635L16.6053 7.52021L15.8663 7.77321V9.1478H14.833V10.6478H15.8663V13.5554C15.8663 14.5219 16.6498 15.3054 17.6163 15.3054H18.6838V13.8054H17.6163C17.4782 13.8054 17.3663 13.6934 17.3663 13.5554V10.6478H18.6838V9.1478L17.3663 9.1478Z",
+    color: Color32::WHITE,
+}];
+
+// CapCut 10.0 REA SVGs (`new_color_table_align*Outlined.svg` / `defaultAlign*Outlined.svg`, `14×14`):
+// Selected: `stroke="#FFFFFF"`, `opacity="0.9"` (`0xE6`), `stroke-width="1.5"`.
+// Default: `stroke="#FFFFFF"`, `opacity="0.5"` (`0x80`), `stroke-width="1.3"`.
+const ALIGN_SEL_COL: Color32 = rgba(0xFF, 0xFF, 0xFF, 0xE6);
+const ALIGN_DEF_COL: Color32 = rgba(0xFF, 0xFF, 0xFF, 0x80);
+
+const OPS_TEXT_ALIGN_LEFT_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M0.7 1.75L13.3 1.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M0.7 5.25L10.5 5.25", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M0.7 8.75L13.3 8.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M0.7 12.25L10.5 12.25", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_LEFT_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M1 1.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1 5.25H10", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1 8.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1 12.25H10", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+const OPS_TEXT_ALIGN_HCENTER_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M0.7 1.75L13.3 1.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M2.1 5.25L11.9 5.25", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M0.7 8.75L13.3 8.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M2.1 12.25L11.9 12.25", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_HCENTER_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M1 1.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M2.5 5.25H11.5", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1 8.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M2.5 12.25H11.5", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+const OPS_TEXT_ALIGN_RIGHT_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M0.7 1.75L13.3 1.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M3.5 5.25L13.3 5.25", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M0.7 8.75L13.3 8.75", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M3.5 12.25L13.3 12.25", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_RIGHT_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M1 1.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M4 5.25H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1 8.75H13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M4 12.25H13", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+const OPS_TEXT_ALIGN_VTOP_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 13.3L12.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M8.75 10.5L8.75 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M5.25 13.3L5.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M1.75 10.5L1.75 0.7", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_VTOP_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 13L12.25 1", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M8.75 10L8.75 1", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M5.25 13L5.25 1", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1.75 10L1.75 1", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+const OPS_TEXT_ALIGN_VCENTER_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 13.3L12.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M8.75 11.9L8.75 2.1", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M5.25 13.3L5.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M1.75 11.9L1.75 2.1", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_VCENTER_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 1L12.25 13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M8.75 2.5L8.75 11.5", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M5.25 1L5.25 13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1.75 2.5L1.75 11.5", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+const OPS_TEXT_ALIGN_VBOTTOM_SEL: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 13.3L12.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M8.75 13.3L8.75 3.5", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M5.25 13.3L5.25 0.7", width: 1.5, color: ALIGN_SEL_COL },
+    DrawOp::Stroke { path: "M1.75 13.3L1.75 3.5", width: 1.5, color: ALIGN_SEL_COL },
+];
+const OPS_TEXT_ALIGN_VBOTTOM_DEF: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.25 1L12.25 13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M8.75 4L8.75 13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M5.25 1L5.25 13", width: 1.3, color: ALIGN_DEF_COL },
+    DrawOp::Stroke { path: "M1.75 4L1.75 13", width: 1.3, color: ALIGN_DEF_COL },
+];
+
+// CapCut 10.0 REA SVGs (`GeneralBizUI/resources/keyframe/`):
+// `new_color_table_left_active.svg` / `left_noactive.svg`, `right_active.svg` / `right_noactive.svg` (`6×16`),
+// `addpoint_unhovered.svg`, `addpoint_hovered.svg`, `added_unhovered.svg`, `added_hovered.svg` (`12×17`).
+const KF_WHITE_75: Color32 = rgba(0xFF, 0xFF, 0xFF, 0xBF);
+const KF_WHITE_INACTIVE: Color32 = rgba(0xFF, 0xFF, 0xFF, 0x3A);
+const KF_DIAMOND_SOLID_PATH: &str = "M4.58582 2.83569C5.36699 2.05477 6.63351 2.05477 7.41469 2.83569L11.4146 6.83438C12.1958 7.61531 12.1958 8.88144 11.4146 9.66236L7.41469 13.6611C6.63351 14.442 5.36699 14.442 4.58582 13.661L0.585878 9.66236C-0.195293 8.88144 -0.195293 7.61531 0.585878 6.83438L4.58582 2.83569Z";
+
+const OPS_KF_LEFT_ACTIVE: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M5.03284 12L1.43833 8.40549C1.22473 8.19189 1.22473 7.80811 1.43833 7.59451L5.03284 4",
+    width: 1.2,
+    color: KF_WHITE_75,
+}];
+const OPS_KF_LEFT_INACTIVE: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M5.03284 12L1.43833 8.40549C1.22473 8.19189 1.22473 7.80811 1.43833 7.59451L5.03284 4",
+    width: 1.2,
+    color: KF_WHITE_INACTIVE,
+}];
+const OPS_KF_RIGHT_ACTIVE: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M0.967163 12L4.56167 8.40549C4.77527 8.19189 4.77527 7.80811 4.56167 7.59451L0.967163 4",
+    width: 1.2,
+    color: KF_WHITE_75,
+}];
+const OPS_KF_RIGHT_INACTIVE: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M0.967163 12L4.56167 8.40549C4.77527 8.19189 4.77527 7.80811 4.56167 7.59451L0.967163 4",
+    width: 1.2,
+    color: KF_WHITE_INACTIVE,
+}];
+
+const OPS_KF_ADD_UNHOVERED: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M10.563 7.68425L6.56404 3.68427C6.25175 3.37189 5.74555 3.37189 5.43326 3.68427L1.43434 7.68425C1.12187 7.9968 1.12187 8.50368 1.43434 8.81623L5.43326 12.8162C5.74555 13.1286 6.25175 13.1286 6.56404 12.8162L10.563 8.81623C10.8754 8.50368 10.8754 7.9968 10.563 7.68425ZM7.41268 2.83586C6.63173 2.05471 5.36557 2.05471 4.58462 2.83586L0.585709 6.83584C-0.195236 7.61699 -0.195236 8.88349 0.585709 9.66464L4.58462 13.6646C5.36557 14.4458 6.63173 14.4458 7.41268 13.6646L11.4116 9.66464C12.1925 8.88349 12.1925 7.61699 11.4116 6.83584L7.41268 2.83586Z",
+    color: KF_WHITE_75,
+}];
+
+const OPS_KF_ADD_HOVERED: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: KF_DIAMOND_SOLID_PATH,
+        color: Color32::from_rgb(0x4F, 0x4F, 0x4F),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M5.5 10.75C5.5 11.0261 5.72386 11.25 6 11.25C6.27614 11.25 6.5 11.0261 6.5 10.75V8.75H8.5C8.77614 8.75 9 8.52614 9 8.25C9 7.97386 8.77614 7.75 8.5 7.75H6.5V5.75C6.5 5.47386 6.27614 5.25 6 5.25C5.72386 5.25 5.5 5.47386 5.5 5.75V7.75H3.5C3.22386 7.75 3 7.97386 3 8.25C3 8.52614 3.22386 8.75 3.5 8.75H5.5V10.75Z",
+        color: KF_WHITE_75,
+    },
+];
+
+const OPS_KF_ADDED_UNHOVERED: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: KF_DIAMOND_SOLID_PATH,
+    color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+}];
+
+const OPS_KF_ADDED_HOVERED: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: KF_DIAMOND_SOLID_PATH,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M3.5 8.25H8.5",
+        width: 1.1,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3449,6 +3735,35 @@ mod tests {
             ("font_scroll_up", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_UP),
             ("font_scroll_down", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_DOWN),
             ("font_pick_check", 28.0, 28.0, 28, 28, OPS_FONT_PICK_CHECK),
+            ("text_spin_up", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_UP),
+            ("text_spin_down", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_DOWN),
+            ("text_color_chevron", 14.0, 8.0, 14, 8, OPS_TEXT_COLOR_CHEVRON),
+            ("text_pat_bold", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_BOLD),
+            ("text_pat_underline", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_UNDERLINE),
+            ("text_pat_italic", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_ITALIC),
+            ("text_case_upper", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_UPPER),
+            ("text_case_lower", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_LOWER),
+            ("text_case_title", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_TITLE),
+            ("text_align_left_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_SEL),
+            ("text_align_left_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_DEF),
+            ("text_align_hcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_SEL),
+            ("text_align_hcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_DEF),
+            ("text_align_right_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_SEL),
+            ("text_align_right_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_DEF),
+            ("text_align_vtop_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_SEL),
+            ("text_align_vtop_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_DEF),
+            ("text_align_vcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_SEL),
+            ("text_align_vcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_DEF),
+            ("text_align_vbottom_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_SEL),
+            ("text_align_vbottom_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_DEF),
+            ("kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
+            ("kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
+            ("kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
+            ("kf_right_inactive", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_INACTIVE),
+            ("kf_add_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_UNHOVERED),
+            ("kf_add_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_HOVERED),
+            ("kf_added_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_UNHOVERED),
+            ("kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
