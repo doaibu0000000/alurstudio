@@ -94,8 +94,10 @@ pub(super) struct FontPickerState {
     pub(super) hovered_preview_font: Option<String>,
     /// Keyboard highlight index inside visible rows when stepping with `Up`/`Down`.
     pub(super) keyboard_focus_name: Option<String>,
-    /// True while dragging the thin vertical scrollbar thumb.
+    /// True while dragging the vertical scrollbar thumb.
     pub(super) scrollbar_dragging: bool,
+    /// Pointer Y grab offset relative to the scrollbar thumb top when dragging started.
+    pub(super) scrollbar_drag_offset: f32,
     /// Async background WIC PNG/WebP texture cache for CapCut `fontImage` graphics.
     pub(super) preview_textures: FontPreviewTextureCache,
     /// True once user preferences (`user_fonts.tsv`) have been loaded.
@@ -120,6 +122,7 @@ impl Default for FontPickerState {
             hovered_preview_font: None,
             keyboard_focus_name: None,
             scrollbar_dragging: false,
+            scrollbar_drag_offset: 0.0,
             preview_textures: FontPreviewTextureCache::default(),
             prefs_loaded: false,
             async_catalog_rx: None,

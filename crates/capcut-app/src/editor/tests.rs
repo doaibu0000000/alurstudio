@@ -27726,15 +27726,82 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
         "System"
     );
 
-    // 5. Reopen and drag the thin scrollbar thumb down near the bottom of the 4,700+ list.
+    // 5. Reopen and drag the right-edge 6px scrollbar thumb smoothly with mouse press + drag
+    //    (including horizontal drift outside popup!) and verify continuous scroll tracking.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, font_combo_pt);
     assert!(ui_st.font_picker.open);
-    let sb_x = pop_rect.max.x - 10.0;
-    let sb_bot = Pos2::new(sb_x, pop_rect.max.y - 36.0);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, sb_bot);
+    ui_st.font_picker.scroll_y = 0.0;
+    let sb_x = pop_rect.max.x - 5.0; // right on the 6px visual pill (`max.x - 8 .. max.x - 2`)
+    let sb_top = Pos2::new(sb_x, pop_rect.min.y + 84.0);
+    let sb_mid_outside = Pos2::new(pop_rect.max.x + 60.0, pop_rect.min.y + 280.0);
+    let sb_bot_outside = Pos2::new(pop_rect.max.x + 60.0, pop_rect.max.y - 16.0);
+    let sb_back_top = Pos2::new(pop_rect.max.x + 40.0, pop_rect.min.y + 80.0);
+
+    // Move onto thumb and press primary button down.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.75, vec![egui::Event::PointerMoved(sb_top)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.78,
+        vec![
+            egui::Event::PointerMoved(sb_top),
+            egui::Event::PointerButton {
+                pos: sb_top,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
     assert!(
-        ui_st.font_picker.scroll_y > 1000.0,
-        "Clicking near bottom of scrollbar track must jump deep into full font catalog (got scroll_y={})",
+        ui_st.font_picker.scrollbar_dragging,
+        "Pressing on right-edge scrollbar thumb must capture drag immediately"
+    );
+
+    // Drag to mid-track even while drifting 60px horizontally outside the popup!
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.82, vec![egui::Event::PointerMoved(sb_mid_outside)]);
+    let mid_scroll = ui_st.font_picker.scroll_y;
+    assert!(ui_st.font_picker.open, "Dragging scrollbar outside popup must keep popup open");
+    assert!(
+        mid_scroll > 500.0,
+        "Dragging thumb halfway down must scroll deep into catalog (got scroll_y={mid_scroll})"
+    );
+
+    // Continue dragging to bottom of track -> must reach further down cleanly.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.86, vec![egui::Event::PointerMoved(sb_bot_outside)]);
+    let bot_scroll = ui_st.font_picker.scroll_y;
+    assert!(
+        bot_scroll > mid_scroll + 500.0,
+        "Continuing drag to bottom must scroll further down (mid={mid_scroll}, bot={bot_scroll})"
+    );
+
+    // Drag smoothly back up near top -> scroll_y must return near 0.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.90, vec![egui::Event::PointerMoved(sb_back_top)]);
+    assert!(
+        ui_st.font_picker.scroll_y < mid_scroll * 0.25,
+        "Dragging thumb back up must smoothly scroll back to top (got scroll_y={})",
         ui_st.font_picker.scroll_y
     );
+
+    // Release primary button outside popup -> clears dragging without closing popup!
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.94,
+        vec![
+            egui::Event::PointerMoved(sb_back_top),
+            egui::Event::PointerButton {
+                pos: sb_back_top,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(!ui_st.font_picker.scrollbar_dragging);
+    assert!(ui_st.font_picker.open, "Releasing scrollbar drag outside popup must keep popup open");
 }

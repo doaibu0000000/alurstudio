@@ -1703,8 +1703,9 @@ pub fn show_editor_workspace(
     let rects = compute_panel_rects(grid, state);
 
     // Interactive resize splitters in the 6px dark gaps (suppressed while marquee-dragging Media
-    // cards across the bottom divider so auto-scroll glides smoothly without splitter interference).
-    if !ui_state.media_marquee.as_ref().is_some_and(|m| m.active) {
+    // cards across the bottom divider or while the floating Font Picker popup is open so panel
+    // splitters never fight scrollbar dragging or popup clicks).
+    if !ui_state.media_marquee.as_ref().is_some_and(|m| m.active) && !ui_state.font_picker.open {
         handle_panel_splitters(ui, grid, &rects, state);
     }
 
