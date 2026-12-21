@@ -26293,3 +26293,227 @@ fn capcut_10_enhance_quality_inspector_taskcenter_cancel_and_timeline_parity() {
         "Completed clip must expose Enhance quality badge on Timeline"
     );
 }
+
+#[test]
+fn capcut_10_enhance_quality_real_ffmpeg_levels_sharpness_cache_and_export_parity() {
+    use capcut_core::editor::VideoEnhanceQualityLevel;
+    use crate::export_dialog::{build_ffmpeg_video_args, build_timeline_export_snapshot, ExportSettings};
+    use crate::video_transform_ui::VideoBasicAction;
+
+    // 1. Synthesize a real slightly soft 0.6s 160x120 15fps source video using FFmpeg.
+    let tmp_video = std::env::temp_dir().join("alur_enhance_quality_e2e_test.mp4");
+    let _ = std::fs::remove_file(&tmp_video);
+    let gen_ok = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x120:rate=15:duration=0.6,gblur=sigma=1.1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            tmp_video.to_str().unwrap(),
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(gen_ok && tmp_video.is_file(), "FFmpeg must synthesize soft test video");
+
+    let orig_frame = ::media::decode_video_frame_at(&tmp_video, 0.2, None)
+        .expect("decode original soft frame");
+    let orig_sharp = ::timeline::compute_luma_sharpness(
+        &orig_frame.rgba,
+        orig_frame.width as usize,
+        orig_frame.height as usize,
+    );
+
+    let mut st = EditorWorkspaceState::new_project("EnhanceQualityE2E", "C:/Drafts");
+    let video_path = tmp_video.to_string_lossy().replace('\\', "/");
+    let mid = st.add_imported_media(
+        video_path.clone(),
+        "soft_test.mp4".to_owned(),
+        MediaAssetKind::Video,
+        0.6,
+        160,
+        120,
+        15.0,
+        "09:57:04".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "09:57:05".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+
+    let ctx = egui::Context::default();
+    let mut ui_st = EditorUiState::default();
+
+    // Clean any pre-existing test caches for all 3 levels.
+    let mut created_caches = Vec::new();
+    for lvl in VideoEnhanceQualityLevel::ALL {
+        let _ = st.set_enhance_quality_level(lvl);
+        let sig = st.timeline_clips[0].enhance_quality_signature(&video_path);
+        let p = enhance_quality_cache_path(sig, false);
+        let _ = std::fs::remove_file(&p);
+        created_caches.push(p);
+    }
+
+    // 2. Follow exact CapCut recording sequence: enable `UHD` -> switch `HD` -> switch `AI HD`.
+    assert!(st.set_enhance_quality_level(VideoEnhanceQualityLevel::Uhd));
+    assert!(st.set_enhance_quality_enabled(true));
+    let mut level_sharpness = std::collections::HashMap::new();
+    let mut now = 1.0_f64;
+
+    for (idx, level) in [
+        VideoEnhanceQualityLevel::Uhd,
+        VideoEnhanceQualityLevel::Hd,
+        VideoEnhanceQualityLevel::AiHd,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if idx == 0 {
+            handle_video_basic_action(
+                VideoBasicAction::ToggleEnhanceQuality(true),
+                &mut st,
+                &mut ui_st,
+                &ctx,
+                now,
+            );
+        } else {
+            assert!(st.set_enhance_quality_level(level));
+            handle_video_basic_action(
+                VideoBasicAction::EnhanceQualityLevelSwitched,
+                &mut st,
+                &mut ui_st,
+                &ctx,
+                now,
+            );
+        }
+
+        let eq_sig = st.timeline_clips[0].enhance_quality_signature(&video_path);
+        assert!(
+            ui_st.enhance_quality_in_flight.contains(&(cid, eq_sig)),
+            "Expected in-flight FFmpeg worker for {:?}",
+            level
+        );
+        assert_eq!(
+            ui_st.enhance_quality_progress.get(&cid),
+            Some(&::timeline::EnhanceQualityPhase::Waiting),
+            "Initial phase must be Waiting... before FFmpeg streams progress"
+        );
+
+        let start = std::time::Instant::now();
+        while !ui_st.enhance_quality_cache.contains_key(&eq_sig) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "Timed out waiting for real FFmpeg Enhance quality ({:?})",
+                level
+            );
+            now += 0.03;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(now),
+                    ..Default::default()
+                },
+                |ui| {
+                    poll_video_basic_async(ui, &mut st, &mut ui_st);
+                },
+            );
+            out.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        assert!(ui_st.enhance_quality_progress.is_empty());
+        assert_eq!(
+            ui_st.task_center_last_finished.as_ref().map(|(l, _)| l.as_str()),
+            Some(::timeline::ENHANCE_QUALITY_TASK_LABEL),
+            "TaskCenter completion must show 'Enhance quality applied'"
+        );
+        assert_eq!(
+            ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+            Some(::timeline::ENHANCE_QUALITY_APPLIED_TOAST),
+            "Timeline white VEToast must say 'Enhance quality applied'"
+        );
+
+        let cached_path = ui_st.enhance_quality_cache.get(&eq_sig).unwrap().clone();
+        assert!(cached_path.is_file());
+        let resolved = resolve_clip_effective_video_path(
+            &st.timeline_clips[0],
+            st.media_by_id(mid).unwrap(),
+            &ui_st,
+        );
+        assert_eq!(
+            std::path::Path::new(&resolved),
+            cached_path.as_path(),
+            "Player effective path must resolve to enhanced video for {:?}",
+            level
+        );
+
+        // Decode enhanced frame & verify genuine optical sharpening gain!
+        let enh_frame = ::media::decode_video_frame_at(&cached_path, 0.2, None)
+            .expect("decode enhanced frame");
+        let enh_sharp = ::timeline::compute_luma_sharpness(
+            &enh_frame.rgba,
+            enh_frame.width as usize,
+            enh_frame.height as usize,
+        );
+        assert!(
+            enh_sharp > orig_sharp,
+            "Enhanced {:?} frame must be measurably sharper than source: {enh_sharp:.3} vs {orig_sharp:.3}",
+            level
+        );
+        level_sharpness.insert(level, enh_sharp);
+
+        // Export reuses cached `eq_{sig}.mp4` directly for enhance-quality-only clips!
+        let snap = build_timeline_export_snapshot(&st);
+        let args = build_ffmpeg_video_args(
+            &snap,
+            &ExportSettings::default(),
+            &[true],
+            std::path::Path::new("C:/tmp/export_enhance_cached.mp4"),
+        );
+        assert!(
+            args.iter().any(|a| a.contains(&format!("eq_{eq_sig:016x}.mp4"))),
+            "Export must reuse cached eq_{eq_sig:016x}.mp4 for {:?}",
+            level
+        );
+    }
+
+    // Verify monotonic sharpness hierarchy across real FFmpeg outputs (`HD < UHD < AI HD`).
+    let s_hd = level_sharpness[&VideoEnhanceQualityLevel::Hd];
+    let s_uhd = level_sharpness[&VideoEnhanceQualityLevel::Uhd];
+    let s_ai = level_sharpness[&VideoEnhanceQualityLevel::AiHd];
+    assert!(
+        s_hd < s_uhd && s_uhd < s_ai,
+        "Real FFmpeg sharpness must increase HD ({s_hd:.3}) < UHD ({s_uhd:.3}) < AI HD ({s_ai:.3})"
+    );
+
+    // 3. Returning to previously cached `UHD` applies instantaneously without spawning FFmpeg!
+    assert!(st.set_enhance_quality_level(VideoEnhanceQualityLevel::Uhd));
+    handle_video_basic_action(
+        VideoBasicAction::EnhanceQualityLevelSwitched,
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        now + 5.0,
+    );
+    assert!(
+        ui_st.enhance_quality_in_flight.is_empty() && ui_st.enhance_quality_progress.is_empty(),
+        "Switching back to already-cached UHD must apply instantaneously"
+    );
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::ENHANCE_QUALITY_APPLIED_TOAST)
+    );
+
+    // Cleanup temp artifacts.
+    let _ = std::fs::remove_file(&tmp_video);
+    for p in created_caches {
+        let _ = std::fs::remove_file(p);
+    }
+}
