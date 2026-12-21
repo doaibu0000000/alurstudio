@@ -2,7 +2,7 @@
 
 Status: active
 
-Dokumen ini mencatat arsitektur, kontrak domain, bukti REA (`CapCut Desktop 10.0.0.4298`), verifikasi `rust-anything`, serta pipeline sinkronisasi seluruh katalog font CapCut (**4.523** entri panel -> **3.191** font preset unik + **252** face DirectWrite Windows) ke **AlurStudio** tanpa menambah dependensi crate eksternal baru di `Cargo.toml`.
+Dokumen ini mencatat arsitektur, kontrak domain, bukti REA (`CapCut Desktop 10.0.0.4298`), verifikasi `rust-anything`, serta pipeline sinkronisasi seluruh katalog font CapCut (**10.193** entri `effect_id` unik dari seluruh panel `rp.db` + `Cache/effect` TTF + **252** face DirectWrite Windows = **10.446** font) ke **AlurStudio** tanpa menambah dependensi crate eksternal baru di `Cargo.toml`.
 
 ---
 
@@ -63,3 +63,7 @@ Sesuai aturan keras `AGENTS.md` (tanpa dependensi crate eksternal baru di `Cargo
 - **PR #834**: `crates/capcut-app/src/editor/caption_inspector_ui.rs` & `player.rs` — UI Font Picker 1:1 dengan grafis `fontImage`, live hover preview pada Player, navigasi keyboard, draggable scrollbar, hover-scroll cues, stepper sync, & Undo snapshot.
 - **PR #835**: `crates/capcut-app/src/editor/tests.rs` — uji paritas E2E katalog 4.523/3.191 font CapCut + multi-face DirectWrite + real TTF loading + live hover preview + keyboard + scrollbar + Undo.
 - **PR #836**: Dokumentasi arsitektur REA parity ini + verifikasi penuh `cargo check --workspace` & `cargo test --workspace`.
+- **PR #837**: `font_preview_wic.rs` — resampler area premultiplied DPI-native & kanvas penuh `3:1` CapCut (menghilangkan font pecah/terpotong dan meluruskan kolom Pro diamond di `x = +120`).
+- **PR #838**: `caption_inspector_ui.rs`, `font_catalog.rs`, `mod.rs` — UI popup 1:1 CapCut (drop shadow, search bar `24px`, pill kompak, tanpa bar panah permanen) & scrollbar `6px` drag mouse mulus dengan grab-offset.
+- **PR #839**: `font_sync_win.rs` & `font_catalog_domain.rs` — sinkronisasi penuh seluruh **10.193** font CapCut (`capcut_font_index_v2.tsv` dari seluruh `rp.db` + SFNT `name` table `Cache/effect`) + peringkat pencarian & fuzzy match (`"poppins"` -> `Poppins`, `Poppins-Bd`, `Popin`).
+- **PR #840**: `font_catalog.rs`, `caption_inspector_ui.rs`, `tests.rs` — deduplikasi khusus per `effect_id` (tanpa membuang variasi font), baris virtualized zero-clone untuk 10.446 font, polesan search bar & header `Presets ▼`, serta uji E2E 10.000+ font.

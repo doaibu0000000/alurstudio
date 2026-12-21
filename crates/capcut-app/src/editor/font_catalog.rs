@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use eframe::egui;
 use ::timeline::{
     CachedFontIndexRecord, FONT_DYNAMIC_LRU_MAX_FACES, UserFontPrefs,
-    matches_font_search_and_filter, parse_user_font_prefs_tsv, serialize_user_font_prefs_tsv,
-    step_font_index,
+    font_search_match_rank, matches_font_search_and_filter, parse_user_font_prefs_tsv,
+    serialize_user_font_prefs_tsv, step_font_index,
 };
 
 use super::font_preview_wic::FontPreviewTextureCache;
@@ -247,6 +247,7 @@ impl FontPickerState {
         entry.has_local_font_file() || self.downloaded_presets.contains(&entry.name)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(super) fn is_favorite(&self, name: &str) -> bool {
         self.favorites.contains(name)
@@ -281,14 +282,6 @@ impl FontPickerState {
     }
 
     #[must_use]
-    pub(super) fn entry_by_name(&self, name: &str) -> Option<&FontCatalogEntry> {
-        self.catalog
-            .iter()
-            .find(|e| e.name == name)
-            .or_else(|| self.catalog.iter().find(|e| e.name.eq_ignore_ascii_case(name)))
-    }
-
-    #[must_use]
     fn matches_filters(&self, entry: &FontCatalogEntry, q: &str) -> bool {
         matches_font_search_and_filter(
             &entry.name,
@@ -299,24 +292,68 @@ impl FontPickerState {
         )
     }
 
-    /// Returns filtered `Recently used` entries matching the active search & `Commercial` filter.
+    /// Returns indices into `self.catalog` for `Recently used` entries matching the active search &
+    /// `Commercial` filter (zero `FontCatalogEntry` cloning per frame).
     #[must_use]
-    pub(super) fn filtered_recent(&self) -> Vec<&FontCatalogEntry> {
+    pub(super) fn filtered_recent_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim();
         self.recently_used
             .iter()
-            .filter_map(|name| self.entry_by_name(name))
-            .filter(|e| self.matches_filters(e, q))
+            .filter_map(|name| {
+                self.catalog
+                    .iter()
+                    .position(|e| e.name == *name)
+                    .or_else(|| self.catalog.iter().position(|e| e.name.eq_ignore_ascii_case(name)))
+            })
+            .filter(|&idx| self.matches_filters(&self.catalog[idx], q))
             .collect()
     }
 
-    /// Returns filtered `Presets` entries (`System` + custom + 4,523 CapCut fonts + Windows faces).
+    /// Returns filtered `Recently used` entries matching the active search & `Commercial` filter.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn filtered_recent(&self) -> Vec<&FontCatalogEntry> {
+        self.filtered_recent_indices()
+            .into_iter()
+            .map(|i| &self.catalog[i])
+            .collect()
+    }
+
+    /// Returns indices into `self.catalog` for `Presets` entries (`System` + custom + ALL 10,193+
+    /// CapCut font `effect_id`s + 252 Windows faces), stably ranked by CapCut search relevance
+    /// when a search query is active (zero `FontCatalogEntry` cloning per frame).
+    #[must_use]
+    pub(super) fn filtered_preset_indices(&self) -> Vec<usize> {
+        let q = self.search_query.trim();
+        if q.is_empty() {
+            return self
+                .catalog
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| (!self.commercial_only || e.commercial_free).then_some(i))
+                .collect();
+        }
+        let mut ranked: Vec<(u8, usize)> = self
+            .catalog
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                font_search_match_rank(&e.name, &e.category, e.commercial_free, self.commercial_only, q)
+                    .map(|rank| (rank, i))
+            })
+            .collect();
+        // Stable sort by relevance tier (`0` exact -> `1` prefix -> `2` substring -> `3` category -> `4` fuzzy).
+        ranked.sort_by_key(|&(rank, _)| rank);
+        ranked.into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// Returns filtered `Presets` entries (`System` + custom + ALL 10,193+ CapCut fonts + Windows faces).
+    #[cfg(test)]
     #[must_use]
     pub(super) fn filtered_presets(&self) -> Vec<&FontCatalogEntry> {
-        let q = self.search_query.trim();
-        self.catalog
-            .iter()
-            .filter(|e| self.matches_filters(e, q))
+        self.filtered_preset_indices()
+            .into_iter()
+            .map(|i| &self.catalog[i])
             .collect()
     }
 
@@ -462,28 +499,31 @@ fn build_instant_fallback_font_catalog() -> Vec<FontCatalogEntry> {
 }
 
 /// Builds the full ordered CapCut `10.0.0.4298` font catalog: `"System"`, user custom fonts,
-/// all **4,523** synced CapCut preset fonts (or fallback specs on clean machines), followed by
-/// all **250+** individual Windows DirectWrite system font faces (`frame_019`).
+/// ALL **10,193+** synced CapCut preset fonts deduplicated ONLY by `effect_id` (matching CapCut's
+/// full unfiltered catalog so searching `"poppins"` surfaces every `Poppins`, `Poppins-Bd`, and
+/// `Popin` entry without dropping variants), followed by all **250+** individual Windows
+/// DirectWrite system font faces (`frame_019`).
 #[must_use]
 pub(super) fn build_default_font_catalog() -> Vec<FontCatalogEntry> {
     let synced = load_or_sync_capcut_font_catalog();
     let mut entries = Vec::with_capacity(synced.len() + 300);
-    let mut seen: HashSet<String> = HashSet::with_capacity(synced.len() + 300);
+    let mut seen_non_preset: HashSet<String> = HashSet::with_capacity(320);
 
-    push_system_and_custom(&mut entries, &mut seen);
+    push_system_and_custom(&mut entries, &mut seen_non_preset);
 
     if !synced.is_empty() {
+        let mut seen_eids: HashSet<String> = HashSet::with_capacity(synced.len());
         for rec in synced {
-            // Preserve exact CapCut ordering; deduplicate case-insensitively on display name
-            // while preferring entries that have a real local `.ttf`/`.otf` file.
-            let key = rec.name.to_ascii_lowercase();
-            if seen.insert(key) {
+            // Deduplicate CapCut presets strictly by `effect_id` (NOT by display name!) so every
+            // CapCut font variant across all categories/languages stays available identically to CapCut.
+            if rec.effect_id.is_empty() || seen_eids.insert(rec.effect_id.clone()) {
                 entries.push(entry_from_synced_record(rec));
             }
         }
     } else {
+        let mut seen_fb: HashSet<String> = HashSet::new();
         for &(name, cat, is_pro, commercial_free, preview_style) in FALLBACK_CAPCUT_PRESET_SPECS {
-            if seen.insert(name.to_ascii_lowercase()) {
+            if seen_fb.insert(name.to_ascii_lowercase()) {
                 entries.push(FontCatalogEntry {
                     name: name.to_owned(),
                     effect_id: String::new(),
@@ -503,7 +543,7 @@ pub(super) fn build_default_font_catalog() -> Vec<FontCatalogEntry> {
     }
 
     for face in enumerate_windows_system_font_faces() {
-        if seen.insert(face.display_name.to_ascii_lowercase()) {
+        if seen_non_preset.insert(face.display_name.to_ascii_lowercase()) {
             entries.push(entry_from_windows_face(face));
         }
     }

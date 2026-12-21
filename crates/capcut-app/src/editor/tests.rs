@@ -27410,22 +27410,39 @@ fn capcut_10_font_catalog_4500_capcut_presets_and_multiface_windows_ttf_parity()
         );
     }
 
-    // 3. CapCut preset catalog: when CapCut Desktop is installed on the host, all 4,500+
-    //    official CapCut fonts are synced in exact 29-category order with verified local TTF/OTF
-    //    and fontImage paths; otherwise the built-in fallback exposes core CapCut presets.
+    // 3. CapCut preset catalog: when CapCut Desktop is installed on the host, ALL 10,000+
+    //    official CapCut font `effect_id`s across every `rp.db` panel & `Cache/effect` TTF are
+    //    exposed WITHOUT name-deduplication so searching `"poppins"` shows ALL 15+ variants!
     let preset_count = picker.catalog.iter().filter(|e| e.is_preset).count();
     let has_capcut_install = super::font_sync_win::alur_font_index_cache_path().is_file();
     if has_capcut_install {
         let raw_synced = super::font_sync_win::load_or_sync_capcut_font_catalog();
         assert!(
-            raw_synced.len() >= 4500,
-            "Expected all 4,500+ raw CapCut rp.db panel font entries synced (got {})",
+            raw_synced.len() >= 10_000,
+            "Expected all 10,000+ CapCut font entries synced across all rp.db + Cache/effect (got {})",
             raw_synced.len()
         );
         assert!(
-            preset_count >= 3100,
-            "Expected 3,100+ unique deduplicated CapCut preset fonts in picker catalog (got {preset_count})"
+            preset_count >= 10_000,
+            "Picker catalog must expose ALL 10,000+ CapCut font variants without dropping same-name entries (got {preset_count})"
         );
+        // Typing `"poppins"` must surface all 15+ Poppins / Poppins-Bd / Popin variants matching CapCut!
+        picker.search_query = "poppins".to_owned();
+        let pop_hits = picker.filtered_presets();
+        assert!(
+            pop_hits.len() >= 15,
+            "Searching 'poppins' must show >= 15 CapCut Poppins/Poppins-Bd/Popin fonts (got {})",
+            pop_hits.len()
+        );
+        assert!(
+            pop_hits.iter().any(|e| e.name.eq_ignore_ascii_case("Poppins-Bd")),
+            "Searching 'poppins' must include Poppins-Bd variants"
+        );
+        assert!(
+            pop_hits.iter().any(|e| e.name.eq_ignore_ascii_case("Popin")),
+            "Searching 'poppins' must include fuzzy-matched Popin matching CapCut Screenshot 1"
+        );
+        picker.search_query.clear();
         // Exact top CapCut `New Year` order (`frame_001`..`frame_003`) & user-tested fonts (`frame_015`..`frame_018`).
         for expected in [
             "Grainstorm",
