@@ -632,7 +632,6 @@ pub(super) fn trigger_enhance_quality_for_clip(
 }
 
 /// Cancels an active `Enhance quality` job for `clip_id` (e.g. via TaskCenter `[×]` button).
-#[allow(dead_code)]
 pub(super) fn cancel_enhance_quality_for_clip(
     clip_id: u64,
     state: &mut EditorWorkspaceState,
