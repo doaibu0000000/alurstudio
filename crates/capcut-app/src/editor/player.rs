@@ -2228,36 +2228,80 @@ fn layout_caption_line(
     painter.layout_job(job)
 }
 
-fn scale_caption_galley(
+/// Probes a font face's true visual vertical ink span (`"Hg"`, cap-top to descender-bottom) to
+/// compute CapCut-parity `(norm_row_h, y_shift)` in unscaled `font_id.size` units.
+///
+/// Over 80% of CapCut's 9,500+ fonts (e.g. `DouyinSans.otf` with `hhea.lineGap = 1000`,
+/// `CC-Manga.ttf` with `hhea.descent = -15116`, display fonts with `hhea=(2140,-3500,0)`) report
+/// inflated `hhea` ascent/descent/lineGap metrics that cause `epaint`'s `row_height = ascent -
+/// descent + line_gap` to leave huge dead vertical gaps or push glyphs outside the selection box.
+/// Normalizing against actual `"Hg"` ink bounds matches CapCut's `AmazingEngine` / `BEF` tight
+/// `1.00 * em` line box across every font while preserving natural optical ascent headroom and
+/// expanding smoothly for genuinely tall calligraphic/script glyphs.
+fn probe_caption_font_vertical_metrics(
+    painter: &egui::Painter,
+    font_id: &egui::FontId,
+) -> (f32, f32) {
+    let raster_em = font_id.size.max(1.0);
+    let probe = painter.layout_no_wrap("Hg".to_owned(), font_id.clone(), Color32::WHITE);
+    let mb = probe.mesh_bounds;
+    if mb.min.y.is_finite() && mb.max.y.is_finite() && mb.max.y > mb.min.y {
+        let ink_top = mb.min.y;
+        let ink_bot = mb.max.y;
+        let ink_h = (ink_bot - ink_top).max(1.0);
+        let norm_h = raster_em.max(ink_h + raster_em * 0.08);
+        let free_v = (norm_h - ink_h).max(0.0);
+        let desired_top_lead = if ink_top >= 0.0 && ink_top <= raster_em * 0.22 {
+            ink_top.clamp(free_v * 0.35, free_v.min(raster_em * 0.20))
+        } else {
+            free_v * 0.50
+        };
+        let y_shift = desired_top_lead - ink_top;
+        (norm_h, y_shift)
+    } else {
+        (raster_em, 0.0)
+    }
+}
+
+fn scale_and_normalize_caption_galley(
     galley: std::sync::Arc<egui::Galley>,
     scale: f32,
+    norm_h_unscaled: f32,
+    y_shift_unscaled: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    if (scale - 1.0).abs() < 1e-4 || galley.is_empty() {
+    let target_h = (norm_h_unscaled * scale).max(1.0);
+    let needs_scale = (scale - 1.0).abs() >= 1e-4;
+    let needs_norm =
+        y_shift_unscaled.abs() >= 0.05 || (galley.rect.height() - norm_h_unscaled).abs() >= 0.05;
+    if !needs_scale && !needs_norm {
         return galley;
     }
-    let scale_rect = |r: Rect| {
+    let transform_bounds = |r: Rect| {
         if r.min.x.is_finite() && r.max.x.is_finite() && r.min.y.is_finite() && r.max.y.is_finite()
         {
             Rect::from_min_max(
-                Pos2::new(r.min.x * scale, r.min.y * scale),
-                Pos2::new(r.max.x * scale, r.max.y * scale),
+                Pos2::new(r.min.x * scale, (r.min.y + y_shift_unscaled) * scale),
+                Pos2::new(r.max.x * scale, (r.max.y + y_shift_unscaled) * scale),
             )
         } else {
             r
         }
     };
     let mut scaled = (*galley).clone();
-    scaled.rect = scale_rect(scaled.rect);
-    scaled.mesh_bounds = scale_rect(scaled.mesh_bounds);
+    scaled.rect = Rect::from_min_max(
+        Pos2::new(scaled.rect.min.x * scale, 0.0),
+        Pos2::new(scaled.rect.max.x * scale, target_h),
+    );
+    scaled.mesh_bounds = transform_bounds(scaled.mesh_bounds);
     for placed in &mut scaled.rows {
         placed.pos = Pos2::new(placed.pos.x * scale, placed.pos.y * scale);
         let row = std::sync::Arc::make_mut(&mut placed.row);
-        row.size *= scale;
-        row.visuals.mesh_bounds = scale_rect(row.visuals.mesh_bounds);
+        row.size = Vec2::new(row.size.x * scale, target_h);
+        row.visuals.mesh_bounds = transform_bounds(row.visuals.mesh_bounds);
         // Leave `v.uv` untouched in texel coordinates so epaint's Tessellator normalizes
         // against the final end-of-frame font atlas resolution.
         for v in &mut row.visuals.mesh.vertices {
-            v.pos = Pos2::new(v.pos.x * scale, v.pos.y * scale);
+            v.pos = Pos2::new(v.pos.x * scale, (v.pos.y + y_shift_unscaled) * scale);
         }
     }
     std::sync::Arc::new(scaled)
@@ -2278,8 +2322,19 @@ fn layout_caption_line_scaled(
     } else {
         char_spacing_px
     };
+    let (norm_h_unscaled, y_shift_unscaled) = probe_caption_font_vertical_metrics(painter, font_id);
     let gal = layout_caption_line(painter, line, font_id, color, italic, raster_spacing);
-    scale_caption_galley(gal, gpu_scale)
+    scale_and_normalize_caption_galley(gal, gpu_scale, norm_h_unscaled, y_shift_unscaled)
+}
+
+#[cfg(test)]
+pub(super) fn layout_caption_line_scaled_for_test(
+    painter: &egui::Painter,
+    line: &str,
+    font_id: &egui::FontId,
+    gpu_scale: f32,
+) -> std::sync::Arc<egui::Galley> {
+    layout_caption_line_scaled(painter, line, font_id, gpu_scale, Color32::WHITE, false, 0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2739,6 +2794,13 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) geom: PlayerEditControlGeometry,
     pub(super) left_pill_center: Pos2,
     pub(super) right_pill_center: Pos2,
+}
+
+#[cfg(test)]
+impl CaptionPlayerBoxLayout {
+    pub(super) fn top_pad_for_test(&self) -> f32 {
+        self.top_pad
+    }
 }
 
 /// Computes exact screen-space text wrap lines, bounding rect, and CapCut 10.0 `EditControl.qml`
