@@ -9777,6 +9777,7 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
                 &mut tab_scroll_x,
                 &saved_relight,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -9904,6 +9905,7 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 &icons,
                 &mut ct,
@@ -10175,6 +10177,7 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 &icons,
                 &mut ct,
@@ -25616,6 +25619,7 @@ fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
                     &mut ui_st.video_inspector_tab_scroll_x,
                     &[],
                     prog,
+                    None,
                     &icons,
                     &mut ct,
                 );

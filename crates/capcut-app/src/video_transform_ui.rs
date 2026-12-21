@@ -38,7 +38,6 @@ pub enum VideoBasicAction {
     ToggleEnhanceQuality(bool),
     /// `Enhance quality > Level` switched (`HD` / `UHD` / `AI HD`): cancels any active pass and
     /// applies/caches the newly selected enhancement level with `"Enhance quality applied"` toast.
-    #[allow(dead_code)]
     EnhanceQualityLevelSwitched,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
