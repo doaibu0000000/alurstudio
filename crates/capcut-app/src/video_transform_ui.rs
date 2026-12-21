@@ -39,6 +39,11 @@ pub enum VideoBasicAction {
     /// `Enhance quality > Level` switched (`HD` / `UHD` / `AI HD`): cancels any active pass and
     /// applies/caches the newly selected enhancement level with `"Enhance quality applied"` toast.
     EnhanceQualityLevelSwitched,
+    /// `Video > Remove BG > Auto removal` checkbox toggled ON/OFF (`capcut_remove_bg_1.qml`):
+    /// runs real neural Robust Video Matting (`Processing XX%`), cancels cleanly, or restores original.
+    ToggleAutoRemoval(bool),
+    /// `Video > Remove BG > Stroke` checkbox / preset / slider changed while `Auto removal` is ON.
+    RefreshAutoRemovalStroke,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
     /// `AI expand` -> `✦ Generate` clicked (local aspect canvas expansion).

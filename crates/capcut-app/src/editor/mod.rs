@@ -41,7 +41,7 @@ mod ai_avatar_panel_ui;
 mod ai_avatar_thumbs;
 mod audio_library_ui;
 mod auto_captions_engine;
-mod auto_removal_engine;
+pub(crate) mod auto_removal_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
 mod effect_thumbs;
@@ -856,6 +856,21 @@ pub struct EditorUiState {
     pub enhance_quality_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     /// Cached enhanced media path keyed by `clip.enhance_quality_signature(&asset.path)`.
     pub enhance_quality_cache: HashMap<u64, std::path::PathBuf>,
+    /// Live CapCut 10.0 `Video > Remove BG > Auto removal` phase per `clip_id`
+    /// (`Queued` -> `DownloadingModel(1..=10)` -> `Processing(1..=99)`).
+    pub auto_removal_progress: HashMap<u64, ::timeline::AutoRemovalPhase>,
+    /// Active `(clip_id, rmbg_sig)` neural auto-removal passes currently running.
+    pub auto_removal_in_flight: HashSet<(u64, u64)>,
+    /// Per-clip cooperative cancellation flags for active `Auto removal` background workers.
+    pub auto_removal_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// Cached matted media path keyed by `clip.auto_removal_signature(&asset.path, stroke)`.
+    pub auto_removal_cache: HashMap<u64, std::path::PathBuf>,
+    /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, rmbg_sig)`.
+    pub auto_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
+    pub timeline_clip_rmbg_sigs: HashMap<u64, Option<u64>>,
+    /// Snapshot of `state.current_remove_bg_stroke_style()` synced every frame for cache lookups.
+    pub active_remove_bg_stroke: ::timeline::AutoRemovalStrokeStyle,
     /// CapCut 10.0 `TaskCenterComboBox.qml` recently completed feature `(label, completed_at_secs)`
     /// held for 3.0s (`"Stabilize applied"`) before returning Player header to `"Player-Timeline 01"`.
     pub task_center_last_finished: Option<(String, f64)>,
@@ -1733,6 +1748,7 @@ pub fn show_editor_workspace(
             // `DraftInspectorVideo.qml` replaces `Details` while a Timeline Video/Photo clip is selected
             // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
             ensure_relight_presets_loaded(ui_state);
+            ui_state.active_remove_bg_stroke = state.current_remove_bg_stroke_style();
             let saved_relight = ui_state.relight_saved_presets.clone();
             let selected_ids_for_insp = state.selected_timeline_clip_ids_effective();
             let stabilize_progress_pct = selected_ids_for_insp

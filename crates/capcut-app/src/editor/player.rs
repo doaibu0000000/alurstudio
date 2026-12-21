@@ -4917,6 +4917,39 @@ fn paint_timeline_composited_layers(
                 ui_state.stabilize_trajectories.insert(motion_sig, traj);
             }
         }
+        let rmbg_stroke = state.current_remove_bg_stroke_style();
+        ui_state.active_remove_bg_stroke = rmbg_stroke;
+        let rmbg_sig = clip
+            .quick_tools
+            .auto_removal
+            .then(|| clip.auto_removal_signature(&asset.path, rmbg_stroke));
+        let prev_rmbg_sig = ui_state.timeline_clip_rmbg_sigs.insert(clip.id, rmbg_sig);
+        if prev_rmbg_sig.is_some() && prev_rmbg_sig != Some(rmbg_sig) {
+            ui_state.timeline_clip_still_keys.remove(&clip.id);
+            ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+            if let Some(sig) = rmbg_sig {
+                let in_flight = ui_state.auto_removal_in_flight.contains(&(clip.id, sig));
+                let has_cache = ui_state.auto_removal_cache.contains_key(&sig);
+                if !in_flight && !has_cache {
+                    trigger_auto_removal_for_clip(
+                        clip,
+                        asset,
+                        rmbg_stroke,
+                        ui_state,
+                        ui.ctx(),
+                        ui.input(|i| i.time),
+                    );
+                }
+            } else {
+                if let Some(flag) = ui_state.auto_removal_cancel_flags.remove(&clip.id) {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui_state.auto_removal_progress.remove(&clip.id);
+                ui_state
+                    .auto_removal_in_flight
+                    .retain(|(cid, _)| *cid != clip.id);
+            }
+        }
         let fx_sig = clip.video_fx_processing_signature(&asset.path);
         let prev_sig = ui_state.timeline_clip_fx_sigs.insert(clip.id, fx_sig);
         if prev_sig.is_some() && prev_sig != Some(fx_sig) {
@@ -5031,8 +5064,11 @@ fn paint_timeline_composited_layers(
         }
 
         let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
-            fx_sig
-                .and_then(|s| ui_state.video_fx_photo_textures.get(&(clip.id, s)).cloned())
+            rmbg_sig
+                .and_then(|s| ui_state.auto_removal_photo_textures.get(&(clip.id, s)).cloned())
+                .or_else(|| {
+                    fx_sig.and_then(|s| ui_state.video_fx_photo_textures.get(&(clip.id, s)).cloned())
+                })
                 .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
         } else {
             ui_state

@@ -1961,7 +1961,19 @@ pub fn build_timeline_export_snapshot_for_clips(
         let mut inline_vf_filters = Vec::new();
         if include_video {
             let mut used_cache = false;
-            if let Some(sig) = clip.video_fx_processing_signature(&asset.path) {
+            if clip.quick_tools.auto_removal {
+                let stroke = state.current_remove_bg_stroke_style();
+                let rmbg_sig = clip.auto_removal_signature(&asset.path, stroke);
+                let rmbg_cached = crate::editor::auto_removal_engine::auto_removal_cache_path(
+                    rmbg_sig, is_photo,
+                );
+                if crate::editor::auto_removal_engine::has_valid_auto_removal_cache(&rmbg_cached) {
+                    resolved_path = rmbg_cached;
+                }
+            }
+            if resolved_path == PathBuf::from(&asset.path)
+                && let Some(sig) = clip.video_fx_processing_signature(&asset.path)
+            {
                 let ext = if is_photo { "png" } else { "mp4" };
                 let cached = fx_cache_dir.join(format!("fx_{sig:016x}.{ext}"));
                 if cached.is_file() && std::fs::metadata(&cached).is_ok_and(|m| m.len() > 256) {
