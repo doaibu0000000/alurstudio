@@ -360,7 +360,6 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
 }
 
 /// Cancels an active `Stabilize` job for `clip_id` (e.g. via TaskCenter `[×]` or unchecking).
-#[allow(dead_code)]
 pub(super) fn cancel_stabilize_for_clip(
     clip_id: u64,
     state: &mut EditorWorkspaceState,
