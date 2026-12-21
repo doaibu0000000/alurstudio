@@ -2672,7 +2672,7 @@ pub(super) fn resolve_caption_font_family(font_family: &str, bold: bool) -> egui
             if bold {
                 egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
             } else {
-                egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+                egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into())
             }
         }
         other => {
@@ -2681,7 +2681,7 @@ pub(super) fn resolve_caption_font_family(font_family: &str, bold: bool) -> egui
             } else if bold {
                 egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
             } else {
-                egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+                egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into())
             }
         }
     }
@@ -2722,7 +2722,7 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) font_gpu_scale: f32,
     bi_font_id: egui::FontId,
     bi_gpu_scale: f32,
-    line_pitch: f32,
+    pub(super) line_pitch: f32,
     bi_pitch: f32,
     bi_gap: f32,
     side_pad: f32,
@@ -3035,20 +3035,20 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             })
             .collect();
 
-        let (p_w, p_h) = if !vertical_columns.is_empty() {
+        let (p_w, p_h, p_first_h) = if !vertical_columns.is_empty() {
             let cols_w: f32 = vertical_col_widths.iter().sum::<f32>()
                 + vertical_col_gap * (vertical_col_widths.len().saturating_sub(1) as f32);
             let cols_h = vertical_col_heights.iter().copied().fold(0.0_f32, f32::max);
-            (cols_w, cols_h)
+            (cols_w, cols_h, desired_base_px)
         } else {
             let pw = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-            let p_first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
+            let first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
             let ph = if primary_metrics.is_empty() {
                 0.0
             } else {
-                p_first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
+                first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
             };
-            (pw, ph)
+            (pw, ph, first_h)
         };
         let b_w = bi_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
         let b_first_h = bi_metrics.first().map_or(bi_desired_px, |s| s.y);
@@ -3068,7 +3068,19 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
             .is_some();
         let (pad_x, pad_y) = if is_text_overlay {
-            ::timeline::text_overlay_box_padding(desired_base_px, has_bubble, scale)
+            let (px, raw_py) =
+                ::timeline::text_overlay_box_padding(desired_base_px, has_bubble, scale);
+            // CapCut's `SystemFont/en.ttf` (`Metropolis Medium`) has `asc - desc = 1.00 * em`.
+            // When falling back to fonts with taller vertical metrics (e.g. `Inter-Medium` `1.21 * em`),
+            // absorb the extra metric lead so 1-line (`45px`), 2-line (`79px`), and 8-line (`283px`)
+            // selection boxes match CapCut identically on every host.
+            let py = if !has_bubble && vertical_columns.is_empty() && bi_lines.is_empty() {
+                let excess_metric_h = (p_first_h - desired_base_px).max(0.0);
+                (raw_py - excess_metric_h).max((desired_base_px * 0.14).clamp(4.0, 40.0))
+            } else {
+                raw_py
+            };
+            (px, py)
         } else if has_bubble {
             (26.0 * scale, 18.0 * scale)
         } else {
@@ -3622,15 +3634,15 @@ fn update_player_caption_edit_interaction(
 fn paint_caption_width_pill_handle(painter: &egui::Painter, center: Pos2, rotation_deg: f32) {
     if rotation_deg.abs() < 1e-4 {
         let r = Rect::from_center_size(Pos2::new(center.x.round(), center.y.round()), Vec2::new(4.0, 12.0));
-        painter.rect_filled(r, CornerRadius::same(2), Color32::WHITE);
+        painter.rect_filled(r, CornerRadius::same(2), PLAYER_EDIT_HANDLE_COLOR);
     } else {
         let (s, c) = rotation_deg.to_radians().sin_cos();
         let half_len = 4.0_f32;
         let p0 = Pos2::new(center.x + half_len * s, center.y - half_len * c);
         let p1 = Pos2::new(center.x - half_len * s, center.y + half_len * c);
-        painter.line_segment([p0, p1], Stroke::new(4.0, Color32::WHITE));
-        painter.circle_filled(p0, 2.0, Color32::WHITE);
-        painter.circle_filled(p1, 2.0, Color32::WHITE);
+        painter.line_segment([p0, p1], Stroke::new(4.0, PLAYER_EDIT_HANDLE_COLOR));
+        painter.circle_filled(p0, 2.0, PLAYER_EDIT_HANDLE_COLOR);
+        painter.circle_filled(p1, 2.0, PLAYER_EDIT_HANDLE_COLOR);
     }
 }
 
@@ -3972,13 +3984,13 @@ fn paint_player_caption_overlay(
             painter.rect_stroke(
                 sel.draw_rect,
                 CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::WHITE),
-                StrokeKind::Outside,
+                Stroke::new(1.0, PLAYER_EDIT_BORDER_COLOR),
+                StrokeKind::Inside,
             );
         } else {
             painter.add(Shape::closed_line(
                 vec![geom.lt, geom.rt, geom.rb, geom.lb],
-                Stroke::new(1.0, Color32::WHITE),
+                Stroke::new(1.0, PLAYER_EDIT_BORDER_COLOR),
             ));
         }
 
@@ -4777,6 +4789,8 @@ pub(super) const PLAYER_EDIT_ROT_PILL_TOP_MARGIN: f32 = 12.0; // EditControl.qml
 pub(super) const PLAYER_EDIT_MIN_SIZE_PX: f32 = 10.0; // EditControl.qml:149-150 `minWidth/minHeight: 10`
 pub(super) const PLAYER_EDIT_DOT_VISIBLE_MIN_PX: f32 = 20.0; // EditControl.qml:147 `>= 20`
 pub(super) const PLAYER_EDIT_DOT_COLOR: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0); // LVColor.Text_Primary
+pub(super) const PLAYER_EDIT_BORDER_COLOR: Color32 = Color32::from_rgb(0xC8, 0xC8, 0xC8); // EditControl.qml:1071 Qt antialiased 1px silver-white border (`#C7C7C7` on black, softer than `#E0E0E0` corner dots)
+pub(super) const PLAYER_EDIT_HANDLE_COLOR: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA); // EditControl.qml:51 `LVColor.White0`
 pub(super) const PLAYER_EDIT_SNAP_LINE_COLOR: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD); // LVColor.Brand_Primary_Default
 pub(super) const PLAYER_EDIT_SCALE_MIN_PCT: f32 = 1.0; // EditControl.qml:514 `0.01`
 pub(super) const PLAYER_EDIT_SCALE_MAX_PCT: f32 = 5000.0; // CapCut 10.0 50x max scale
@@ -6303,13 +6317,13 @@ pub(super) fn paint_player_edit_control_overlay(
         edit_painter.rect_stroke(
             draw_rect,
             CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::WHITE),
+            Stroke::new(1.0, PLAYER_EDIT_BORDER_COLOR),
             StrokeKind::Inside,
         );
     } else {
         edit_painter.add(Shape::closed_line(
             vec![geom.lt, geom.rt, geom.rb, geom.lb],
-            Stroke::new(1.0, Color32::WHITE),
+            Stroke::new(1.0, PLAYER_EDIT_BORDER_COLOR),
         ));
     }
 

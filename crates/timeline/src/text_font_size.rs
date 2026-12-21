@@ -6,8 +6,9 @@
 //!   `separateEditLimit: true`, `minEditValue: 5`, `maxEditValue: 9999`.
 //! - `VESlider.qml` (`VECreator.dll @ 0x9340596`):
 //!   `thumb: 8×12` vertical white capsule (`radius: 4`), `trackHeight: 2`.
-//! - Player text canvas scaling (`16:9` `381×215` & `9:16` `276×491` measurements):
-//!   Text overlays scale linearly with canvas width (`~0.00722 * ref_w * font_size * scale`)
+//! - Player text canvas scaling (`16:9` `382×215` & `9:16` `276×491` measurements with CapCut
+//!   `SystemFont/en.ttf` `Metropolis Medium`):
+//!   Text overlays scale linearly with canvas width (`0.00584 * ref_w * font_size * scale`)
 //!   with no `220/260px` clamp, while rasterization buckets above `96px` into fixed high-res
 //!   glyph atlas tiers (`128px`, `192px`) paired with GPU vertex scale for smooth 144fps drag.
 
@@ -39,12 +40,13 @@ pub const VE_SLIDER_TRACK_HEIGHT: f32 = 2.0;
 
 /// Linear em-size factor relative to effective canvas reference width for CapCut Text overlays.
 ///
-/// Verified against CapCut `10.0.0.4298` pixel captures:
-/// - `16:9` (`381×215`): `sz=8 -> 22.0px em (~16px cap)`, `sz=15 -> 41.3px em (~30px cap)`,
-///   `sz=38 -> 104.5px em (~76px cap)`, `sz=56 -> 154.0px em (~112px cap)`,
-///   `sz=300 -> 825.2px em (~600px cap)`.
-/// - `9:16` (`276×491`): `sz=15 -> 29.9px em (~22px cap, box ~180px wide)`.
-pub const TEXT_OVERLAY_WIDTH_EM_FACTOR: f32 = 0.00722;
+/// Verified against CapCut `10.0.0.4298` pixel captures with `SystemFont/en.ttf` (`Metropolis Medium`,
+/// `sCapHeight = 0.687`, `asc - desc = 1.000`, `adv("Default text") = 5.706em`):
+/// - `16:9` (`382×215`): `sz=8 -> 17.85px em`, `sz=15 -> 33.46px em (23px 'D' cap, 203×45 "Default text"
+///   box, 348×45 "Default text asgksdg" box)`, `sz=38 -> 84.77px em`, `sz=56 -> 124.9px em`,
+///   `sz=300 -> 669.3px em`.
+/// - `9:16` (`276×491`): `sz=15 -> 24.18px em`.
+pub const TEXT_OVERLAY_WIDTH_EM_FACTOR: f32 = 0.00584;
 
 /// Native rasterization ceiling before switching to high-res GPU-scaled atlas buckets.
 pub const TEXT_RASTER_NATIVE_MAX_PX: f32 = 96.0;
@@ -146,8 +148,8 @@ pub fn text_overlay_box_padding(desired_em_px: f32, has_bubble: bool, scale: f32
     if has_bubble {
         return (26.0 * scale, 18.0 * scale);
     }
-    let pad_x = (desired_em_px * 0.36).clamp(12.0, 120.0);
-    let pad_y = (desired_em_px * 0.16).clamp(6.0, 80.0);
+    let pad_x = (desired_em_px * 0.36).clamp(10.0, 120.0);
+    let pad_y = (desired_em_px * 0.345).clamp(8.0, 80.0);
     (pad_x, pad_y)
 }
 
@@ -211,33 +213,33 @@ mod tests {
 
     #[test]
     fn capcut_10_text_overlay_em_px_scales_linearly_on_16_9_and_9_16_without_260px_cap() {
-        // 16:9 Player frame (`381×215`) measured from CapCut 10.0 video (`frame_026/021/024/030/027`):
-        let em_8 = text_overlay_em_px(381.0, 215.0, 8.0, 1.0);
-        let em_15 = text_overlay_em_px(381.0, 215.0, 15.0, 1.0);
-        let em_38 = text_overlay_em_px(381.0, 215.0, 38.0, 1.0);
-        let em_56 = text_overlay_em_px(381.0, 215.0, 56.0, 1.0);
-        let em_300 = text_overlay_em_px(381.0, 215.0, 300.0, 1.0);
+        // 16:9 Player frame (`382×215`) measured from CapCut 10.0 captures (`en.ttf` `Metropolis Medium`):
+        let em_8 = text_overlay_em_px(382.0, 215.0, 8.0, 1.0);
+        let em_15 = text_overlay_em_px(382.0, 215.0, 15.0, 1.0);
+        let em_38 = text_overlay_em_px(382.0, 215.0, 38.0, 1.0);
+        let em_56 = text_overlay_em_px(382.0, 215.0, 56.0, 1.0);
+        let em_300 = text_overlay_em_px(382.0, 215.0, 300.0, 1.0);
 
-        assert!((em_8 - 22.0).abs() < 0.2, "sz=8 em_px={em_8}");
-        assert!((em_15 - 41.26).abs() < 0.2, "sz=15 em_px={em_15}");
-        assert!((em_38 - 104.5).abs() < 0.3, "sz=38 em_px={em_38}");
-        assert!((em_56 - 154.0).abs() < 0.4, "sz=56 em_px={em_56}");
+        assert!((em_8 - 17.85).abs() < 0.2, "sz=8 em_px={em_8}");
+        assert!((em_15 - 33.46).abs() < 0.2, "sz=15 em_px={em_15}");
+        assert!((em_38 - 84.77).abs() < 0.3, "sz=38 em_px={em_38}");
+        assert!((em_56 - 124.93).abs() < 0.4, "sz=56 em_px={em_56}");
         assert!(
-            em_300 > 800.0 && (em_300 / em_15 - 20.0).abs() < 0.01,
+            em_300 > 650.0 && (em_300 / em_15 - 20.0).abs() < 0.01,
             "sz=300 must scale linearly 20x from sz=15 without premature clamp: em_300={em_300}"
         );
 
-        // 9:16 Portrait frame (`276×491`) at `sz=15`: `em_px ≈ 29.9px` (`~64%` of frame width).
+        // 9:16 Portrait frame (`276×491`) at `sz=15`: `em_px ≈ 24.18px`.
         let em_portrait_15 = text_overlay_em_px(276.0, 491.0, 15.0, 1.0);
         assert!(
-            (em_portrait_15 - 29.89).abs() < 0.2,
+            (em_portrait_15 - 24.18).abs() < 0.2,
             "9:16 sz=15 em_px={em_portrait_15}"
         );
     }
 
     #[test]
     fn quantize_text_raster_px_preserves_exact_product_and_bounds_atlas_buckets() {
-        for &px in &[12.0, 41.26, 96.0, 104.5, 154.0, 200.0, 350.0, 825.2, 5000.0] {
+        for &px in &[12.0, 33.46, 96.0, 104.5, 124.93, 200.0, 350.0, 669.3, 5000.0] {
             let (raster, gpu_scale) = quantize_text_raster_px(px);
             assert!(
                 raster <= TEXT_RASTER_LARGE_BUCKET_PX,
@@ -248,8 +250,8 @@ mod tests {
                 "raster({raster}) * gpu_scale({gpu_scale}) != desired({px})"
             );
         }
-        assert_eq!(quantize_text_raster_px(41.26), (41.26, 1.0));
-        assert_eq!(quantize_text_raster_px(154.0).0, TEXT_RASTER_MID_BUCKET_PX);
-        assert_eq!(quantize_text_raster_px(825.2).0, TEXT_RASTER_LARGE_BUCKET_PX);
+        assert_eq!(quantize_text_raster_px(33.46), (33.46, 1.0));
+        assert_eq!(quantize_text_raster_px(124.93).0, TEXT_RASTER_MID_BUCKET_PX);
+        assert_eq!(quantize_text_raster_px(669.3).0, TEXT_RASTER_LARGE_BUCKET_PX);
     }
 }

@@ -89,7 +89,9 @@ pub fn text_line_pitch_px(line_spacing: f32, desired_em_px: f32, scale: f32, is_
         0.0
     };
     if is_text_overlay {
-        let base = em * 1.15;
+        // CapCut `draft_content.json` default text `'line_spacing': 0.02` -> `1.02 * em` pitch
+        // (verified `34.0px` on `382×215` 16:9 frame: 1-line `45px`, 2-line `79px`, 8-line `283px`).
+        let base = em * 1.02;
         let delta = (clamped / 20.0) * em * 0.50;
         (base + delta).max(em * 0.55).round().max(6.0)
     } else {

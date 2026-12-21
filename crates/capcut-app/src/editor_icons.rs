@@ -2783,17 +2783,20 @@ const OPS_PLAYER_PROGRESS_DOT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M4 2C5.1046 2 6 2.8954 6 4C6 5.1046 5.1046 6 4 6C2.8954 6 2 5.1046 2 4C2 2.8954 2.8954 2 4 2Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
 ];
 
-// CapCut 10.0 REA SVG: `MaterialPanel/resource/Base/close2.svg` (`16×16` viewBox, `#4C4C4C`, `EditControl.qml:1567`)
+// CapCut 10.0 REA SVG: `MaterialPanel/resource/Base/close2.svg` (`16×16` viewBox, `EditControl.qml:1567`).
+// Calibrated to `#6E6E6E` / `1.10px` so `10×10` rendering on `#E0E0E0` `dotLT` matches CapCut Qt's
+// subpixel-antialiased `#777777` stroke luminance.
 const OPS_PLAYER_EDIT_CLOSE: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M3.55554 3.55566L12.4444 12.4446", width: 1.15556, color: Color32::from_rgb(0x4C, 0x4C, 0x4C) },
-    DrawOp::Stroke { path: "M12.4444 3.55566L3.55554 12.4446", width: 1.15556, color: Color32::from_rgb(0x4C, 0x4C, 0x4C) },
+    DrawOp::Stroke { path: "M3.55554 3.55566L12.4444 12.4446", width: 1.10, color: Color32::from_rgb(0x6E, 0x6E, 0x6E) },
+    DrawOp::Stroke { path: "M12.4444 3.55566L3.55554 12.4446", width: 1.10, color: Color32::from_rgb(0x6E, 0x6E, 0x6E) },
 ];
 
-// CapCut 10.0 REA SVG: `Player/resource/Image/rotation.svg` (`20×20` viewBox, `#000000`, `EditControl.qml:1900`)
+// CapCut 10.0 REA SVG: `Player/resource/Image/rotation.svg` (`20×20` viewBox, `EditControl.qml:1900`).
+// Calibrated to `#1F1F1F` matching CapCut Qt's soft dark charcoal arrows on `16×16` `#FFFFFF` `rotationBtn`.
 const OPS_PLAYER_EDIT_ROTATE: &[DrawOp] = &[
     DrawOp::FillNonZero {
         path: "M16.126 12.185l1.566-2.182c.311-.423.168-.82-.342-.82h-.889c-.385-3.14-3.127-5.683-6.46-5.683-1.765 0-3.375.752-4.507 1.915-.354.323-.354.77-.1 1.038.262.286.685.336 1.076 0 .89-.914 2.145-1.492 3.532-1.492 2.561 0 4.613 1.865 4.986 4.221h-.97c-.497 0-.647.398-.342.821l1.573 2.182c.242.342.628.342.877 0zM10.002 16.5c1.778 0 3.388-.752 4.52-1.915.348-.33.348-.777.1-1.044-.268-.286-.685-.33-1.083.006-.883.914-2.138 1.492-3.537 1.492-2.556 0-4.607-1.859-4.98-4.221h.957c.504 0 .647-.398.342-.815L4.754 7.815c-.248-.342-.634-.342-.876 0L2.305 9.997c-.305.423-.168.82.342.82h.901c.386 3.14 3.128 5.683 6.454 5.683z",
-        color: Color32::BLACK,
+        color: Color32::from_rgb(0x1F, 0x1F, 0x1F),
     },
 ];
 
