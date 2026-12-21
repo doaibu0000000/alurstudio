@@ -1757,6 +1757,9 @@ pub fn show_editor_workspace(
             let enhance_quality_phase = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.enhance_quality_progress.get(cid).copied());
+            let auto_removal_phase = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.auto_removal_progress.get(cid).copied());
             let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
             let fb = video_inspector::show_video_inspector_panel(
                 ui,
@@ -1767,6 +1770,7 @@ pub fn show_editor_workspace(
                 &saved_relight,
                 stabilize_progress_pct,
                 enhance_quality_phase,
+                auto_removal_phase,
                 editor_icons,
                 cleartype_text,
             );
