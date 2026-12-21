@@ -847,7 +847,6 @@ pub struct EditorUiState {
     /// held for 3.0s (`"Stabilize applied"`) before returning Player header to `"Player-Timeline 01"`.
     pub task_center_last_finished: Option<(String, f64)>,
     /// True while CapCut 10.0 `TaskCenterPanel.qml` dropdown is open beneath the Player header.
-    #[allow(dead_code)]
     pub task_center_popup_open: bool,
     pub video_fx_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
     pub timeline_clip_fx_sigs: HashMap<u64, Option<u64>>,

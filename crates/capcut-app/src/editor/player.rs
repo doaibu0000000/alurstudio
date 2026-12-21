@@ -534,6 +534,410 @@ pub(super) fn resolve_trim_preview_timestamps(
     }
 }
 
+/// Paints a smooth circular arc stroke used by CapCut 10.0 `TaskCenterComboBox.qml`
+/// (`task_loading.svg`, 270° spinning arc) and `TaskCenterPanel.qml` (`Progress` ring).
+fn paint_task_center_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    stroke_w: f32,
+    color: Color32,
+) {
+    let clamped = sweep_rad.clamp(0.0, std::f32::consts::TAU);
+    if clamped < 0.02 {
+        return;
+    }
+    let steps = ((clamped / std::f32::consts::TAU) * 28.0).ceil().clamp(4.0, 32.0) as usize;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = start_rad + clamped * (i as f32 / steps as f32);
+            Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
+}
+
+/// Renders CapCut 10.0 `TaskCenterComboBox.qml` in the Player header (`height: 22`, `radius: 4`,
+/// `leftMargin: 12`) plus its click-triggered `TaskCenterPanel.qml` dropdown (`width: 300`,
+/// `cellHeight: 30`, `verticalMargin: 8`) with live progress rings and hover `[×]` cancellation.
+#[allow(clippy::too_many_arguments)]
+fn show_player_task_center_header(
+    ui: &mut egui::Ui,
+    header_rect: Rect,
+    panel_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    running_tasks: &[(Option<u64>, String, f32)],
+    header_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    now: f64,
+) {
+    let is_running = !running_tasks.is_empty();
+    let finished_label = ui_state
+        .task_center_last_finished
+        .as_ref()
+        .map(|(lbl, _)| lbl.as_str());
+    let info_text = ::timeline::format_task_center_header(
+        running_tasks.len(),
+        if is_running { None } else { finished_label },
+    );
+
+    let text_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 230); // #E6FFFFFF
+    let text_w = cleartype_text.measure_width(
+        ui,
+        &info_text,
+        12.0,
+        CtWeight::SemiBold,
+        text_col,
+        header_bg,
+    );
+    // Exact `TaskCenterComboBox.qml` L17: `4 + 16 + 4 + (ceil(textW) + 4) + 4 + 8 + 7`, capped by maxWidth 300.
+    let max_avail = (header_rect.width() - 56.0).clamp(120.0, 300.0);
+    let combo_w = (4.0 + 16.0 + 4.0 + text_w.ceil() + 4.0 + 4.0 + 8.0 + 7.0).min(max_avail);
+    let combo_rect = Rect::from_min_size(
+        Pos2::new(
+            (header_rect.min.x + 12.0).round(),
+            (header_rect.center().y - 11.0).round(),
+        ),
+        Vec2::new(combo_w, 22.0),
+    );
+    let combo_resp = ui.interact(
+        combo_rect,
+        egui::Id::NULL.with("ed_player_task_center_combo"),
+        Sense::click(),
+    );
+    let combo_bg = if combo_resp.is_pointer_button_down_on() {
+        Color32::from_rgb(0x1E, 0x1E, 0x22)
+    } else if combo_resp.hovered() || ui_state.task_center_popup_open {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0x38, 0x38, 0x3E) // LVColor.Fill_Button_Level2
+    } else {
+        header_bg
+    };
+    if combo_bg != header_bg {
+        ui.painter()
+            .rect_filled(combo_rect, CornerRadius::same(4), combo_bg);
+    }
+
+    // `stateItem`: 16×16 leftMargin 4
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(combo_rect.min.x + 4.0, (combo_rect.center().y - 8.0).round()),
+        Vec2::splat(16.0),
+    );
+    if is_running {
+        // `task_loading.svg`: r=5.83, 20% white track + `#FAFBFF` 270° arc rotating 360° / 2400ms.
+        let ic = icon_rect.center();
+        let r = 5.83_f32;
+        ui.painter().circle_stroke(
+            ic,
+            r,
+            Stroke::new(1.67, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 51)),
+        );
+        let phase = ((now % 2.4) / 2.4) as f32 * std::f32::consts::TAU;
+        paint_task_center_arc(
+            ui.painter(),
+            ic,
+            r,
+            phase - std::f32::consts::FRAC_PI_2,
+            std::f32::consts::TAU * 0.75,
+            1.67,
+            Color32::from_rgb(0xFA, 0xFB, 0xFF),
+        );
+        ui.ctx().request_repaint();
+    } else {
+        ui.painter()
+            .image(editor_icons.task_success_filled.id(), icon_rect, uv, Color32::WHITE);
+        // Ensure the 3.0s completion banner auto-expires smoothly back to `"Player-Timeline 01"`.
+        if !ui_state.task_center_popup_open {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    // `infoText` (`SubtitleSemibold12`, `#E6FFFFFF`)
+    let text_x = (icon_rect.max.x + 4.0).round();
+    let max_text_w = (combo_rect.max.x - 19.0 - text_x).max(20.0);
+    let draw_text = if text_w <= max_text_w {
+        info_text.clone()
+    } else {
+        let mut s = info_text.clone();
+        while s.len() > 3
+            && cleartype_text.measure_width(ui, &format!("{s}..."), 12.0, CtWeight::SemiBold, text_col, combo_bg)
+                > max_text_w
+        {
+            s.pop();
+        }
+        format!("{s}...")
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(text_x, combo_rect.center().y.round()),
+        &draw_text,
+        12.0,
+        CtWeight::SemiBold,
+        text_col,
+        combo_bg,
+    );
+
+    // `arrowIcon`: 8×8, flips vertically when `TaskCenterPanel` is open.
+    let arrow_rect = Rect::from_min_size(
+        Pos2::new(
+            (combo_rect.max.x - 7.0 - 8.0).round(),
+            (combo_rect.center().y - 4.0).round(),
+        ),
+        Vec2::splat(8.0),
+    );
+    let arrow_tex = if ui_state.task_center_popup_open {
+        &editor_icons.task_arrow_up
+    } else {
+        &editor_icons.task_arrow_down
+    };
+    ui.painter().image(arrow_tex.id(), arrow_rect, uv, Color32::WHITE);
+
+    if combo_resp.clicked() {
+        ui_state.task_center_popup_open = !ui_state.task_center_popup_open;
+        if ui_state.task_center_popup_open {
+            ui_state.player_menu_open = false;
+            ui_state.player_bar_popup = None;
+        }
+    }
+
+    if !ui_state.task_center_popup_open {
+        return;
+    }
+
+    // --- `TaskCenterPanel.qml` dropdown (`width: 300`, `cellHeight: 30`, `verticalMargin: 8`) ---
+    let row_count = if is_running { running_tasks.len() } else { 1 };
+    let cell_h = 30.0;
+    let v_margin = 8.0;
+    let popup_w = 300.0_f32.min((panel_rect.width() - 16.0).max(200.0));
+    let popup_h = v_margin * 2.0 + (row_count as f32) * cell_h;
+    let screen = ui.ctx().content_rect();
+    let popup_x = (combo_rect.min.x - 4.0)
+        .clamp(screen.min.x + 6.0, (screen.max.x - popup_w - 6.0).max(screen.min.x + 6.0));
+    let popup_y = (combo_rect.max.y + 4.0).min((screen.max.y - popup_h - 6.0).max(screen.min.y + 6.0));
+    let popup_rect = Rect::from_min_size(Pos2::new(popup_x.round(), popup_y.round()), Vec2::new(popup_w, popup_h));
+
+    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let outside_click = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !popup_rect.contains(p) && !combo_rect.contains(p))
+    });
+    if esc_pressed || outside_click {
+        ui_state.task_center_popup_open = false;
+        return;
+    }
+
+    let mut cancel_clip_id: Option<u64> = None;
+    let popup_bg = Color32::from_rgb(0x26, 0x26, 0x2A); // LVColor.Black4
+    egui::Area::new(egui::Id::NULL.with("ed_player_task_center_panel"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::click());
+            let shadow = egui::Shadow {
+                offset: [0, 6],
+                blur: 16,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(6)));
+            ui.painter().rect_filled(rect, CornerRadius::same(6), popup_bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)),
+                StrokeKind::Inside,
+            );
+
+            let row_hover_bg = Color32::from_rgb(0x34, 0x34, 0x3A);
+            let divider_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 30); // #1EFFFFFF
+            let desc_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 179);
+
+            if is_running {
+                for (idx, (stab_cid, name, pct)) in running_tasks.iter().enumerate() {
+                    let row_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x, rect.min.y + v_margin + (idx as f32) * cell_h),
+                        Vec2::new(rect.width(), cell_h),
+                    );
+                    let row_resp = ui.interact(
+                        row_rect,
+                        egui::Id::NULL.with(("ed_tc_row", idx)),
+                        Sense::hover(),
+                    );
+                    let row_hovered = ui.input(|i| {
+                        i.pointer
+                            .hover_pos()
+                            .is_some_and(|p| row_rect.contains(p))
+                    }) || row_resp.hovered();
+                    let rbg = if row_hovered {
+                        ui.painter().rect_filled(row_rect, CornerRadius::ZERO, row_hover_bg);
+                        row_hover_bg
+                    } else {
+                        popup_bg
+                    };
+
+                    // `cellState`: 16×16 circular determinate progress ring (`leftMargin: 8`)
+                    let st_rect = Rect::from_min_size(
+                        Pos2::new(row_rect.min.x + 8.0, (row_rect.center().y - 8.0).round()),
+                        Vec2::splat(16.0),
+                    );
+                    let sc = st_rect.center();
+                    ui.painter().circle_stroke(
+                        sc,
+                        5.83,
+                        Stroke::new(1.67, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 51)),
+                    );
+                    paint_task_center_arc(
+                        ui.painter(),
+                        sc,
+                        5.83,
+                        -std::f32::consts::FRAC_PI_2,
+                        (*pct / 100.0).clamp(0.03, 1.0) * std::f32::consts::TAU,
+                        1.8,
+                        rgb(EditorPalette::BRAND_CYAN),
+                    );
+
+                    // `cellName` (`leftMargin: 4`, `SubtitleSemibold12`)
+                    let name_x = (st_rect.max.x + 4.0).round();
+                    let name_w = cleartype_text.measure_width(
+                        ui,
+                        name,
+                        12.0,
+                        CtWeight::SemiBold,
+                        text_col,
+                        rbg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(name_x, row_rect.center().y.round()),
+                        name,
+                        12.0,
+                        CtWeight::SemiBold,
+                        text_col,
+                        rbg,
+                    );
+
+                    // `cellDivider` (`width: 1`, `height: 10`, `leftMargin: 6`, `#1EFFFFFF`)
+                    let div_x = (name_x + name_w + 6.0).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(div_x, (row_rect.center().y - 5.0).round()),
+                            Vec2::new(1.0, 10.0),
+                        ),
+                        CornerRadius::ZERO,
+                        divider_col,
+                    );
+
+                    // `cellDesc` (`leftMargin: 6`, e.g. `"44.8%"`)
+                    let pct_txt = format!("{pct:.1}%");
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(div_x + 7.0, row_rect.center().y.round()),
+                        &pct_txt,
+                        11.5,
+                        CtWeight::Regular,
+                        desc_col,
+                        rbg,
+                    );
+
+                    // `cellRemove`: 14×14 `[×]` (`task_close.svg`) cancel button for cancellable tasks.
+                    if let Some(cid) = *stab_cid {
+                        let close_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (row_rect.max.x - 12.0 - 14.0).round(),
+                                (row_rect.center().y - 7.0).round(),
+                            ),
+                            Vec2::splat(14.0),
+                        );
+                        let close_resp = ui
+                            .interact(
+                                close_rect.expand(4.0),
+                                egui::Id::NULL.with(("ed_tc_cancel", cid)),
+                                Sense::click(),
+                            )
+                            .on_hover_text("Cancel");
+                        if close_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let tint = if close_resp.hovered() {
+                            Color32::WHITE
+                        } else if row_hovered {
+                            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 120)
+                        };
+                        ui.painter()
+                            .image(editor_icons.task_close.id(), close_rect, uv, tint);
+                        if close_resp.clicked() {
+                            cancel_clip_id = Some(cid);
+                        }
+                    }
+                }
+            } else if let Some(lbl) = finished_label {
+                let row_rect = Rect::from_min_size(
+                    Pos2::new(rect.min.x, rect.min.y + v_margin),
+                    Vec2::new(rect.width(), cell_h),
+                );
+                let st_rect = Rect::from_min_size(
+                    Pos2::new(row_rect.min.x + 8.0, (row_rect.center().y - 8.0).round()),
+                    Vec2::splat(16.0),
+                );
+                ui.painter()
+                    .image(editor_icons.task_success_filled.id(), st_rect, uv, Color32::WHITE);
+                let name_x = (st_rect.max.x + 4.0).round();
+                let name_w = cleartype_text.measure_width(
+                    ui,
+                    lbl,
+                    12.0,
+                    CtWeight::SemiBold,
+                    text_col,
+                    popup_bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(name_x, row_rect.center().y.round()),
+                    lbl,
+                    12.0,
+                    CtWeight::SemiBold,
+                    text_col,
+                    popup_bg,
+                );
+                let div_x = (name_x + name_w + 6.0).round();
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(div_x, (row_rect.center().y - 5.0).round()),
+                        Vec2::new(1.0, 10.0),
+                    ),
+                    CornerRadius::ZERO,
+                    divider_col,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(div_x + 7.0, row_rect.center().y.round()),
+                    "Applied",
+                    11.5,
+                    CtWeight::Regular,
+                    desc_col,
+                    popup_bg,
+                );
+            }
+        });
+
+    if let Some(cid) = cancel_clip_id {
+        cancel_stabilize_for_clip(cid, state, ui_state, now);
+        if ui_state.stabilize_progress_pct.is_empty() && ui_state.video_fx_progress.is_empty() {
+            ui_state.task_center_popup_open = false;
+        }
+    }
+}
+
 /// Panel 4: Right Full-Height Player (`Player.qml` + `ControlItem.qml` + `AudioIndicatorIcon.qml`).
 pub(super) fn show_player_panel(
     ui: &mut egui::Ui,
@@ -551,21 +955,65 @@ pub(super) fn show_player_panel(
     let now = ui.input(|i| i.time);
 
     // Header: `"Previewing — video"` / `"Previewing — Image"` / `"Previewing — Audio"` when
-    // hovering or previewing a Media bin asset, else `"Player-Timeline 01"`.
+    // hovering or previewing a Media bin asset; else CapCut 10.0 `TaskCenterComboBox.qml`
+    // (`Applying 1 feature...` / `Stabilize applied`) while background tasks are running or
+    // recently finished (3.0s hold); else `"Player-Timeline 01"`.
     let active_media = resolve_active_media_preview(state, ui_state);
     let selected_asset = active_media.as_ref().map(|(a, _, _)| a.clone());
-    let header_title: &str = selected_asset
-        .as_ref()
-        .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label());
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round()),
-        header_title,
-        12.0,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        header_bg,
-    );
+    if let Some((_, done_at)) = &ui_state.task_center_last_finished {
+        if !ui_state.task_center_popup_open && now - *done_at >= 3.0 {
+            ui_state.task_center_last_finished = None;
+        }
+    }
+    let mut tc_tasks: Vec<(Option<u64>, String, f32)> = Vec::new();
+    let mut stab_ids: Vec<u64> = ui_state.stabilize_progress_pct.keys().copied().collect();
+    stab_ids.sort_unstable();
+    for cid in stab_ids {
+        if let Some(&pct) = ui_state.stabilize_progress_pct.get(&cid) {
+            tc_tasks.push((Some(cid), "Stabilize".to_owned(), pct.clamp(0.0, 100.0)));
+        }
+    }
+    let mut vfx_ids: Vec<u64> = ui_state.video_fx_progress.keys().copied().collect();
+    vfx_ids.sort_unstable();
+    for cid in vfx_ids {
+        if let Some((lbl, pct)) = ui_state.video_fx_progress.get(&cid) {
+            tc_tasks.push((None, lbl.clone(), f32::from(*pct).clamp(0.0, 100.0)));
+        }
+    }
+    let show_task_center = selected_asset.is_none()
+        && (!tc_tasks.is_empty() || ui_state.task_center_last_finished.is_some());
+    if !show_task_center {
+        ui_state.task_center_popup_open = false;
+    }
+
+    if show_task_center {
+        show_player_task_center_header(
+            ui,
+            header_rect,
+            rect,
+            state,
+            ui_state,
+            &tc_tasks,
+            header_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            now,
+        );
+    } else {
+        let header_title: &str = selected_asset
+            .as_ref()
+            .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label());
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round()),
+            header_title,
+            12.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            header_bg,
+        );
+    }
     // Player More Menu (`Player.qml` L477-501: `width: 30`, `rightMargin: 8`, `topMargin: 5`, `bottomMargin: 5`, `opacity: 0.5` when idle/empty).
     let menu_rect = Rect::from_min_size(
         Pos2::new((header_rect.max.x - 8.0 - 30.0).round(), (header_rect.min.y + 5.0).round()),
