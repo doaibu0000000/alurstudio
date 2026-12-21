@@ -13,6 +13,13 @@ pub const FONT_PICKER_POPUP_HEIGHT: f32 = 518.0;
 pub const FONT_PICKER_ROW_HEIGHT: f32 = 28.0;
 /// Exact CapCut `10.0.0.4298` Font Picker section header height (`Recently used`, `Presets`).
 pub const FONT_PICKER_SECTION_HEADER_HEIGHT: f32 = 24.0;
+/// Exact CapCut `QtQuick/Controls/Fusion/ScrollBar.qml` vertical thumb width (`implicitWidth: 6`).
+pub const FONT_PICKER_SCROLLBAR_WIDTH: f32 = 6.0;
+/// Exact CapCut `Fusion/ScrollBar.qml` inset padding (`padding: 2`), yielding total track width `10px`.
+pub const FONT_PICKER_SCROLLBAR_PADDING: f32 = 2.0;
+/// Exact CapCut `Fusion/ScrollBar.qml:53` minimum thumb height (`minimumSize: width / height` -> `10px`).
+pub const FONT_PICKER_SCROLLBAR_MIN_THUMB_H: f32 =
+    FONT_PICKER_SCROLLBAR_WIDTH + FONT_PICKER_SCROLLBAR_PADDING * 2.0;
 /// Maximum simultaneously loaded dynamic TTF/OTF faces kept in GPU font atlas (LRU cap).
 pub const FONT_DYNAMIC_LRU_MAX_FACES: usize = 64;
 /// Maximum decoded `fontImage` raster preview textures cached concurrently in GPU memory.
@@ -175,7 +182,8 @@ pub fn compute_font_scrollbar_thumb(
     if max_scroll <= 0.5 {
         return (0.0, tr_h.round());
     }
-    let thumb_h = ((lh / th) * tr_h).clamp(20.0, tr_h);
+    let thumb_h = ((lh / th) * tr_h)
+        .clamp(FONT_PICKER_SCROLLBAR_MIN_THUMB_H.min(tr_h), tr_h);
     let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
     let offset = (tr_h - thumb_h) * ratio;
     ((offset * 10.0).round() / 10.0, (thumb_h * 10.0).round() / 10.0)
@@ -504,9 +512,9 @@ mod tests {
         );
         assert_eq!(
             compute_font_scrollbar_thumb(420.0, 126_000.0, 416.0, 125_580.0),
-            (396.0, 20.0)
+            (406.0, FONT_PICKER_SCROLLBAR_MIN_THUMB_H)
         );
-        assert!((scroll_y_from_scrollbar_drag(208.0, 20.0, 416.0, 10_000.0) - 5000.0).abs() < 0.1);
+        assert!((scroll_y_from_scrollbar_drag(208.0, 10.0, 416.0, 10_000.0) - 5000.0).abs() < 0.1);
         assert_eq!(
             compute_font_preview_draw_size(300.0, 100.0, 140.0, 20.0),
             (60.0, 20.0)
