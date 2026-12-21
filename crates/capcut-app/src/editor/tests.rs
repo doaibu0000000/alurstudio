@@ -16223,6 +16223,7 @@ fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
     let icons = EditorIconTextures::load(&ctx);
     let mut ct = ClearTypeTextCache::default();
     let mut st = EditorWorkspaceState::new_project("TextYoursPresets", "C:/Drafts");
+    st.load_sample_brand_text_presets();
     let mut ui_st = EditorUiState::default();
     let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
     st.active_media_tab = MediaMainTab::Text;
@@ -18225,6 +18226,7 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     );
 
     // 3. Click `Presets` in sidebar -> open Brand Kit `No access` modal -> close with `OK`, then click `brand_text_2`.
+    st.load_sample_brand_text_presets();
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(tree_x, tree_top + 96.0 + 12.0));
     assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets));
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new((right_x - 20.0).round() + 10.0, top_y + 10.0));

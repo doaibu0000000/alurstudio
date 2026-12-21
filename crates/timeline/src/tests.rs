@@ -3645,9 +3645,30 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(ws_av.is_text_template_favorite("tpl_headline_pop"));
     assert!(!ws_av.toggle_favorite_text_template("tpl_headline_pop"));
 
+    // Fresh CapCut 10.0 workspace starts with `"doa ibu778 ruang"` and empty `brand_text_presets` (`No content`).
+    assert_eq!(ws_av.brand_space_name, "doa ibu778 ruang");
+    assert_eq!(ws_av.brand_spaces.len(), 1);
+    assert!(ws_av.brand_text_presets.is_empty());
+    ws_av.load_sample_brand_text_presets();
     assert_eq!(ws_av.brand_text_presets.len(), 2);
     assert_eq!(ws_av.brand_text_presets[0].name, "brand_text_1");
     assert_eq!(ws_av.brand_text_presets[1].name, "brand_text_2");
+
+    // Brand space switching and saved text preset Rename / Delete CRUD.
+    let team_idx = ws_av.add_brand_space("Studio Team");
+    assert_eq!(team_idx, 1);
+    assert!(ws_av.switch_brand_space(team_idx));
+    assert_eq!(ws_av.brand_space_name, "Studio Team");
+    assert!(ws_av.switch_brand_space(0));
+    assert_eq!(ws_av.brand_space_name, "doa ibu778 ruang");
+
+    let saved_name = ws_av.save_selected_text_preset().unwrap();
+    assert_eq!(saved_name, "Preset 1");
+    assert!(ws_av.rename_text_preset(0, "Hero Title"));
+    assert_eq!(ws_av.text_presets[0].name, "Hero Title");
+    assert!(!ws_av.rename_text_preset(0, "   "));
+    assert!(ws_av.remove_text_preset(0).is_some());
+    assert!(ws_av.text_presets.is_empty());
 
     let fid = ws_av.add_saved_ai_font("Neon cyber 3D chrome", "12:00:00".to_owned());
     assert_eq!(ws_av.saved_ai_fonts.len(), 1);
