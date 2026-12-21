@@ -604,7 +604,16 @@ pub(super) fn show_left_toolbar_hover_popup(
                         }
                         if resp.clicked() {
                             if idx == 0 {
-                                let _ = state.mutate_selected_clip_quick_tools(true, |q| q.stabilize = !q.stabilize);
+                                let new_stab = !qt.stabilize;
+                                if state.mutate_selected_clip_quick_tools(true, |q| q.stabilize = new_stab) {
+                                    handle_video_basic_action(
+                                        crate::video_transform_ui::VideoBasicAction::ToggleStabilize(new_stab),
+                                        state,
+                                        ui_state,
+                                        ui.ctx(),
+                                        now,
+                                    );
+                                }
                             } else {
                                 let _ = state.mutate_selected_clip_quick_tools(true, |q| q.enhance_quality = !q.enhance_quality);
                             }

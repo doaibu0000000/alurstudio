@@ -23,9 +23,16 @@ use crate::editor_icons::EditorIconTextures;
 /// Action requests emitted by `Video > Basic` controls to the editor shell (`editor/mod.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoBasicAction {
-    /// Content-addressed FFmpeg background processing (`Stabilize`, `Enhance quality`,
-    /// `Reduce image noise`, `Optical flow`, `Remove flickers`, `Motion blur`).
+    /// Content-addressed FFmpeg background processing (`Enhance quality`, `Reduce image noise`,
+    /// `Optical flow`, `Remove flickers`, `Motion blur`).
     RefreshFxCache,
+    /// `Stabilize` checkbox toggled ON/OFF (`VideoAntiShakingView.qml`: triggers real `.trf`
+    /// motion analysis with 1-decimal progress or cancels/clears stabilization).
+    ToggleStabilize(bool),
+    /// `Stabilize > Level` switched (`Recommended` / `Minimum cut` / `Most stable`): instant
+    /// trajectory re-selection + CapCut white `VEToast` `"The stabilized effect switched"`.
+    #[allow(dead_code)]
+    StabilizeLevelSwitched,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
     /// `AI expand` -> `✦ Generate` clicked (local aspect canvas expansion).
