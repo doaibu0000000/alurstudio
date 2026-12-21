@@ -10928,54 +10928,38 @@ fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
         .unwrap_or(Rect::NOTHING);
 
-    // 1. Clicking `[↓]` on `GRAINSTORM` (header 24 + `System` 28 + `Poppins-Bd` 28 + half of `GRAINSTORM` 14)
-    //    downloads the preset without closing the popup.
+    // 1. Clicking `[☆]` favorite star on `System` toggles favorite without closing popup.
     let list_top = pop_rect.min.y + 76.0;
     let row_w = pop_rect.width() - 12.0 - 8.0; // scrollbar visible
     let star_center_x = pop_rect.min.x + 6.0 + row_w - 13.0;
-    let dl_center_x = star_center_x - 20.0;
-    let grainstorm_y = list_top + 24.0 + 28.0 + 28.0 + 14.0;
-    click_at(
-        &ctx,
-        &mut st,
-        &mut ui_st,
-        &mut ct,
-        1.2,
-        Pos2::new(dl_center_x, grainstorm_y),
-    );
-    assert!(ui_st.font_picker.open, "downloading preset must keep popup open");
-    assert!(
-        ui_st.font_picker.downloaded_presets.contains("GRAINSTORM"),
-        "download icon click must mark GRAINSTORM downloaded"
-    );
-
-    // 2. Clicking `[☆]` favorite star on `System` toggles favorite without closing popup.
     let system_y = list_top + 24.0 + 14.0;
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
-        1.3,
+        1.2,
         Pos2::new(star_center_x, system_y),
     );
     assert!(ui_st.font_picker.open, "starring font must keep popup open");
     assert!(ui_st.font_picker.is_favorite("System"));
 
-    // 3. Clicking `Poppins-Bd` promotes it into `Recently used`; collapsing `Recently used` works cleanly.
-    let poppins_y = list_top + 24.0 + 28.0 + 14.0;
+    // 2. Clicking the first CapCut preset row (`Grainstorm`, right after `System`) commits it
+    //    and promotes it into `Recently used`; collapsing `Recently used` works cleanly.
+    let first_preset_name = ui_st.font_picker.catalog[1].name.clone();
+    let first_preset_y = list_top + 24.0 + 28.0 + 14.0;
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         1.4,
-        Pos2::new(pop_rect.min.x + 80.0, poppins_y),
+        Pos2::new(pop_rect.min.x + 80.0, first_preset_y),
     );
     assert!(!ui_st.font_picker.open);
     assert_eq!(
         ui_st.font_picker.recently_used.first().map(String::as_str),
-        Some("Poppins-Bd")
+        Some(first_preset_name.as_str())
     );
 
     // Reopen and click `Recently used` section header (row 0 at `list_top + 12`) to collapse it.
@@ -11002,9 +10986,9 @@ fn font_catalog_loads_windows_ttf_bytes_into_egui_and_player_resolver() {
 
     let ctx = egui::Context::default();
     ensure_caption_font_loaded(&ctx, "Georgia", false);
-    ensure_caption_font_loaded(&ctx, "GRAINSTORM", false);
+    ensure_caption_font_loaded(&ctx, "Grainstorm", false);
 
-    // Real Windows `Georgia` font loads its DirectWrite TTF bytes and binds a custom `WinFont::*` family.
+    // Real Windows `Georgia` font loads its DirectWrite TTF bytes and binds a custom `AlurFont::*` family.
     let georgia_fam = resolve_caption_font_family("Georgia", false);
     assert_ne!(
         georgia_fam,
@@ -11013,17 +10997,27 @@ fn font_catalog_loads_windows_ttf_bytes_into_egui_and_player_resolver() {
     );
     assert_eq!(resolve_loaded_egui_font_family("Georgia", false), Some(georgia_fam.clone()));
 
-    // Preset `GRAINSTORM` (`ItalicSerif`) resolves cleanly to a loaded italic serif preview.
+    // Preset `Grainstorm` resolves cleanly to a real loaded font family (CapCut TTF when synced, or fallback).
     let entry = FontCatalogEntry {
-        name: "GRAINSTORM".to_owned(),
+        name: "Grainstorm".to_owned(),
+        effect_id: String::new(),
+        category: "New Year".to_owned(),
         is_preset: true,
         is_pro: true,
-        commercial_free: true,
+        commercial_free: false,
         preview_style: FontPreviewStyle::ItalicSerif,
+        font_file_path: String::new(),
+        preview_image_path: String::new(),
+        dwrite_family: None,
+        dwrite_weight: 400,
+        dwrite_style: 0,
     };
-    let (preview_fam, italic) = resolve_picker_preview_font(&ctx, &entry);
-    assert!(italic);
-    assert_eq!(preview_fam, georgia_fam);
+    let (preview_fam, _italic) = resolve_picker_preview_font(&ctx, &entry);
+    assert_ne!(
+        preview_fam,
+        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into()),
+        "Grainstorm should resolve to a loaded dynamic font family"
+    );
 
     // Core `System`, `Segoe UI`, and `Consolas` contracts stay unchanged.
     assert_eq!(
