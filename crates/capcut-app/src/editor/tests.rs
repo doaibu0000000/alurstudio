@@ -11171,9 +11171,9 @@ fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
     let spacing_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 5.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(half_mid - 8.0, spacing_y));
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(right_x - 8.0, spacing_y));
-    let align_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 12.0;
-    let align_w = right_x - ctrl_x;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 10.0, align_y));
+    let align_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 11.0;
+    let align_w = (right_x - ctrl_x).clamp(156.0, 208.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 12.0, align_y));
     let ts_after = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
     assert!((ts_after.char_spacing - 1.0).abs() < 1e-5);
     assert!((ts_after.line_spacing - 1.0).abs() < 1e-5);
@@ -28371,4 +28371,202 @@ fn capcut_10_font_picker_scrollbar_over_timeline_never_deselects_or_closes_popup
     assert!(st.is_caption_clip_selected(tid));
     assert!(ui_st.font_picker.open);
     assert!(!ui_st.font_picker.scrollbar_dragging);
+}
+
+#[test]
+fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBasicFullParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.caption_clips
+        .iter_mut()
+        .find(|c| c.id == tid)
+        .unwrap()
+        .text = "hello world\nSECOND LINE".to_owned();
+    st.timeline_playhead_secs = 0.0;
+
+    // Tall panel so Font, Font size, Pattern, Case, Color + < ◇ >, Character/Line, and Alignment are all visible.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 560.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        ui_st.media_click_over_popup = false;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+
+    let left_x = panel_rect.min.x + 12.0;
+    let right_x = panel_rect.max.x - 12.0;
+    let inner_w = right_x - left_x;
+    let ctrl_x = (left_x + 104.0).round();
+    let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let row0_y = divider_y + 1.0 + 9.0 + 64.0 + 28.0; // Font row top
+    let font_step_up = Pos2::new(right_x - 8.0, row0_y + 5.0);
+    let pat_y = row0_y + 38.0 + 51.0 + 11.0;
+    let case_y = row0_y + 38.0 + 51.0 + 38.0 + 11.0;
+    let color_y = row0_y + 38.0 + 51.0 + 38.0 + 38.0 + 11.0;
+    let spacing_y = row0_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 11.0;
+    let align_y = row0_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 11.0;
+
+    // 1. Font stepper changes font, auto-pauses playback, and pushes Undo snapshot.
+    st.is_playing = true;
+    let undo_before = st.timeline_undo_stack.len();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.05, font_step_up);
+    assert!(!st.is_playing, "Font stepper must auto-pause playback");
+    assert_ne!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_family,
+        "System"
+    );
+    assert!(st.timeline_undo_stack.len() > undo_before);
+
+    // 2. Pattern `B` toggles bold with Undo, and Case `Tt` (offset `79 + 13` in `108px` pill)
+    //    applies multiline-preserving Title Case.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.10, Pos2::new(ctrl_x + 13.0, pat_y));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).bold);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.15, Pos2::new(ctrl_x + 79.0 + 13.0, case_y));
+    let st_case = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(st_case.case_mode, ::timeline::CaptionCaseMode::Title);
+    assert_eq!(st_case.transform_text("hello world\nSECOND LINE"), "Hello World\nSecond Line");
+
+    // 3. Live `Color` `VEKeyFrame` `< ◇ >`: add white keyframe at `0.0s`, seek to `2.0s`,
+    //    pick Red `[242, 29, 45, 255]` (auto-upserts 2nd keyframe & shields Timeline via `media_click_over_popup`).
+    let kf_prev_pt = Pos2::new(right_x - 28.0, color_y);
+    let kf_dia_pt = Pos2::new(right_x - 16.0, color_y);
+    let kf_next_pt = Pos2::new(right_x - 4.0, color_y);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.20, kf_dia_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_keyframes.len(),
+        1
+    );
+
+    st.timeline_playhead_secs = 2.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.25, Pos2::new(ctrl_x + 32.0, color_y));
+    let color_pop = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!(color_pop.is_positive(), "84x22 VEColorComboBox click must open popup");
+    // Swatch 2 (Red `#F21D2D`) is col 2, row 0.
+    let red_pt = Pos2::new(color_pop.min.x + 10.0 + 2.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.28, vec![egui::Event::PointerMoved(red_pt)]);
+    assert!(
+        ui_st.media_click_over_popup,
+        "Hovering Color picker popup must shield Timeline from click-through"
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.30, red_pt);
+    let kfs = &st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_keyframes;
+    assert_eq!(kfs.len(), 2, "Picking color with existing keyframes must auto-upsert keyframe at 2.0s");
+    assert_eq!(kfs[0].rgba, [255, 255, 255, 255]);
+    assert_eq!(kfs[1].rgba, [242, 29, 45, 255]);
+
+    // Interpolated midpoint at `1.0s` between white & red:
+    let mid_col = ::timeline::evaluate_text_color_at(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style),
+        1.0,
+    );
+    assert!(mid_col[0] > 240 && mid_col[1] < 160 && mid_col[1] > 120);
+
+    // Clicking `<` jumps playhead from `2.0s` -> `0.0s`, and `>` jumps back `0.0s` -> `2.0s`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, kf_prev_pt);
+    assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-4);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.40, kf_next_pt);
+    assert!((st.timeline_playhead_secs - 2.0).abs() < 1e-4);
+
+    // Clicking `◇` while sitting on the `2.0s` keyframe deletes it.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.45, kf_dia_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_keyframes.len(),
+        1
+    );
+
+    // 4. `Character` & `Line` steppers increment/decrement and double-click label resets to `0`.
+    let char_down_pt = Pos2::new(half_mid - 8.0, spacing_y + 5.0);
+    for k in 0..12 {
+        click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.50 + (k as f64) * 0.02, char_down_pt);
+    }
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).char_spacing,
+        -10.0,
+        "Character spacing must clamp strictly at CapCut minValue = -10"
+    );
+    // Double-click "Character" label resets back to `0`.
+    let char_lbl_pt = Pos2::new(left_x + 24.0, spacing_y);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.80, char_lbl_pt);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.85, char_lbl_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).char_spacing,
+        0.0
+    );
+
+    // 5. `Alignment` 6-mode `208×22` bar selects Vertical Bottom (index 5) and renders 2 vertical columns in Player!
+    let align_w = (right_x - ctrl_x).clamp(156.0, 208.0);
+    let vbot_pt = Pos2::new(ctrl_x + 6.0 + (align_w - 12.0) * (5.5 / 6.0), align_y);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.95, vbot_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).alignment,
+        ::timeline::CaptionTextAlignment::VerticalRight
+    );
+
+    // Verify Player computes 2 side-by-side vertical columns for `"Hello World\nSecond Line"`.
+    let frame_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(381.0, 215.0));
+    let mut col_count = 0usize;
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(frame_rect);
+    let mut out = ctx.run_ui(raw, |ui| {
+        let layouts = player::resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, &st);
+        col_count = layouts[0].vertical_columns.len();
+    });
+    out.textures_delta.clear();
+    assert_eq!(col_count, 2, "Vertical alignment must preserve 2 multi-line vertical columns");
 }

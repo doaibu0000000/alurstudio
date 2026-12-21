@@ -2523,7 +2523,16 @@ fn paint_centered_caption_line(
         }
     }
 
-    draw_galley_at(fg_galley, local_pos);
+    draw_galley_at(fg_galley.clone(), local_pos);
+    // Synthetic bold fallback when `Bold` is enabled on a single-weight font face that lacks
+    // a dedicated bold TTF (e.g. single-file CapCut display fonts).
+    if style.bold
+        && resolve_caption_font_family(&style.font_family, true)
+            == resolve_caption_font_family(&style.font_family, false)
+    {
+        let embolden_dx = (desired_px * 0.028).clamp(0.55, 2.4);
+        draw_galley_at(fg_galley, local_pos + Vec2::new(embolden_dx, 0.0));
+    }
     if let Some(plan) = effect_plan.as_ref() {
         let local_center = Pos2::new(local_pos.x + sz.x * 0.5, local_pos.y + sz.y * 0.5);
         let half_w = (sz.x * 0.48).max(8.0);
@@ -2698,8 +2707,14 @@ pub(super) fn caption_overlay_metrics(frame_rect: Rect, style_font_size: f32) ->
 /// Resolved per-caption/text layout and rotated `EditControl.qml` handle geometry on the Player canvas.
 pub(super) struct CaptionPlayerBoxLayout {
     pub(super) clip_id: u64,
+    pub(super) clip_start_secs: f64,
     pub(super) is_text_overlay: bool,
     pub(super) primary_lines: Vec<String>,
+    pub(super) vertical_columns: Vec<Vec<String>>,
+    pub(super) vertical_col_widths: Vec<f32>,
+    pub(super) vertical_col_heights: Vec<f32>,
+    pub(super) vertical_glyph_pitch: f32,
+    pub(super) vertical_col_gap: f32,
     bi_lines: Vec<String>,
     pub(super) font_id: egui::FontId,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -2817,16 +2832,18 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             (raw_base_px * scale).clamp(6.0, 260.0)
         };
         let (raster_px, font_gpu_scale) = ::timeline::quantize_text_raster_px(desired_base_px);
-        let char_spacing_px = (style.char_spacing * 0.28 * scale).clamp(-18.0, 48.0);
-        let line_pitch = if is_text_overlay {
-            (desired_base_px * 1.15 + style.line_spacing * 0.45 * scale)
-                .round()
-                .max(6.0)
-        } else {
-            (desired_base_px * 1.10 + style.line_spacing * 0.45 * scale)
-                .round()
-                .max(6.0)
-        };
+        let char_spacing_px = ::timeline::text_char_spacing_px(
+            style.char_spacing,
+            desired_base_px,
+            scale,
+            is_text_overlay,
+        );
+        let line_pitch = ::timeline::text_line_pitch_px(
+            style.line_spacing,
+            desired_base_px,
+            scale,
+            is_text_overlay,
+        );
         let bi_desired_px = if is_text_overlay {
             (desired_base_px * 0.84).max(5.5)
         } else {
@@ -2838,16 +2855,59 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         let bi_font_id = egui::FontId::new(bi_raster_px, family);
 
         let display_primary = style.transform_text(&clip.text);
+        let vertical_glyph_pitch = (desired_base_px * 1.04 + char_spacing_px)
+            .max(desired_base_px * 0.55)
+            .round()
+            .max(6.0);
+        let vertical_col_gap = (desired_base_px * 0.30
+            + (style.line_spacing.clamp(
+                ::timeline::TEXT_LINE_SPACING_MIN as f32,
+                ::timeline::TEXT_LINE_SPACING_MAX as f32,
+            ) / 20.0)
+                * desired_base_px
+                * 0.50)
+            .max(2.0)
+            .round();
+        let mut vertical_columns: Vec<Vec<String>> = Vec::new();
+        let mut vertical_col_widths: Vec<f32> = Vec::new();
+        let mut vertical_col_heights: Vec<f32> = Vec::new();
+
         let (primary_lines, explicit_inner_w) = if style.alignment.is_vertical() {
-            // In CapCut vertical alignment modes, lay glyphs vertically down a column.
-            let vertical_cols: Vec<String> = display_primary
-                .lines()
-                .flat_map(|ln| ln.chars().map(|ch| ch.to_string()).collect::<Vec<_>>())
-                .collect();
-            let lines = if vertical_cols.is_empty() {
+            // CapCut `Typesetting.Vertical`: each `\n` line is one vertical column arranged side-by-side
+            // and aligned Top (`VerticalLeft`), Center (`VerticalCenter`), or Bottom (`VerticalRight`).
+            vertical_columns = ::timeline::split_vertical_text_columns(&display_primary);
+            for col in &vertical_columns {
+                let mut col_w = (desired_base_px * 0.65).max(8.0);
+                let mut first_h = desired_base_px;
+                for (gi, g) in col.iter().enumerate() {
+                    let gsz = layout_caption_line_scaled(
+                        painter,
+                        g,
+                        &font_id,
+                        font_gpu_scale,
+                        Color32::WHITE,
+                        style.italic,
+                        0.0,
+                    )
+                    .size();
+                    col_w = col_w.max(gsz.x);
+                    if gi == 0 {
+                        first_h = gsz.y.max(desired_base_px * 0.8);
+                    }
+                }
+                let col_h = if col.is_empty() {
+                    desired_base_px
+                } else {
+                    first_h + vertical_glyph_pitch * (col.len().saturating_sub(1) as f32)
+                };
+                vertical_col_widths.push(col_w.round());
+                vertical_col_heights.push(col_h.round());
+            }
+            let flat_lines: Vec<String> = vertical_columns.iter().flatten().cloned().collect();
+            let lines = if flat_lines.is_empty() {
                 vec![String::new()]
             } else {
-                vertical_cols
+                flat_lines
             };
             (lines, None)
         } else if let Some(fw_norm) = fixed_width_norm {
@@ -2975,12 +3035,20 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             })
             .collect();
 
-        let p_w = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let p_first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
-        let p_h = if primary_metrics.is_empty() {
-            0.0
+        let (p_w, p_h) = if !vertical_columns.is_empty() {
+            let cols_w: f32 = vertical_col_widths.iter().sum::<f32>()
+                + vertical_col_gap * (vertical_col_widths.len().saturating_sub(1) as f32);
+            let cols_h = vertical_col_heights.iter().copied().fold(0.0_f32, f32::max);
+            (cols_w, cols_h)
         } else {
-            p_first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
+            let pw = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
+            let p_first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
+            let ph = if primary_metrics.is_empty() {
+                0.0
+            } else {
+                p_first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
+            };
+            (pw, ph)
         };
         let b_w = bi_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
         let b_first_h = bi_metrics.first().map_or(bi_desired_px, |s| s.y);
@@ -3036,8 +3104,14 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
 
         out.push(CaptionPlayerBoxLayout {
             clip_id: clip.id,
+            clip_start_secs: clip.start_secs,
             is_text_overlay,
             primary_lines,
+            vertical_columns,
+            vertical_col_widths,
+            vertical_col_heights,
+            vertical_glyph_pitch,
+            vertical_col_gap,
             bi_lines,
             font_id,
             desired_font_px: desired_base_px,
@@ -3677,14 +3751,19 @@ fn paint_player_caption_overlay(
                 );
             }
 
+            let eval_color = ::timeline::evaluate_text_color_at(
+                &layout.style,
+                (playhead_secs - layout.clip_start_secs).max(0.0),
+            );
             let [cr, cg, cb, ca] = match active_bubble {
                 Some(spec)
-                    if layout.style.color_rgba == [255, 255, 255, 255]
+                    if eval_color == [255, 255, 255, 255]
+                        && layout.style.color_keyframes.is_empty()
                         && layout.style.preset_style_index.is_none() =>
                 {
                     spec.text_rgba
                 }
-                _ => layout.style.color_rgba,
+                _ => eval_color,
             };
             let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
 
@@ -3717,36 +3796,112 @@ fn paint_player_caption_overlay(
                 }
             }
 
-            for (idx, line) in layout.primary_lines.iter().enumerate() {
-                let is_last_line = idx + 1 == layout.primary_lines.len();
-                let revealed = ::timeline::slice_chars_by_fraction(
-                    line,
-                    layout.anim_frame.visible_char_frac,
-                    layout.anim_frame.show_typewriter_cursor && is_last_line,
-                );
-                let sz = paint_centered_caption_line(
-                    &frame_painter,
-                    &revealed,
-                    &layout.font_id,
-                    layout.font_gpu_scale,
-                    cx,
-                    cursor_y,
-                    pivot,
-                    rot_deg,
-                    primary_fill,
-                    layout.underline,
-                    layout.italic,
-                    layout.char_spacing_px,
-                    layout.style.alignment,
-                    box_left_x,
-                    box_right_x,
-                    &layout.style,
-                    opacity_mul,
-                );
-                if idx + 1 < layout.primary_lines.len() {
-                    cursor_y += layout.line_pitch;
-                } else {
-                    cursor_y += sz.y;
+            if !layout.vertical_columns.is_empty() {
+                // CapCut `Typesetting.Vertical`: multi-column top-to-bottom layout aligned Top / Center / Bottom.
+                let max_col_h = layout
+                    .vertical_col_heights
+                    .iter()
+                    .copied()
+                    .fold(0.0_f32, f32::max);
+                let total_cols_w: f32 = layout.vertical_col_widths.iter().sum::<f32>()
+                    + layout.vertical_col_gap
+                        * (layout.vertical_col_widths.len().saturating_sub(1) as f32);
+                let mut col_x = (cx - total_cols_w * 0.5).round();
+                let is_rot = rot_deg.abs() >= 1e-4;
+                let angle = rot_deg.to_radians();
+                let (sa, ca_ang) = angle.sin_cos();
+                let rot_pt = |p: Pos2| -> Pos2 {
+                    if !is_rot {
+                        return p;
+                    }
+                    let d = p - pivot;
+                    Pos2::new(
+                        pivot.x + d.x * ca_ang - d.y * sa,
+                        pivot.y + d.x * sa + d.y * ca_ang,
+                    )
+                };
+                for (ci, col) in layout.vertical_columns.iter().enumerate() {
+                    let col_w = layout.vertical_col_widths.get(ci).copied().unwrap_or(16.0);
+                    let col_h = layout.vertical_col_heights.get(ci).copied().unwrap_or(max_col_h);
+                    let col_cx = col_x + col_w * 0.5;
+                    let col_y0 = cursor_y
+                        + ::timeline::vertical_column_top_offset(
+                            layout.style.alignment,
+                            max_col_h,
+                            col_h,
+                        );
+                    let mut gy = col_y0;
+                    for g in col {
+                        let _ = paint_centered_caption_line(
+                            &frame_painter,
+                            g,
+                            &layout.font_id,
+                            layout.font_gpu_scale,
+                            col_cx,
+                            gy,
+                            pivot,
+                            rot_deg,
+                            primary_fill,
+                            false,
+                            layout.italic,
+                            0.0,
+                            ::timeline::CaptionTextAlignment::Center,
+                            col_x,
+                            col_x + col_w,
+                            &layout.style,
+                            opacity_mul,
+                        );
+                        gy += layout.vertical_glyph_pitch;
+                    }
+                    if layout.underline && col_h > 1.0 {
+                        let ul_thick = (layout.desired_font_px * 0.065).max(1.2);
+                        let ux = col_x + col_w + 1.5;
+                        let ul_col = Color32::from_rgba_unmultiplied(
+                            primary_fill.r(),
+                            primary_fill.g(),
+                            primary_fill.b(),
+                            ((primary_fill.a() as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8,
+                        );
+                        frame_painter.line_segment(
+                            [rot_pt(Pos2::new(ux, col_y0)), rot_pt(Pos2::new(ux, col_y0 + col_h))],
+                            Stroke::new(ul_thick, ul_col),
+                        );
+                    }
+                    col_x += col_w + layout.vertical_col_gap;
+                }
+                cursor_y += max_col_h;
+            } else {
+                for (idx, line) in layout.primary_lines.iter().enumerate() {
+                    let is_last_line = idx + 1 == layout.primary_lines.len();
+                    let revealed = ::timeline::slice_chars_by_fraction(
+                        line,
+                        layout.anim_frame.visible_char_frac,
+                        layout.anim_frame.show_typewriter_cursor && is_last_line,
+                    );
+                    let sz = paint_centered_caption_line(
+                        &frame_painter,
+                        &revealed,
+                        &layout.font_id,
+                        layout.font_gpu_scale,
+                        cx,
+                        cursor_y,
+                        pivot,
+                        rot_deg,
+                        primary_fill,
+                        layout.underline,
+                        layout.italic,
+                        layout.char_spacing_px,
+                        layout.style.alignment,
+                        box_left_x,
+                        box_right_x,
+                        &layout.style,
+                        opacity_mul,
+                    );
+                    if idx + 1 < layout.primary_lines.len() {
+                        cursor_y += layout.line_pitch;
+                    } else {
+                        cursor_y += sz.y;
+                    }
                 }
             }
             if !layout.bi_lines.is_empty() {
