@@ -89,8 +89,11 @@ pub struct EditorWorkspaceState {
     /// User-generated custom AI fonts (`Generate AI font`) listed inside `Text > Yours > AI fonts`.
     pub saved_ai_fonts: Vec<SavedAiFont>,
     pub next_saved_ai_font_id: u64,
-    /// Active Brand Space display title and read-only Brand Kit text presets inside `Text > Yours > Presets`.
+    /// Active Brand Space display title, available Brand Spaces (`BrandMaterialMenuBar.qml`),
+    /// and synced Brand Kit text presets inside `Text > Yours > Presets`.
     pub brand_space_name: String,
+    pub brand_spaces: Vec<String>,
+    pub active_brand_space_index: usize,
     pub brand_text_presets: Vec<BrandTextPreset>,
     /// Starred built-in `Text to speech` voice preset IDs.
     pub favorite_tts_voice_ids: HashSet<String>,
@@ -338,8 +341,10 @@ impl EditorWorkspaceState {
             favorite_text_template_ids: HashSet::new(),
             saved_ai_fonts: Vec::new(),
             next_saved_ai_font_id: 1,
-            brand_space_name: "Personal brand space".to_owned(),
-            brand_text_presets: default_brand_text_presets(),
+            brand_space_name: "doa ibu778 ruang".to_owned(),
+            brand_spaces: vec!["doa ibu778 ruang".to_owned()],
+            active_brand_space_index: 0,
+            brand_text_presets: Vec::new(),
             favorite_tts_voice_ids: HashSet::new(),
             custom_tts_voices: Vec::new(),
             next_custom_tts_voice_id: 1,
@@ -1656,6 +1661,50 @@ impl EditorWorkspaceState {
             style,
         });
         Some(name)
+    }
+
+    /// Renames a saved user text preset (`TextPresetMenu.qml` `rename` action).
+    pub fn rename_text_preset(&mut self, index: usize, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || index >= self.text_presets.len() {
+            return false;
+        }
+        self.text_presets[index].name = trimmed.to_owned();
+        true
+    }
+
+    /// Deletes a saved user text preset by index (`TextPresetMenu.qml` `pc_delete` action).
+    pub fn remove_text_preset(&mut self, index: usize) -> Option<SavedTextPreset> {
+        if index < self.text_presets.len() {
+            Some(self.text_presets.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Switches the active Brand Space (`BrandMaterialMenuWindow.qml`) and syncs `brand_space_name`.
+    pub fn switch_brand_space(&mut self, index: usize) -> bool {
+        let Some(name) = self.brand_spaces.get(index).cloned() else {
+            return false;
+        };
+        self.active_brand_space_index = index;
+        self.brand_space_name = name;
+        true
+    }
+
+    /// Registers an additional Brand Space name (`BrandMaterialMenuBar.qml` multi-space dropdown).
+    pub fn add_brand_space(&mut self, name: impl Into<String>) -> usize {
+        let name = name.into();
+        if let Some(pos) = self.brand_spaces.iter().position(|s| s == &name) {
+            return pos;
+        }
+        self.brand_spaces.push(name);
+        self.brand_spaces.len() - 1
+    }
+
+    /// Populates `brand_text_presets` with sample Brand Kit presets (`brand_text_1`, `brand_text_2`).
+    pub fn load_sample_brand_text_presets(&mut self) {
+        self.brand_text_presets = default_brand_text_presets();
     }
 
     /// Returns whether the given caption clip ID is currently selected.
