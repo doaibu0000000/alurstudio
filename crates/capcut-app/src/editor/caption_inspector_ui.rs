@@ -1214,32 +1214,185 @@ fn show_caption_text_tab(
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            // Pinned (`sticky`) `Default text` `#1C1C1C` `64px` box stays visible at top while the
-            // remaining `Text > Basic` sections scroll cleanly underneath (`CapCut 10.0` parity).
-            let sticky_box_r =
-                Rect::from_min_size(Pos2::new(left_x, (content_top + 1.0 + 9.0).round()), Vec2::new(inner_w, 64.0));
-            ui.painter().rect_filled(sticky_box_r, CornerRadius::same(4), box_dark_bg);
+            // Pinned (`sticky`) CapCut `Text > Basic` multiline `TextArea` (`item_a15dca8.qml`):
+            // `64px` default height for short text, auto-grows cleanly up to CapCut's exact `96px`
+            // height for long pasted paragraphs (`WrapAnywhere` character wrap + internal `6px`
+            // `#838383` rounded scrollbar with smooth drag, wheel scroll, and scroll-to-cursor).
             let cur_clip_id = state.selected_text_clip().map(|c| c.id).unwrap_or(0);
             let mut text_draft = state
                 .selected_text_clip()
                 .map(|c| c.text.clone())
                 .unwrap_or_default();
-            let edit_inner = sticky_box_r.shrink2(Vec2::new(8.0, 6.0));
+            let te_font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+            let te_text_color = Color32::from_rgb(0xE5, 0xE5, 0xEC);
+            let te_wrap_w = (inner_w - 22.0).max(40.0);
+            let pre_measured_h = {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap = egui::text::TextWrapping {
+                    max_width: te_wrap_w,
+                    break_anywhere: true,
+                    ..Default::default()
+                };
+                job.append(
+                    &text_draft,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: te_font_id.clone(),
+                        color: te_text_color,
+                        ..Default::default()
+                    },
+                );
+                ui.fonts_mut(|f| f.layout_job(job)).size().y
+            };
+            let sticky_box_h = (pre_measured_h + 12.0).clamp(64.0, 96.0).round();
+            let sticky_box_r = Rect::from_min_size(
+                Pos2::new(left_x, (content_top + 1.0 + 9.0).round()),
+                Vec2::new(inner_w, sticky_box_h),
+            );
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::NULL.with("ed_text_basic_sticky_rect"), sticky_box_r);
+            });
+            ui.painter().rect_filled(sticky_box_r, CornerRadius::same(4), box_dark_bg);
+            let edit_inner = Rect::from_min_max(
+                Pos2::new(sticky_box_r.min.x + 8.0, sticky_box_r.min.y + 6.0),
+                Pos2::new((sticky_box_r.max.x - 12.0).max(sticky_box_r.min.x + 32.0), sticky_box_r.max.y - 6.0),
+            );
             let te_id = egui::Id::NULL.with(("ed_text_basic_edit", cur_clip_id));
+            let te_scroll_id = egui::Id::NULL.with(("ed_text_basic_edit_scroll", cur_clip_id));
+            let te_sb_override_id = egui::Id::NULL.with(("ed_text_basic_sb_override", cur_clip_id));
+            let sb_override_y = ui.ctx().data_mut(|d| {
+                let v = d.get_temp::<f32>(te_sb_override_id);
+                if v.is_some() {
+                    d.remove::<f32>(te_sb_override_id);
+                }
+                v
+            });
             let mut te_changed = false;
+            let mut te_scroll_metrics: Option<(f32, f32, f32)> = None;
             ui.scope_builder(egui::UiBuilder::new().max_rect(edit_inner), |ui| {
                 ui.set_clip_rect(edit_inner);
-                let te_resp = ui.add_sized(
-                    edit_inner.size(),
-                    egui::TextEdit::multiline(&mut text_draft)
-                        .id(te_id)
-                        .frame(egui::Frame::NONE)
-                        .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
-                        .text_color(Color32::from_rgb(0xE5, 0xE5, 0xEC))
-                        .desired_width(edit_inner.width()),
-                );
-                te_changed = te_resp.changed();
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap = egui::text::TextWrapping {
+                        max_width: wrap_width.max(24.0),
+                        break_anywhere: true,
+                        ..Default::default()
+                    };
+                    job.append(
+                        buf.as_str(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: te_font_id.clone(),
+                            color: te_text_color,
+                            ..Default::default()
+                        },
+                    );
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+                let mut sa = egui::ScrollArea::vertical()
+                    .id_salt(te_scroll_id)
+                    .max_height(edit_inner.height())
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                if let Some(off_y) = sb_override_y {
+                    sa = sa.vertical_scroll_offset(off_y);
+                }
+                let sa_out = sa.show(ui, |ui| {
+                    let te_resp = ui.add(
+                        egui::TextEdit::multiline(&mut text_draft)
+                            .id(te_id)
+                            .frame(egui::Frame::NONE)
+                            .font(te_font_id.clone())
+                            .text_color(te_text_color)
+                            .desired_width(edit_inner.width())
+                            .desired_rows(3)
+                            .layouter(&mut layouter),
+                    );
+                    te_changed = te_resp.changed();
+                });
+                te_scroll_metrics = Some((
+                    sa_out.state.clamped_offset().y,
+                    sa_out.content_size.y,
+                    sa_out.inner_rect.height(),
+                ));
             });
+            if let Some((mut cur_scroll_y, te_content_h, te_view_h)) = te_scroll_metrics {
+                let te_max_scroll = (te_content_h - te_view_h).max(0.0);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::NULL.with("ed_text_basic_max_scroll"), te_max_scroll);
+                });
+                if te_max_scroll > 0.5 {
+                    let sb_w = ::timeline::FONT_PICKER_SCROLLBAR_WIDTH;
+                    let sb_track = Rect::from_min_max(
+                        Pos2::new(sticky_box_r.max.x - 10.0, sticky_box_r.min.y + 4.0),
+                        Pos2::new(sticky_box_r.max.x - 2.0, sticky_box_r.max.y - 4.0),
+                    );
+                    let sb_resp = ui.interact(
+                        sb_track,
+                        egui::Id::NULL.with(("ed_text_basic_sb", cur_clip_id)),
+                        Sense::click_and_drag(),
+                    );
+                    let sb_drag_id = egui::Id::NULL.with(("ed_text_basic_sb_drag", cur_clip_id));
+                    let sb_grab_id = egui::Id::NULL.with(("ed_text_basic_sb_grab", cur_clip_id));
+                    let mut sb_dragging = ui.ctx().data(|d| d.get_temp::<bool>(sb_drag_id)).unwrap_or(false);
+                    let (cur_off, thumb_h) = ::timeline::compute_font_scrollbar_thumb(
+                        te_view_h,
+                        te_content_h,
+                        sb_track.height(),
+                        cur_scroll_y,
+                    );
+                    let primary_down = ui.input(|i| i.pointer.primary_down());
+                    let ptr_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+                    if !sb_dragging && (sb_resp.drag_started() || (sb_resp.is_pointer_button_down_on() && primary_down)) {
+                        sb_dragging = true;
+                        let grab = ptr_pos.map_or(thumb_h * 0.5, |p| {
+                            let t0 = sb_track.min.y + cur_off;
+                            if p.y >= t0 - 4.0 && p.y <= t0 + thumb_h + 4.0 {
+                                (p.y - t0).clamp(0.0, thumb_h)
+                            } else {
+                                thumb_h * 0.5
+                            }
+                        });
+                        ui.ctx().data_mut(|d| d.insert_temp(sb_grab_id, grab));
+                    }
+                    if !primary_down {
+                        sb_dragging = false;
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(sb_drag_id, sb_dragging));
+                    if sb_dragging || sb_resp.dragged() || sb_resp.clicked() {
+                        if let Some(p) = ptr_pos {
+                            let grab = ui.ctx().data(|d| d.get_temp::<f32>(sb_grab_id)).unwrap_or(thumb_h * 0.5);
+                            let usable = (sb_track.height() - thumb_h).max(1.0);
+                            let frac = ((p.y - grab - sb_track.min.y) / usable).clamp(0.0, 1.0);
+                            cur_scroll_y = (frac * te_max_scroll).clamp(0.0, te_max_scroll);
+                            ui.ctx().data_mut(|d| d.insert_temp(te_sb_override_id, cur_scroll_y));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    if sb_resp.hovered() || sb_dragging {
+                        ui.ctx().set_cursor_icon(CursorIcon::Default);
+                    }
+                    let (new_off, new_h) = ::timeline::compute_font_scrollbar_thumb(
+                        te_view_h,
+                        te_content_h,
+                        sb_track.height(),
+                        cur_scroll_y,
+                    );
+                    let pill = Rect::from_min_size(
+                        Pos2::new(sticky_box_r.max.x - sb_w - 2.0, (sb_track.min.y + new_off).round()),
+                        Vec2::new(sb_w, new_h.round()),
+                    );
+                    ui.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(3),
+                        if sb_dragging {
+                            Color32::from_rgb(0x6E, 0x6E, 0x73)
+                        } else {
+                            Color32::from_rgb(0x83, 0x83, 0x83)
+                        },
+                    );
+                }
+            }
             if te_changed
                 && let Some(clip) = state.selected_text_clip_mut()
             {
@@ -1464,10 +1617,12 @@ fn show_caption_text_tab(
                 CornerRadius::same(1),
                 Color32::WHITE,
             );
-            // CapCut `VESlider.qml:51-55`: `8×12` vertical white capsule thumb (`radius: 4`).
-            ui.painter().rect_filled(
+            // CapCut `VESlider.qml` (`slider.svg`, `8×12` shield thumb: flat-topped `r=2`, rounded semicircle bottom `r=4`).
+            let uv_thumb = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            ui.painter().image(
+                editor_icons.player_scale_slider.id(),
                 Rect::from_center_size(Pos2::new(thumb_x, sl_cy), Vec2::new(thumb_w, thumb_h)),
-                CornerRadius::same(4),
+                uv_thumb,
                 Color32::WHITE,
             );
 
@@ -1705,15 +1860,14 @@ fn show_caption_text_tab(
             }
             y += row_h + 16.0;
 
-            // 7. `Character` & `Line` spacing row (`item_9d18cfa.qml:811-952`: `-10..=100`, `54px` dark box
-            //    + `16px` CapCut REA stepper, double-click label resets to `0`).
+            // 7. `Character` & `Line` spacing row (`item_9d18cfa.qml:23, 811-952`:
+            //    `valueLeftMargin: 68`, `VESpinBox` `width: 72` (`54px` box + `2px` gap + `16px` stepper),
+            //    `lineSpacingItem` at `left_x + 160`, `lineSpacingSpinBox` at `line_lbl_x + 42`, `-10..=100`,
+            //    double-click label resets to `0`).
             let spacing_cy = (y + row_h * 0.5).round();
-            let col_gap = 12.0;
-            let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
-            let num_box_w = (half_mid - left_x - 62.0 - step_w - step_gap)
-                .clamp(44.0, 54.0)
-                .round();
-            let char_lbl_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(58.0, row_h));
+            let spin_w = 72.0_f32;
+            let char_spin_x = (left_x + 68.0).round();
+            let char_lbl_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(64.0, row_h));
             let char_lbl_resp = ui.interact(char_lbl_r, egui::Id::NULL.with("ed_cap_char_lbl"), Sense::click());
             if char_lbl_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1735,10 +1889,7 @@ fn show_caption_text_tab(
                 font_size_instant_commit = true;
                 font_size_pause_playback = true;
             }
-            let char_box = Rect::from_min_size(
-                Pos2::new(half_mid - step_w - step_gap - num_box_w, y),
-                Vec2::new(num_box_w + step_gap + step_w, row_h),
-            );
+            let char_box = Rect::from_min_size(Pos2::new(char_spin_x, y), Vec2::new(spin_w, row_h));
             if let Some(new_val) = paint_compact_int_stepper(
                 ui,
                 char_box,
@@ -1750,6 +1901,7 @@ fn show_caption_text_tab(
                 box_dark_bg,
                 ctrl_fill,
                 ctrl_hover,
+                cleartype_text,
                 editor_icons,
             ) {
                 cur_style.char_spacing = new_val as f32;
@@ -1758,8 +1910,8 @@ fn show_caption_text_tab(
                 font_size_pause_playback = true;
             }
 
-            let line_lbl_x = (half_mid + col_gap).round();
-            let line_lbl_r = Rect::from_min_size(Pos2::new(line_lbl_x, y), Vec2::new(36.0, row_h));
+            let line_lbl_x = (char_box.max.x + 20.0).min(right_x - 42.0 - spin_w).round();
+            let line_lbl_r = Rect::from_min_size(Pos2::new(line_lbl_x, y), Vec2::new(38.0, row_h));
             let line_lbl_resp = ui.interact(line_lbl_r, egui::Id::NULL.with("ed_cap_line_lbl"), Sense::click());
             if line_lbl_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1782,8 +1934,8 @@ fn show_caption_text_tab(
                 font_size_pause_playback = true;
             }
             let line_box = Rect::from_min_size(
-                Pos2::new(right_x - num_box_w - step_gap - step_w, y),
-                Vec2::new(num_box_w + step_gap + step_w, row_h),
+                Pos2::new((line_lbl_x + 42.0).min(right_x - spin_w).round(), y),
+                Vec2::new(spin_w, row_h),
             );
             if let Some(new_val) = paint_compact_int_stepper(
                 ui,
@@ -1796,6 +1948,7 @@ fn show_caption_text_tab(
                 box_dark_bg,
                 ctrl_fill,
                 ctrl_hover,
+                cleartype_text,
                 editor_icons,
             ) {
                 cur_style.line_spacing = new_val as f32;
@@ -2811,15 +2964,22 @@ fn show_caption_text_tab(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FontPickerSection {
+    Favorites,
+    RecentlyUsed,
+    Presets,
+}
+
 enum FontPickerRow {
     SectionHeader {
         label: &'static str,
         expanded: bool,
-        is_recent: bool,
+        section: FontPickerSection,
     },
     FontEntry {
         catalog_idx: usize,
-        is_recent_section: bool,
+        section: FontPickerSection,
     },
 }
 
@@ -3162,21 +3322,38 @@ fn show_font_picker_popup(
                 Pos2::new(rect.min.x, comm_rect.max.y + 8.0),
                 Pos2::new(rect.max.x, rect.max.y - 8.0),
             );
+            let favorite_indices = ui_state.font_picker.filtered_favorite_indices();
             let recent_indices = ui_state.font_picker.filtered_recent_indices();
             let preset_indices = ui_state.font_picker.filtered_preset_indices();
-            let mut rows: Vec<FontPickerRow> =
-                Vec::with_capacity(recent_indices.len() + preset_indices.len() + 2);
+            let mut rows: Vec<FontPickerRow> = Vec::with_capacity(
+                favorite_indices.len() + recent_indices.len() + preset_indices.len() + 3,
+            );
+            if !favorite_indices.is_empty() {
+                rows.push(FontPickerRow::SectionHeader {
+                    label: "Favorites",
+                    expanded: ui_state.font_picker.favorites_expanded,
+                    section: FontPickerSection::Favorites,
+                });
+                if ui_state.font_picker.favorites_expanded {
+                    for catalog_idx in favorite_indices {
+                        rows.push(FontPickerRow::FontEntry {
+                            catalog_idx,
+                            section: FontPickerSection::Favorites,
+                        });
+                    }
+                }
+            }
             if !recent_indices.is_empty() {
                 rows.push(FontPickerRow::SectionHeader {
                     label: "Recently used",
                     expanded: ui_state.font_picker.recently_used_expanded,
-                    is_recent: true,
+                    section: FontPickerSection::RecentlyUsed,
                 });
                 if ui_state.font_picker.recently_used_expanded {
                     for catalog_idx in recent_indices {
                         rows.push(FontPickerRow::FontEntry {
                             catalog_idx,
-                            is_recent_section: true,
+                            section: FontPickerSection::RecentlyUsed,
                         });
                     }
                 }
@@ -3185,13 +3362,13 @@ fn show_font_picker_popup(
                 rows.push(FontPickerRow::SectionHeader {
                     label: "Presets",
                     expanded: ui_state.font_picker.presets_expanded,
-                    is_recent: false,
+                    section: FontPickerSection::Presets,
                 });
                 if ui_state.font_picker.presets_expanded {
                     for &catalog_idx in &preset_indices {
                         rows.push(FontPickerRow::FontEntry {
                             catalog_idx,
-                            is_recent_section: false,
+                            section: FontPickerSection::Presets,
                         });
                     }
                 }
@@ -3384,6 +3561,7 @@ fn show_font_picker_popup(
             }
             let scroll_y = ui_state.font_picker.scroll_y;
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let mut toggle_favorites = false;
             let mut toggle_recent = false;
             let mut toggle_presets = false;
             let mut download_font: Option<String> = None;
@@ -3436,11 +3614,11 @@ fn show_font_picker_popup(
                             FontPickerRow::SectionHeader {
                                 label,
                                 expanded,
-                                is_recent,
+                                section,
                             } => {
                                 let hdr_resp = ui.interact(
                                     vis_rr,
-                                    egui::Id::NULL.with(("ed_cap_fam_hdr", *is_recent)),
+                                    egui::Id::NULL.with(("ed_cap_fam_hdr", *section)),
                                     Sense::click(),
                                 );
                                 let h_col = if !sb_dragging_now && hdr_resp.hovered() {
@@ -3495,21 +3673,21 @@ fn show_font_picker_popup(
                                     Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x45)),
                                 );
                                 if !sb_dragging_now && hdr_resp.clicked() {
-                                    if *is_recent {
-                                        toggle_recent = true;
-                                    } else {
-                                        toggle_presets = true;
+                                    match section {
+                                        FontPickerSection::Favorites => toggle_favorites = true,
+                                        FontPickerSection::RecentlyUsed => toggle_recent = true,
+                                        FontPickerSection::Presets => toggle_presets = true,
                                     }
                                 }
                             }
                             FontPickerRow::FontEntry {
                                 catalog_idx,
-                                is_recent_section,
+                                section,
                             } => {
                                 let entry = &catalog[*catalog_idx];
                                 let downloaded =
                                     entry.has_local_font_file() || downloaded_presets.contains(&entry.name);
-                                let show_dl = !*is_recent_section && entry.is_preset && !downloaded;
+                                let show_dl = *section == FontPickerSection::Presets && entry.is_preset && !downloaded;
                                 let is_fav = favorites.contains(&entry.name);
 
                                 // Exact CapCut `VEFontSpinComboBoxItemView.qml` `16×16` star icon
@@ -3534,7 +3712,7 @@ fn show_font_picker_popup(
                                 let row_resp = if click_rr.is_positive() {
                                     ui.interact(
                                         click_rr,
-                                        egui::Id::NULL.with(("ed_cap_fam_opt", *is_recent_section, idx)),
+                                        egui::Id::NULL.with(("ed_cap_fam_opt", *section, idx)),
                                         Sense::click(),
                                     )
                                 } else {
@@ -3544,7 +3722,7 @@ fn show_font_picker_popup(
                                 let star_resp = star_vis.is_positive().then(|| {
                                     ui.interact(
                                         star_vis,
-                                        egui::Id::NULL.with(("ed_cap_fam_star", *is_recent_section, idx)),
+                                        egui::Id::NULL.with(("ed_cap_fam_star", *section, idx)),
                                         Sense::click(),
                                     )
                                 });
@@ -3685,6 +3863,9 @@ fn show_font_picker_popup(
                 }
             }
 
+            if toggle_favorites {
+                ui_state.font_picker.favorites_expanded = !ui_state.font_picker.favorites_expanded;
+            }
             if toggle_recent {
                 ui_state.font_picker.recently_used_expanded =
                     !ui_state.font_picker.recently_used_expanded;
@@ -3899,10 +4080,11 @@ fn paint_compact_int_stepper(
     box_bg: Color32,
     step_bg: Color32,
     step_hover: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
     editor_icons: &EditorIconTextures,
 ) -> Option<i32> {
     let step_w = 16.0;
-    let step_gap = 3.0;
+    let step_gap = 2.0;
     let box_r = Rect::from_min_size(
         rect.min,
         Vec2::new((rect.width() - step_w - step_gap).max(32.0), rect.height()),
@@ -3971,16 +4153,15 @@ fn paint_compact_int_stepper(
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
         let disp = format!("{value}{suffix}");
-        let gal = ui.painter().layout_no_wrap(
-            disp.clone(),
-            egui::FontId::new(11.5, egui::FontFamily::Proportional),
+        cleartype_text.paint_center_w(
+            ui,
+            box_r.center().round(),
+            &disp,
+            11.5,
+            CtWeight::Regular,
             Color32::WHITE,
+            box_bg,
         );
-        let gpos = Pos2::new(
-            (box_r.center().x - gal.size().x * 0.5).round(),
-            (box_r.center().y - gal.size().y * 0.5).round(),
-        );
-        ui.painter().galley(gpos, gal, Color32::TRANSPARENT);
         if hit.clicked() {
             let len = disp.chars().count();
             ui.ctx().data_mut(|d| {
@@ -4716,7 +4897,12 @@ fn paint_slider_num_stepper_kf(
         CornerRadius::same(1),
         Color32::WHITE,
     );
-    ui.painter().circle_filled(Pos2::new(tx, cy), thumb_r, Color32::WHITE);
+    ui.painter().image(
+        editor_icons.player_scale_slider.id(),
+        Rect::from_center_size(Pos2::new(tx, cy), Vec2::new(8.0, 12.0)),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 
     let box_r = Rect::from_min_size(
         Pos2::new(right_x - kf_w - box_total_w, sy),
@@ -4733,6 +4919,7 @@ fn paint_slider_num_stepper_kf(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        cleartype_text,
         editor_icons,
     ) {
         updated = Some(v);
@@ -4803,6 +4990,7 @@ fn paint_position_xy_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        cleartype_text,
         editor_icons,
     );
     cleartype_text.paint_left_center_w(
@@ -4827,6 +5015,7 @@ fn paint_position_xy_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        cleartype_text,
         editor_icons,
     );
     cleartype_text.paint_left_center_w(
@@ -4883,6 +5072,7 @@ fn paint_plane_rotation_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        cleartype_text,
         editor_icons,
     ) {
         updated = Some(v as f32);
