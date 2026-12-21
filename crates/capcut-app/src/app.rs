@@ -21,6 +21,10 @@ pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
 pub const MEDIUM_FONT_FAMILY: &str = "AlurStudioMedium";
 /// Custom geometric sans regular font family name for clean body/status copy.
 pub const BODY_FONT_FAMILY: &str = "AlurStudioBody";
+/// Default Player Text `"System"` font family (`Metropolis Medium` loaded at runtime from local
+/// CapCut `Resources/Font/SystemFont/en.ttf` when installed on Windows, cleanly falling back to
+/// bundled `Inter-Medium` + `Segoe UI` so no proprietary font binaries are stored in the repo).
+pub const CAPTION_SYSTEM_FONT_FAMILY: &str = "AlurStudioSystemText";
 
 /// Converts a framework-agnostic RGB token into an opaque `egui::Color32`.
 pub const fn rgb(color: Rgb) -> Color32 {
@@ -302,8 +306,54 @@ fn load_png_texture(
     Some(ctx.load_texture(texture_id, color_image, egui::TextureOptions::LINEAR))
 }
 
+#[cfg(target_os = "windows")]
+fn is_valid_sfnt_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && matches!(
+            &bytes[..4],
+            b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"ttcf"
+        )
+}
+
+#[cfg(target_os = "windows")]
+fn read_capcut_system_font_bytes() -> Option<Vec<u8>> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let apps_dir = std::path::PathBuf::from(local_app_data)
+        .join("CapCut")
+        .join("Apps");
+    let entries = std::fs::read_dir(apps_dir).ok()?;
+    let mut candidates: Vec<(Vec<u32>, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let font_path = path.join("Resources").join("Font").join("SystemFont").join("en.ttf");
+        if !font_path.is_file() {
+            continue;
+        }
+        let ver: Vec<u32> = entry
+            .file_name()
+            .to_string_lossy()
+            .split('.')
+            .map(|part| part.parse::<u32>().unwrap_or(0))
+            .collect();
+        candidates.push((ver, font_path));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, font_path) in candidates {
+        if let Ok(bytes) = std::fs::read(&font_path) {
+            if is_valid_sfnt_header(&bytes) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 /// Builds the baseline `FontDefinitions` (`Inter-*` geometric UI fonts + Windows `Segoe UI`
-/// UI/Brand families) used at startup and when augmenting dynamic caption system fonts.
+/// UI/Brand families + runtime CapCut `SystemFont/en.ttf` for Player `"System"` text overlays)
+/// used at startup and when augmenting dynamic caption system fonts.
 pub(crate) fn base_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
 
@@ -338,6 +388,19 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
         vec!["inter_regular".to_owned()],
     );
 
+    let mut caption_system_chain: Vec<String> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(bytes) = read_capcut_system_font_bytes() {
+            fonts.font_data.insert(
+                "capcut_system_en".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            caption_system_chain.push("capcut_system_en".to_owned());
+        }
+    }
+    caption_system_chain.push("inter_medium".to_owned());
+
     #[cfg(target_os = "windows")]
     {
         if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
@@ -347,6 +410,7 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
             if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
                 prop.insert(0, "segoe_ui".to_owned());
             }
+            caption_system_chain.push("segoe_ui".to_owned());
         }
         if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
             fonts.font_data.insert(
@@ -359,6 +423,11 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
             );
         }
     }
+
+    fonts.families.insert(
+        FontFamily::Name(CAPTION_SYSTEM_FONT_FAMILY.into()),
+        caption_system_chain,
+    );
 
     if !fonts
         .families

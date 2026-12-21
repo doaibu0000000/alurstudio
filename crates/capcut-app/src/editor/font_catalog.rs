@@ -909,7 +909,7 @@ pub(super) fn resolve_picker_preview_font(
 ) -> (egui::FontFamily, bool) {
     if entry.name == "System" {
         return (
-            egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into()),
+            egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into()),
             false,
         );
     }

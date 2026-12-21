@@ -9058,11 +9058,12 @@ fn player_caption_overlay_metrics_and_font_family_match_capcut_10_rea() {
     assert!((pitch - 16.0).abs() <= 1.0, "expected ~16px CapCut line pitch, got {pitch}");
     assert!((y_frac - 0.768).abs() < 1e-4);
 
-    // Default `System` maps to bundled geometric Medium sans (`Inter-Medium`, matching CapCut's
-    // `Metropolis Medium` `en.ttf`), upgrading cleanly to SemiBold when Bold is enabled.
+    // Default `System` maps to `CAPTION_SYSTEM_FONT_FAMILY` (CapCut `SystemFont/en.ttf`
+    // `Metropolis Medium` at runtime with `Inter-Medium` fallback), upgrading cleanly to SemiBold
+    // when Bold is enabled.
     assert_eq!(
         resolve_caption_font_family("System", false),
-        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+        egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into())
     );
     assert_eq!(
         resolve_caption_font_family("System", true),
@@ -11021,10 +11022,10 @@ fn font_catalog_loads_windows_ttf_bytes_into_egui_and_player_resolver() {
         "Grainstorm should resolve to a loaded dynamic font family"
     );
 
-    // Core `System`, `Segoe UI`, and `Consolas` contracts stay unchanged.
+    // Core `System`, `Segoe UI`, and `Consolas` contracts stay consistent.
     assert_eq!(
         resolve_caption_font_family("System", false),
-        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+        egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into())
     );
     assert_eq!(resolve_caption_font_family("Segoe UI", false), egui::FontFamily::Proportional);
     assert_eq!(resolve_caption_font_family("Consolas", false), egui::FontFamily::Monospace);
@@ -28106,11 +28107,11 @@ fn capcut_10_player_default_text_scales_linearly_without_wrapping_clips_to_frame
         );
     }
 
-    // 2. Linear unclipped growth matching CapCut 10.0 video (`frame_021`, `frame_024`, `frame_030`, `frame_027`).
-    assert!((l15.desired_font_px - 41.26).abs() < 0.3);
-    assert!((l38.desired_font_px - 104.5).abs() < 0.5);
-    assert!((l56.desired_font_px - 154.0).abs() < 0.6);
-    assert!(l300.desired_font_px > 800.0 && (l300.desired_font_px / l15.desired_font_px - 20.0).abs() < 0.05);
+    // 2. Linear unclipped growth matching CapCut 10.0 (`0.00584` factor with `SystemFont/en.ttf`).
+    assert!((l15.desired_font_px - 33.38).abs() < 0.3);
+    assert!((l38.desired_font_px - 84.55).abs() < 0.5);
+    assert!((l56.desired_font_px - 124.6).abs() < 0.6);
+    assert!(l300.desired_font_px > 650.0 && (l300.desired_font_px / l15.desired_font_px - 20.0).abs() < 0.05);
     assert!(l500.desired_font_px > l300.desired_font_px * 1.6);
     assert!(
         l38.draw_rect.width() > frame_rect.width(),
@@ -28906,4 +28907,144 @@ fn capcut_10_player_text_box_cursors_match_editcontrol_qml_rea() {
             "Hovering {label} must hide OS cursor (`CursorIcon::None`) for rotated CapCut cursor_shape.svg"
         );
     }
+}
+
+#[test]
+fn capcut_10_player_default_text_size_multiline_pitch_system_font_and_border_match_rea() {
+    use super::player::{
+        PLAYER_EDIT_BORDER_COLOR, PLAYER_EDIT_DOT_COLOR, PLAYER_EDIT_HANDLE_COLOR,
+        resolve_active_caption_box_layouts, show_player_panel,
+    };
+
+    let ctx = egui::Context::default();
+    let defs = crate::app::base_font_definitions();
+    assert!(
+        defs.families
+            .contains_key(&egui::FontFamily::Name(crate::app::CAPTION_SYSTEM_FONT_FAMILY.into())),
+        "base_font_definitions must register CAPTION_SYSTEM_FONT_FAMILY"
+    );
+    ctx.set_fonts(defs);
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextDefaultParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Exact 16:9 CapCut 10.0 Player frame (`382×215`) from user reference captures.
+    let frame_rect = Rect::from_min_size(Pos2::new(14.0, 194.0), Vec2::new(382.0, 215.0));
+    let measure_text = |text: &str, st: &mut EditorWorkspaceState| {
+        if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+            clip.text = text.to_owned();
+            clip.fixed_width_norm = None;
+            let ts = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            ts.font_size = 15.0;
+            ts.line_spacing = 0.0;
+            ts.char_spacing = 0.0;
+        }
+        let mut layouts = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| {
+                layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, st);
+            },
+        )
+        .textures_delta
+        .clear();
+        layouts.into_iter().find(|l| l.clip_id == tid).unwrap()
+    };
+
+    // 1. Default 1-line `"Default text"` (`CapCut: 202..203 × 45`).
+    let l_def = measure_text("Default text", &mut st);
+    assert!((l_def.desired_font_px - 33.46).abs() < 0.2, "em={}", l_def.desired_font_px);
+    assert_eq!(l_def.line_pitch, 34.0, "CapCut 1.02*em line pitch must be 34px");
+    assert!(
+        (192.0..=214.0).contains(&l_def.draw_rect.width()),
+        "Default text box width must match CapCut (~203px), got {}",
+        l_def.draw_rect.width()
+    );
+    assert!(
+        (43.0..=47.0).contains(&l_def.draw_rect.height()),
+        "Default text box height must match CapCut (~45px), got {}",
+        l_def.draw_rect.height()
+    );
+
+    // 2. Single-line `"Default text asgksdg"` (`CapCut: 346 × 45`, fits cleanly inside `382px` frame!).
+    let l_1 = measure_text("Default text asgksdg", &mut st);
+    assert!(
+        l_1.draw_rect.width() < frame_rect.width() - 12.0,
+        "Default text asgksdg must fit cleanly inside 382px frame (box_w={})",
+        l_1.draw_rect.width()
+    );
+    assert!((43.0..=47.0).contains(&l_1.draw_rect.height()));
+
+    // 3. Two-line `"Default text \nasgksdg"` (`CapCut: 211 × 79`, delta `+34px`).
+    let l_2 = measure_text("Default text \nasgksdg", &mut st);
+    assert_eq!(l_2.primary_lines.len(), 2);
+    assert!(
+        (76.0..=82.0).contains(&l_2.draw_rect.height()),
+        "2-line box height must match CapCut (~79px), got {}",
+        l_2.draw_rect.height()
+    );
+    assert!(
+        ((l_2.draw_rect.height() - l_def.draw_rect.height()) - 34.0).abs() <= 1.5,
+        "2-line delta must equal 34px line pitch"
+    );
+
+    // 4. Eight-line pasted Indonesian paragraph (`CapCut: box_h = 282px`, 6 full lines visible in 215px).
+    let para = "ang menimbulkan aliasing & \n\
+garis putih terlalu menyilaukan/berlubang).\n\
+Memperbaiki urutan & \n\
+bentuk vektor dengan\n\
+ang menimbulkan aliasing & \n\
+garis putih terlalu menyilaukan/berlubang).\n\
+Memperbaiki urutan & \n\
+bentuk vektor dengan";
+    let l_8 = measure_text(para, &mut st);
+    assert_eq!(l_8.primary_lines.len(), 8);
+    assert!(
+        (278.0..=288.0).contains(&l_8.draw_rect.height()),
+        "8-line paragraph box height must match CapCut (~282px), got {}",
+        l_8.draw_rect.height()
+    );
+
+    // 5. Luminance hierarchy & painted selection border color (`#C8C8C8 < #E0E0E0 < #FAFAFA < #FFFFFF`).
+    assert_eq!(PLAYER_EDIT_BORDER_COLOR, Color32::from_rgb(0xC8, 0xC8, 0xC8));
+    assert_eq!(PLAYER_EDIT_DOT_COLOR, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+    assert_eq!(PLAYER_EDIT_HANDLE_COLOR, Color32::from_rgb(0xFA, 0xFA, 0xFA));
+    assert!(PLAYER_EDIT_BORDER_COLOR.r() < PLAYER_EDIT_DOT_COLOR.r());
+    assert!(PLAYER_EDIT_DOT_COLOR.r() < PLAYER_EDIT_HANDLE_COLOR.r());
+
+    // Render live Player panel with Default text selected and verify border rect stroke uses `#C8C8C8`.
+    let _ = measure_text("Default text", &mut st);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let panel = Rect::from_min_size(Pos2::new(8.0, 8.0), Vec2::new(404.0, 620.0));
+            let _ = show_player_panel(ui, panel, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    let has_soft_border = out.shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            r.fill == Color32::TRANSPARENT
+                && r.stroke.color == PLAYER_EDIT_BORDER_COLOR
+                && (r.stroke.width - 1.0).abs() < 1e-3
+                && r.rect.width() > 150.0
+                && r.rect.height() > 35.0
+        }
+        _ => false,
+    });
+    out.textures_delta.clear();
+    assert!(
+        has_soft_border,
+        "Selected text box in Player must stroke 1px PLAYER_EDIT_BORDER_COLOR (#C8C8C8), not pure #FFFFFF"
+    );
 }
