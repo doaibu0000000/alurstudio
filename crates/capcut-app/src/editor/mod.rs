@@ -1721,6 +1721,10 @@ pub fn show_editor_workspace(
             // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
             ensure_relight_presets_loaded(ui_state);
             let saved_relight = ui_state.relight_saved_presets.clone();
+            let stabilize_progress_pct = state
+                .selected_timeline_clip_ids_effective()
+                .into_iter()
+                .find_map(|cid| ui_state.stabilize_progress_pct.get(&cid).copied());
             let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
             let fb = video_inspector::show_video_inspector_panel(
                 ui,
@@ -1729,6 +1733,7 @@ pub fn show_editor_workspace(
                 &mut ui_state.video_inspector_scroll_y,
                 &mut ui_state.video_inspector_tab_scroll_x,
                 &saved_relight,
+                stabilize_progress_pct,
                 editor_icons,
                 cleartype_text,
             );

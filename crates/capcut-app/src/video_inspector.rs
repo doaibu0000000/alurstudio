@@ -48,6 +48,7 @@ pub fn show_video_inspector_panel(
     scroll_y: &mut f32,
     tab_scroll_x: &mut f32,
     saved_relight_presets: &[RelightPresetRecord],
+    stabilize_progress_pct: Option<f32>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -648,6 +649,7 @@ pub fn show_video_inspector_panel(
                 ui,
                 state,
                 ssum,
+                stabilize_progress_pct,
                 scroll_rect,
                 left_x,
                 right_x,

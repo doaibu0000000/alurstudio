@@ -83,7 +83,14 @@ pub(crate) fn paint_section_checkbox(
     let mut toggled = None;
     let chk_hit = chk_rect.expand(4.0).intersect(scroll_rect);
     if chk_hit.is_positive() {
-        let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with(id), Sense::click());
+        let tip = if state_val == UniformScaleCheckState::Checked {
+            "Turn off"
+        } else {
+            "Turn on"
+        };
+        let chk_resp = ui
+            .interact(chk_hit, egui::Id::NULL.with(id), Sense::click())
+            .on_hover_text(tip);
         if chk_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -249,6 +256,13 @@ pub(crate) fn paint_capcut_combo<T: Copy + PartialEq>(
                 .show(ui.ctx(), |ui| {
                     let (resp_rect, _) =
                         ui.allocate_exact_size(popup_rect.size(), Sense::click());
+                    let shadow = egui::Shadow {
+                        offset: [0, 4],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+                    };
+                    ui.painter().add(shadow.as_shape(resp_rect, CornerRadius::same(6)));
                     ui.painter()
                         .rect_filled(resp_rect, CornerRadius::same(6), popup_bg);
                     ui.painter().rect_stroke(
@@ -639,12 +653,14 @@ pub fn render_blend_section(
     *y += 52.0;
 }
 
-/// Renders CapCut 10.0 `Video > Basic > Stabilize` (`[✓] Stabilize 💎 ▲`, `Level`).
+/// Renders CapCut 10.0 `Video > Basic > Stabilize` (`[✓] Stabilize 💎 ▲`, right-aligned
+/// `Processing %.1f%` status summary, and `Level` dropdown).
 #[allow(clippy::too_many_arguments)]
 pub fn render_stabilize_section(
     ui: &mut egui::Ui,
     state: &mut EditorWorkspaceState,
     summary: StabilizeInspectorSummary,
+    stabilize_progress_pct: Option<f32>,
     scroll_rect: Rect,
     left_x: f32,
     right_x: f32,
@@ -657,6 +673,7 @@ pub fn render_stabilize_section(
     feedback: &mut VideoInspectorFeedback,
 ) {
     let mut expanded = state.stabilize_expanded;
+    let progress_summary = stabilize_progress_pct.map(::timeline::format_stabilize_processing_summary);
     let (next_enabled, _, picked) = render_pro_combo_section(
         ui,
         "ed_vstab",
@@ -664,6 +681,7 @@ pub fn render_stabilize_section(
         "Level",
         None,
         false,
+        progress_summary.as_deref(),
         summary.enabled_state,
         &mut expanded,
         summary.level,
@@ -684,7 +702,7 @@ pub fn render_stabilize_section(
     if let Some(enabled) = next_enabled {
         if state.set_stabilize_enabled(enabled) {
             feedback.pause_playback = true;
-            feedback.action = Some(VideoBasicAction::RefreshFxCache);
+            feedback.action = Some(VideoBasicAction::ToggleStabilize(enabled));
         }
         if enabled {
             state.stabilize_expanded = true;
@@ -694,7 +712,7 @@ pub fn render_stabilize_section(
         && state.set_stabilize_level(level)
     {
         feedback.pause_playback = true;
-        feedback.action = Some(VideoBasicAction::RefreshFxCache);
+        feedback.action = Some(VideoBasicAction::StabilizeLevelSwitched);
     }
 }
 
@@ -725,6 +743,7 @@ pub fn render_enhance_quality_section(
         "Level",
         Some(ENHANCE_QUALITY_LEVEL_TOOLTIP),
         false,
+        None,
         enabled_state,
         &mut expanded,
         level,
@@ -786,6 +805,7 @@ pub fn render_reduce_image_noise_section(
         "Level",
         None,
         false,
+        None,
         enabled_state,
         &mut expanded,
         level,
@@ -847,6 +867,7 @@ pub fn render_optical_flow_section(
         "Frame rate:",
         None,
         true,
+        None,
         enabled_state,
         &mut expanded,
         fps,
@@ -1730,6 +1751,13 @@ pub fn render_ai_expand_section(
                 .show(ui.ctx(), |ui| {
                     let (resp_rect, _) =
                         ui.allocate_exact_size(popup_rect.size(), Sense::click());
+                    let shadow = egui::Shadow {
+                        offset: [0, 4],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+                    };
+                    ui.painter().add(shadow.as_shape(resp_rect, CornerRadius::same(6)));
                     ui.painter()
                         .rect_filled(resp_rect, CornerRadius::same(6), popup_bg);
                     ui.painter().rect_stroke(
@@ -2219,6 +2247,7 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
     row_label: &str,
     row_help_tip: Option<&str>,
     has_apply_to_all: bool,
+    header_summary: Option<&str>,
     enabled_state: UniformScaleCheckState,
     expanded: &mut bool,
     current_val: T,
@@ -2291,7 +2320,10 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
     )
     .intersect(scroll_rect);
     if fold_hit.is_positive() {
-        let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with((id_prefix, "fold")), Sense::click());
+        let fold_tip = if *expanded { "Collapse" } else { "Expand" };
+        let fold_resp = ui
+            .interact(fold_hit, egui::Id::NULL.with((id_prefix, "fold")), Sense::click())
+            .on_hover_text(fold_tip);
         if fold_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -2343,6 +2375,28 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         if btn_resp.is_some_and(|r| r.clicked()) {
             apply_all_clicked = true;
         }
+    } else if let Some(summary_txt) = header_summary {
+        // CapCut 10.0 `PanelSettingsGroup.qml` L207–214 (`LVFont.ButtonRegular11`, `LVColor.Grey1`).
+        let summary_col = Color32::from_rgb(0x8E, 0x8E, 0x94);
+        let sum_w = cleartype_text.measure_width(
+            ui,
+            summary_txt,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
+        let min_x = caret_x + 14.0;
+        let sum_x = (right_x - sum_w).max(min_x).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(sum_x, hdr_cy),
+            summary_txt,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
     }
 
     *y += hdr_h;
@@ -2350,10 +2404,11 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         return (toggled, apply_all_clicked, None);
     }
 
+    // `VideoAntiShakingView.qml` L56: `opacity: enabled ? 1 : 0.3` (`0.3 * 255 ≈ 77`).
     let fg_color = if controls_enabled {
         text_primary
     } else {
-        Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+        Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 77)
     };
 
     let lvl_y = y.round();
