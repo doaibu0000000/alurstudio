@@ -31,7 +31,6 @@ pub enum VideoBasicAction {
     ToggleStabilize(bool),
     /// `Stabilize > Level` switched (`Recommended` / `Minimum cut` / `Most stable`): instant
     /// trajectory re-selection + CapCut white `VEToast` `"The stabilized effect switched"`.
-    #[allow(dead_code)]
     StabilizeLevelSwitched,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
