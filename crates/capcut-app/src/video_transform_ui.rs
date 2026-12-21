@@ -32,6 +32,14 @@ pub enum VideoBasicAction {
     /// `Stabilize > Level` switched (`Recommended` / `Minimum cut` / `Most stable`): instant
     /// trajectory re-selection + CapCut white `VEToast` `"The stabilized effect switched"`.
     StabilizeLevelSwitched,
+    /// `Enhance quality` checkbox toggled ON/OFF (`VideoQualityEnhanceView.qml`: runs calibrated
+    /// FFmpeg quality enhancement with `Waiting...` -> 1-decimal `Enhancing image quality... %.1f%`
+    /// progress, per-level disk cache, and cooperative cancellation).
+    ToggleEnhanceQuality(bool),
+    /// `Enhance quality > Level` switched (`HD` / `UHD` / `AI HD`): cancels any active pass and
+    /// applies/caches the newly selected enhancement level with `"Enhance quality applied"` toast.
+    #[allow(dead_code)]
+    EnhanceQualityLevelSwitched,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
     /// `AI expand` -> `✦ Generate` clicked (local aspect canvas expansion).
