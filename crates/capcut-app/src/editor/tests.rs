@@ -26517,3 +26517,163 @@ fn capcut_10_enhance_quality_real_ffmpeg_levels_sharpness_cache_and_export_parit
         let _ = std::fs::remove_file(p);
     }
 }
+
+#[test]
+fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
+    use crate::screen_recorder_engine::CompletedRecording;
+    use crate::screen_recorder_review::{ReviewUiFrameAction, render_review_modal_contents};
+    use crate::screen_recorder_ui::{ReviewModalState, ScreenRecorderPhase};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let media_panel_rect = Rect::from_min_size(Pos2::new(8.0, 36.0), Vec2::new(416.0, 326.0));
+
+    let click_at = |pt: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pt),
+            egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // 1. Empty Media panel -> clicking `Record` card opens `SelectingRegion` with even dimensions.
+    let mut st = EditorWorkspaceState::new_project("screen_rec_ui_test", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let run_media = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(bounds),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, media_panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    let body = Rect::from_min_max(
+        Pos2::new(
+            media_panel_rect.min.x,
+            media_panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        media_panel_rect.max,
+    );
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((body.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(body.min.x + tree_w, body.min.y),
+        body.max,
+    );
+    let inner = Rect::from_min_max(
+        Pos2::new(content_rect.min.x + 13.0, content_rect.min.y + 12.0),
+        Pos2::new(content_rect.max.x - 12.0, content_rect.max.y - 12.0),
+    );
+    let empty_layout = compute_empty_media_import_layout(inner);
+    let record_card_center = empty_layout.card_rects[2].center();
+
+    run_media(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    run_media(&mut st, &mut ui_st, &mut ct, 1.1, click_at(record_card_center));
+    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::SelectingRegion);
+    assert_eq!(ui_st.screen_recorder.capture_rect.w % 2, 0);
+    assert_eq!(ui_st.screen_recorder.capture_rect.h % 2, 0);
+    assert!(ui_st.screen_recorder.has_transparent_overlay_open());
+
+    ui_st.screen_recorder.cancel_all();
+    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::Idle);
+
+    // 2. Populated Media panel -> clicking toolbar `Record` button opens `SelectingRegion`.
+    let _ = st.add_imported_media(
+        "C:/Media/sample.mp4".to_string(),
+        "sample.mp4".to_string(),
+        MediaAssetKind::Video,
+        10.0,
+        1280,
+        720,
+        30.0,
+        "10:00:00".to_string(),
+    );
+    let tb_layout = compute_media_toolbar_layout(content_rect);
+    run_media(&mut st, &mut ui_st, &mut ct, 2.0, vec![]);
+    run_media(&mut st, &mut ui_st, &mut ct, 2.1, click_at(tb_layout.record_btn.center()));
+    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::SelectingRegion);
+    ui_st.screen_recorder.cancel_all();
+
+    // 3. `RecordPlaybackWindow` (`600×731`): clicking `Edit more` imports to Media + Timeline!
+    let modal_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 731.0));
+    let mut review = ReviewModalState::new(CompletedRecording {
+        path: std::path::PathBuf::from("C:/Recordings/screen_1797824249106.mp4"),
+        duration_secs: 13.133,
+        width: 1268,
+        height: 650,
+        fps: 30.0,
+    });
+    // Action row sits above divider (`731 - 20 - 108 - 12 - 18 - 16 - 16 - 18 = ~523`).
+    let edit_more_pt = Pos2::new(420.0, 523.0);
+    let run_review = |review: &mut ReviewModalState,
+                      ct: &mut ClearTypeTextCache,
+                      t: f64,
+                      events: Vec<egui::Event>|
+     -> ReviewUiFrameAction {
+        let mut act = ReviewUiFrameAction::default();
+        let mut raw = egui::RawInput {
+            screen_rect: Some(modal_rect),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            render_review_modal_contents(ui, modal_rect, review, &icons, ct, false, &mut act);
+        });
+        out.textures_delta.clear();
+        act
+    };
+
+    let _ = run_review(&mut review, &mut ct, 3.0, vec![]);
+    let out_action = run_review(&mut review, &mut ct, 3.1, click_at(edit_more_pt));
+    assert!(out_action.close_modal, "Clicking Edit more must close review modal");
+    let edit_act = out_action.edit_action.expect("Edit more must emit edit action");
+    assert!(!edit_act.open_text_to_speech);
+
+    apply_screen_record_edit_action(&ctx, &mut st, &mut ui_st, edit_act, 3.2);
+    assert_eq!(st.imported_media.len(), 2, "Recording must be added into Media bin");
+    assert_eq!(st.timeline_clips.len(), 1, "Recording must be appended directly to Timeline");
+    assert_eq!(st.active_media_tab, MediaMainTab::Media);
+
+    // 4. Clicking `Text to speech` recommended tool card imports & switches to `Text` tab!
+    let tts_card_pt = Pos2::new(200.0, 660.0);
+    let mut review2 = ReviewModalState::new(CompletedRecording {
+        path: std::path::PathBuf::from("C:/Recordings/screen_tts_demo.mp4"),
+        duration_secs: 6.0,
+        width: 1268,
+        height: 650,
+        fps: 30.0,
+    });
+    let _ = run_review(&mut review2, &mut ct, 4.0, vec![]);
+    let tts_out = run_review(&mut review2, &mut ct, 4.1, click_at(tts_card_pt));
+    assert!(tts_out.close_modal);
+    let tts_act = tts_out.edit_action.expect("Text to speech card must emit edit action");
+    assert!(tts_act.open_text_to_speech);
+    apply_screen_record_edit_action(&ctx, &mut st, &mut ui_st, tts_act, 4.2);
+    assert_eq!(st.active_media_tab, MediaMainTab::Text);
+    assert_eq!(st.timeline_clips.len(), 2);
+}
