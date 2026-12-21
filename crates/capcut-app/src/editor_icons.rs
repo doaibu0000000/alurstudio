@@ -260,6 +260,34 @@ pub struct EditorIconTextures {
     pub proj_enhance_voice: TextureHandle,
     pub proj_retouch: TextureHandle,
     pub proj_enhance_quality: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_move_grip: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_camera_on: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_camera_off: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_mic_on: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_mic_off: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_start_dot: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_pause_circle: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_resume_play: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_stop_circle: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_range_slider_left: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_range_slider_right: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_arrow_down: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_little_star: TextureHandle,
+    #[allow(dead_code)]
+    pub rec_tts_badge: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -560,6 +588,20 @@ impl EditorIconTextures {
             proj_enhance_voice: upload("ed_proj_enhance_voice", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_VOICE),
             proj_retouch: upload("ed_proj_retouch", 24.0, 24.0, 24, 24, OPS_PROJ_RETOUCH),
             proj_enhance_quality: upload("ed_proj_enhance_quality", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_QUALITY),
+            rec_move_grip: upload("ed_rec_move_grip", 24.0, 24.0, 24, 24, OPS_REC_MOVE_GRIP),
+            rec_camera_on: upload("ed_rec_camera_on", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_ON),
+            rec_camera_off: upload("ed_rec_camera_off", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_OFF),
+            rec_mic_on: upload("ed_rec_mic_on", 24.0, 24.0, 24, 24, OPS_REC_MIC_ON),
+            rec_mic_off: upload("ed_rec_mic_off", 24.0, 24.0, 24, 24, OPS_REC_MIC_OFF),
+            rec_start_dot: upload("ed_rec_start_dot", 24.0, 24.0, 20, 20, OPS_REC_START_DOT),
+            rec_pause_circle: upload_linear("ed_rec_pause_circle", 36.0, 36.0, 36, 36, OPS_REC_PAUSE_CIRCLE),
+            rec_resume_play: upload_linear("ed_rec_resume_play", 20.0, 20.0, 20, 20, OPS_REC_RESUME_PLAY),
+            rec_stop_circle: upload_linear("ed_rec_stop_circle", 36.0, 36.0, 36, 36, OPS_REC_STOP_CIRCLE),
+            rec_range_slider_left: upload("ed_rec_range_slider_left", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_LEFT),
+            rec_range_slider_right: upload("ed_rec_range_slider_right", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_RIGHT),
+            rec_arrow_down: upload("ed_rec_arrow_down", 8.0, 16.0, 8, 16, OPS_REC_ARROW_DOWN),
+            rec_little_star: upload("ed_rec_little_star", 14.0, 15.0, 14, 15, OPS_REC_LITTLE_STAR),
+            rec_tts_badge: upload_linear("ed_rec_tts_badge", 24.0, 24.0, 24, 24, OPS_REC_TTS_BADGE),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
@@ -2891,6 +2933,168 @@ const OPS_EXPORT_COVER_PENCIL: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/moveItem.svg` (`24×24`, `#999999`)
+const OPS_REC_MOVE_GRIP: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M9.5 19C9.5 18.1716 8.82843 17.5 8 17.5C7.17157 17.5 6.5 18.1716 6.5 19C6.5 19.8284 7.17157 20.5 8 20.5C8.82843 20.5 9.5 19.8284 9.5 19ZM9.5 12C9.5 11.1716 8.82843 10.5 8 10.5C7.17157 10.5 6.5 11.1716 6.5 12C6.5 12.8284 7.17157 13.5 8 13.5C8.82843 13.5 9.5 12.8284 9.5 12ZM8 3.5C8.82843 3.5 9.5 4.17157 9.5 5C9.5 5.82843 8.82843 6.5 8 6.5C7.17157 6.5 6.5 5.82843 6.5 5C6.5 4.17157 7.17157 3.5 8 3.5ZM17.5 19C17.5 18.1716 16.8284 17.5 16 17.5C15.1716 17.5 14.5 18.1716 14.5 19C14.5 19.8284 15.1716 20.5 16 20.5C16.8284 20.5 17.5 19.8284 17.5 19ZM17.5 12C17.5 11.1716 16.8284 10.5 16 10.5C15.1716 10.5 14.5 11.1716 14.5 12C14.5 12.8284 15.1716 13.5 16 13.5C16.8284 13.5 17.5 12.8284 17.5 12ZM16 3.5C16.8284 3.5 17.5 4.17157 17.5 5C17.5 5.82843 16.8284 6.5 16 6.5C15.1716 6.5 14.5 5.82843 14.5 5C14.5 4.17157 15.1716 3.5 16 3.5Z",
+        color: Color32::from_rgb(0x99, 0x99, 0x99),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/cameraOn.svg` (`24×24`, `#FFFFFF`)
+const OPS_REC_CAMERA_ON: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3 6H16L16 14.919V16.5157V18H3V6ZM16 4H3C1.89543 4 1 4.89543 1 6V18C1 19.1046 1.89543 20 3 20H16C17.1046 20 18 19.1046 18 18V16.5157V14.919V6C18 4.89543 17.1046 4 16 4ZM22.2486 16.5631L18.9999 14.6738V9.67387L22.2221 7.51997C22.5544 7.29789 23 7.53603 23 7.93566V16.1308C23 16.5164 22.582 16.7569 22.2486 16.5631Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/cameraOff.svg` (`24×24`, `#FFFFFF`)
+const OPS_REC_CAMERA_OFF: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3.82133 2.40719C3.62606 2.21193 3.30948 2.21193 3.11422 2.40719L2.40711 3.1143C2.21185 3.30956 2.21185 3.62614 2.40711 3.8214L18.6706 20.0849C18.8658 20.2801 19.1824 20.2801 19.3777 20.0849L20.0848 19.3778C20.28 19.1825 20.28 18.8659 20.0848 18.6706L18 16.5859V16.5156V14.9189V5.99992C18 4.89535 17.1046 3.99992 16 3.99992H5.41406L3.82133 2.40719ZM7.41406 5.99992L16 14.5859L16 5.99992H7.41406ZM1 5.99992C1 5.7668 1.03989 5.543 1.1132 5.33496L3 7.22176V17.9999H13.7782L15.7782 19.9999H3C1.89543 19.9999 1 19.1045 1 17.9999V5.99992ZM22.2486 16.563L18.9999 14.6737V9.6738L22.2221 7.5199C22.5544 7.29782 23 7.53595 23 7.93558V16.1308C23 16.5164 22.582 16.7568 22.2486 16.563Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/microphoneOn.svg` (`24×24`, `#FFFFFF`)
+const OPS_REC_MIC_ON: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M14.9999 12V7C14.9999 5.34315 13.6568 4 11.9999 4C10.343 4 8.9999 5.34315 8.9999 7V12C8.9999 13.6569 10.343 15 11.9999 15C13.6568 15 14.9999 13.6569 14.9999 12ZM11.9999 2C9.23848 2 6.9999 4.23858 6.9999 7V12C6.9999 14.7614 9.23848 17 11.9999 17C14.7613 17 16.9999 14.7614 16.9999 12V7C16.9999 4.23858 14.7613 2 11.9999 2ZM4.9999 13C5.27605 13 5.49719 13.2246 5.52649 13.4992C5.81886 16.2391 8.49175 18.5625 11.9999 18.5625C15.5081 18.5625 18.1809 16.2391 18.4733 13.4992C18.5026 13.2246 18.7238 13 18.9999 13H19.9999C20.276 13 20.5018 13.2247 20.482 13.5001C20.2131 17.2374 16.9502 20.0929 12.9999 20.51V22.5C12.9999 22.7761 12.776 23 12.4999 23H11.4999C11.2238 23 10.9999 22.7761 10.9999 22.5V20.51C7.0496 20.0929 3.78672 17.2374 3.51781 13.5001C3.498 13.2247 3.72376 13 3.9999 13H4.9999Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/microphoneOff.svg` (`24×24`, `#FFFFFF`)
+const OPS_REC_MIC_OFF: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M15 12V7C15 5.34315 13.6568 4 12 4C10.3431 4 8.99998 5.34315 8.99998 7V7.58584L14.7076 13.2935C14.895 12.9018 15 12.4632 15 12ZM16.1716 14.7574L17.4443 16.0302C18.0138 15.28 18.3759 14.4127 18.4734 13.4992C18.5027 13.2246 18.7238 13 19 13H20C20.2761 13 20.5019 13.2247 20.4821 13.5001C20.3746 14.9935 19.7891 16.3461 18.8727 17.4586L20.8388 19.4246C21.034 19.6199 21.034 19.9365 20.8388 20.1317L20.1317 20.8388C19.9364 21.0341 19.6198 21.0341 19.4246 20.8388L3.16109 4.57538C2.96583 4.38012 2.96583 4.06354 3.1611 3.86828L3.8682 3.16117C4.06346 2.96591 4.38005 2.96591 4.57531 3.16117L7.15886 5.74472C7.71575 3.59087 9.67208 2 12 2C14.7614 2 17 4.23858 17 7V12C17 13.0191 16.6951 13.967 16.1716 14.7574ZM6.99998 11.2421L9.84478 14.0869C9.86718 14.11 9.88995 14.1328 9.91308 14.1552L12.7081 16.9502C12.4768 16.983 12.2404 17 12 17C9.23856 17 6.99998 14.7614 6.99998 12V11.2421ZM12 18.5625C12.7206 18.5625 13.406 18.4645 14.0428 18.2849L15.6051 19.8473C14.7927 20.186 13.9148 20.4134 13 20.51V22.5C13 22.7761 12.7761 23 12.5 23H11.5C11.2238 23 11 22.7761 11 22.5V20.51C7.04967 20.0929 3.7868 17.2374 3.51789 13.5001C3.49807 13.2247 3.72384 13 3.99998 13H4.99998C5.27612 13 5.49726 13.2246 5.52656 13.4992C5.81894 16.2391 8.49183 18.5625 12 18.5625Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/startRecording.svg` (`24×24`, `#FFFFFF`)
+const OPS_REC_START_DOT: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3.71055 12.0001C3.71055 16.5783 7.42192 20.2897 12.0001 20.2897C16.5783 20.2897 20.2897 16.5783 20.2897 12.0001C20.2897 7.42192 16.5783 3.71055 12.0001 3.71055C7.42192 3.71055 3.71055 7.42192 3.71055 12.0001ZM12.0001 1.5C6.20106 1.5 1.5 6.20106 1.5 12.0001C1.5 17.7992 6.20106 22.5002 12.0001 22.5002C17.7992 22.5002 22.5002 17.7992 22.5002 12.0001C22.5002 6.20106 17.7992 1.5 12.0001 1.5Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M5.9211 12.0001C5.9211 8.64277 8.64277 5.9211 12.0001 5.9211C15.3575 5.9211 18.0791 8.64277 18.0791 12.0001C18.0791 15.3575 15.3575 18.0791 12.0001 18.0791C8.64277 18.0791 5.9211 15.3575 5.9211 12.0001Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/recordPauseBtn.svg` (`36×36`)
+const OPS_REC_PAUSE_CIRCLE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 18.0,
+        cy: 18.0,
+        rx: 18.0,
+        ry: 18.0,
+        color: rgba(0xFF, 0xFF, 0xFF, 0x0F),
+    },
+    DrawOp::FillNonZero {
+        path: "M12.1663 11.333C11.7061 11.333 11.333 11.7061 11.333 12.1663V23.833C11.333 24.2932 11.7061 24.6663 12.1663 24.6663H14.6663C15.1266 24.6663 15.4997 24.2932 15.4997 23.833V12.1663C15.4997 11.7061 15.1266 11.333 14.6663 11.333H12.1663Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M21.333 11.333C20.8728 11.333 20.4997 11.7061 20.4997 12.1663V23.833C20.4997 24.2932 20.8728 24.6663 21.333 24.6663H23.833C24.2932 24.6663 24.6663 24.2932 24.6663 23.833V12.1663C24.6663 11.7061 24.2932 11.333 23.833 11.333H21.333Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/recordRestartBtn.svg` (`20×20`, `#FAFAFA`)
+const OPS_REC_RESUME_PLAY: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M16.667 9.278C17.2225 9.59875 17.2225 10.4006 16.667 10.7214L5.41699 17.2166C4.86144 17.5373 4.16699 17.1364 4.16699 16.4949L4.16699 3.5045C4.16699 2.863 4.86144 2.46206 5.41699 2.78281L16.667 9.278Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/recordStopBtn.svg` (`36×36`, `#AE1C1C` inner rounded square)
+const OPS_REC_STOP_CIRCLE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 18.0,
+        cy: 18.0,
+        rx: 18.0,
+        ry: 18.0,
+        color: rgba(0xFF, 0xFF, 0xFF, 0x0F),
+    },
+    DrawOp::FillNonZero {
+        path: "M14 10H22C24.2091 10 26 11.7909 26 14V22C26 24.2091 24.2091 26 22 26H14C11.7909 26 10 24.2091 10 22V14C10 11.7909 11.7909 10 14 10Z",
+        color: Color32::from_rgb(0xAE, 0x1C, 0x1C),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/rangeSliderLeft.svg` (`12×28`)
+const OPS_REC_RANGE_SLIDER_LEFT: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M12 0H4C1.79086 0 0 1.79086 0 4V24C0 26.2091 1.79086 28 4 28H12V0Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M6 9C6.41421 9 6.75 9.33579 6.75 9.75V18.25C6.75 18.6642 6.41421 19 6 19C5.58579 19 5.25 18.6642 5.25 18.25V9.75C5.25 9.33579 5.58579 9 6 9Z",
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/rangeSliderRight.svg` (`12×28`)
+const OPS_REC_RANGE_SLIDER_RIGHT: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M0 0H8C10.2091 0 12 1.79086 12 4V24C12 26.2091 10.2091 28 8 28H0V0Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M6 9C6.41421 9 6.75 9.33579 6.75 9.75V18.25C6.75 18.6642 6.41421 19 6 19C5.58579 19 5.25 18.6642 5.25 18.25V9.75C5.25 9.33579 5.58579 9 6 9Z",
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/GeneralBiz/resources/VideoRecord/arrowUp.svg` (`8×16`, downward chevron)
+const OPS_REC_ARROW_DOWN: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M1.17157 6.8288L4 9.65723L6.82843 6.8288",
+        width: 1.8,
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 `RecordPlaybackWindow.qml:507-513` (`little_star.svg` `14×15` 4-point sparkle + secondary dot)
+const OPS_REC_LITTLE_STAR: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M6.5 1.5C6.8 5.2 8.2 6.8 12.2 7.5C8.2 8.2 6.8 9.8 6.5 13.5C6.2 9.8 4.8 8.2 0.8 7.5C4.8 6.8 6.2 5.2 6.5 1.5Z",
+        color: Color32::from_rgb(0xE8, 0xE8, 0xED),
+    },
+    DrawOp::FillNonZero {
+        path: "M11.6 1.2C11.75 2.4 12.2 2.85 13.4 3.0C12.2 3.15 11.75 3.6 11.6 4.8C11.45 3.6 11.0 3.15 9.8 3.0C11.0 2.85 11.45 2.4 11.6 1.2Z",
+        color: Color32::from_rgb(0xE8, 0xE8, 0xED),
+    },
+];
+
+// CapCut 10.0 `RecordPlaybackWindow` Recommended Tool card icon (`Text to speech` `24×24`, `#7E7BFF` bubble + voice waves)
+const OPS_REC_TTS_BADGE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M5 3H19C20.6569 3 22 4.34315 22 6V15.5C22 17.1569 20.6569 18.5 19 18.5H10.6L6.8 21.4C6.14 21.9 5.2 21.43 5.2 20.6V18.5H5C3.34315 18.5 2 17.1569 2 15.5V6C2 4.34315 3.34315 3 5 3Z",
+        color: Color32::from_rgb(0x7E, 0x7B, 0xFF),
+    },
+    DrawOp::Stroke {
+        path: "M8.2 9.0V12.5",
+        width: 1.8,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M12.0 7.2V14.3",
+        width: 1.8,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M15.8 9.0V12.5",
+        width: 1.8,
+        color: Color32::WHITE,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3148,6 +3352,20 @@ mod tests {
             ("task_close", 14.0, 14.0, 14, 14, OPS_TASK_CLOSE),
             ("task_arrow_down", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_DOWN),
             ("task_arrow_up", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_UP),
+            ("rec_move_grip", 24.0, 24.0, 24, 24, OPS_REC_MOVE_GRIP),
+            ("rec_camera_on", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_ON),
+            ("rec_camera_off", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_OFF),
+            ("rec_mic_on", 24.0, 24.0, 24, 24, OPS_REC_MIC_ON),
+            ("rec_mic_off", 24.0, 24.0, 24, 24, OPS_REC_MIC_OFF),
+            ("rec_start_dot", 24.0, 24.0, 20, 20, OPS_REC_START_DOT),
+            ("rec_pause_circle", 36.0, 36.0, 36, 36, OPS_REC_PAUSE_CIRCLE),
+            ("rec_resume_play", 20.0, 20.0, 20, 20, OPS_REC_RESUME_PLAY),
+            ("rec_stop_circle", 36.0, 36.0, 36, 36, OPS_REC_STOP_CIRCLE),
+            ("rec_range_slider_left", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_LEFT),
+            ("rec_range_slider_right", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_RIGHT),
+            ("rec_arrow_down", 8.0, 16.0, 8, 16, OPS_REC_ARROW_DOWN),
+            ("rec_little_star", 14.0, 15.0, 14, 15, OPS_REC_LITTLE_STAR),
+            ("rec_tts_badge", 24.0, 24.0, 24, 24, OPS_REC_TTS_BADGE),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
