@@ -15629,7 +15629,10 @@ fn capcut_10_text_ai_avatar_step2_speech_and_player_compositor_work() {
     }
     let pip_lay = text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 2.0, &st).unwrap();
     assert!(pip_lay.avatar_rect.center().x > frame_rect.center().x);
-    assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).is_none());
+    // CapCut end-of-timeline last-frame hold keeps active clip visible at exact end (`6.0s`),
+    // and hides it strictly past the end (`6.5s`).
+    assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).is_some());
+    assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.5, &st).is_none());
 
     // 5. Click `Generate` CTA -> marks `ai_avatar_applied = true` & synthesizes speech WAV on Audio Track.
     click_at(
@@ -29398,8 +29401,35 @@ fn capcut_10_text_only_timeline_plays_pauses_shuttles_and_restarts_from_end() {
     assert!(!st.is_playing);
     assert!(ui_st.timeline_playback.is_none());
 
-    // 4. Parked at the end (`3.0s`), pressing Play restarts cleanly from `0.0s`.
+    // 4. Parked at the end (`3.0s`), `"Default text"` stays visible on Player (CapCut end-of-timeline
+    //    last-frame hold: `00:00:03:00 / 00:00:03:00` must NOT flash blank black!), and pressing Play
+    //    restarts cleanly from `0.0s`.
     st.timeline_playhead_secs = 3.0;
+    let end_frame_rect = Rect::from_min_size(Pos2::new(14.0, 194.0), Vec2::new(382.0, 215.0));
+    let mut end_layouts = Vec::new();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 640.0))),
+            ..Default::default()
+        },
+        |ui| {
+            end_layouts = super::player::resolve_active_caption_box_layouts(
+                ui.painter(),
+                end_frame_rect,
+                st.timeline_playhead_secs,
+                &st,
+            );
+        },
+    )
+    .textures_delta
+    .clear();
+    assert_eq!(
+        end_layouts.len(),
+        1,
+        "Default text must remain visible at exact end of Timeline (00:00:03:00 / 00:00:03:00)"
+    );
+    assert_eq!(end_layouts[0].primary_lines, vec!["Default text".to_owned()]);
+
     handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, None);
     assert!(st.is_playing);
     assert!(

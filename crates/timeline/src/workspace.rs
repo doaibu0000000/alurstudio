@@ -2144,15 +2144,34 @@ impl EditorWorkspaceState {
     }
 
     /// Returns all visible caption clips active at `timeline_secs` ordered by lane index.
+    ///
+    /// Matches CapCut 10.0 end-of-timeline last-frame hold (same rule as
+    /// [`Self::active_visible_video_clips_at`]): when the playhead finishes playback or parks at
+    /// the exact end of the Timeline (`timeline_secs ≈ timeline_duration_secs()`), visible text
+    /// and caption clips terminating at the Timeline end remain displayed rather than flashing
+    /// black at `00:00:03:00 / 00:00:03:00`.
     #[must_use]
     pub fn active_captions_at(&self, timeline_secs: f64) -> Vec<&CaptionClip> {
         if self.caption_track_hidden {
             return Vec::new();
         }
-        self.caption_clips
+        let mut active: Vec<&CaptionClip> = self
+            .caption_clips
             .iter()
             .filter(|c| c.contains_time(timeline_secs))
-            .collect()
+            .collect();
+        if active.is_empty() {
+            const END_HOLD_EPS_SECS: f64 = 0.005;
+            let total = self.timeline_duration_secs();
+            if total > 0.0 && (timeline_secs - total).abs() <= END_HOLD_EPS_SECS {
+                active = self
+                    .caption_clips
+                    .iter()
+                    .filter(|c| !c.hidden && c.end_secs >= total - END_HOLD_EPS_SECS)
+                    .collect();
+            }
+        }
+        active
     }
 
     /// Records a synchronized undo snapshot containing current `timeline_clips` and `prev_captions`,
