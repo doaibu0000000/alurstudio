@@ -99,7 +99,6 @@ pub struct EditorIconTextures {
     pub brand_settings: TextureHandle,
     pub panel_refresh_exact: TextureHandle,
     pub panel_settings_exact: TextureHandle,
-    #[allow(dead_code)]
     pub ai_font_delete_trash: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
     pub media_bar_search: TextureHandle,
