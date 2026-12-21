@@ -274,6 +274,12 @@ pub struct EditorIconTextures {
     pub rec_arrow_down: TextureHandle,
     pub rec_little_star: TextureHandle,
     pub rec_tts_badge: TextureHandle,
+    pub font_fav_false: TextureHandle,
+    pub font_fav_true: TextureHandle,
+    pub font_download: TextureHandle,
+    pub font_scroll_up: TextureHandle,
+    pub font_scroll_down: TextureHandle,
+    pub font_pick_check: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -588,6 +594,12 @@ impl EditorIconTextures {
             rec_arrow_down: upload("ed_rec_arrow_down", 8.0, 16.0, 8, 16, OPS_REC_ARROW_DOWN),
             rec_little_star: upload("ed_rec_little_star", 14.0, 15.0, 14, 15, OPS_REC_LITTLE_STAR),
             rec_tts_badge: upload_linear("ed_rec_tts_badge", 24.0, 24.0, 24, 24, OPS_REC_TTS_BADGE),
+            font_fav_false: upload("ed_font_fav_false", 16.0, 16.0, 16, 16, OPS_FONT_FAV_FALSE),
+            font_fav_true: upload("ed_font_fav_true", 16.0, 16.0, 16, 16, OPS_FONT_FAV_TRUE),
+            font_download: upload("ed_font_download", 16.0, 16.0, 16, 16, OPS_FONT_DOWNLOAD),
+            font_scroll_up: upload("ed_font_scroll_up", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_UP),
+            font_scroll_down: upload("ed_font_scroll_down", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_DOWN),
+            font_pick_check: upload("ed_font_pick_check", 28.0, 28.0, 28, 28, OPS_FONT_PICK_CHECK),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
@@ -3081,6 +3093,85 @@ const OPS_REC_TTS_BADGE: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVGs (`VECreator.dll` `GeneralBizUI/resources/controls/combobox/`):
+// `favoriteFalseBtn.svg`, `favoriteTrueBtn.svg`, `downloadBtn.svg`, `upBtn.svg`, `dnBtn.svg`, `pick.svg`.
+const FONT_FAV_STAR_PATH: &str = "M7.99997 10.9368L5.03437 12.2436L5.36083 9.01935L3.20153 6.60273L6.36889 5.91685L7.99997 3.11646L9.63105 5.91685L12.7984 6.60273L10.6391 9.01935L10.9656 12.2436L7.99997 10.9368Z";
+
+const OPS_FONT_FAV_FALSE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 8.0,
+        cy: 8.0,
+        rx: 8.0,
+        ry: 8.0,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+    DrawOp::Stroke {
+        path: FONT_FAV_STAR_PATH,
+        width: 1.35,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+const OPS_FONT_FAV_TRUE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 8.0,
+        cy: 8.0,
+        rx: 8.0,
+        ry: 8.0,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+    DrawOp::FillNonZero {
+        path: FONT_FAV_STAR_PATH,
+        color: Color32::from_rgb(0xFC, 0xCF, 0x15),
+    },
+    DrawOp::Stroke {
+        path: FONT_FAV_STAR_PATH,
+        width: 1.1,
+        color: Color32::from_rgb(0xFC, 0xCF, 0x15),
+    },
+];
+
+const OPS_FONT_DOWNLOAD: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 8.0,
+        cy: 8.0,
+        rx: 8.0,
+        ry: 8.0,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+    DrawOp::Stroke {
+        path: "M7.95537 8.87573V3.74255",
+        width: 1.5,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M5 11.4272H11",
+        width: 1.5,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M10.7404 6.71838L7.95555 9.36035L5.17075 6.71838",
+        width: 1.5,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+const OPS_FONT_SCROLL_UP: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M0.610876 5.16427L3.64641 2.12874C3.84167 1.93347 4.15825 1.93347 4.35352 2.12874L7.38905 5.16427C7.70403 5.47925 7.48095 6.01782 7.0355 6.01782L0.964429 6.01782C0.518977 6.01782 0.295893 5.47925 0.610876 5.16427Z",
+    color: Color32::from_rgb(0x50, 0x50, 0x57),
+}];
+
+const OPS_FONT_SCROLL_DOWN: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M7.38912 2.83573L4.35359 5.87127C4.15833 6.06653 3.84175 6.06653 3.64648 5.87127L0.61095 2.83573C0.295967 2.52075 0.519051 1.98218 0.964504 1.98218L7.03557 1.98218C7.48102 1.98218 7.70411 2.52075 7.38912 2.83573Z",
+    color: Color32::from_rgb(0x50, 0x50, 0x57),
+}];
+
+const OPS_FONT_PICK_CHECK: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M17.7122 11.6517L12.9392 16.4246L10.2876 13.773",
+    width: 1.5,
+    color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+}];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3352,6 +3443,12 @@ mod tests {
             ("rec_arrow_down", 8.0, 16.0, 8, 16, OPS_REC_ARROW_DOWN),
             ("rec_little_star", 14.0, 15.0, 14, 15, OPS_REC_LITTLE_STAR),
             ("rec_tts_badge", 24.0, 24.0, 24, 24, OPS_REC_TTS_BADGE),
+            ("font_fav_false", 16.0, 16.0, 16, 16, OPS_FONT_FAV_FALSE),
+            ("font_fav_true", 16.0, 16.0, 16, 16, OPS_FONT_FAV_TRUE),
+            ("font_download", 16.0, 16.0, 16, 16, OPS_FONT_DOWNLOAD),
+            ("font_scroll_up", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_UP),
+            ("font_scroll_down", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_DOWN),
+            ("font_pick_check", 28.0, 28.0, 28, 28, OPS_FONT_PICK_CHECK),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
