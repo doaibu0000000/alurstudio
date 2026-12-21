@@ -5978,6 +5978,9 @@ pub(super) fn show_text_panel_content(
             let card_rect = layout.card_rect;
             let add_btn_rect = layout.add_btn_rect;
             let mut add_btn_tooltip: Option<Pos2> = None;
+            let menu_id = egui::Id::NULL.with("ed_txt_default_ctx_menu");
+            let mut ctx_menu_pos: Option<Pos2> = ui.ctx().data(|d| d.get_temp(menu_id));
+            let mut insert_default_text = false;
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                 ui.set_clip_rect(content_rect);
@@ -6006,32 +6009,40 @@ pub(super) fn show_text_panel_content(
                 if card_resp.drag_started() && !add_hovered {
                     ui_state.default_text_card_selected = true;
                     ui_state.dragging_default_text = true;
+                    ctx_menu_pos = None;
+                }
+                if card_resp.secondary_clicked() {
+                    ui_state.default_text_card_selected = true;
+                    ctx_menu_pos = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .or(Some(card_rect.center()));
                 }
                 if add_resp.clicked() || card_resp.double_clicked() {
                     ui_state.default_text_card_selected = true;
-                    if state
-                        .add_default_text_clip(
-                            state.timeline_playhead_secs,
-                            ::timeline::DEFAULT_TEXT_DURATION_SECS,
-                        )
-                        .is_some()
-                    {
-                        state.auto_saved_time = Some(media_import::local_time_hms());
-                        ui_state.reset_player_cache();
-                        ui_state.show_toast("Added Default text to track", now);
-                    } else {
-                        ui_state.show_toast("Unlock the text track to add text", now);
-                    }
+                    ctx_menu_pos = None;
+                    insert_default_text = true;
                 } else if card_resp.clicked() {
                     ui_state.default_text_card_selected = true;
+                    ctx_menu_pos = None;
                 } else if ui.input(|i| {
                     i.pointer.primary_clicked()
-                        && i.pointer.interact_pos().is_some_and(|p| content_rect.contains(p) && !card_rect.contains(p))
+                        && i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| content_rect.contains(p) && !card_rect.contains(p))
                 }) {
                     ui_state.default_text_card_selected = false;
                 }
 
-                // `TextCreateInfoView2.qml`: `radius: 8`, `color: LVColor.Fill_Background_Level5` (`#3B3B3B`).
+                // Keyboard quick-insert (`Enter`) when `Default text` card is focused and no text editor owns focus.
+                if ui_state.default_text_card_selected
+                    && !ui.ctx().egui_wants_keyboard_input()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    insert_default_text = true;
+                    ctx_menu_pos = None;
+                }
+
+                // `TextCreateInfoView2.qml` L13-17: `radius: 8`, `color: LVColor.Fill_Background_Level5` (`#3B3B3B`).
                 let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
                 ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
 
@@ -6043,22 +6054,20 @@ pub(super) fn show_text_panel_content(
                         Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                         StrokeKind::Inside,
                     );
-                }
-
-                // Vertical yellow/gold preview-axis scrub line shown only on hover (`media_1797202814902_67d4fac6.png`).
-                if card_hovered {
-                    let line_x = ui
-                        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
-                        .map_or(card_rect.min.x + 6.0, |p| p.x)
-                        .clamp(card_rect.min.x + 6.0, card_rect.max.x - 6.0)
-                        .round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(line_x, card_rect.min.y),
-                            Pos2::new(line_x + 1.5, card_rect.max.y),
-                        ),
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(0xA6, 0x93, 0x2F),
+                } else if card_hovered {
+                    // Subtle hover edge (`Alpha8W_White_008` lifted slightly on pointer hover).
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                        StrokeKind::Inside,
+                    );
+                } else {
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+                        StrokeKind::Inside,
                     );
                 }
 
@@ -6091,6 +6100,89 @@ pub(super) fn show_text_panel_content(
 
                 if add_hovered {
                     add_btn_tooltip = Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 6.0));
+                }
+            });
+
+            if let Some(mpos) = ctx_menu_pos {
+                let menu_w = 128.0_f32;
+                let menu_h = 38.0_f32;
+                let screen = ui.ctx().content_rect();
+                let clamped = Pos2::new(
+                    mpos.x.min((screen.max.x - menu_w - 6.0).max(screen.min.x)).round(),
+                    mpos.y.min((screen.max.y - menu_h - 6.0).max(screen.min.y)).round(),
+                );
+                let mrect = Rect::from_min_size(clamped, Vec2::new(menu_w, menu_h));
+                let mbg = Color32::from_rgb(0x28, 0x28, 0x2D);
+                egui::Area::new(egui::Id::NULL.with("ed_txt_default_ctx_area"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(mrect.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.painter().rect(
+                            mrect,
+                            CornerRadius::same(6),
+                            mbg,
+                            Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                            StrokeKind::Inside,
+                        );
+                        let row_r = Rect::from_min_size(
+                            Pos2::new(mrect.min.x + 5.0, mrect.min.y + 5.0),
+                            Vec2::new(menu_w - 10.0, 28.0),
+                        );
+                        let rresp = ui.interact(
+                            row_r,
+                            egui::Id::NULL.with("ed_txt_default_ctx_add_track"),
+                            Sense::click(),
+                        );
+                        if rresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row_r, CornerRadius::same(4), Color32::from_rgb(0x36, 0x36, 0x3D));
+                        }
+                        let rbg = if rresp.hovered() { Color32::from_rgb(0x36, 0x36, 0x3D) } else { mbg };
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                            "Add to track",
+                            11.0,
+                            CtWeight::Medium,
+                            Color32::WHITE,
+                            rbg,
+                        );
+                        if rresp.clicked() {
+                            insert_default_text = true;
+                            ctx_menu_pos = None;
+                        }
+                    });
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let out_click = ui.input(|i| {
+                    i.pointer.primary_pressed()
+                        && i.pointer.interact_pos().is_some_and(|p| !mrect.contains(p))
+                });
+                if esc || out_click {
+                    ctx_menu_pos = None;
+                }
+            }
+
+            if insert_default_text {
+                if state
+                    .add_default_text_clip(
+                        state.timeline_playhead_secs,
+                        ::timeline::DEFAULT_TEXT_DURATION_SECS,
+                    )
+                    .is_some()
+                {
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast("Added Default text to track", now);
+                } else {
+                    ui_state.show_toast("Unlock the text track to add text", now);
+                }
+            }
+
+            ui.ctx().data_mut(|d| {
+                if let Some(p) = ctx_menu_pos {
+                    d.insert_temp(menu_id, p);
+                } else {
+                    d.remove::<Pos2>(menu_id);
                 }
             });
 
