@@ -1273,9 +1273,12 @@ fn show_caption_text_tab(
         } else {
             state.caption_style.clone()
         };
-        let max_font_size: f32 = if is_text { 300.0 } else { 36.0 };
+        let font_sz_bounds = ::timeline::font_size_control_bounds(is_text);
         let mut style_changed = false;
         let mut transform_changed = false;
+        let mut font_size_drag_active = false;
+        let mut font_size_instant_commit = false;
+        let mut font_size_pause_playback = false;
         let mut content_height = 0.0_f32;
         let mut color_anchors = [Rect::NOTHING; 5];
 
@@ -1374,41 +1377,85 @@ fn show_caption_text_tab(
             }
             y += row_h + 16.0;
 
-            // 3. `Font size` row (label + thin slider + white circular thumb + `#1C1C1C` `54×22` box + `#3B3B3B` stepper).
+            // 3. `Font size` row (`VECreator.dll` `VESpinBoxSlider` + `VESlider.qml`:
+            //    double-click label resets to `15`/`10`, `2px` track, `8×12` vertical white capsule
+            //    thumb over `5..=300`, separate numeric/stepper edit limit `5..=9999`, single Undo).
+            let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 2.0), Vec2::new(72.0, 14.0));
+            let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with(("ed_cap_fontsize_lbl", is_text)), Sense::click());
             cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 5.0).round()), "Font size", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
+            if lbl_resp.double_clicked() || lbl_resp.triple_clicked() {
+                if (cur_style.font_size - font_sz_bounds.default_value).abs() > 1e-4 {
+                    cur_style.font_size = font_sz_bounds.default_value;
+                    style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
+                }
+            }
             y += 13.0;
             let num_w = 54.0;
             let slider_r = Rect::from_min_size(
                 Pos2::new(left_x, y),
                 Vec2::new((right_x - left_x - num_w - step_w - step_gap - 18.0).max(60.0), row_h),
             );
-            let sl_resp = ui.interact(slider_r, egui::Id::NULL.with("ed_cap_fontsize_sl"), Sense::click_and_drag());
-            if sl_resp.hovered() || sl_resp.dragged() {
+            let sl_resp = ui.interact(
+                slider_r,
+                egui::Id::NULL.with(("ed_cap_fontsize_sl", is_text)),
+                Sense::click_and_drag(),
+            );
+            if sl_resp.hovered() || sl_resp.dragged() || sl_resp.is_pointer_button_down_on() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let thumb_r = 6.5_f32;
-            let track_span = (slider_r.width() - thumb_r * 2.0).max(1.0);
-            if sl_resp.clicked() || sl_resp.dragged() {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    let t = ((pos.x - (slider_r.min.x + thumb_r)) / track_span).clamp(0.0, 1.0);
-                    cur_style.font_size = (4.0 + t * (max_font_size - 4.0)).round().clamp(4.0, max_font_size);
-                    style_changed = true;
+            let thumb_w = ::timeline::VE_SLIDER_THUMB_WIDTH;
+            let thumb_h = ::timeline::VE_SLIDER_THUMB_HEIGHT;
+            let half_thumb_w = thumb_w * 0.5;
+            let track_left = slider_r.min.x + half_thumb_w;
+            let track_span = (slider_r.width() - thumb_w).max(1.0);
+            let dragging_now = sl_resp.drag_started()
+                || sl_resp.dragged()
+                || sl_resp.is_pointer_button_down_on();
+            if dragging_now {
+                font_size_drag_active = true;
+            }
+            if dragging_now || sl_resp.clicked() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())) {
+                    let t = ((pos.x - track_left) / track_span).clamp(0.0, 1.0);
+                    let next_sz = ::timeline::slider_norm_to_font_size(t, is_text);
+                    if (next_sz - cur_style.font_size).abs() > 1e-4 {
+                        cur_style.font_size = next_sz;
+                        style_changed = true;
+                        if sl_resp.clicked() && !dragging_now {
+                            font_size_instant_commit = true;
+                        }
+                    }
+                    font_size_pause_playback = true;
                 }
             }
             let sl_cy = slider_r.center().y.round();
-            let t_norm = ((cur_style.font_size - 4.0) / (max_font_size - 4.0)).clamp(0.0, 1.0);
-            let thumb_x = (slider_r.min.x + thumb_r + t_norm * track_span).round();
+            let t_norm = ::timeline::font_size_to_slider_norm(cur_style.font_size, is_text);
+            let thumb_x = (track_left + t_norm * track_span).round();
+            let track_h = ::timeline::VE_SLIDER_TRACK_HEIGHT;
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new(slider_r.width(), 2.0)),
+                Rect::from_min_size(
+                    Pos2::new(slider_r.min.x, sl_cy - track_h * 0.5),
+                    Vec2::new(slider_r.width(), track_h),
+                ),
                 CornerRadius::same(1),
                 Color32::from_rgb(0x40, 0x40, 0x40),
             );
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new((thumb_x - slider_r.min.x).max(0.0), 2.0)),
+                Rect::from_min_size(
+                    Pos2::new(slider_r.min.x, sl_cy - track_h * 0.5),
+                    Vec2::new((thumb_x - slider_r.min.x).max(0.0), track_h),
+                ),
                 CornerRadius::same(1),
                 Color32::WHITE,
             );
-            ui.painter().circle_filled(Pos2::new(thumb_x, sl_cy), thumb_r, Color32::WHITE);
+            // CapCut `VESlider.qml:51-55`: `8×12` vertical white capsule thumb (`radius: 4`).
+            ui.painter().rect_filled(
+                Rect::from_center_size(Pos2::new(thumb_x, sl_cy), Vec2::new(thumb_w, thumb_h)),
+                CornerRadius::same(4),
+                Color32::WHITE,
+            );
 
             let num_r = Rect::from_min_size(Pos2::new(right_x - step_w - step_gap - num_w, y), Vec2::new(num_w, row_h));
             ui.painter().rect_filled(num_r, CornerRadius::same(4), box_dark_bg);
@@ -1438,8 +1485,13 @@ fn show_caption_text_tab(
                     editing_sz = false;
                 } else if commit_sz {
                     if let Ok(parsed) = sz_buf.trim().parse::<f32>() {
-                        cur_style.font_size = parsed.round().clamp(4.0, max_font_size);
-                        style_changed = true;
+                        let next_sz = ::timeline::clamp_font_size_edit(parsed, is_text);
+                        if (next_sz - cur_style.font_size).abs() > 1e-4 {
+                            cur_style.font_size = next_sz;
+                            style_changed = true;
+                            font_size_instant_commit = true;
+                            font_size_pause_playback = true;
+                        }
                     }
                     editing_sz = false;
                 }
@@ -1463,18 +1515,30 @@ fn show_caption_text_tab(
                     box_dark_bg,
                 );
                 if num_click.clicked() {
+                    let len = size_str.chars().count();
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(sz_edit_id, size_str);
                         d.insert_temp(sz_active_id, true);
                     });
+                    let mut ts = egui::TextEdit::load_state(ui.ctx(), num_widget_id).unwrap_or_default();
+                    ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    )));
+                    ts.store(ui.ctx(), num_widget_id);
                     ui.ctx().memory_mut(|m| m.request_focus(num_widget_id));
                 }
             }
 
             let sz_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
             if let Some(dir) = paint_up_down_stepper(ui, sz_step, "ed_cap_sz_step", ctrl_fill, ctrl_hover) {
-                cur_style.font_size = (cur_style.font_size + dir as f32).clamp(4.0, max_font_size);
-                style_changed = true;
+                let next_sz = ::timeline::clamp_font_size_edit(cur_style.font_size + dir as f32, is_text);
+                if (next_sz - cur_style.font_size).abs() > 1e-4 {
+                    cur_style.font_size = next_sz;
+                    style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
+                }
             }
             y += row_h + 16.0;
 
@@ -2423,6 +2487,25 @@ fn show_caption_text_tab(
             }
         }
 
+        if font_size_pause_playback {
+            state.is_playing = false;
+        }
+        let sz_undo_key = egui::Id::NULL.with(("ed_cap_sz_drag_undo", is_text));
+        let mut instant_undo_prev: Option<Vec<::timeline::CaptionClip>> = None;
+        if is_text {
+            if font_size_drag_active {
+                let has_stashed = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<Vec<::timeline::CaptionClip>>(sz_undo_key).is_some());
+                if !has_stashed {
+                    let prev_caps = state.caption_clips.clone();
+                    ui.ctx().data_mut(|d| d.insert_temp(sz_undo_key, prev_caps));
+                }
+            } else if font_size_instant_commit && style_changed {
+                instant_undo_prev = Some(state.caption_clips.clone());
+            }
+        }
+
         if style_changed {
             if is_text {
                 if let Some(clip) = state.selected_text_clip_mut() {
@@ -2444,6 +2527,21 @@ fn show_caption_text_tab(
                     }
                 }
                 state.caption_style = cur_style;
+            }
+        }
+
+        if is_text && !font_size_drag_active {
+            let stashed_prev = ui.ctx().data_mut(|d| {
+                let v = d.get_temp::<Vec<::timeline::CaptionClip>>(sz_undo_key);
+                if v.is_some() {
+                    d.remove::<Vec<::timeline::CaptionClip>>(sz_undo_key);
+                }
+                v
+            });
+            if let Some(prev_caps) = stashed_prev.or(instant_undo_prev) {
+                if prev_caps != state.caption_clips {
+                    state.push_caption_undo_snapshot(prev_caps);
+                }
             }
         }
     } else if subtabs.get(active_sub) == Some(&"Bubble") {
