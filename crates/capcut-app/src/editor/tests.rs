@@ -25113,3 +25113,407 @@ fn capcut_10_text_yours_favorites_card_context_menu_add_and_unstar_parity() {
     );
     assert!(!st.is_text_template_favorite("tpl_headline_pop"));
 }
+
+#[test]
+fn capcut_10_text_yours_presets_empty_multi_space_and_rename_delete_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextPresetsParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+
+    assert_eq!(st.brand_space_name, "doa ibu778 ruang");
+    assert!(st.text_presets.is_empty());
+    assert!(st.brand_text_presets.is_empty());
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_btn = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     pos: Pos2,
+                     button: egui::PointerButton| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let header_left = (content_min_x + 12.0).round();
+    let header_top = (content_min_y + 12.0).round();
+
+    // 1. Fresh single-space workspace renders `"No content"` empty state and hides space dropdown.
+    let empty_shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert!(!empty_shapes.is_empty());
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(header_left + 32.0, header_top + 12.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(
+        !ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .brand_space_menu_open
+    );
+
+    // 2. Adding a second brand space enables `BrandMaterialMenuWindow` switcher dropdown.
+    st.add_brand_space("Studio Team");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(header_left + 32.0, header_top + 12.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .brand_space_menu_open
+    );
+    // Click Row 1 (`"Studio Team"`): `pop_r.min.y = header_top + 24 + 4`, Row 1 center = `+ 6 + 28 + 13`.
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(header_left + 40.0, header_top + 24.0 + 4.0 + 6.0 + 28.0 + 13.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(st.brand_space_name, "Studio Team");
+    assert_eq!(st.active_brand_space_index, 1);
+
+    // 3. Save a preset -> right-click `"Rename"` -> confirm new name -> right-click `"Delete"`.
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    let _ = st.save_selected_text_preset().expect("save preset");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, vec![]);
+    let card0_c = Pos2::new((content_min_x + 13.0).round() + 36.0, (content_min_y + 40.0).round() + 36.0);
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 19.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .preset_rename_idx,
+        Some(0)
+    );
+    ctx.data_mut(|d| {
+        if let Some(mut yst) = d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()) {
+            yst.preset_rename_buf = "Hero Title".to_owned();
+            d.insert_temp(text_yours_ui::text_yours_ui_state_id(), yst);
+        }
+    });
+    let mrect = Rect::from_center_size(screen.center(), Vec2::new(288.0, 138.0));
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        Pos2::new(mrect.max.x - 18.0 - 44.0, mrect.max.y - 29.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(st.text_presets[0].name, "Hero Title");
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .preset_rename_idx,
+        None
+    );
+
+    // Right-click -> `"Delete"` removes the saved preset cleanly.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 47.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(st.text_presets.is_empty());
+}
+
+#[test]
+fn capcut_10_text_yours_ai_fonts_empty_and_context_menu_delete_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiFontsCtxParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_btn = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     pos: Pos2,
+                     button: egui::PointerButton| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // 1. Fresh empty AI fonts renders `"No AI fonts yet"` cleanly.
+    let empty_shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert!(!empty_shapes.is_empty());
+
+    // 2. Generate AI font -> right-click opens `AIFontAssetMenu` -> `Escape` cancels -> right-click `"Delete"` removes.
+    let _ = st.add_saved_ai_font("Cyber Neon", "12:00:00".to_owned());
+    assert_eq!(st.saved_ai_fonts.len(), 1);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let card0_c = Pos2::new((content_min_x + 12.0).round() + 1.0 + 36.0, (content_min_y + 32.0).round() + 4.0 + 36.0);
+
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, card0_c, egui::PointerButton::Secondary);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(st.saved_ai_fonts.len(), 1);
+
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 19.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(st.saved_ai_fonts.is_empty());
+}
+
+#[test]
+fn capcut_10_text_yours_drag_to_timeline_drops_styled_clips_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursDragParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+    st.toggle_favorite_text_effect("trend_inferno_ember");
+    st.load_sample_brand_text_presets();
+    let ai_font_id = st.add_saved_ai_font("Neon Wave", "12:00:00".to_owned());
+    let ai_font_name = st.saved_ai_fonts[0].name.clone();
+    let _seed = st.add_default_text_clip(0.0, 3.0).unwrap();
+    let _ = st.save_selected_text_preset().expect("preset");
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Dragging a favorited Effect card initiates `ui_state.dragging_text_item`.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let body_top = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 12.0 + 32.0).round();
+    let p0 = Pos2::new(left_x + 1.0 + 36.0, body_top + 4.0 + 36.0);
+    let p1 = Pos2::new(p0.x + 24.0, p0.y + 40.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![egui::Event::PointerMoved(p0)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.21,
+        vec![
+            egui::Event::PointerMoved(p0),
+            egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.22, vec![egui::Event::PointerMoved(p1)]);
+    assert!(matches!(
+        ui_st.dragging_text_item,
+        Some(text_yours_ui::TextYoursDragPayload::Effect { index: 2, .. })
+    ));
+
+    // 2. Dropping each of the 5 `TextYoursDragPayload` variants adds a styled clip at exact `drop_secs`.
+    let eff_payload = ui_st.dragging_text_item.take().unwrap();
+    assert!(text_yours_ui::drop_text_yours_payload_on_timeline(eff_payload, 4.5, &mut st, &mut ui_st, 1.0));
+    assert!((st.selected_text_clip().unwrap().start_secs - 4.5).abs() < 1e-5);
+    assert_eq!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).text_effect_index, Some(2));
+
+    assert!(text_yours_ui::drop_text_yours_payload_on_timeline(
+        text_yours_ui::TextYoursDragPayload::Template { id: "tpl_headline_pop", name: "Headline Pop" },
+        8.0,
+        &mut st,
+        &mut ui_st,
+        1.1,
+    ));
+    assert_eq!(st.selected_text_clip().unwrap().text, "BIG STORY");
+    assert!((st.selected_text_clip().unwrap().start_secs - 8.0).abs() < 1e-5);
+
+    assert!(text_yours_ui::drop_text_yours_payload_on_timeline(
+        text_yours_ui::TextYoursDragPayload::UserPreset { index: 0, name: "Preset 1".to_owned() },
+        12.0,
+        &mut st,
+        &mut ui_st,
+        1.2,
+    ));
+    assert!((st.selected_text_clip().unwrap().start_secs - 12.0).abs() < 1e-5);
+
+    assert!(text_yours_ui::drop_text_yours_payload_on_timeline(
+        text_yours_ui::TextYoursDragPayload::BrandPreset { index: 0, name: "brand_text_1".to_owned() },
+        16.0,
+        &mut st,
+        &mut ui_st,
+        1.3,
+    ));
+    assert!((st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size - 22.0).abs() < 1e-5);
+
+    assert!(text_yours_ui::drop_text_yours_payload_on_timeline(
+        text_yours_ui::TextYoursDragPayload::AiFont { id: ai_font_id, name: ai_font_name.clone() },
+        20.0,
+        &mut st,
+        &mut ui_st,
+        1.4,
+    ));
+    assert_eq!(st.selected_text_clip().unwrap().text, ai_font_name);
+    assert!((st.selected_text_clip().unwrap().start_secs - 20.0).abs() < 1e-5);
+}
