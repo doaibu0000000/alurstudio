@@ -66,7 +66,6 @@ pub(super) const fn brand_space_shows_dropdown(group_count: usize) -> bool {
 /// `LVCommonCollectionPanel.qml` L106-134:
 /// Computes grid column count for `item_width` (`86px`) and `item_spacing` (`12px`/`16px`).
 #[must_use]
-#[allow(dead_code)]
 pub(super) fn compute_grid_columns(avail_width: f32, item_width: f32, item_spacing: f32) -> usize {
     if item_width <= 0.0 {
         return 1;
