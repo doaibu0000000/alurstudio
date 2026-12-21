@@ -82,8 +82,11 @@ pub(super) struct FontPickerState {
     pub(super) open: bool,
     pub(super) search_query: String,
     pub(super) commercial_only: bool,
+    #[allow(dead_code)]
+    pub(super) favorites_expanded: bool,
     pub(super) recently_used_expanded: bool,
     pub(super) presets_expanded: bool,
+    pub(super) favorite_order: Vec<String>,
     pub(super) recently_used: Vec<String>,
     pub(super) favorites: HashSet<String>,
     pub(super) downloaded_presets: HashSet<String>,
@@ -112,8 +115,10 @@ impl Default for FontPickerState {
             open: false,
             search_query: String::new(),
             commercial_only: false,
+            favorites_expanded: true,
             recently_used_expanded: true,
             presets_expanded: true,
+            favorite_order: Vec::new(),
             recently_used: Vec::new(),
             favorites: HashSet::new(),
             downloaded_presets: HashSet::new(),
@@ -200,7 +205,8 @@ impl FontPickerState {
             if let Ok(raw) = std::fs::read_to_string(&path) {
                 let prefs = parse_user_font_prefs_tsv(&raw);
                 self.recently_used = prefs.recently_used;
-                self.favorites = prefs.favorites.into_iter().collect();
+                self.favorite_order = prefs.favorites;
+                self.favorites = self.favorite_order.iter().cloned().collect();
             } else {
                 // First run: seed `Recently used` cleanly from CapCut's `userFontData` if present.
                 let seed = read_capcut_recent_seed();
@@ -226,11 +232,9 @@ impl FontPickerState {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let mut favs: Vec<String> = self.favorites.iter().cloned().collect();
-            favs.sort();
             let prefs = UserFontPrefs {
                 recently_used: self.recently_used.clone(),
-                favorites: favs,
+                favorites: self.favorite_order.clone(),
             };
             let _ = std::fs::write(path, serialize_user_font_prefs_tsv(&prefs));
         }
@@ -254,8 +258,12 @@ impl FontPickerState {
     }
 
     pub(super) fn toggle_favorite(&mut self, name: &str) {
-        if !self.favorites.remove(name) {
+        if self.favorites.remove(name) {
+            self.favorite_order.retain(|n| n != name);
+        } else {
             self.favorites.insert(name.to_owned());
+            self.favorite_order.retain(|n| n != name);
+            self.favorite_order.insert(0, name.to_owned());
         }
         self.persist_prefs();
     }
@@ -290,6 +298,26 @@ impl FontPickerState {
             self.commercial_only,
             q,
         )
+    }
+
+    /// Returns indices into `self.catalog` for `Favorites` entries (newest-favorited first,
+    /// matching CapCut `VEFontSpinComboBoxEx.qml` top `Favorites ▾` section) matching active search
+    /// & `Commercial` filter.
+    #[allow(dead_code)]
+    #[must_use]
+    pub(super) fn filtered_favorite_indices(&self) -> Vec<usize> {
+        let q = self.search_query.trim();
+        self.favorite_order
+            .iter()
+            .filter(|name| self.favorites.contains(name.as_str()))
+            .filter_map(|name| {
+                self.catalog
+                    .iter()
+                    .position(|e| e.name == *name)
+                    .or_else(|| self.catalog.iter().position(|e| e.name.eq_ignore_ascii_case(name)))
+            })
+            .filter(|&idx| self.matches_filters(&self.catalog[idx], q))
+            .collect()
     }
 
     /// Returns indices into `self.catalog` for `Recently used` entries matching the active search &
@@ -986,11 +1014,28 @@ mod tests {
         assert_ne!(stepped, "System");
         assert_eq!(picker.step_font(&stepped, 1), "System");
 
-        // Favorites toggle cleanly.
+        // Favorites toggle cleanly, preserve newest-first ordering, and respect Commercial/search filters.
         assert!(!picker.is_favorite("System"));
-        picker.toggle_favorite("System");
-        assert!(picker.is_favorite("System"));
-        picker.toggle_favorite("System");
-        assert!(!picker.is_favorite("System"));
+        assert!(picker.filtered_favorite_indices().is_empty());
+        picker.toggle_favorite("Italianno");
+        picker.toggle_favorite("Trapeze");
+        assert!(picker.is_favorite("Italianno") && picker.is_favorite("Trapeze"));
+        let fav_names: Vec<&str> = picker
+            .filtered_favorite_indices()
+            .into_iter()
+            .map(|i| picker.catalog[i].name.as_str())
+            .collect();
+        assert_eq!(fav_names, vec!["Trapeze", "Italianno"]);
+        picker.commercial_only = true;
+        let comm_fav_names: Vec<&str> = picker
+            .filtered_favorite_indices()
+            .into_iter()
+            .map(|i| picker.catalog[i].name.as_str())
+            .collect();
+        assert_eq!(comm_fav_names, vec!["Italianno"]);
+        picker.commercial_only = false;
+        picker.toggle_favorite("Trapeze");
+        picker.toggle_favorite("Italianno");
+        assert!(picker.filtered_favorite_indices().is_empty());
     }
 }
