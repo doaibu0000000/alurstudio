@@ -24574,3 +24574,232 @@ fn capcut_10_animation_full_subsystem_parity_e2e() {
         .count();
     assert!(txt_meshes >= 10, "expected rich Text Animation hero cards + gems, got {txt_meshes}");
 }
+
+#[test]
+fn capcut_10_text_left_tree_subcell_transparent_idle_and_scroll_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTreeParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(420.0, 260.0));
+    let run_frame = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    let tree_x = panel_rect.min.x + 56.0;
+    let tree_top = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0).round();
+    let fav_row_y = tree_top + 64.0 + 12.0;
+    let presets_row_y = tree_top + 96.0 + 12.0;
+
+    // 1. Idle frame with `Yours > Favorites` selected: sub-cell must have transparent idle bg (no `#353538` pill).
+    let idle_shapes = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(Pos2::new(400.0, 200.0))]);
+    let has_subcell_hover_pill = |shapes: &[egui::epaint::ClippedShape], y_center: f32| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(rs) => {
+                rs.fill == Color32::from_rgb(0x35, 0x35, 0x38)
+                    && (rs.rect.center().y - y_center).abs() < 4.0
+            }
+            _ => false,
+        })
+    };
+    assert!(
+        !has_subcell_hover_pill(&idle_shapes, fav_row_y),
+        "selected sub-cell `Favorites` must keep transparent idle background matching VETreeNewSubCellItem.qml"
+    );
+
+    // 2. Hovering `Presets` sub-cell displays the subtle `#353538` hover pill.
+    let hover_shapes = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![egui::Event::PointerMoved(Pos2::new(tree_x, presets_row_y))],
+    );
+    assert!(
+        has_subcell_hover_pill(&hover_shapes, presets_row_y),
+        "hovered sub-cell `Presets` must show #353538 hover pill"
+    );
+
+    // 3. Expanding `Text effects` overflows compact 260px panel -> slim `#4C4C52` scrollbar thumb renders.
+    st.click_text_group(TextTreeGroup::TextEffects);
+    let overflow_shapes = run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(tree_x, tree_top + 40.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -48.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    let has_scrollbar = overflow_shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::Rect(rs) => {
+            rs.fill == Color32::from_rgb(0x4C, 0x4C, 0x52) && (rs.rect.width() - 3.0).abs() < 0.5
+        }
+        _ => false,
+    });
+    assert!(has_scrollbar, "overflowing Text left tree must paint slim scrollbar thumb");
+}
+
+#[test]
+fn capcut_10_text_add_default_card_enter_quick_insert_and_context_menu_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextDefaultParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(420.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_btn = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     pos: Pos2,
+                     button: egui::PointerButton| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let card_center = Pos2::new((content_min_x + 13.0).round() + 43.0, (content_min_y + 12.0).round() + 43.0);
+
+    // 1. Hovering `Default text` must not paint any video-scrub yellow vertical line.
+    let hover_shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![egui::Event::PointerMoved(card_center)]);
+    let has_yellow_scrub = hover_shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::LineSegment { stroke, .. } => stroke.color.r() > 220 && stroke.color.g() > 180 && stroke.color.b() < 100,
+        _ => false,
+    });
+    assert!(!has_yellow_scrub, "Default text card must not draw a video scrub line on hover");
+
+    // 2. Single click selects card; pressing `Enter` inserts a Default text clip.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, card_center, egui::PointerButton::Primary);
+    assert!(ui_st.default_text_card_selected);
+    assert_eq!(st.caption_clips.len(), 0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(st.caption_clips.len(), 1);
+
+    // 3. Right-click opens `"Add to track"` menu; `Escape` dismisses cleanly without adding.
+    let ctx_id = egui::Id::NULL.with("ed_txt_default_ctx_menu");
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, card_center, egui::PointerButton::Secondary);
+    assert!(ctx.data(|d| d.get_temp::<Pos2>(ctx_id)).is_some());
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(ctx.data(|d| d.get_temp::<Pos2>(ctx_id)).is_none());
+    assert_eq!(st.caption_clips.len(), 1);
+
+    // 4. Right-click again -> click `"Add to track"` row -> inserts 2nd text clip and closes menu.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, card_center, egui::PointerButton::Secondary);
+    let mpos = ctx.data(|d| d.get_temp::<Pos2>(ctx_id)).expect("context menu open");
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(mpos.x + 48.0, mpos.y + 19.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(st.caption_clips.len(), 2);
+    assert!(ctx.data(|d| d.get_temp::<Pos2>(ctx_id)).is_none());
+}
