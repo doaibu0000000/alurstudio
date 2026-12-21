@@ -48,15 +48,35 @@ Mengikuti aturan dependensi satu arah pada `AGENTS.md` (`capcut-app -> timeline 
 
 ---
 
-## 4. Ringkasan PR & Verifikasi
+## 4. Audit Paritas Visual & Interaksi (`PR #815`–`#819`)
+
+Berdasarkan audit frame demi frame terhadap rekaman uji coba langsung dibandingkan dengan `RecordArea.qml`, `VEBoxFrame.qml`, `VideoRecordSystemWindow.qml`, dan `VideoRecordPanel.qml` dari `VECreator.dll`:
+
+1. **Fase Awal `HoverWindow` (`RecordArea.qml:109-201`)**:
+   - Mengenumerasi jendela desktop teratas dalam Z-order nyata melalui Win32 `EnumWindows` + `DWMWA_CLOAKED` + `DWMWA_EXTENDED_FRAME_BOUNDS` (shadow-free) di `screen_recorder_engine::enumerate_visible_desktop_windows`.
+   - Menyorot jendela di bawah kursor dengan border **`1px` cyan `#00CAE0`** (`opacity: 0.45`) + area luar gelap 60%, tanpa badge `{w}*{h}`, tanpa handle, dan tanpa `VideoRecordPanel` sampai pengguna melakukan klik 1× (`<10px`) untuk mengunci jendela atau drag (`>=10px`) untuk marquee bebas.
+2. **Geometri Handle & Crosshair `VEBoxFrame.qml` (`32-33, 445-676`)**:
+   - Sudut lingkaran putih solid **`16×16` (`radius: 8`)** & pil sisi putih solid **`48×16` / `16×48` (`radius: 8`)** tanpa garis tepi gelap (pil sisi disembunyikan saat `w < 100 || h < 100` atau saat menggambar marquee baru).
+   - Garis tengah vertikal & horizontal putus-putus putih (`dashPattern: [1, 4]`) selalu tampil pada kotak terkunci (`!isRecording`).
+3. **Auto-Hide & Dimensi Ramping `VideoRecordPanel.qml` (`80-417`)**:
+   - Control bar otomatis tersembunyi saat kotak sedang digeser/di-resize (`adjustingArea(true)`), lalu muncul kembali di posisi baru saat dilepas.
+   - Kapsul borderless `#16161A` (`radius: 12`, tinggi `60px`) dengan lebar ramping **`357px`** (Init, berakhir di tombol merah `● Start recording` tanpa tombol `[×]` tambahan) dan **`429px`** (Recording/Paused).
+
+---
+
+## 5. Ringkasan PR & Verifikasi
 
 - **PR #805**: 14 ikon SVG `VideoRecord` & `RecordPlaybackWindow` dari `VECreator.dll`
-- **PR #806**: Domain & math `timeline::screen_record` terverifikasi Rust Anything
+- **PR #806**: Domain & math `timeline::screen_record` terverifikasi Rust Anything (1.648 kasus)
 - **PR #807**: Engine capture FFmpeg `gdigrab`, Pause/Resume concat, `WDA_EXCLUDEFROMCAPTURE`, filmstrip & trim export
 - **PR #808**: Overlay pemilihan area `RecordArea.qml` + countdown `3-2-1` + `MousePassthrough`
 - **PR #809**: Floating control bar `VideoRecordPanel.qml` + device dropdown
 - **PR #810**: Modal `Screen recording` (`RecordPlaybackWindow.qml`) live playback, filmstrip trim, `Download`, `Edit more`, `Text to speech`
 - **PR #811**: Wiring tombol `Media > Record` (empty card + toolbar), shortcut `Shift+Ctrl+R` / `tl_record_screen`, `clear_color`, dan impor langsung ke Timeline
-- **PR #812**: Tes headless UI untuk semua entry point dan modal review
-- **PR #813**: Tes integrasi E2E FFmpeg `gdigrab` nyata (Pause/Resume concat, preview, filmstrip, trim export, Timeline)
-- **PR #814**: Dokumentasi arsitektur & verifikasi penuh workspace (`cargo check --workspace` & `cargo test --workspace`)
+- **PR #812–#813**: Tes headless UI + tes integrasi E2E FFmpeg `gdigrab` nyata
+- **PR #814**: Laporan arsitektur & paritas REA awal
+- **PR #815**: Ekstensi `timeline::screen_record` (HoverWindow Z-order hit-test, click-vs-marquee `<10px`, `VEBoxFrame` 16×48, lebar `VideoRecordPanel`) terverifikasi Rust Anything (968 kasus tambahan, 96% line coverage)
+- **PR #816**: Detektor jendela desktop Z-order Win32 (`EnumWindows` + `DWMWA_CLOAKED` + `DWMWA_EXTENDED_FRAME_BOUNDS`)
+- **PR #817**: Implementasi penuh fase `HoverWindow`, handle `VEBoxFrame` 16×16 / 48×16, crosshair `[1, 4]`, auto-hide bar saat drag, dan `VideoRecordPanel` ramping `357×60` / `429×60`
+- **PR #818**: Tes headless menyeluruh untuk HoverWindow cyan snap, klik kunci, `VEBoxFrame` 16×48 + crosshair, klik kanan batal, dan marquee drag
+- **PR #819**: Pembaruan dokumentasi audit & verifikasi penuh workspace (`cargo check --workspace` & `cargo test --workspace`)
