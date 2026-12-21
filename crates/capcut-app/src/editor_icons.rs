@@ -100,6 +100,14 @@ pub struct EditorIconTextures {
     pub panel_refresh_exact: TextureHandle,
     pub panel_settings_exact: TextureHandle,
     pub ai_font_delete_trash: TextureHandle,
+    #[allow(dead_code)]
+    pub task_success_filled: TextureHandle,
+    #[allow(dead_code)]
+    pub task_close: TextureHandle,
+    #[allow(dead_code)]
+    pub task_arrow_down: TextureHandle,
+    #[allow(dead_code)]
+    pub task_arrow_up: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
     pub media_bar_search: TextureHandle,
     pub media_bar_search_btn: TextureHandle,
@@ -387,6 +395,10 @@ impl EditorIconTextures {
             panel_refresh_exact: upload("ed_panel_refresh_exact", 16.0, 16.0, 16, 16, OPS_PANEL_REFRESH_EXACT),
             panel_settings_exact: upload("ed_panel_settings_exact", 18.0, 18.0, 18, 18, OPS_PANEL_SETTINGS_EXACT),
             ai_font_delete_trash: upload("ed_ai_font_delete_trash", 24.0, 24.0, 18, 18, OPS_AI_FONT_DELETE_TRASH),
+            task_success_filled: upload("ed_task_success_filled", 16.0, 16.0, 16, 16, OPS_TASK_SUCCESS_FILLED),
+            task_close: upload("ed_task_close", 14.0, 14.0, 14, 14, OPS_TASK_CLOSE),
+            task_arrow_down: upload("ed_task_arrow_down", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_DOWN),
+            task_arrow_up: upload("ed_task_arrow_up", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_UP),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             media_bar_search: upload("ed_media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
             media_bar_search_btn: upload("ed_media_bar_search_btn", 25.0, 25.0, 24, 24, OPS_MEDIA_BAR_SEARCH_BTN),
@@ -1620,6 +1632,40 @@ const OPS_MEDIA_BAR_COMPOSE_UP: &[DrawOp] = &[
         path: "M2 9L4 7L6 9",
         width: 1.25,
         color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// Exact CapCut 10.0.0.4298 REA SVGs (`FunctionPanel/resources/task_success_filled.svg`,
+// `task_close.svg`, `arrow_down.svg`) used by `TaskCenterComboBox.qml` & `TaskCenterPanel.qml`.
+const OPS_TASK_SUCCESS_FILLED: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M14.6663 8.00016C14.6663 11.6821 11.6816 14.6668 7.99967 14.6668C4.31778 14.6668 1.33301 11.6821 1.33301 8.00016C1.33301 4.31826 4.31778 1.3335 7.99967 1.3335C11.6816 1.3335 14.6663 4.31826 14.6663 8.00016Z",
+        color: Color32::from_rgb(0x00, 0xC1, 0x7C),
+    },
+    DrawOp::Stroke {
+        path: "M5 7.66683L7.33333 10.0002L11 6.3335",
+        width: 1.35,
+        color: rgba(0xFF, 0xFF, 0xFF, 0xE6),
+    },
+];
+const OPS_TASK_CLOSE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M6.38128 7.00007L2.53962 10.8416C2.42572 10.9555 2.42572 11.1402 2.53962 11.2541L2.74587 11.4604C2.85977 11.5742 3.04444 11.5743 3.15834 11.4604L7.00001 7.61878L10.8417 11.4604C10.9556 11.5743 11.1403 11.5743 11.2542 11.4604L11.4605 11.2542C11.5744 11.1403 11.5744 10.9556 11.4605 10.8417L7.61874 7.00007L11.4605 3.15845C11.5744 3.04455 11.5744 2.85987 11.4605 2.74597L11.2542 2.53973C11.1403 2.42583 10.9556 2.42583 10.8417 2.53973L7.00001 6.38135L3.15834 2.53979C3.04444 2.42589 2.85977 2.42589 2.74587 2.53979L2.53962 2.74603C2.42572 2.85993 2.42572 3.04461 2.53962 3.15851L6.38128 7.00007Z",
+        color: rgba(0xFF, 0xFF, 0xFF, 0x80),
+    },
+];
+const OPS_TASK_ARROW_DOWN: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2 3L4 5L6 3",
+        width: 1.25,
+        color: rgba(0xFF, 0xFF, 0xFF, 0xE6),
+    },
+];
+const OPS_TASK_ARROW_UP: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2 5L4 3L6 5",
+        width: 1.25,
+        color: rgba(0xFF, 0xFF, 0xFF, 0xE6),
     },
 ];
 const OPS_MEDIA_BAR_COMPOSE_DOWN_CYAN: &[DrawOp] = &[
@@ -3102,6 +3148,10 @@ mod tests {
             ("tl_reduce_noise_on", 24.0, 24.0, 24, 24, OPS_TL_REDUCE_NOISE_ON),
             ("tl_vocal_isolation", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION),
             ("tl_vocal_isolation_on", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION_ON),
+            ("task_success_filled", 16.0, 16.0, 16, 16, OPS_TASK_SUCCESS_FILLED),
+            ("task_close", 14.0, 14.0, 14, 14, OPS_TASK_CLOSE),
+            ("task_arrow_down", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_DOWN),
+            ("task_arrow_up", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_UP),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
