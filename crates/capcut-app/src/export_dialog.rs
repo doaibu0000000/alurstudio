@@ -3577,6 +3577,22 @@ fn pick_export_folder_async(dialog: &mut ExportDialogState, ctx: egui::Context) 
     });
 }
 
+/// Opens the modern Windows Explorer folder picker (`IFileOpenDialog` + `FOS_PICKFOLDERS`)
+/// synchronously (intended to be called from a background thread).
+#[allow(dead_code)]
+pub(crate) fn pick_folder_blocking(initial_dir: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let owner_hwnd = current_active_hwnd_win32();
+        pick_folder_vista_win32(owner_hwnd, initial_dir)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = initial_dir;
+        None
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn current_active_hwnd_win32() -> isize {
     #[link(name = "user32")]
