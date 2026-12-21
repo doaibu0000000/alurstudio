@@ -28,7 +28,104 @@ pub fn extract_capcut_business_is_vip(json_str: &str) -> bool {
     compact.contains("\"is_vip\":true")
 }
 
-/// Case-insensitive `All` / `Commercial` filter and search predicate matching font name or category.
+/// Collapses consecutive identical ASCII letters (`"poppins"` -> `"popins"`) for CapCut-style
+/// tolerant font search matching (e.g., query `"poppins"` matching `"Popin"`).
+fn collapse_repeated_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev: Option<char> = None;
+    for ch in s.chars() {
+        if !ch.is_alphanumeric() {
+            continue;
+        }
+        if prev != Some(ch) {
+            out.push(ch);
+            prev = Some(ch);
+        }
+    }
+    out
+}
+
+/// Computes bounded Levenshtein edit distance between short ASCII/UTF-8 char slices.
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let (m, n) = (ac.len(), bc.len());
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for i in 1..=m {
+        curr[0] = i;
+        for j in 1..=n {
+            let cost = usize::from(ac[i - 1] != bc[j - 1]);
+            curr[j] = (prev[j] + 1)
+                .min(curr[j - 1] + 1)
+                .min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+/// Returns CapCut-style relevance rank (`Some(0..=4)`) when a font matches the active search &
+/// `Commercial` filter, or `None` when filtered out:
+/// - `0`: empty query or exact name match
+/// - `1`: font name starts with query
+/// - `2`: font name contains query
+/// - `3`: font category contains query
+/// - `4`: close spelling / double-letter match (e.g., `"poppins"` -> `"Popin"`)
+#[must_use]
+pub fn font_search_match_rank(
+    name: &str,
+    category: &str,
+    commercial_free: bool,
+    commercial_only: bool,
+    query: &str,
+) -> Option<u8> {
+    if commercial_only && !commercial_free {
+        return None;
+    }
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let nl = name.to_lowercase();
+    if nl == q {
+        return Some(0);
+    }
+    if nl.starts_with(&q) {
+        return Some(1);
+    }
+    if nl.contains(&q) {
+        return Some(2);
+    }
+    if category.to_lowercase().contains(&q) {
+        return Some(3);
+    }
+    // Tolerant spelling match for >=4-char queries sharing at least a 3-char prefix
+    // (matches CapCut's `"poppins"` -> `"Popin"` search result without noisy false positives).
+    if q.len() >= 4 && q.is_ascii() && nl.is_ascii() {
+        let qc = collapse_repeated_ascii(&q);
+        let nc = collapse_repeated_ascii(&nl);
+        if qc.len() >= 4 && nc.len() >= 4 && qc.as_bytes()[..3] == nc.as_bytes()[..3] {
+            let len_diff = qc.len().abs_diff(nc.len());
+            if (qc.starts_with(&nc) || nc.starts_with(&qc)) && len_diff <= 2 {
+                return Some(4);
+            }
+            if len_diff <= 2 && levenshtein_distance(&qc, &nc) <= 1 {
+                return Some(4);
+            }
+        }
+    }
+    None
+}
+
+/// Case-insensitive `All` / `Commercial` filter and search predicate matching font name, category,
+/// or CapCut-style close spelling (`"poppins"` -> `"Poppins"`, `"Poppins-Bd"`, `"Popin"`).
 #[must_use]
 pub fn matches_font_search_and_filter(
     name: &str,
@@ -37,14 +134,7 @@ pub fn matches_font_search_and_filter(
     commercial_only: bool,
     query: &str,
 ) -> bool {
-    if commercial_only && !commercial_free {
-        return false;
-    }
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    name.to_lowercase().contains(&q) || category.to_lowercase().contains(&q)
+    font_search_match_rank(name, category, commercial_free, commercial_only, query).is_some()
 }
 
 /// Computes exact `VEFontSpinComboBox.qml` popup bounds `(x, y, width, height)` clamped to screen.
@@ -432,6 +522,13 @@ mod tests {
         );
         assert_eq!(step_font_index(0, 10, -1), 9);
         assert_eq!(step_font_index(9, 10, 1), 0);
+
+        // CapCut-style search ranking: `"poppins"` matches exact, prefix, and fuzzy `"Popin"`,
+        // without matching unrelated `"Populus"`.
+        assert_eq!(font_search_match_rank("Poppins", "Classic", false, false, "poppins"), Some(0));
+        assert_eq!(font_search_match_rank("Poppins-Bd", "Classic", true, false, "poppins"), Some(1));
+        assert_eq!(font_search_match_rank("Popin", "Filipino", false, false, "poppins"), Some(4));
+        assert_eq!(font_search_match_rank("Populus", "English", true, false, "poppins"), None);
     }
 
     #[test]
