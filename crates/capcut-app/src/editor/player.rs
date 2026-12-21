@@ -559,6 +559,21 @@ fn paint_task_center_arc(
     painter.add(egui::Shape::line(pts, Stroke::new(stroke_w, color)));
 }
 
+/// Cancellable task target for CapCut 10.0 `TaskCenterPanel.qml` `[×]` button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskCenterCancelTarget {
+    Stabilize(u64),
+    EnhanceQuality(u64),
+}
+
+/// One live background row shown in CapCut 10.0 `TaskCenterPanel.qml`.
+struct TaskCenterRunningEntry {
+    cancel: Option<TaskCenterCancelTarget>,
+    name: String,
+    pct: f32,
+    desc: String,
+}
+
 /// Renders CapCut 10.0 `TaskCenterComboBox.qml` in the Player header (`height: 22`, `radius: 4`,
 /// `leftMargin: 12`) plus its click-triggered `TaskCenterPanel.qml` dropdown (`width: 300`,
 /// `cellHeight: 30`, `verticalMargin: 8`) with live progress rings and hover `[×]` cancellation.
@@ -569,7 +584,7 @@ fn show_player_task_center_header(
     panel_rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-    running_tasks: &[(Option<u64>, String, f32)],
+    running_tasks: &[TaskCenterRunningEntry],
     header_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -733,7 +748,7 @@ fn show_player_task_center_header(
         return;
     }
 
-    let mut cancel_clip_id: Option<u64> = None;
+    let mut cancel_target: Option<TaskCenterCancelTarget> = None;
     let popup_bg = Color32::from_rgb(0x26, 0x26, 0x2A); // LVColor.Black4
     egui::Area::new(egui::Id::NULL.with("ed_player_task_center_panel"))
         .order(egui::Order::Foreground)
@@ -762,7 +777,7 @@ fn show_player_task_center_header(
             let desc_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 179);
 
             if is_running {
-                for (idx, (stab_cid, name, pct)) in running_tasks.iter().enumerate() {
+                for (idx, entry) in running_tasks.iter().enumerate() {
                     let row_rect = Rect::from_min_size(
                         Pos2::new(rect.min.x, rect.min.y + v_margin + (idx as f32) * cell_h),
                         Vec2::new(rect.width(), cell_h),
@@ -795,7 +810,7 @@ fn show_player_task_center_header(
                         sc,
                         5.83,
                         -std::f32::consts::FRAC_PI_2,
-                        (*pct / 100.0).clamp(0.03, 1.0) * std::f32::consts::TAU,
+                        (entry.pct / 100.0).clamp(0.03, 1.0) * std::f32::consts::TAU,
                         1.8,
                         rgb(EditorPalette::BRAND_CYAN),
                     );
@@ -804,7 +819,7 @@ fn show_player_task_center_header(
                     let name_x = (st_rect.max.x + 4.0).round();
                     let name_w = cleartype_text.measure_width(
                         ui,
-                        name,
+                        &entry.name,
                         12.0,
                         CtWeight::SemiBold,
                         text_col,
@@ -813,7 +828,7 @@ fn show_player_task_center_header(
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(name_x, row_rect.center().y.round()),
-                        name,
+                        &entry.name,
                         12.0,
                         CtWeight::SemiBold,
                         text_col,
@@ -831,12 +846,11 @@ fn show_player_task_center_header(
                         divider_col,
                     );
 
-                    // `cellDesc` (`leftMargin: 6`, e.g. `"44.8%"`)
-                    let pct_txt = format!("{pct:.1}%");
+                    // `cellDesc` (`leftMargin: 6`, e.g. `"44.8%"` or `"Waiting..."`)
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(div_x + 7.0, row_rect.center().y.round()),
-                        &pct_txt,
+                        &entry.desc,
                         11.5,
                         CtWeight::Regular,
                         desc_col,
@@ -844,7 +858,7 @@ fn show_player_task_center_header(
                     );
 
                     // `cellRemove`: 14×14 `[×]` (`task_close.svg`) cancel button for cancellable tasks.
-                    if let Some(cid) = *stab_cid {
+                    if let Some(target) = entry.cancel {
                         let close_rect = Rect::from_min_size(
                             Pos2::new(
                                 (row_rect.max.x - 12.0 - 14.0).round(),
@@ -852,12 +866,16 @@ fn show_player_task_center_header(
                             ),
                             Vec2::splat(14.0),
                         );
+                        let btn_id = match target {
+                            TaskCenterCancelTarget::Stabilize(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel", cid))
+                            }
+                            TaskCenterCancelTarget::EnhanceQuality(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_enhance", cid))
+                            }
+                        };
                         let close_resp = ui
-                            .interact(
-                                close_rect.expand(4.0),
-                                egui::Id::NULL.with(("ed_tc_cancel", cid)),
-                                Sense::click(),
-                            )
+                            .interact(close_rect.expand(4.0), btn_id, Sense::click())
                             .on_hover_text("Cancel");
                         if close_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -872,7 +890,7 @@ fn show_player_task_center_header(
                         ui.painter()
                             .image(editor_icons.task_close.id(), close_rect, uv, tint);
                         if close_resp.clicked() {
-                            cancel_clip_id = Some(cid);
+                            cancel_target = Some(target);
                         }
                     }
                 }
@@ -926,9 +944,19 @@ fn show_player_task_center_header(
             }
         });
 
-    if let Some(cid) = cancel_clip_id {
-        cancel_stabilize_for_clip(cid, state, ui_state, now);
-        if ui_state.stabilize_progress_pct.is_empty() && ui_state.video_fx_progress.is_empty() {
+    if let Some(target) = cancel_target {
+        match target {
+            TaskCenterCancelTarget::Stabilize(cid) => {
+                cancel_stabilize_for_clip(cid, state, ui_state, now);
+            }
+            TaskCenterCancelTarget::EnhanceQuality(cid) => {
+                cancel_enhance_quality_for_clip(cid, state, ui_state, now);
+            }
+        }
+        if ui_state.stabilize_progress_pct.is_empty()
+            && ui_state.enhance_quality_progress.is_empty()
+            && ui_state.video_fx_progress.is_empty()
+        {
             ui_state.task_center_popup_open = false;
         }
     }
@@ -961,19 +989,43 @@ pub(super) fn show_player_panel(
             ui_state.task_center_last_finished = None;
         }
     }
-    let mut tc_tasks: Vec<(Option<u64>, String, f32)> = Vec::new();
+    let mut tc_tasks: Vec<TaskCenterRunningEntry> = Vec::new();
     let mut stab_ids: Vec<u64> = ui_state.stabilize_progress_pct.keys().copied().collect();
     stab_ids.sort_unstable();
     for cid in stab_ids {
         if let Some(&pct) = ui_state.stabilize_progress_pct.get(&cid) {
-            tc_tasks.push((Some(cid), "Stabilize".to_owned(), pct.clamp(0.0, 100.0)));
+            let p = pct.clamp(0.0, 100.0);
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::Stabilize(cid)),
+                name: "Stabilize".to_owned(),
+                pct: p,
+                desc: format!("{p:.1}%"),
+            });
+        }
+    }
+    let mut enh_ids: Vec<u64> = ui_state.enhance_quality_progress.keys().copied().collect();
+    enh_ids.sort_unstable();
+    for cid in enh_ids {
+        if let Some(&phase) = ui_state.enhance_quality_progress.get(&cid) {
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::EnhanceQuality(cid)),
+                name: ::timeline::ENHANCE_QUALITY_TASK_LABEL.to_owned(),
+                pct: phase.progress_pct(),
+                desc: ::timeline::format_enhance_quality_task_desc(phase),
+            });
         }
     }
     let mut vfx_ids: Vec<u64> = ui_state.video_fx_progress.keys().copied().collect();
     vfx_ids.sort_unstable();
     for cid in vfx_ids {
         if let Some((lbl, pct)) = ui_state.video_fx_progress.get(&cid) {
-            tc_tasks.push((None, lbl.clone(), f32::from(*pct).clamp(0.0, 100.0)));
+            let p = f32::from(*pct).clamp(0.0, 100.0);
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: None,
+                name: lbl.clone(),
+                pct: p,
+                desc: format!("{p:.1}%"),
+            });
         }
     }
     let show_task_center = selected_asset.is_none()
@@ -4877,7 +4929,11 @@ fn paint_timeline_composited_layers(
                     && ui_state.stabilize_trajectories.contains_key(&motion_sig)
                     && build_video_fx_ffmpeg_plan(clip, asset.width, asset.height, is_photo)
                         .is_some_and(|p| p.needs_vidstab && p.vf_chain.is_empty() && p.ai_expand_dims.is_none());
-                if !stabilize_only_cached {
+                let eq_sig = clip.enhance_quality_signature(&asset.path);
+                let enhance_only_handled = is_enhance_quality_only_clip(clip, is_photo)
+                    && (ui_state.enhance_quality_in_flight.contains(&(clip.id, eq_sig))
+                        || ui_state.enhance_quality_cache.contains_key(&eq_sig));
+                if !stabilize_only_cached && !enhance_only_handled {
                     trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
                 }
             }
