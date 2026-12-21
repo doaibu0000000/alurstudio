@@ -27536,7 +27536,8 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
                 ui_st: &mut EditorUiState,
                 ct: &mut ClearTypeTextCache,
                 t: f64,
-                events: Vec<egui::Event>| {
+                events: Vec<egui::Event>|
+     -> egui::CursorIcon {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
         raw.time = Some(t);
@@ -27551,7 +27552,9 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
                 ct,
             );
         });
+        let cursor = out.platform_output.cursor_icon;
         out.textures_delta.clear();
+        cursor
     };
     let click_at = |ctx: &egui::Context,
                     st: &mut EditorWorkspaceState,
@@ -27754,9 +27757,15 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
     let sb_bot_outside = Pos2::new(pop_rect.max.x + 60.0, pop_rect.max.y - 16.0);
     let sb_back_top = Pos2::new(pop_rect.max.x + 40.0, pop_rect.min.y + 80.0);
 
-    // Move onto thumb and press primary button down.
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.75, vec![egui::Event::PointerMoved(sb_top)]);
-    step(
+    // Move onto thumb and press primary button down: cursor MUST remain CapCut `Qt.ArrowCursor`
+    // (`CursorIcon::Default`) on hover, press, and drag (never `PointingHand` or `Grabbing`).
+    let hover_cur = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.75, vec![egui::Event::PointerMoved(sb_top)]);
+    assert_eq!(
+        hover_cur,
+        egui::CursorIcon::Default,
+        "Hovering Font Picker scrollbar must keep default arrow cursor matching CapCut"
+    );
+    let press_cur = step(
         &ctx,
         &mut st,
         &mut ui_st,
@@ -27772,13 +27781,23 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
             },
         ],
     );
+    assert_eq!(
+        press_cur,
+        egui::CursorIcon::Default,
+        "Pressing Font Picker scrollbar must keep default arrow cursor matching CapCut"
+    );
     assert!(
         ui_st.font_picker.scrollbar_dragging,
         "Pressing on right-edge scrollbar thumb must capture drag immediately"
     );
 
     // Drag to mid-track even while drifting 60px horizontally outside the popup!
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.82, vec![egui::Event::PointerMoved(sb_mid_outside)]);
+    let drag_cur = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.82, vec![egui::Event::PointerMoved(sb_mid_outside)]);
+    assert_eq!(
+        drag_cur,
+        egui::CursorIcon::Default,
+        "Dragging Font Picker scrollbar must keep default arrow cursor matching CapCut"
+    );
     let mid_scroll = ui_st.font_picker.scroll_y;
     assert!(ui_st.font_picker.open, "Dragging scrollbar outside popup must keep popup open");
     assert!(

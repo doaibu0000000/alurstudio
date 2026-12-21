@@ -2958,7 +2958,6 @@ fn show_font_picker_popup(
                 );
                 let c = clr_r.center();
                 let circle_bg = if clr_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     Color32::from_rgb(0x4E, 0x4E, 0x54)
                 } else {
                     Color32::from_rgb(0x36, 0x36, 0x3B)
@@ -3003,9 +3002,6 @@ fn show_font_picker_popup(
                 } else {
                     Color32::from_rgb(0x3A, 0x3A, 0x3A)
                 };
-                if pr_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
                 ui.painter().rect_filled(pr, CornerRadius::same(11), bg);
                 cleartype_text.paint_center_w(
                     ui,
@@ -3123,28 +3119,31 @@ fn show_font_picker_popup(
             let total_h: f32 = rows.iter().map(FontPickerRow::height).sum();
             let max_scroll = (total_h - list_rect.height()).max(0.0);
 
-            // Process right-edge mouse-draggable scrollbar BEFORE rendering rows so dragging has
-            // zero 1-frame lag, captures immediately on press-down, preserves exact grab offset,
-            // and tracks smoothly even when the pointer drifts horizontally outside the popup.
+            // Process right-edge CapCut `Fusion/ScrollBar.qml` (`width: 6`, `padding: 2` -> `10px`
+            // control track, `minimumSize: width / height` -> `10px` min pill height, `Qt.ArrowCursor`)
+            // BEFORE rendering rows so dragging has zero 1-frame lag, preserves exact grab offset,
+            // never overlaps the `☆` star column, and tracks smoothly outside the popup.
+            let sb_w = ::timeline::FONT_PICKER_SCROLLBAR_WIDTH;
+            let sb_pad = ::timeline::FONT_PICKER_SCROLLBAR_PADDING;
+            let sb_ctrl_w = sb_w + sb_pad * 2.0; // 10.0px
             let mut sb_visual_info: Option<(Rect, bool)> = None;
             if max_scroll > 0.5 {
-                let track_h = (list_rect.height() - 4.0).max(24.0);
+                let track_h = (list_rect.height() - sb_pad * 2.0).max(sb_ctrl_w);
                 let track_hit = Rect::from_min_max(
-                    Pos2::new(rect.max.x - 14.0, list_rect.min.y + 2.0),
-                    Pos2::new(rect.max.x, list_rect.max.y - 2.0),
+                    Pos2::new(rect.max.x - sb_ctrl_w, list_rect.min.y + sb_pad),
+                    Pos2::new(rect.max.x, list_rect.max.y - sb_pad),
                 );
                 let sb_resp = ui.interact(
                     track_hit,
                     egui::Id::NULL.with("ed_cap_font_scrollbar"),
                     Sense::click_and_drag(),
                 );
-                let (cur_thumb_off, raw_thumb_h) = ::timeline::compute_font_scrollbar_thumb(
+                let (cur_thumb_off, thumb_h) = ::timeline::compute_font_scrollbar_thumb(
                     list_rect.height(),
                     total_h,
                     track_h,
                     ui_state.font_picker.scroll_y,
                 );
-                let thumb_h = raw_thumb_h.clamp(24.0, track_h);
                 let primary_down = ui.input(|i| i.pointer.primary_down());
                 let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
                 let ptr_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
@@ -3160,9 +3159,10 @@ fn show_font_picker_popup(
                     if let Some(p) = ptr_pos {
                         let thumb_top = track_hit.min.y + cur_thumb_off;
                         let thumb_bot = thumb_top + thumb_h;
+                        // 4px vertical tolerance around the 10px pill prevents jump on grab.
                         ui_state.font_picker.scrollbar_drag_offset =
-                            if p.y >= thumb_top && p.y <= thumb_bot {
-                                p.y - thumb_top
+                            if p.y >= thumb_top - 4.0 && p.y <= thumb_bot + 4.0 {
+                                (p.y - thumb_top).clamp(0.0, thumb_h)
                             } else {
                                 thumb_h * 0.5
                             };
@@ -3187,20 +3187,24 @@ fn show_font_picker_popup(
                 }
                 let active_sb = sb_resp.hovered() || ui_state.font_picker.scrollbar_dragging;
                 if active_sb {
-                    ui.ctx().set_cursor_icon(if ui_state.font_picker.scrollbar_dragging {
-                        CursorIcon::Grabbing
-                    } else {
-                        CursorIcon::PointingHand
-                    });
+                    // Exact CapCut `Fusion/ScrollBar.qml` (`Qt.ArrowCursor`): normal arrow on hover & drag.
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
                 }
-                let ratio = (ui_state.font_picker.scroll_y / max_scroll).clamp(0.0, 1.0);
-                let new_thumb_off = (track_h - thumb_h) * ratio;
-                // Exact CapCut `frame_012.png` measured scrollbar: `6px` wide pill at `right - 8 .. right - 2`.
-                let visual_rect = Rect::from_min_size(
-                    Pos2::new(rect.max.x - 8.0, (track_hit.min.y + new_thumb_off).round()),
-                    Vec2::new(6.0, thumb_h.round()),
+                let (new_thumb_off, new_thumb_h) = ::timeline::compute_font_scrollbar_thumb(
+                    list_rect.height(),
+                    total_h,
+                    track_h,
+                    ui_state.font_picker.scroll_y,
                 );
-                sb_visual_info = Some((visual_rect, active_sb));
+                // Exact CapCut `Fusion/ScrollBar.qml`: `6px` wide pill at `right - 8 .. right - 2`.
+                let visual_rect = Rect::from_min_size(
+                    Pos2::new(
+                        rect.max.x - sb_w - sb_pad,
+                        (track_hit.min.y + new_thumb_off).round(),
+                    ),
+                    Vec2::new(sb_w, new_thumb_h.round()),
+                );
+                sb_visual_info = Some((visual_rect, ui_state.font_picker.scrollbar_dragging));
             } else {
                 ui_state.font_picker.scrollbar_dragging = false;
             }
@@ -3234,11 +3238,15 @@ fn show_font_picker_popup(
             if let Some((ref mut vr, _)) = sb_visual_info
                 && max_scroll > 0.5
             {
-                let track_h = (list_rect.height() - 4.0).max(24.0);
-                let thumb_h = vr.height().clamp(24.0, track_h);
-                let ratio = (ui_state.font_picker.scroll_y / max_scroll).clamp(0.0, 1.0);
-                let y0 = (list_rect.min.y + 2.0 + (track_h - thumb_h) * ratio).round();
-                *vr = Rect::from_min_size(Pos2::new(vr.min.x, y0), Vec2::new(vr.width(), thumb_h));
+                let track_h = (list_rect.height() - sb_pad * 2.0).max(sb_ctrl_w);
+                let (off, th) = ::timeline::compute_font_scrollbar_thumb(
+                    list_rect.height(),
+                    total_h,
+                    track_h,
+                    ui_state.font_picker.scroll_y,
+                );
+                let y0 = (list_rect.min.y + sb_pad + off).round();
+                *vr = Rect::from_min_size(Pos2::new(vr.min.x, y0), Vec2::new(vr.width(), th.round()));
             }
             let scroll_y = ui_state.font_picker.scroll_y;
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -3269,9 +3277,9 @@ fn show_font_picker_popup(
 
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
                     ui.set_clip_rect(list_rect);
-                    // Rows span `rect.min.x + 8 .. rect.max.x - 14`, leaving a clean `14px` right gutter for the scrollbar.
+                    // Rows span `rect.min.x + 8 .. rect.max.x - 11`, leaving a clean `10px` right gutter for the scrollbar with zero overlap.
                     let row_min_x = rect.min.x + 8.0;
-                    let row_max_x = (rect.max.x - 14.0).max(row_min_x + 120.0);
+                    let row_max_x = (rect.max.x - sb_ctrl_w - 1.0).max(row_min_x + 120.0);
                     let mut cur_y = list_rect.min.y - scroll_y;
                     for (idx, item) in rows.iter().enumerate() {
                         let rh = item.height();
@@ -3302,7 +3310,6 @@ fn show_font_picker_popup(
                                     Sense::click(),
                                 );
                                 let h_col = if !sb_dragging_now && hdr_resp.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     Color32::from_rgb(0xBA, 0xBA, 0xC4)
                                 } else {
                                     Color32::from_rgb(0x80, 0x80, 0x88)
@@ -3371,11 +3378,12 @@ fn show_font_picker_popup(
                                 let show_dl = !*is_recent_section && entry.is_preset && !downloaded;
                                 let is_fav = favorites.contains(&entry.name);
 
-                                // Exact CapCut `frame_012.png` star column (`local x = 217..226`, center `max.x - 18.5`).
-                                let star_center_x = (rect.max.x - 18.5).round();
+                                // Exact CapCut star column (`center max.x - 19.5`, `16×16` hit rect
+                                // ending at `max.x - 11.5`, cleanly separated from `10px` scrollbar).
+                                let star_center_x = (rect.max.x - 19.5).round();
                                 let star_r = Rect::from_center_size(
                                     Pos2::new(star_center_x, rr.center().y.round()),
-                                    Vec2::splat(18.0),
+                                    Vec2::splat(16.0),
                                 );
                                 let dl_r = Rect::from_min_size(
                                     Pos2::new((star_r.min.x - 20.0).round(), (rr.center().y - 9.0).round()),
@@ -3420,7 +3428,6 @@ fn show_font_picker_popup(
                                         || star_resp.as_ref().is_some_and(egui::Response::hovered)
                                         || dl_resp.as_ref().is_some_and(egui::Response::hovered));
                                 if any_hovered {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     frame_hovered_font = Some(entry.name.clone());
                                     super::font_catalog::ensure_caption_font_loaded(
                                         ui.ctx(),
@@ -3557,29 +3564,43 @@ fn show_font_picker_popup(
                 ui_state.font_picker.toggle_favorite(&star_name);
             }
 
-            // Paint CapCut `frame_012.png` 6px rounded scrollbar pill (`#78787E` rest / `#9A9AA2` active).
-            if let Some((visual_rect, active_sb)) = sb_visual_info {
+            // Paint CapCut `Fusion/ScrollBar.qml` 6px rounded scrollbar pill (`#838383` mid / `#6E6E73` pressed).
+            if let Some((visual_rect, pressed_sb)) = sb_visual_info {
                 ui.painter().rect_filled(
                     visual_rect,
                     CornerRadius::same(3),
-                    if active_sb {
-                        Color32::from_rgb(0x9A, 0x9A, 0xA2)
+                    if pressed_sb {
+                        Color32::from_rgb(0x6E, 0x6E, 0x73)
                     } else {
-                        Color32::from_rgb(0x78, 0x78, 0x7E)
+                        Color32::from_rgb(0x83, 0x83, 0x83)
                     },
                 );
             }
 
-            // Subtle hover-only top/bottom edge scroll zones (invisible at rest like CapCut
-            // `frame_002`..`frame_019` — zero permanent dead bars).
-            if !sb_dragging_now && max_scroll > 0.5 {
+            // CapCut `VEFontSpinComboBoxEx.qml:741-869` `scrollUpItem` (`▲`, visible when `!atYBeginning`)
+            // and `scrollDownItem` (`▼`, visible when `!atYEnd`), hovering smoothly scrolls list.
+            if max_scroll > 0.5 {
                 let ptr_pos = ui.input(|i| i.pointer.latest_pos());
+                let tri_col = Color32::from_rgb(0x64, 0x64, 0x68);
+                let bar_w = (rect.width() - 24.0).max(40.0);
                 if ui_state.font_picker.scroll_y > 0.5 {
                     let top_zone = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 8.0, list_rect.min.y),
-                        Vec2::new((rect.width() - 24.0).max(40.0), 8.0),
+                        Pos2::new(rect.min.x + 12.0, list_rect.min.y),
+                        Vec2::new(bar_w, 12.0),
                     );
-                    if ptr_pos.is_some_and(|p| top_zone.contains(p)) {
+                    ui.painter().rect_filled(top_zone, CornerRadius::same(4), pop_bg);
+                    let cx = top_zone.center().x.round();
+                    let cy = (top_zone.center().y + 1.0).round();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(cx, cy - 2.5),
+                            Pos2::new(cx + 4.0, cy + 1.5),
+                            Pos2::new(cx - 4.0, cy + 1.5),
+                        ],
+                        tri_col,
+                        Stroke::NONE,
+                    ));
+                    if !sb_dragging_now && ptr_pos.is_some_and(|p| top_zone.contains(p)) {
                         ui_state.font_picker.scroll_y =
                             (ui_state.font_picker.scroll_y - 6.0).clamp(0.0, max_scroll);
                         ui.ctx().request_repaint();
@@ -3587,10 +3608,22 @@ fn show_font_picker_popup(
                 }
                 if ui_state.font_picker.scroll_y < max_scroll - 0.5 {
                     let bot_zone = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 8.0, list_rect.max.y - 8.0),
-                        Vec2::new((rect.width() - 24.0).max(40.0), 8.0),
+                        Pos2::new(rect.min.x + 12.0, list_rect.max.y - 12.0),
+                        Vec2::new(bar_w, 12.0),
                     );
-                    if ptr_pos.is_some_and(|p| bot_zone.contains(p)) {
+                    ui.painter().rect_filled(bot_zone, CornerRadius::same(4), pop_bg);
+                    let cx = bot_zone.center().x.round();
+                    let cy = (bot_zone.center().y - 1.0).round();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(cx - 4.0, cy - 1.5),
+                            Pos2::new(cx + 4.0, cy - 1.5),
+                            Pos2::new(cx, cy + 2.5),
+                        ],
+                        tri_col,
+                        Stroke::NONE,
+                    ));
+                    if !sb_dragging_now && ptr_pos.is_some_and(|p| bot_zone.contains(p)) {
                         ui_state.font_picker.scroll_y =
                             (ui_state.font_picker.scroll_y + 6.0).clamp(0.0, max_scroll);
                         ui.ctx().request_repaint();
