@@ -748,6 +748,26 @@ impl TimelineClip {
         h
     }
 
+    /// Computes a deterministic per-level FNV-1a cache key for `Video > Basic > Enhance quality`
+    /// (`source_path`, `trim_in`, `trim_out`, `enhance_quality_level`), so switching `UHD` -> `HD`
+    /// -> back to `UHD` reuses the already-enhanced segment file instantaneously.
+    #[must_use]
+    pub fn enhance_quality_signature(&self, source_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix_bytes(&mut h, b"enhance_quality_v2:");
+        mix_bytes(&mut h, source_path.as_bytes());
+        mix_bytes(&mut h, &self.trim_in_secs.to_bits().to_le_bytes());
+        mix_bytes(&mut h, &self.trim_out_secs.to_bits().to_le_bytes());
+        mix_bytes(&mut h, &[self.quick_tools.enhance_quality_level as u8]);
+        h
+    }
+
     /// Computes a deterministic content-addressed FNV-1a signature when this clip has one or more
     /// heavy FFmpeg pre-processing effects enabled (`Stabilize`, `Enhance quality`, `Reduce image noise`,
     /// `Optical flow`, `Remove flickers`, `Motion blur`, applied `AI remove` / `AI expand` / `AI remix`).
