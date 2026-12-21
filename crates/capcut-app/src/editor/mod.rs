@@ -54,6 +54,7 @@ mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
 mod media_panel;
+mod onnx_rvm;
 mod playback;
 mod player;
 mod sticker_raster;
