@@ -4,7 +4,6 @@
 //! - Floating always-on-top draggable control bar (`VideoRecordPanel.qml`)
 //! - `Screen recording` playback, filmstrip trim, `Download`, `Edit more`, and
 //!   `Recommended tools for your recording` (`Text to speech`) modal (`RecordPlaybackWindow.qml`).
-#![allow(dead_code)]
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};

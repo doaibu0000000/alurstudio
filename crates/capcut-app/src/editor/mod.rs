@@ -545,6 +545,8 @@ pub struct EditorUiState {
     pub linkage_overlay_frame_tex: Option<egui::TextureHandle>,
     /// CapCut 10.0 `RecordDialog.qml` floating Voiceover recorder state.
     pub voiceover_dialog: crate::voiceover_dialog::VoiceoverDialogState,
+    /// CapCut 10.0 `VideoRecordSystemWindow.qml` / `RecordPlaybackWindow.qml` built-in Screen Recorder.
+    pub screen_recorder: crate::screen_recorder_ui::ScreenRecorderState,
     pub editing_title: bool,
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
@@ -1646,6 +1648,7 @@ pub fn show_editor_workspace(
         || ui_state.media_delete_confirm.open
         || ui_state.auto_caption_job.is_some()
         || ui_state.editing_caption_clip.is_some()
+        || ui_state.screen_recorder.is_active()
         || pointer_over_voiceover;
 
     // Capture mouse-wheel scroll for open foreground context menus BEFORE docked panels render
@@ -2224,6 +2227,18 @@ pub fn show_editor_workspace(
             ui_state.show_toast(&msg, vo_now);
         }
         sync_track_live_audio(state, ui_state);
+    }
+    if ui_state.screen_recorder.is_active() {
+        let sr_now = ui.input(|i| i.time);
+        let sr_outcome = ui_state
+            .screen_recorder
+            .show_all(ui.ctx(), sr_now, editor_icons, cleartype_text);
+        if let Some(edit_action) = sr_outcome.edit_action {
+            apply_screen_record_edit_action(ui.ctx(), state, ui_state, edit_action, sr_now);
+        }
+        if let Some(msg) = sr_outcome.toast {
+            ui_state.show_toast(&msg, sr_now);
+        }
     }
 
     // CapCut 9.9 REA deselection rules (`VECreator.dll` `ResourceGlobalSelect::unselectResources`
@@ -2865,4 +2880,90 @@ fn wrap_text_lines(
         lines.push(cur);
     }
     lines
+}
+
+/// Applies CapCut 10.0 `RecordPlaybackWindow`'s `Edit more` or `Text to speech` completion:
+/// imports the recorded MP4 into `Media > Import > Media`, appends it directly to the Timeline,
+/// kicks off background thumbnail/filmstrip/scrub-cache enrichment, and optionally opens `Text`.
+pub(crate) fn apply_screen_record_edit_action(
+    ctx: &egui::Context,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    action: crate::screen_recorder_ui::ScreenRecordEditAction,
+    now: f64,
+) {
+    let file_name = action
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "screen_recording.mp4".to_string());
+    let path_str = action.path.to_string_lossy().replace('\\', "/");
+    let saved_hms = media_import::local_time_hms();
+    let was_empty = state.timeline_clips.is_empty();
+
+    let (media_id, _) = state.upsert_imported_media(
+        path_str,
+        file_name.clone(),
+        MediaAssetKind::Video,
+        action.duration_secs.max(0.2),
+        action.width,
+        action.height,
+        action.fps.max(1.0),
+        saved_hms.clone(),
+    );
+
+    if state
+        .add_media_to_timeline(media_id, 0.0, 1.0, saved_hms)
+        .is_some()
+    {
+        if was_empty {
+            let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+            state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+            ui_state.timeline_scroll_x = 0.0;
+        }
+        state.clear_media_selection();
+        ui_state.reset_player_cache();
+    }
+
+    if let Some(asset) = state.media_by_id(media_id) {
+        ui_state.ensure_asset_scrub_cache(asset, ctx.clone());
+    }
+
+    // Background thumbnail & filmstrip decode into the existing realtime MediaImportEvent pipeline.
+    let job_id = 0x9000_0000_u64.wrapping_add(media_id);
+    ui_state.media_import_jobs.insert(job_id, media_id);
+    let tx = ui_state.media_import_sender();
+    let bg_ctx = ctx.clone();
+    let bg_path = action.path.clone();
+    let bg_dur = action.duration_secs.max(0.2);
+    let bg_w = action.width;
+    let bg_h = action.height;
+    std::thread::spawn(move || {
+        if let Some(frame) = media::decode_video_frame_fast(&bg_path, bg_w, bg_h) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+            let _ = tx.send(MediaImportEvent::PreviewFrame { job_id, image: img });
+            bg_ctx.request_repaint();
+        }
+        if let Some(strip) = media::decode_video_filmstrip(&bg_path, bg_dur) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(strip.dimensions(), &strip.rgba);
+            let _ = tx.send(MediaImportEvent::Filmstrip { job_id, image: img });
+            bg_ctx.request_repaint();
+        }
+        let peaks = audio::extract_audio_waveform_peaks(&bg_path);
+        if !peaks.is_empty() {
+            let _ = tx.send(MediaImportEvent::Waveform { job_id, peaks });
+            bg_ctx.request_repaint();
+        }
+    });
+
+    if action.open_text_to_speech {
+        state.active_media_tab = MediaMainTab::Text;
+        ui_state.show_toast(format!("Added {file_name} — Text to speech ready"), now);
+    } else {
+        state.active_media_tab = MediaMainTab::Media;
+        state.selected_tree_child = MediaTreeChild::Media;
+        ui_state.show_toast(format!("Added {file_name} to timeline"), now);
+    }
+    sync_track_live_audio(state, ui_state);
 }
