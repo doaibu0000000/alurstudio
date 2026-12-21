@@ -27376,3 +27376,365 @@ fn capcut_10_auto_removal_real_rvm_worker_cache_player_and_export_e2e() {
     let _ = std::fs::remove_file(&tmp_video);
     let _ = std::fs::remove_file(&cached_mp4);
 }
+
+#[test]
+fn capcut_10_font_catalog_4500_capcut_presets_and_multiface_windows_ttf_parity() {
+    use super::font_catalog::{
+        FontPickerState, ensure_caption_font_loaded, resolve_loaded_egui_font_family,
+    };
+    use super::player::resolve_caption_font_family;
+
+    let mut picker = FontPickerState::default();
+    picker.ensure_loaded();
+
+    // 1. Entry 0 is always `"System"`.
+    assert_eq!(picker.catalog.first().map(|e| e.name.as_str()), Some("System"));
+
+    // 2. Multi-face Windows DirectWrite enumeration exposes individual weights & italics
+    //    matching CapCut `frame_019` (`Verdana`, `Verdana Bold`, `Verdana Bold Italic`, etc.).
+    let win_faces: Vec<&str> = picker
+        .catalog
+        .iter()
+        .filter(|e| e.dwrite_family.is_some())
+        .map(|e| e.name.as_str())
+        .collect();
+    assert!(
+        win_faces.len() >= 80,
+        "Expected full multi-face Windows DirectWrite catalog (>=80 faces, got {})",
+        win_faces.len()
+    );
+    for expected_face in ["Verdana", "Verdana Bold", "Verdana Bold Italic", "Times New Roman Italic"] {
+        assert!(
+            win_faces.iter().any(|&n| n.eq_ignore_ascii_case(expected_face)),
+            "Expected Windows DirectWrite multi-face '{expected_face}' in catalog"
+        );
+    }
+
+    // 3. CapCut preset catalog: when CapCut Desktop is installed on the host, all 4,500+
+    //    official CapCut fonts are synced in exact 29-category order with verified local TTF/OTF
+    //    and fontImage paths; otherwise the built-in fallback exposes core CapCut presets.
+    let preset_count = picker.catalog.iter().filter(|e| e.is_preset).count();
+    let has_capcut_install = super::font_sync_win::alur_font_index_cache_path().is_file();
+    if has_capcut_install {
+        let raw_synced = super::font_sync_win::load_or_sync_capcut_font_catalog();
+        assert!(
+            raw_synced.len() >= 4500,
+            "Expected all 4,500+ raw CapCut rp.db panel font entries synced (got {})",
+            raw_synced.len()
+        );
+        assert!(
+            preset_count >= 3100,
+            "Expected 3,100+ unique deduplicated CapCut preset fonts in picker catalog (got {preset_count})"
+        );
+        // Exact top CapCut `New Year` order (`frame_001`..`frame_003`) & user-tested fonts (`frame_015`..`frame_018`).
+        for expected in [
+            "Grainstorm",
+            "Winter Night",
+            "Trapeze",
+            "Snow Elve",
+            "Italianno",
+            "Musa",
+            "Perla",
+            "POP BALOK",
+            "Roboto-Blk",
+        ] {
+            let entry = picker
+                .catalog
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(expected))
+                .unwrap_or_else(|| panic!("Missing CapCut font '{expected}' in synced catalog"));
+            assert!(
+                !entry.font_file_path.is_empty() && std::path::Path::new(&entry.font_file_path).is_file(),
+                "CapCut font '{expected}' should resolve to a real local TTF/OTF file on disk (got '{}')",
+                entry.font_file_path
+            );
+            assert!(
+                !entry.preview_image_path.is_empty()
+                    && std::path::Path::new(&entry.preview_image_path).is_file(),
+                "CapCut font '{expected}' should resolve to a real local CapCut fontImage graphic (got '{}')",
+                entry.preview_image_path
+            );
+        }
+    } else {
+        assert!(preset_count >= 16);
+    }
+
+    // 4. Real `.ttf`/`.otf` bytes load dynamically into `egui::FontDefinitions` for BOTH CapCut
+    //    presets (`Musa`, `Perla`, `Grainstorm`) AND Windows DirectWrite faces (`Verdana Bold Italic`).
+    let ctx = egui::Context::default();
+    let medium_fallback = egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into());
+    for target_font in ["Grainstorm", "Musa", "Perla", "Verdana Bold Italic"] {
+        ensure_caption_font_loaded(&ctx, target_font, false);
+        let fam = resolve_caption_font_family(target_font, false);
+        assert_ne!(
+            fam, medium_fallback,
+            "Font '{target_font}' must bind a dedicated real TTF/OTF egui::FontFamily"
+        );
+        assert_eq!(
+            resolve_loaded_egui_font_family(target_font, false),
+            Some(fam),
+            "DynamicFontRegistry must retain loaded family for '{target_font}'"
+        );
+    }
+
+    // 5. Instant search + `Commercial` filter pill across all 4,700+ entries.
+    picker.search_query = "Verdana Bold".to_owned();
+    let vb_hits: Vec<&str> = picker
+        .filtered_presets()
+        .into_iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert!(vb_hits.contains(&"Verdana Bold"));
+    assert!(vb_hits.contains(&"Verdana Bold Italic"));
+
+    picker.search_query.clear();
+    picker.commercial_only = true;
+    let comm_list = picker.filtered_presets();
+    assert!(!comm_list.is_empty());
+    assert!(
+        comm_list.iter().all(|e| e.commercial_free),
+        "Commercial filter must strictly return commercial_free fonts only"
+    );
+}
+
+#[test]
+fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
+    use super::player::{
+        resolve_active_caption_box_layouts_with_preview, resolve_caption_font_family,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FontPickerLiveHoverE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    let playhead_secs = 0.5_f64;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 420.0));
+    let frame_rect = Rect::from_min_size(Pos2::new(400.0, 44.0), Vec2::new(320.0, 568.0));
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Open Font Picker popup.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let font_combo_pt = Pos2::new(
+        panel_rect.min.x + 12.0 + 104.0 + 60.0,
+        divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 11.0,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, font_combo_pt);
+    assert!(ui_st.font_picker.open);
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
+        .expect("font popup rect");
+
+    // 2. Live hover preview: hovering row 1 (`Grainstorm`, right after `System`) updates
+    //    `hovered_preview_font` and transiently renders `"Default text"` with `Grainstorm`
+    //    on the Player canvas WITHOUT mutating `state.caption_clips`!
+    let expected_hover_font = ui_st.font_picker.catalog[1].name.clone();
+    let list_top = pop_rect.min.y + 76.0;
+    let row1_pt = Pos2::new(pop_rect.min.x + 80.0, list_top + 24.0 + 28.0 + 14.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, vec![egui::Event::PointerMoved(row1_pt)]);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.25, vec![egui::Event::PointerMoved(row1_pt)]);
+    assert_eq!(
+        ui_st.font_picker.hovered_preview_font.as_deref(),
+        Some(expected_hover_font.as_str()),
+        "Hovering a font row must set live hovered_preview_font"
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .font_family,
+        "System",
+        "Hover preview must NOT mutate committed text clip style"
+    );
+
+    let mut preview_font_id = None;
+    let mut preview_style_name = String::new();
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+    raw.time = Some(1.26);
+    let mut out = ctx.run_ui(raw, |ui| {
+        let layouts = resolve_active_caption_box_layouts_with_preview(
+            ui.painter(),
+            frame_rect,
+            playhead_secs,
+            &st,
+            ui_st.font_picker.hovered_preview_font.as_deref(),
+        );
+        assert_eq!(layouts.len(), 1);
+        preview_font_id = Some(layouts[0].font_id.clone());
+        preview_style_name = layouts[0].style.font_family.clone();
+    });
+    out.textures_delta.clear();
+    assert_eq!(preview_style_name, expected_hover_font);
+    assert_eq!(
+        preview_font_id.unwrap().family,
+        resolve_caption_font_family(&expected_hover_font, false)
+    );
+
+    // 3. Pressing `Escape` cancels hover preview and keeps `"System"` intact.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.3,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!ui_st.font_picker.open);
+    assert!(ui_st.font_picker.hovered_preview_font.is_none());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .font_family,
+        "System"
+    );
+
+    // 4. Reopen, navigate with keyboard `ArrowDown` + commit with `Enter`, then Undo cleanly!
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, font_combo_pt);
+    assert!(ui_st.font_picker.open);
+    // Move pointer outside popup rows so keyboard focus drives preview cleanly.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.45, vec![egui::Event::PointerMoved(Pos2::new(5.0, 5.0))]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        ui_st.font_picker.keyboard_focus_name.as_deref(),
+        Some(expected_hover_font.as_str())
+    );
+    assert_eq!(
+        ui_st.font_picker.hovered_preview_font.as_deref(),
+        Some(expected_hover_font.as_str())
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.55,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!ui_st.font_picker.open);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .font_family,
+        expected_hover_font
+    );
+    assert_eq!(
+        ui_st.font_picker.recently_used.first().map(String::as_str),
+        Some(expected_hover_font.as_str())
+    );
+
+    // Undo (`Ctrl+Z` / `undo_timeline`) restores `"System"` cleanly!
+    assert!(st.undo_timeline(), "Committing font must push a caption undo snapshot");
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .font_family,
+        "System"
+    );
+
+    // 5. Reopen and drag the thin scrollbar thumb down near the bottom of the 4,700+ list.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, font_combo_pt);
+    assert!(ui_st.font_picker.open);
+    let sb_x = pop_rect.max.x - 10.0;
+    let sb_bot = Pos2::new(sb_x, pop_rect.max.y - 36.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, sb_bot);
+    assert!(
+        ui_st.font_picker.scroll_y > 1000.0,
+        "Clicking near bottom of scrollbar track must jump deep into full font catalog (got scroll_y={})",
+        ui_st.font_picker.scroll_y
+    );
+}
