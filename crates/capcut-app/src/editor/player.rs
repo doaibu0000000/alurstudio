@@ -3299,6 +3299,7 @@ fn update_player_caption_edit_interaction(
     }
     let blocked = ui_state.player_menu_open
         || ui_state.player_bar_popup.is_some()
+        || ui_state.font_picker.open
         || ui_state.menu_open
         || ui_state.modify_dialog_open
         || ui_state.shortcuts_dialog_open
@@ -5806,6 +5807,7 @@ pub(super) fn update_player_edit_control_interaction(
     // 2. Idle state: check hover & press inside `canvas_rect` (respecting popups, minimap, and other drags).
     let blocked = ui_state.player_menu_open
         || ui_state.player_bar_popup.is_some()
+        || ui_state.font_picker.open
         || ui_state.menu_open
         || ui_state.modify_dialog_open
         || ui_state.shortcuts_dialog_open

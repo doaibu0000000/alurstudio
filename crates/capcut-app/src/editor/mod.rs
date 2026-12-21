@@ -1669,6 +1669,7 @@ pub fn show_editor_workspace(
         || ui_state.auto_caption_job.is_some()
         || ui_state.editing_caption_clip.is_some()
         || ui_state.screen_recorder.is_active()
+        || ui_state.font_picker.scrollbar_dragging
         || pointer_over_voiceover;
 
     // Capture mouse-wheel scroll for open foreground context menus BEFORE docked panels render
@@ -1853,6 +1854,12 @@ pub fn show_editor_workspace(
         rects.timeline
     };
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
+
+    // Keep exact CapCut `Qt.ArrowCursor` (`CursorIcon::Default`) while dragging the floating Font
+    // Picker scrollbar even if the pointer drifts over Timeline/Player rendered later in the frame.
+    if ui_state.font_picker.open && ui_state.font_picker.scrollbar_dragging {
+        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    }
 
     // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`):
     // temporarily hidden until needed so it never overlaps the Player transport controls.
