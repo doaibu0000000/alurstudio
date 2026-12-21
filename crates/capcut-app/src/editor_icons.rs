@@ -280,63 +280,34 @@ pub struct EditorIconTextures {
     pub font_scroll_up: TextureHandle,
     pub font_scroll_down: TextureHandle,
     pub font_pick_check: TextureHandle,
-    #[allow(dead_code)]
     pub text_spin_up: TextureHandle,
-    #[allow(dead_code)]
     pub text_spin_down: TextureHandle,
-    #[allow(dead_code)]
     pub text_color_chevron: TextureHandle,
-    #[allow(dead_code)]
     pub text_pat_bold: TextureHandle,
-    #[allow(dead_code)]
     pub text_pat_underline: TextureHandle,
-    #[allow(dead_code)]
     pub text_pat_italic: TextureHandle,
-    #[allow(dead_code)]
     pub text_case_upper: TextureHandle,
-    #[allow(dead_code)]
     pub text_case_lower: TextureHandle,
-    #[allow(dead_code)]
     pub text_case_title: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_left_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_left_def: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_hcenter_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_hcenter_def: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_right_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_right_def: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vtop_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vtop_def: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vcenter_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vcenter_def: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vbottom_sel: TextureHandle,
-    #[allow(dead_code)]
     pub text_align_vbottom_def: TextureHandle,
-    #[allow(dead_code)]
     pub kf_left_active: TextureHandle,
-    #[allow(dead_code)]
     pub kf_left_inactive: TextureHandle,
-    #[allow(dead_code)]
     pub kf_right_active: TextureHandle,
-    #[allow(dead_code)]
     pub kf_right_inactive: TextureHandle,
-    #[allow(dead_code)]
     pub kf_add_unhovered: TextureHandle,
-    #[allow(dead_code)]
     pub kf_add_hovered: TextureHandle,
-    #[allow(dead_code)]
     pub kf_added_unhovered: TextureHandle,
-    #[allow(dead_code)]
     pub kf_added_hovered: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,

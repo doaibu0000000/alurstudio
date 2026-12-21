@@ -6974,6 +6974,42 @@ fn render_timeline_caption_tracks(
                             track_brown
                         };
                         paint_caption_clip_bar(ui, bar_r, clip, fill, canvas_clip, cleartype_text);
+                        // CapCut 10.0 Text color keyframe diamond markers on the `#9C4937` bar.
+                        let cap_kfs = &clip.effective_style(&state.caption_style).color_keyframes;
+                        if !cap_kfs.is_empty() && bar_r.width() >= 14.0 {
+                            let kf_y = bar_r.center().y.round();
+                            let local_ph = (state.timeline_playhead_secs - clip.start_secs).max(0.0);
+                            let ph_in_clip = state.timeline_playhead_secs >= clip.start_secs - 1e-4
+                                && state.timeline_playhead_secs <= clip.end_secs + 1e-4;
+                            for kf in cap_kfs {
+                                let kx = (bar_r.min.x + (kf.time_secs as f32) * px_per_sec)
+                                    .clamp(bar_r.min.x + 4.0, bar_r.max.x - 4.0)
+                                    .round();
+                                if kx < canvas_clip.min.x - 4.0 || kx > canvas_clip.max.x + 4.0 {
+                                    continue;
+                                }
+                                let active = ph_in_clip
+                                    && (kf.time_secs - local_ph).abs()
+                                        <= ::timeline::TEXT_COLOR_KF_TIME_EPS_SECS;
+                                let d = 3.6_f32;
+                                let pts = vec![
+                                    Pos2::new(kx, kf_y - d),
+                                    Pos2::new(kx + d, kf_y),
+                                    Pos2::new(kx, kf_y + d),
+                                    Pos2::new(kx - d, kf_y),
+                                ];
+                                let kfill = if active {
+                                    rgb(EditorPalette::BRAND_CYAN)
+                                } else {
+                                    Color32::WHITE
+                                };
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    pts,
+                                    kfill,
+                                    Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x18)),
+                                ));
+                            }
+                        }
                         if is_sel {
                             let is_hovered_or_trimmed = !state.caption_track_locked
                                 && !marquee_active

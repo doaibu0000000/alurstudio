@@ -1273,6 +1273,18 @@ fn show_caption_text_tab(
         } else {
             state.caption_style.clone()
         };
+        let active_clip_timing: Option<(f64, f64)> = if is_text {
+            state.selected_text_clip().map(|c| (c.start_secs, c.end_secs))
+        } else {
+            state
+                .selected_caption_clip_id
+                .and_then(|id| state.caption_clips.iter().find(|c| c.id == id))
+                .map(|c| (c.start_secs, c.end_secs))
+        };
+        let kf_local_secs: f64 = active_clip_timing
+            .map(|(st, en)| (state.timeline_playhead_secs - st).clamp(0.0, (en - st).max(0.0)))
+            .unwrap_or(0.0);
+        let mut seek_playhead_to: Option<f64> = None;
         let font_sz_bounds = ::timeline::font_size_control_bounds(is_text);
         let mut style_changed = false;
         let mut transform_changed = false;
@@ -1368,12 +1380,14 @@ fn show_caption_text_tab(
             }
 
             let f_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
-            if let Some(dir) = paint_up_down_stepper(ui, f_step, "ed_cap_font_step", ctrl_fill, ctrl_hover) {
+            if let Some(dir) = paint_up_down_stepper(ui, f_step, "ed_cap_font_step", ctrl_fill, ctrl_hover, editor_icons) {
                 let next_font = ui_state.font_picker.step_font(&cur_style.font_family, dir);
                 ui_state.font_picker.select_font(&next_font);
                 super::font_catalog::ensure_caption_font_loaded(ui.ctx(), &next_font, cur_style.bold);
                 cur_style.font_family = next_font;
                 style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
             }
             y += row_h + 16.0;
 
@@ -1531,7 +1545,7 @@ fn show_caption_text_tab(
             }
 
             let sz_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
-            if let Some(dir) = paint_up_down_stepper(ui, sz_step, "ed_cap_sz_step", ctrl_fill, ctrl_hover) {
+            if let Some(dir) = paint_up_down_stepper(ui, sz_step, "ed_cap_sz_step", ctrl_fill, ctrl_hover, editor_icons) {
                 let next_sz = ::timeline::clamp_font_size_edit(cur_style.font_size + dir as f32, is_text);
                 if (next_sz - cur_style.font_size).abs() > 1e-4 {
                     cur_style.font_size = next_sz;
@@ -1542,55 +1556,34 @@ fn show_caption_text_tab(
             }
             y += row_h + 16.0;
 
-            // 4. `Pattern` row (`B`, `U`, `I` `26×22` `#3B3B3B` buttons with `12px` gap).
+            // 4. `Pattern` row (`item_9d18cfa.qml:486-629`: 3 × `26×22` `boldHov.svg` / `undersHov.svg`
+            //    / `ltalicHov.svg`, `spacing: 12`, inactive `Black5` `#3B3B3B`, active `Black0` `#141414`).
+            let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let active_dark_pill = Color32::from_rgb(0x14, 0x14, 0x14);
+            let active_dark_hover = Color32::from_rgb(0x1F, 0x1F, 0x22);
             let pat_cy = (y + row_h * 0.5).round();
             cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, pat_cy), "Pattern", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-            let pat_items: [(&str, bool, usize); 3] = [
-                ("B", cur_style.bold, 0),
-                ("U", cur_style.underline, 1),
-                ("I", cur_style.italic, 2),
+            let pat_items: [(egui::TextureId, &str, bool, usize); 3] = [
+                (editor_icons.text_pat_bold.id(), "Bold", cur_style.bold, 0),
+                (editor_icons.text_pat_underline.id(), "Underline", cur_style.underline, 1),
+                (editor_icons.text_pat_italic.id(), "Italic", cur_style.italic, 2),
             ];
-            for (i, (sym, is_on, code)) in pat_items.into_iter().enumerate() {
+            for (i, (tex_id, tip, is_on, code)) in pat_items.into_iter().enumerate() {
                 let br = Rect::from_min_size(Pos2::new(ctrl_x + (i as f32) * 38.0, y), Vec2::new(26.0, row_h));
                 let resp = ui.interact(br, egui::Id::NULL.with(("ed_cap_pat", code)), Sense::click());
-                let bg = if is_on {
-                    Color32::from_rgb(0x16, 0x42, 0x47)
-                } else if resp.hovered() {
+                if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let bg = if is_on {
+                    if resp.hovered() { active_dark_hover } else { active_dark_pill }
+                } else if resp.hovered() {
                     ctrl_hover
                 } else {
                     ctrl_fill
                 };
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if is_on {
-                    ui.painter().rect(
-                        br,
-                        CornerRadius::same(4),
-                        bg,
-                        Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
-                        StrokeKind::Inside,
-                    );
-                } else {
-                    ui.painter().rect_filled(br, CornerRadius::same(4), bg);
-                }
-                let fg = if is_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
-                cleartype_text.paint_center_w(
-                    ui,
-                    br.center().round(),
-                    sym,
-                    12.0,
-                    if code == 0 { CtWeight::SemiBold } else { CtWeight::Medium },
-                    fg,
-                    bg,
-                );
-                if code == 1 {
-                    ui.painter().line_segment(
-                        [Pos2::new(br.center().x - 4.0, br.center().y + 5.5), Pos2::new(br.center().x + 4.0, br.center().y + 5.5)],
-                        Stroke::new(1.0, fg),
-                    );
-                }
+                ui.painter().rect_filled(br, CornerRadius::same(4), bg);
+                ui.painter().image(tex_id, br, uv_full, Color32::WHITE);
+                let _ = resp.clone().on_hover_text(tip);
                 if resp.clicked() {
                     match code {
                         0 => cur_style.bold = !cur_style.bold,
@@ -1598,48 +1591,58 @@ fn show_caption_text_tab(
                         _ => cur_style.italic = !cur_style.italic,
                     }
                     style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
                 }
             }
             y += row_h + 16.0;
 
-            // 5. `Case` row (`TT`, `tt`, `Tt` segmented toggles).
+            // 5. `Case` row (`item_9d18cfa.qml:632-759`: unified `#3B3B3B` `108×22` container,
+            //    `upper_TT.svg` / `lower_tt.svg` / `up_and_down_Tt.svg` `26×22` at `3, 41, 79`).
             let case_cy = (y + row_h * 0.5).round();
             cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, case_cy), "Case", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-            let case_bar = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(96.0, row_h));
+            let case_bar = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(108.0, row_h));
             ui.painter().rect_filled(case_bar, CornerRadius::same(4), ctrl_fill);
-            let case_modes = [
-                ("TT", CaptionCaseMode::Upper),
-                ("tt", CaptionCaseMode::Lower),
-                ("Tt", CaptionCaseMode::Title),
+            let case_modes: [(egui::TextureId, &str, f32, CaptionCaseMode); 3] = [
+                (editor_icons.text_case_upper.id(), "All uppercase", 3.0, CaptionCaseMode::Upper),
+                (editor_icons.text_case_lower.id(), "All lowercase", 41.0, CaptionCaseMode::Lower),
+                (editor_icons.text_case_title.id(), "Capitalize first letter", 79.0, CaptionCaseMode::Title),
             ];
-            for (i, (sym, mode)) in case_modes.into_iter().enumerate() {
-                let cr = Rect::from_min_size(Pos2::new(case_bar.min.x + (i as f32) * 32.0, y), Vec2::new(32.0, row_h));
+            for (i, (tex_id, tip, off_x, mode)) in case_modes.into_iter().enumerate() {
+                let cr = Rect::from_min_size(Pos2::new(case_bar.min.x + off_x, y), Vec2::new(26.0, row_h));
                 let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_case", i)), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let active = cur_style.case_mode == mode;
-                let bg = if active {
-                    let c = Color32::from_rgb(0x16, 0x42, 0x47);
-                    ui.painter().rect(cr, CornerRadius::same(4), c, Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
-                    c
+                if active {
+                    ui.painter().rect_filled(
+                        cr.shrink2(Vec2::new(0.0, 1.0)),
+                        CornerRadius::same(3),
+                        if resp.hovered() { active_dark_hover } else { active_dark_pill },
+                    );
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(cr, CornerRadius::same(4), ctrl_hover);
-                    ctrl_hover
-                } else {
-                    ctrl_fill
-                };
-                let fg = if active { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
-                cleartype_text.paint_center_w(ui, cr.center().round(), sym, 11.0, CtWeight::Medium, fg, bg);
+                    ui.painter().rect_filled(
+                        cr.shrink2(Vec2::new(0.0, 1.0)),
+                        CornerRadius::same(3),
+                        ctrl_hover,
+                    );
+                }
+                ui.painter().image(tex_id, cr, uv_full, Color32::WHITE);
+                let _ = resp.clone().on_hover_text(tip);
                 if resp.clicked() {
                     cur_style.case_mode = if active { CaptionCaseMode::Original } else { mode };
                     style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
                 }
             }
             y += row_h + 16.0;
 
-            // 6. `Color` row (active color swatch + `▾` dropdown + `< ◇ >` keyframes).
-            color_anchors[0] = paint_color_swatch_row_slot(
+            // 6. `Color` row (`VEColorComboBox` `84×22` borderless `64×18` swatch + `downPull.svg` + live
+            //    `VEKeyFrame` `< ◇ >` `KFTypeTextColor` navigation & toggle).
+            let live_text_color = ::timeline::evaluate_text_color_at(&cur_style, kf_local_secs);
+            let (col_anchor, col_lbl_dbl) = paint_color_swatch_row_slot(
                 ui,
                 left_x,
                 ctrl_x,
@@ -1647,22 +1650,74 @@ fn show_caption_text_tab(
                 "ed_cap_text_color",
                 "Color",
                 1,
-                cur_style.color_rgba,
+                live_text_color,
                 scroll_rect,
                 cleartype_text,
                 lbl_fg,
                 panel_bg,
                 ctrl_fill,
                 ctrl_hover,
+                editor_icons,
             );
-            paint_keyframe_cluster(ui, right_x, (y + row_h * 0.5).round(), "ed_cap_kf_color", false);
+            color_anchors[0] = col_anchor;
+            if col_lbl_dbl {
+                let def = ::timeline::TEXT_COLOR_DEFAULT_RGBA;
+                if cur_style.color_rgba != def || live_text_color != def {
+                    cur_style.color_rgba = def;
+                    if !cur_style.color_keyframes.is_empty() {
+                        ::timeline::upsert_color_keyframe_at(&mut cur_style.color_keyframes, kf_local_secs, def);
+                    }
+                    style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
+                }
+            }
+            let kf_has_cur = ::timeline::has_color_keyframe_at(&cur_style.color_keyframes, kf_local_secs);
+            let kf_prev = ::timeline::prev_color_keyframe_before(&cur_style.color_keyframes, kf_local_secs);
+            let kf_next = ::timeline::next_color_keyframe_after(&cur_style.color_keyframes, kf_local_secs);
+            let kf_act = paint_keyframe_cluster_live(
+                ui,
+                right_x,
+                (y + row_h * 0.5).round(),
+                "ed_cap_kf_color",
+                kf_has_cur,
+                kf_prev.is_some(),
+                kf_next.is_some(),
+                editor_icons,
+            );
+            if kf_act.toggle_clicked {
+                let _ = ::timeline::toggle_color_keyframe_at(
+                    &mut cur_style.color_keyframes,
+                    kf_local_secs,
+                    live_text_color,
+                );
+                style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
+            } else if kf_act.prev_clicked
+                && let (Some(prev_local), Some((clip_start, _))) = (kf_prev, active_clip_timing)
+            {
+                seek_playhead_to = Some(clip_start + prev_local);
+            } else if kf_act.next_clicked
+                && let (Some(next_local), Some((clip_start, _))) = (kf_next, active_clip_timing)
+            {
+                seek_playhead_to = Some(clip_start + next_local);
+            }
             y += row_h + 16.0;
 
-            // 7. `Character` & `Line` spacing row (compact side-by-side numeric boxes + `▲▼` steppers).
+            // 7. `Character` & `Line` spacing row (`item_9d18cfa.qml:811-952`: `-10..=100`, `54px` dark box
+            //    + `16px` CapCut REA stepper, double-click label resets to `0`).
             let spacing_cy = (y + row_h * 0.5).round();
             let col_gap = 12.0;
-            let num_box_w = 46.0;
             let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
+            let num_box_w = (half_mid - left_x - 62.0 - step_w - step_gap)
+                .clamp(44.0, 54.0)
+                .round();
+            let char_lbl_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(58.0, row_h));
+            let char_lbl_resp = ui.interact(char_lbl_r, egui::Id::NULL.with("ed_cap_char_lbl"), Sense::click());
+            if char_lbl_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, spacing_cy),
@@ -1672,6 +1727,14 @@ fn show_caption_text_tab(
                 lbl_fg,
                 panel_bg,
             );
+            if (char_lbl_resp.double_clicked() || char_lbl_resp.triple_clicked())
+                && cur_style.char_spacing.abs() > 1e-4
+            {
+                cur_style.char_spacing = ::timeline::TEXT_CHAR_SPACING_DEFAULT as f32;
+                style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
+            }
             let char_box = Rect::from_min_size(
                 Pos2::new(half_mid - step_w - step_gap - num_box_w, y),
                 Vec2::new(num_box_w + step_gap + step_w, row_h),
@@ -1681,18 +1744,26 @@ fn show_caption_text_tab(
                 char_box,
                 "ed_cap_char_sp",
                 cur_style.char_spacing.round() as i32,
-                -50,
-                100,
+                ::timeline::TEXT_CHAR_SPACING_MIN,
+                ::timeline::TEXT_CHAR_SPACING_MAX,
                 "",
                 box_dark_bg,
                 ctrl_fill,
                 ctrl_hover,
+                editor_icons,
             ) {
                 cur_style.char_spacing = new_val as f32;
                 style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
             }
 
             let line_lbl_x = (half_mid + col_gap).round();
+            let line_lbl_r = Rect::from_min_size(Pos2::new(line_lbl_x, y), Vec2::new(36.0, row_h));
+            let line_lbl_resp = ui.interact(line_lbl_r, egui::Id::NULL.with("ed_cap_line_lbl"), Sense::click());
+            if line_lbl_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(line_lbl_x, spacing_cy),
@@ -1702,6 +1773,14 @@ fn show_caption_text_tab(
                 lbl_fg,
                 panel_bg,
             );
+            if (line_lbl_resp.double_clicked() || line_lbl_resp.triple_clicked())
+                && cur_style.line_spacing.abs() > 1e-4
+            {
+                cur_style.line_spacing = ::timeline::TEXT_LINE_SPACING_DEFAULT as f32;
+                style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
+            }
             let line_box = Rect::from_min_size(
                 Pos2::new(right_x - num_box_w - step_gap - step_w, y),
                 Vec2::new(num_box_w + step_gap + step_w, row_h),
@@ -1711,20 +1790,24 @@ fn show_caption_text_tab(
                 line_box,
                 "ed_cap_line_sp",
                 cur_style.line_spacing.round() as i32,
-                -50,
-                100,
+                ::timeline::TEXT_LINE_SPACING_MIN,
+                ::timeline::TEXT_LINE_SPACING_MAX,
                 "",
                 box_dark_bg,
                 ctrl_fill,
                 ctrl_hover,
+                editor_icons,
             ) {
                 cur_style.line_spacing = new_val as f32;
                 style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
             }
             y += row_h + 16.0;
 
-            // 8. `Alignment` 6-mode segmented bar (`Left | Center | Right | V-Left | V-Center | V-Right`).
-            let align_h = 24.0;
+            // 8. `Alignment` 6-mode bar (`item_9d18cfa.qml:954-1062`: `#3B3B3B` `208×22` container,
+            //    `leftMargin: 6`, `spacing: 8`, 6 × `14×14` REA SVGs — H-Left/Center/Right + V-Top/Center/Bottom).
+            let align_h = row_h;
             let align_cy = (y + align_h * 0.5).round();
             cleartype_text.paint_left_center_w(
                 ui,
@@ -1737,13 +1820,15 @@ fn show_caption_text_tab(
             );
             let align_bar = Rect::from_min_size(
                 Pos2::new(ctrl_x, y),
-                Vec2::new((right_x - ctrl_x).max(144.0), align_h),
+                Vec2::new((right_x - ctrl_x).clamp(156.0, 208.0), align_h),
             );
-            if let Some(next_align) = paint_alignment_bar(ui, align_bar, cur_style.alignment, ctrl_fill, ctrl_hover) {
+            if let Some(next_align) = paint_alignment_bar(ui, align_bar, cur_style.alignment, ctrl_fill, editor_icons) {
                 cur_style.alignment = next_align;
                 style_changed = true;
+                font_size_instant_commit = true;
+                font_size_pause_playback = true;
             }
-            y += align_h + 14.0;
+            y += align_h + 16.0;
 
             // 9. `Preset style` 7-column collapsible card grid (`⊘` Clear + 22 CapCut style presets).
             ui.painter().rect_filled(
@@ -1795,6 +1880,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if hdr_act.toggled_expand {
                 tf_expanded = !tf_expanded;
@@ -1826,6 +1912,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 ) {
                     cur_style.scale = (new_pct as f32) / 100.0;
                     if cur_style.uniform_scale {
@@ -1856,6 +1943,7 @@ fn show_caption_text_tab(
                         box_dark_bg,
                         ctrl_fill,
                         ctrl_hover,
+                        editor_icons,
                     ) {
                         cur_style.scale_x = (new_x as f32) / 100.0;
                         cur_style.scale = (cur_style.scale_x + cur_style.scale_y) * 0.5;
@@ -1881,6 +1969,7 @@ fn show_caption_text_tab(
                         box_dark_bg,
                         ctrl_fill,
                         ctrl_hover,
+                        editor_icons,
                     ) {
                         cur_style.scale_y = (new_y as f32) / 100.0;
                         cur_style.scale = (cur_style.scale_x + cur_style.scale_y) * 0.5;
@@ -1930,6 +2019,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 );
                 if let Some(nx) = nx_opt {
                     cur_style.pos_offset_norm[0] = (nx as f32 / 1000.0).clamp(-0.60, 0.60);
@@ -1957,6 +2047,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 ) {
                     cur_style.rotation_deg = new_deg;
                     style_changed = true;
@@ -2002,6 +2093,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if blend_act.toggled_enable {
                 cur_style.blend_enabled = !cur_style.blend_enabled;
@@ -2035,6 +2127,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 ) {
                     cur_style.opacity = new_op as f32;
                     cur_style.blend_enabled = true;
@@ -2065,6 +2158,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if stroke_act.toggled_enable {
                 cur_style.stroke_enabled = !cur_style.stroke_enabled;
@@ -2084,7 +2178,7 @@ fn show_caption_text_tab(
             }
             y += 26.0;
             if stroke_expanded {
-                color_anchors[1] = paint_color_swatch_row_slot(
+                let (st_anc, _) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2099,7 +2193,9 @@ fn show_caption_text_tab(
                     panel_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 );
+                color_anchors[1] = st_anc;
                 y += row_h + 14.0;
                 let th_val = cur_style.stroke_thickness.round() as i32;
                 if let Some(new_th) = paint_slider_num_stepper_kf(
@@ -2119,6 +2215,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 ) {
                     cur_style.stroke_thickness = new_th as f32;
                     cur_style.stroke_enabled = true;
@@ -2139,6 +2236,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             let mut bg_exp = bg_expanded;
             if bg_hdr.toggled_enable {
@@ -2159,7 +2257,7 @@ fn show_caption_text_tab(
             }
             y += 26.0;
             if bg_exp {
-                color_anchors[2] = paint_color_swatch_row_slot(
+                let (bg_anc, _) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2174,7 +2272,9 @@ fn show_caption_text_tab(
                     panel_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 );
+                color_anchors[2] = bg_anc;
                 y += row_h + 14.0;
                 for (sid, lbl, val, max_v, sfx) in [
                     ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100, "%"),
@@ -2184,7 +2284,7 @@ fn show_caption_text_tab(
                 ] {
                     if let Some(nv) = paint_slider_num_stepper_kf(
                         ui, left_x, right_x, y, sid, lbl, val, 0, max_v, sfx,
-                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
                     ) {
                         match sid {
                             "ed_cap_bg_op" => cur_style.background_opacity = nv as f32,
@@ -2211,6 +2311,7 @@ fn show_caption_text_tab(
                 false,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if glow_hdr.toggled_enable {
                 cur_style.glow_enabled = !cur_style.glow_enabled;
@@ -2226,7 +2327,7 @@ fn show_caption_text_tab(
             }
             y += 26.0;
             if glow_exp {
-                color_anchors[3] = paint_color_swatch_row_slot(
+                let (gl_anc, _) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2241,7 +2342,9 @@ fn show_caption_text_tab(
                     panel_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 );
+                color_anchors[3] = gl_anc;
                 y += row_h + 14.0;
                 for (sid, lbl, val) in [
                     ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32),
@@ -2249,7 +2352,7 @@ fn show_caption_text_tab(
                 ] {
                     if let Some(nv) = paint_slider_num_stepper_kf(
                         ui, left_x, right_x, y, sid, lbl, val, 0, 100, "%",
-                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
                     ) {
                         if sid == "ed_cap_glow_int" {
                             cur_style.glow_intensity = nv as f32;
@@ -2275,6 +2378,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if sh_hdr.toggled_enable {
                 cur_style.shadow_enabled = !cur_style.shadow_enabled;
@@ -2294,7 +2398,7 @@ fn show_caption_text_tab(
             }
             y += 26.0;
             if sh_exp {
-                color_anchors[4] = paint_color_swatch_row_slot(
+                let (sh_anc, _) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2309,7 +2413,9 @@ fn show_caption_text_tab(
                     panel_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 );
+                color_anchors[4] = sh_anc;
                 y += row_h + 14.0;
                 for (sid, lbl, val, min_v, max_v, sfx) in [
                     ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%"),
@@ -2319,7 +2425,7 @@ fn show_caption_text_tab(
                 ] {
                     if let Some(nv) = paint_slider_num_stepper_kf(
                         ui, left_x, right_x, y, sid, lbl, val, min_v, max_v, sfx,
-                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
                     ) {
                         match sid {
                             "ed_cap_sh_op" => cur_style.shadow_opacity = nv as f32,
@@ -2346,6 +2452,7 @@ fn show_caption_text_tab(
                 true,
                 cleartype_text,
                 panel_bg,
+                editor_icons,
             );
             if cv_hdr.toggled_enable {
                 cur_style.curve_enabled = !cur_style.curve_enabled;
@@ -2383,6 +2490,7 @@ fn show_caption_text_tab(
                     box_dark_bg,
                     ctrl_fill,
                     ctrl_hover,
+                    editor_icons,
                 ) {
                     cur_style.curve_strength = nv as f32;
                     cur_style.curve_enabled = true;
@@ -2451,17 +2559,29 @@ fn show_caption_text_tab(
             let anchor = color_anchors[(slot - 1) as usize];
             if anchor.is_positive() {
                 let current_rgba = match slot {
-                    1 => cur_style.color_rgba,
+                    1 => ::timeline::evaluate_text_color_at(&cur_style, kf_local_secs),
                     2 => cur_style.stroke_color_rgba,
                     3 => cur_style.background_color_rgba,
                     4 => cur_style.glow_color_rgba,
                     _ => cur_style.shadow_color_rgba,
                 };
-                let (picked, close_pop) =
+                let (picked, close_pop, over_popup) =
                     show_color_picker_popup(ui, anchor, current_rgba, cleartype_text);
+                if over_popup {
+                    ui_state.media_click_over_popup = true;
+                }
                 if let Some(rgba) = picked {
                     match slot {
-                        1 => cur_style.color_rgba = rgba,
+                        1 => {
+                            cur_style.color_rgba = rgba;
+                            if !cur_style.color_keyframes.is_empty() {
+                                ::timeline::upsert_color_keyframe_at(
+                                    &mut cur_style.color_keyframes,
+                                    kf_local_secs,
+                                    rgba,
+                                );
+                            }
+                        }
                         2 => {
                             cur_style.stroke_color_rgba = rgba;
                             cur_style.stroke_enabled = true;
@@ -2480,11 +2600,18 @@ fn show_caption_text_tab(
                         }
                     }
                     style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
                 }
                 if close_pop {
                     ui.ctx().data_mut(|d| d.insert_temp(color_pop_id, 0_u8));
                 }
             }
+        }
+
+        if let Some(target_secs) = seek_playhead_to {
+            state.timeline_playhead_secs = target_secs.max(0.0);
+            state.is_playing = false;
         }
 
         if font_size_pause_playback {
@@ -3664,45 +3791,102 @@ fn show_font_picker_popup(
     }
 }
 
-/// Paints a compact stacked up/down chevron stepper pill (`16×22`, `#3B3B3B`) and returns `Some(+1)` or `Some(-1)`.
+/// Paints CapCut 10.0's `16×22` `#3B3B3B` `VESpinBox` up/down stepper using exact REA
+/// `new_color_table_upPull.svg` / `new_color_table_downPull.svg` (`14×8`, `1.75px` `#EBEBEB`)
+/// with individual half hover feedback and Qt-style press-and-hold auto-repeat (`350ms` / `65ms`).
 fn paint_up_down_stepper(
     ui: &mut egui::Ui,
     rect: Rect,
     id_salt: &str,
     bg: Color32,
     hover_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<i32> {
-    let top_r = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.center().y));
-    let bot_r = Rect::from_min_max(Pos2::new(rect.min.x, rect.center().y), rect.max);
+    let mid_y = rect.center().y.round();
+    let top_r = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, mid_y));
+    let bot_r = Rect::from_min_max(Pos2::new(rect.min.x, mid_y), rect.max);
     let tr = ui.interact(top_r, egui::Id::NULL.with((id_salt, 0)), Sense::click());
     let br = ui.interact(bot_r, egui::Id::NULL.with((id_salt, 1)), Sense::click());
-    if tr.hovered() || br.hovered() {
+    if tr.hovered() || br.hovered() || tr.is_pointer_button_down_on() || br.is_pointer_button_down_on() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let pill_bg = if tr.hovered() || br.hovered() { hover_bg } else { bg };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), pill_bg);
-    paint_chevron(
-        ui.painter(),
-        Pos2::new(rect.center().x, top_r.center().y + 1.5),
-        true,
-        if tr.hovered() { Color32::WHITE } else { Color32::from_rgb(0xC6, 0xC6, 0xCE) },
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    if tr.hovered() || tr.is_pointer_button_down_on() {
+        ui.painter().rect_filled(
+            top_r,
+            CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 },
+            if tr.is_pointer_button_down_on() { Color32::from_rgb(0x2A, 0x2A, 0x2E) } else { hover_bg },
+        );
+    } else if br.hovered() || br.is_pointer_button_down_on() {
+        ui.painter().rect_filled(
+            bot_r,
+            CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 },
+            if br.is_pointer_button_down_on() { Color32::from_rgb(0x2A, 0x2A, 0x2E) } else { hover_bg },
+        );
+    }
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let icon_x = (rect.center().x - 7.0).round();
+    let up_icon_r = Rect::from_min_size(Pos2::new(icon_x, (rect.min.y + 2.0).round()), Vec2::new(14.0, 8.0));
+    let dn_icon_r = Rect::from_min_size(Pos2::new(icon_x, (rect.min.y + 12.0).round()), Vec2::new(14.0, 8.0));
+    ui.painter().image(
+        editor_icons.text_spin_up.id(),
+        up_icon_r,
+        uv,
+        if tr.hovered() { Color32::WHITE } else { Color32::from_rgb(0xE8, 0xE8, 0xEC) },
     );
-    paint_chevron(
-        ui.painter(),
-        Pos2::new(rect.center().x, bot_r.center().y - 1.5),
-        false,
-        if br.hovered() { Color32::WHITE } else { Color32::from_rgb(0xC6, 0xC6, 0xCE) },
+    ui.painter().image(
+        editor_icons.text_spin_down.id(),
+        dn_icon_r,
+        uv,
+        if br.hovered() { Color32::WHITE } else { Color32::from_rgb(0xE8, 0xE8, 0xEC) },
     );
-    if tr.clicked() {
+
+    // Qt `VESpinBox` press-and-hold auto-repeat (`350ms` initial delay, `65ms` interval).
+    let hold_id = egui::Id::NULL.with((id_salt, "hold_repeat"));
+    let now = ui.input(|i| i.time);
+    let held_dir = if tr.is_pointer_button_down_on() {
         Some(1)
-    } else if br.clicked() {
+    } else if br.is_pointer_button_down_on() {
+        Some(-1)
+    } else {
+        None
+    };
+    let mut fired: Option<i32> = None;
+    let mut prev_repeated = false;
+    if let Some(dir) = held_dir {
+        let mut st = ui
+            .ctx()
+            .data(|d| d.get_temp::<(i32, f64, f64, bool)>(hold_id))
+            .unwrap_or((dir, now, now, false));
+        if st.0 != dir {
+            st = (dir, now, now, false);
+        } else if now - st.1 >= 0.35 && now - st.2 >= 0.065 {
+            fired = Some(dir);
+            st.2 = now;
+            st.3 = true;
+        }
+        prev_repeated = st.3;
+        ui.ctx().data_mut(|d| d.insert_temp(hold_id, st));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    } else {
+        if let Some(st) = ui.ctx().data(|d| d.get_temp::<(i32, f64, f64, bool)>(hold_id)) {
+            prev_repeated = st.3;
+            ui.ctx().data_mut(|d| d.remove::<(i32, f64, f64, bool)>(hold_id));
+        }
+    }
+    if fired.is_some() {
+        fired
+    } else if !prev_repeated && tr.clicked() {
+        Some(1)
+    } else if !prev_repeated && br.clicked() {
         Some(-1)
     } else {
         None
     }
 }
 
-/// Paints a `#1C1C1C` integer input field + `#3B3B3B` `16×22` stepper and returns the updated value.
+/// Paints a CapCut `VESpinBox` (`#1C1C1C` integer input field + `#3B3B3B` `16×22` REA SVG stepper)
+/// with click-to-edit select-all, Escape cancel, Enter/blur commit, Up/Down keys, and auto-repeat.
 #[allow(clippy::too_many_arguments)]
 fn paint_compact_int_stepper(
     ui: &mut egui::Ui,
@@ -3715,6 +3899,7 @@ fn paint_compact_int_stepper(
     box_bg: Color32,
     step_bg: Color32,
     step_hover: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<i32> {
     let step_w = 16.0;
     let step_gap = 3.0;
@@ -3729,49 +3914,101 @@ fn paint_compact_int_stepper(
 
     let mut out: Option<i32> = None;
     let ed_id = egui::Id::NULL.with((id_salt, "buf"));
+    let active_id = egui::Id::NULL.with((id_salt, "editing"));
     ui.painter().rect_filled(box_r, CornerRadius::same(4), box_bg);
 
-    let focused = ui.ctx().memory(|m| m.has_focus(ed_id));
-    let mut txt = if focused {
-        ui.ctx()
+    let mut editing = ui.ctx().data(|d| d.get_temp::<bool>(active_id)).unwrap_or(false);
+    if editing {
+        let mut txt = ui
+            .ctx()
             .data(|d| d.get_temp::<String>(ed_id))
-            .unwrap_or_else(|| format!("{value}{suffix}"))
+            .unwrap_or_else(|| format!("{value}{suffix}"));
+        let ed_inner = box_r.shrink2(Vec2::new(4.0, 2.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ed_inner));
+        let resp = child.centered_and_justified(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut txt)
+                    .id(ed_id)
+                    .frame(egui::Frame::NONE)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                    .text_color(Color32::WHITE)
+                    .desired_width(ed_inner.width()),
+            )
+        });
+        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.inner.lost_focus();
+        if cancel {
+            editing = false;
+        } else if commit {
+            if let Ok(parsed) = txt.trim().trim_end_matches(suffix).trim().parse::<i32>() {
+                let clamped = parsed.clamp(min, max);
+                if clamped != value {
+                    out = Some(clamped);
+                }
+            }
+            editing = false;
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            let clamped = (value + 1).clamp(min, max);
+            txt = format!("{clamped}{suffix}");
+            if clamped != value {
+                out = Some(clamped);
+            }
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            let clamped = (value - 1).clamp(min, max);
+            txt = format!("{clamped}{suffix}");
+            if clamped != value {
+                out = Some(clamped);
+            }
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(ed_id, txt);
+            d.insert_temp(active_id, editing);
+        });
     } else {
-        format!("{value}{suffix}")
-    };
-    let ed_inner = box_r.shrink2(Vec2::new(4.0, 2.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ed_inner));
-    let resp = child.centered_and_justified(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut txt)
-                .id(ed_id)
-                .frame(egui::Frame::NONE)
-                .align(egui::Align2::CENTER_CENTER)
-                .font(egui::FontId::new(11.0, egui::FontFamily::Proportional))
-                .text_color(Color32::from_rgb(0xE4, 0xE4, 0xEC))
-                .desired_width(ed_inner.width()),
-        )
-    });
-    ui.ctx().data_mut(|d| d.insert_temp(ed_id, txt.clone()));
-    if (resp.inner.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
-        && let Ok(parsed) = txt.trim().trim_end_matches(suffix).trim().parse::<i32>()
-    {
-        let clamped = parsed.clamp(min, max);
-        if clamped != value {
-            out = Some(clamped);
+        let hit = ui.interact(box_r, egui::Id::NULL.with((id_salt, "box_hit")), Sense::click());
+        if hit.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+        let disp = format!("{value}{suffix}");
+        let gal = ui.painter().layout_no_wrap(
+            disp.clone(),
+            egui::FontId::new(11.5, egui::FontFamily::Proportional),
+            Color32::WHITE,
+        );
+        let gpos = Pos2::new(
+            (box_r.center().x - gal.size().x * 0.5).round(),
+            (box_r.center().y - gal.size().y * 0.5).round(),
+        );
+        ui.painter().galley(gpos, gal, Color32::TRANSPARENT);
+        if hit.clicked() {
+            let len = disp.chars().count();
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ed_id, disp);
+                d.insert_temp(active_id, true);
+            });
+            let mut ts = egui::TextEdit::load_state(ui.ctx(), ed_id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+            ts.store(ui.ctx(), ed_id);
+            ui.ctx().memory_mut(|m| m.request_focus(ed_id));
         }
     }
 
-    if let Some(dir) = paint_up_down_stepper(ui, step_r, id_salt, step_bg, step_hover) {
+    if let Some(dir) = paint_up_down_stepper(ui, step_r, id_salt, step_bg, step_hover, editor_icons) {
         let clamped = (value + dir).clamp(min, max);
         if clamped != value {
             out = Some(clamped);
+            ui.ctx().data_mut(|d| d.insert_temp(active_id, false));
         }
     }
     out
 }
 
-/// Paints a rounded color swatch box + dropdown arrow (`56px` swatch + `22px` chevron).
+/// Paints CapCut `VEColorComboBox` (`84×22`, `radius: 4`, borderless `64×18` `radius: 2` color swatch
+/// + `downPull.svg` right dropdown arrow).
 fn paint_color_swatch_combo(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -3779,6 +4016,7 @@ fn paint_color_swatch_combo(
     rgba: [u8; 4],
     bg: Color32,
     hover_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> bool {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
     let frame_bg = if resp.hovered() {
@@ -3788,41 +4026,43 @@ fn paint_color_swatch_combo(
         bg
     };
     ui.painter().rect_filled(rect, CornerRadius::same(4), frame_bg);
-    let swatch_r = Rect::from_min_max(
+    // CapCut `VEColorComboBox`: `width: 64`, `height: 18`, `radius: 2`, `leftMargin: 2`, `topMargin: 2` (no border).
+    let swatch_w = (rect.width() - 20.0).max(18.0);
+    let swatch_r = Rect::from_min_size(
         Pos2::new(rect.min.x + 2.0, rect.min.y + 2.0),
-        Pos2::new((rect.max.x - 20.0).max(rect.min.x + 18.0), rect.max.y - 2.0),
+        Vec2::new(swatch_w, (rect.height() - 4.0).max(6.0)),
     );
     ui.painter().rect_filled(
         swatch_r,
-        CornerRadius::same(3),
+        CornerRadius::same(2),
         Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
     );
-    ui.painter().rect_stroke(
-        swatch_r,
-        CornerRadius::same(3),
-        Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
-        StrokeKind::Inside,
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let arrow_r = Rect::from_center_size(
+        Pos2::new((rect.max.x - 9.0).round(), rect.center().y.round()),
+        Vec2::new(14.0, 8.0),
     );
-    paint_chevron(
-        ui.painter(),
-        Pos2::new(rect.max.x - 10.0, rect.center().y),
-        false,
+    ui.painter().image(
+        editor_icons.text_color_chevron.id(),
+        arrow_r,
+        uv,
         if resp.hovered() {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xD0, 0xD0, 0xD8)
+            Color32::from_rgb(0xEB, 0xEB, 0xEB)
         },
     );
     resp.clicked()
 }
 
-/// Paints CapCut 10.0's floating 12-swatch color picker popover (`#2B2B2E`).
+/// Paints CapCut 10.0's floating 12-swatch color picker `LVPopupWindow` (`#303030` + soft shadow)
+/// and returns `(picked_rgba, should_close, pointer_over_popup)`.
 fn show_color_picker_popup(
     ui: &mut egui::Ui,
     anchor: Rect,
     current_rgba: [u8; 4],
     cleartype_text: &mut ClearTypeTextCache,
-) -> (Option<[u8; 4]>, bool) {
+) -> (Option<[u8; 4]>, bool, bool) {
     const SWATCHES: [[u8; 4]; 12] = [
         [255, 255, 255, 255],
         [0, 0, 0, 255],
@@ -3848,6 +4088,8 @@ fn show_color_picker_popup(
         d.insert_temp(egui::Id::NULL.with("ed_cap_color_popup_rect"), pop_rect);
     });
 
+    let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+    let over_popup = pointer_pos.is_some_and(|p| pop_rect.contains(p) || anchor.contains(p));
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ui.input(|i| i.pointer.any_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
@@ -3858,18 +4100,25 @@ fn show_color_picker_popup(
     }
 
     let mut picked: Option<[u8; 4]> = None;
-    let pop_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30);
     egui::Area::new(egui::Id::NULL.with("ed_cap_color_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(pop_pos)
         .constrain(false)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::click_and_drag());
+            let shadow = egui::Shadow {
+                offset: [0, 6],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_black_alpha(128),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
             ui.painter().rect(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(8),
                 pop_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x48)),
+                Stroke::new(1.0, Color32::from_rgb(0x27, 0x27, 0x29)),
                 StrokeKind::Inside,
             );
             let hex = format!("#{:02X}{:02X}{:02X}", current_rgba[0], current_rgba[1], current_rgba[2]);
@@ -3917,135 +4166,182 @@ fn show_color_picker_popup(
                 }
             }
         });
-    (picked, close)
+    (picked, close, over_popup)
 }
 
-/// Paints CapCut 10.0's right-side `< ◇ >` keyframe diamond cluster.
-fn paint_keyframe_cluster(
+/// Action returned by CapCut 10.0's right-side `VEKeyFrame` `< ◇ >` cluster.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyframeClusterAction {
+    prev_clicked: bool,
+    toggle_clicked: bool,
+    next_clicked: bool,
+}
+
+/// Paints CapCut 10.0's `VEKeyFrame` `< ◇ >` cluster using exact REA SVGs (`left_active`/`noactive`,
+/// `addpoint_unhovered`/`hovered` with `+`, `added_unhovered`/`hovered` with `-`, `right_active`/`noactive`).
+#[allow(clippy::too_many_arguments)]
+fn paint_keyframe_cluster_live(
     ui: &mut egui::Ui,
     right_x: f32,
     center_y: f32,
     id_salt: &str,
-    active: bool,
-) -> bool {
-    let cluster_r = Rect::from_min_size(Pos2::new(right_x - 34.0, center_y - 9.0), Vec2::new(34.0, 18.0));
-    let dia_r = Rect::from_center_size(cluster_r.center(), Vec2::splat(14.0));
-    let resp = ui.interact(dia_r, egui::Id::NULL.with(id_salt), Sense::click());
-    let mut_col = Color32::from_rgb(0x6E, 0x6E, 0x76);
-    let cy = cluster_r.center().y.round();
-    let lx = (cluster_r.min.x + 4.0).round();
-    let rx = (cluster_r.max.x - 4.0).round();
-    let chev_st = Stroke::new(1.1, mut_col);
-    ui.painter().line_segment([Pos2::new(lx + 2.0, cy - 3.0), Pos2::new(lx - 1.0, cy)], chev_st);
-    ui.painter().line_segment([Pos2::new(lx - 1.0, cy), Pos2::new(lx + 2.0, cy + 3.0)], chev_st);
-    ui.painter().line_segment([Pos2::new(rx - 2.0, cy - 3.0), Pos2::new(rx + 1.0, cy)], chev_st);
-    ui.painter().line_segment([Pos2::new(rx + 1.0, cy), Pos2::new(rx - 2.0, cy + 3.0)], chev_st);
+    has_current: bool,
+    has_prev: bool,
+    has_next: bool,
+    editor_icons: &EditorIconTextures,
+) -> KeyframeClusterAction {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let cy = center_y.round();
+    let prev_r = Rect::from_center_size(Pos2::new((right_x - 28.0).round(), cy), Vec2::new(10.0, 16.0));
+    let dia_r = Rect::from_center_size(Pos2::new((right_x - 16.0).round(), cy), Vec2::new(14.0, 17.0));
+    let next_r = Rect::from_center_size(Pos2::new((right_x - 4.0).round(), cy), Vec2::new(10.0, 16.0));
 
-    let dc = dia_r.center();
-    let r = 4.2;
-    let pts = vec![
-        Pos2::new(dc.x, dc.y - r),
-        Pos2::new(dc.x + r, dc.y),
-        Pos2::new(dc.x, dc.y + r),
-        Pos2::new(dc.x - r, dc.y),
-    ];
-    let dia_col = if active {
-        rgb(EditorPalette::BRAND_CYAN)
-    } else if resp.hovered() {
+    let prev_resp = ui.interact(prev_r, egui::Id::NULL.with((id_salt, "prev")), Sense::click());
+    let dia_resp = ui.interact(dia_r, egui::Id::NULL.with(id_salt), Sense::click());
+    let next_resp = ui.interact(next_r, egui::Id::NULL.with((id_salt, "next")), Sense::click());
+
+    if (prev_resp.hovered() && has_prev)
+        || dia_resp.hovered()
+        || (next_resp.hovered() && has_next)
+    {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0xD8, 0xD8, 0xE2)
-    } else {
-        Color32::from_rgb(0x88, 0x88, 0x92)
-    };
-    if active {
-        ui.painter().add(egui::Shape::convex_polygon(pts, dia_col, Stroke::NONE));
-    } else {
-        ui.painter().add(egui::Shape::closed_line(pts, Stroke::new(1.15, dia_col)));
     }
-    resp.clicked()
+
+    let left_tex = if has_prev {
+        editor_icons.kf_left_active.id()
+    } else {
+        editor_icons.kf_left_inactive.id()
+    };
+    let left_icon_r = Rect::from_center_size(prev_r.center(), Vec2::new(6.0, 16.0));
+    ui.painter().image(
+        left_tex,
+        left_icon_r,
+        uv,
+        if has_prev && prev_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xEB, 0xEB, 0xEB) },
+    );
+
+    let dia_tex = match (has_current, dia_resp.hovered()) {
+        (true, true) => editor_icons.kf_added_hovered.id(),
+        (true, false) => editor_icons.kf_added_unhovered.id(),
+        (false, true) => editor_icons.kf_add_hovered.id(),
+        (false, false) => editor_icons.kf_add_unhovered.id(),
+    };
+    let dia_icon_r = Rect::from_center_size(dia_r.center(), Vec2::new(12.0, 17.0));
+    ui.painter().image(dia_tex, dia_icon_r, uv, Color32::WHITE);
+
+    let right_tex = if has_next {
+        editor_icons.kf_right_active.id()
+    } else {
+        editor_icons.kf_right_inactive.id()
+    };
+    let right_icon_r = Rect::from_center_size(next_r.center(), Vec2::new(6.0, 16.0));
+    ui.painter().image(
+        right_tex,
+        right_icon_r,
+        uv,
+        if has_next && next_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xEB, 0xEB, 0xEB) },
+    );
+
+    if has_prev {
+        let _ = prev_resp.clone().on_hover_text("Previous keyframe");
+    }
+    let _ = dia_resp
+        .clone()
+        .on_hover_text(if has_current { "Delete keyframe" } else { "Add keyframe" });
+    if has_next {
+        let _ = next_resp.clone().on_hover_text("Next keyframe");
+    }
+
+    KeyframeClusterAction {
+        prev_clicked: has_prev && prev_resp.clicked(),
+        toggle_clicked: dia_resp.clicked(),
+        next_clicked: has_next && next_resp.clicked(),
+    }
 }
 
-/// Paints CapCut 10.0's 6-mode `Alignment` bar (`Left`, `Center`, `Right`, `V-Left`, `V-Center`, `V-Right`).
+/// Paints CapCut 10.0's 6-mode `Alignment` bar (`item_9d18cfa.qml:964-1058`: uniform `#3B3B3B`
+/// `208×22` pill, `leftMargin: 6`, `spacing: 8`, 6 × `14×14` REA SVGs switching from default
+/// `0.5` opacity to crisp bright `0.9` selected white with zero inner cell box).
 fn paint_alignment_bar(
     ui: &mut egui::Ui,
     rect: Rect,
     active: CaptionTextAlignment,
     bg: Color32,
-    hover_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<CaptionTextAlignment> {
-    const MODES: [CaptionTextAlignment; 6] = [
-        CaptionTextAlignment::Left,
-        CaptionTextAlignment::Center,
-        CaptionTextAlignment::Right,
-        CaptionTextAlignment::VerticalLeft,
-        CaptionTextAlignment::VerticalCenter,
-        CaptionTextAlignment::VerticalRight,
+    let modes: [(CaptionTextAlignment, egui::TextureId, egui::TextureId, &str); 6] = [
+        (
+            CaptionTextAlignment::Left,
+            editor_icons.text_align_left_sel.id(),
+            editor_icons.text_align_left_def.id(),
+            "Align left",
+        ),
+        (
+            CaptionTextAlignment::Center,
+            editor_icons.text_align_hcenter_sel.id(),
+            editor_icons.text_align_hcenter_def.id(),
+            "Align center",
+        ),
+        (
+            CaptionTextAlignment::Right,
+            editor_icons.text_align_right_sel.id(),
+            editor_icons.text_align_right_def.id(),
+            "Align right",
+        ),
+        (
+            CaptionTextAlignment::VerticalLeft,
+            editor_icons.text_align_vtop_sel.id(),
+            editor_icons.text_align_vtop_def.id(),
+            "Vertical align top",
+        ),
+        (
+            CaptionTextAlignment::VerticalCenter,
+            editor_icons.text_align_vcenter_sel.id(),
+            editor_icons.text_align_vcenter_def.id(),
+            "Vertical align center",
+        ),
+        (
+            CaptionTextAlignment::VerticalRight,
+            editor_icons.text_align_vbottom_sel.id(),
+            editor_icons.text_align_vbottom_def.id(),
+            "Vertical align bottom",
+        ),
     ];
-    ui.painter().rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x32, 0x32, 0x36));
-    let cell_w = rect.width() / 6.0;
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    let pad_x = (rect.width() * (6.0 / 208.0)).clamp(2.0, 6.0);
+    let inner_w = (rect.width() - pad_x * 2.0).max(60.0);
+    let slot_step = inner_w / 6.0;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut selected: Option<CaptionTextAlignment> = None;
 
-    for (i, &mode) in MODES.iter().enumerate() {
+    for (i, &(mode, sel_tex, def_tex, tip)) in modes.iter().enumerate() {
         let cr = Rect::from_min_max(
-            Pos2::new((rect.min.x + (i as f32) * cell_w).round(), rect.min.y),
+            Pos2::new((rect.min.x + pad_x + (i as f32) * slot_step).round(), rect.min.y),
             Pos2::new(
                 if i == 5 {
-                    rect.max.x
+                    rect.max.x - pad_x
                 } else {
-                    (rect.min.x + ((i + 1) as f32) * cell_w).round()
+                    (rect.min.x + pad_x + ((i + 1) as f32) * slot_step).round()
                 },
                 rect.max.y,
             ),
         );
         let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_align_btn", i)), Sense::click());
-        let is_act = active == mode;
-        if is_act {
-            ui.painter().rect_filled(cr, CornerRadius::same(4), bg);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(cr, CornerRadius::same(4), hover_bg);
-        }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let col = if is_act || resp.hovered() {
+        let is_act = active == mode;
+        let tex = if is_act || resp.hovered() { sel_tex } else { def_tex };
+        let tint = if is_act {
             Color32::WHITE
+        } else if resp.hovered() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 215)
         } else {
-            Color32::from_rgb(0x94, 0x94, 0x9E)
+            Color32::WHITE
         };
-        let st = Stroke::new(1.25, col);
-        let c = cr.center();
-        match mode {
-            CaptionTextAlignment::Left | CaptionTextAlignment::Center | CaptionTextAlignment::Right => {
-                let widths = [11.0_f32, 7.0, 11.0, 7.0];
-                let x_left = c.x - 5.5;
-                let x_right = c.x + 5.5;
-                for (li, &w) in widths.iter().enumerate() {
-                    let ly = (c.y - 4.5 + (li as f32) * 3.0).round();
-                    let (x0, x1) = match mode {
-                        CaptionTextAlignment::Left => (x_left, x_left + w),
-                        CaptionTextAlignment::Right => (x_right - w, x_right),
-                        _ => (c.x - w * 0.5, c.x + w * 0.5),
-                    };
-                    ui.painter().line_segment([Pos2::new(x0, ly), Pos2::new(x1, ly)], st);
-                }
-            }
-            CaptionTextAlignment::VerticalLeft
-            | CaptionTextAlignment::VerticalCenter
-            | CaptionTextAlignment::VerticalRight => {
-                let heights = [10.0_f32, 6.0, 10.0];
-                let y_top = c.y - 5.0;
-                let y_bot = c.y + 5.0;
-                for (ci, &h) in heights.iter().enumerate() {
-                    let lx = (c.x - 3.6 + (ci as f32) * 3.6).round();
-                    let (y0, y1) = match mode {
-                        CaptionTextAlignment::VerticalLeft => (y_top, y_top + h),
-                        CaptionTextAlignment::VerticalRight => (y_bot - h, y_bot),
-                        _ => (c.y - h * 0.5, c.y + h * 0.5),
-                    };
-                    ui.painter().line_segment([Pos2::new(lx, y0), Pos2::new(lx, y1)], st);
-                }
-            }
-        }
+        let icon_r = Rect::from_center_size(cr.center().round(), Vec2::splat(14.0));
+        ui.painter().image(tex, icon_r, uv, tint);
+        let _ = resp.clone().on_hover_text(tip);
         if resp.clicked() {
             selected = Some(mode);
         }
@@ -4250,6 +4546,7 @@ fn paint_collapsible_section_header(
     show_reset: bool,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> SectionHeaderAction {
     let mut act = SectionHeaderAction {
         toggled_enable: false,
@@ -4311,7 +4608,7 @@ fn paint_collapsible_section_header(
         act.toggled_expand = true;
     }
 
-    paint_keyframe_cluster(ui, rect.max.x, cy, &format!("{id_salt}_kf"), false);
+    let _ = paint_keyframe_cluster_live(ui, rect.max.x, cy, &format!("{id_salt}_kf"), false, false, false, editor_icons);
     if show_reset {
         let rst_pos = Pos2::new(rect.max.x - 48.0, cy);
         if paint_reset_circle_arrow(ui, rst_pos, egui::Id::NULL.with((id_salt, "rst"))) {
@@ -4367,6 +4664,7 @@ fn paint_slider_num_stepper_kf(
     box_dark_bg: Color32,
     ctrl_fill: Color32,
     ctrl_hover: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<i32> {
     cleartype_text.paint_left_center_w(
         ui,
@@ -4435,10 +4733,11 @@ fn paint_slider_num_stepper_kf(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        editor_icons,
     ) {
         updated = Some(v);
     }
-    paint_keyframe_cluster(ui, right_x, cy, &format!("{id_salt}_kf"), false);
+    let _ = paint_keyframe_cluster_live(ui, right_x, cy, &format!("{id_salt}_kf"), false, false, false, editor_icons);
     updated
 }
 
@@ -4482,6 +4781,7 @@ fn paint_position_xy_row(
     box_dark_bg: Color32,
     ctrl_fill: Color32,
     ctrl_hover: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> (Option<i32>, Option<i32>) {
     let row_h = 22.0;
     let cy = (y + row_h * 0.5).round();
@@ -4503,6 +4803,7 @@ fn paint_position_xy_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        editor_icons,
     );
     cleartype_text.paint_left_center_w(
         ui,
@@ -4526,6 +4827,7 @@ fn paint_position_xy_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        editor_icons,
     );
     cleartype_text.paint_left_center_w(
         ui,
@@ -4536,7 +4838,7 @@ fn paint_position_xy_row(
         Color32::from_rgb(0x78, 0x78, 0x84),
         box_dark_bg,
     );
-    paint_keyframe_cluster(ui, right_x, cy, "ed_cap_tf_pos_kf", false);
+    let _ = paint_keyframe_cluster_live(ui, right_x, cy, "ed_cap_tf_pos_kf", false, false, false, editor_icons);
     (nx, ny)
 }
 
@@ -4555,6 +4857,7 @@ fn paint_plane_rotation_row(
     box_dark_bg: Color32,
     ctrl_fill: Color32,
     ctrl_hover: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<f32> {
     let row_h = 22.0;
     let cy = (y + row_h * 0.5).round();
@@ -4580,6 +4883,7 @@ fn paint_plane_rotation_row(
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
+        editor_icons,
     ) {
         updated = Some(v as f32);
     }
@@ -4611,7 +4915,7 @@ fn paint_plane_rotation_row(
     ui.painter().line_segment([knob_c, rim], Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)));
     ui.painter().circle_filled(rim, 1.8, Color32::WHITE);
 
-    paint_keyframe_cluster(ui, right_x, cy, "ed_cap_tf_rot_kf", false);
+    let _ = paint_keyframe_cluster_live(ui, right_x, cy, "ed_cap_tf_rot_kf", false, false, false, editor_icons);
     updated
 }
 
@@ -4714,7 +5018,7 @@ fn paint_canvas_snap_bar(
     picked
 }
 
-/// Paints a labeled color swatch combo row and returns its anchor `Rect` if visible in `clip_bounds`.
+/// Paints a labeled CapCut `VEColorComboBox` (`84×22`) row and returns `(anchor_rect, label_double_clicked)`.
 #[allow(clippy::too_many_arguments)]
 fn paint_color_swatch_row_slot(
     ui: &mut egui::Ui,
@@ -4731,9 +5035,15 @@ fn paint_color_swatch_row_slot(
     panel_bg: Color32,
     ctrl_fill: Color32,
     ctrl_hover: Color32,
-) -> Rect {
+    editor_icons: &EditorIconTextures,
+) -> (Rect, bool) {
     let row_h = 22.0;
     let cy = (y + row_h * 0.5).round();
+    let lbl_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(56.0, row_h));
+    let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((id_salt, "lbl")), Sense::click());
+    if lbl_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(left_x, cy),
@@ -4743,17 +5053,18 @@ fn paint_color_swatch_row_slot(
         lbl_fg,
         panel_bg,
     );
-    let swatch_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(78.0, row_h));
+    let lbl_dbl = lbl_resp.double_clicked() || lbl_resp.triple_clicked();
+    let swatch_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(84.0, row_h));
     if !swatch_box.intersect(clip_bounds).is_positive() {
-        return Rect::NOTHING;
+        return (Rect::NOTHING, lbl_dbl);
     }
-    if paint_color_swatch_combo(ui, swatch_box, id_salt, rgba, ctrl_fill, ctrl_hover) {
+    if paint_color_swatch_combo(ui, swatch_box, id_salt, rgba, ctrl_fill, ctrl_hover, editor_icons) {
         let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
         let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
         let next_slot: u8 = if cur_slot == slot_id { 0 } else { slot_id };
         ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
     }
-    swatch_box
+    (swatch_box, lbl_dbl)
 }
 
 /// Draws the divider + collapsible checkbox header for an effect section and returns `(action, expanded)`.
@@ -4769,6 +5080,7 @@ fn begin_collapsible_effect_section(
     show_reset: bool,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> (SectionHeaderAction, bool) {
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(inner_w, 1.0)),
@@ -4788,6 +5100,7 @@ fn begin_collapsible_effect_section(
         show_reset,
         cleartype_text,
         panel_bg,
+        editor_icons,
     );
     (act, expanded)
 }
