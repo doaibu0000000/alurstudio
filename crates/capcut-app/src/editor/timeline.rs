@@ -5306,10 +5306,12 @@ pub(super) fn paint_timeline_clip(
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
                 .round();
             // CapCut 10.0 active effect & live worker progress pills (`MainTimeLineSegmentVideo.qml`):
-            // while `Stabilize` is analyzing, show `[Applying...]` cleanly (suppressing duplicate
-            // `[Stabilize]` badge until completion, when it switches to `[Stabilize]`).
+            // - `Stabilize` analyzing -> `[Applying...]` (suppressing duplicate `[Stabilize]` until done)
+            // - `Enhance quality` queued/enhancing -> `[In line to enhance image quality...]` /
+            //   `[Enhancing...]` (suppressing duplicate `[Enhance quality]` until done)
             if !is_audio_only {
                 let stab_processing = ui_state.stabilize_progress_pct.contains_key(&clip.id);
+                let enh_phase = ui_state.enhance_quality_progress.get(&clip.id).copied();
                 if stab_processing {
                     let applying_txt = "Applying...";
                     let aw = cleartype_text.measure_width(
@@ -5337,7 +5339,37 @@ pub(super) fn paint_timeline_clip(
                         );
                         cursor_x = (a_rect.max.x + 4.0).round();
                     }
-                } else if let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id) {
+                }
+                if let Some(phase) = enh_phase {
+                    let enh_txt = ::timeline::format_enhance_quality_timeline_pill(phase);
+                    let ew = cleartype_text.measure_width(
+                        ui,
+                        enh_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    if cursor_x < vis_head.max.x {
+                        let e_rect = Rect::from_min_size(
+                            Pos2::new(cursor_x, pill_y),
+                            Vec2::new((ew + 6.0).round(), pill_h),
+                        );
+                        ui.painter().rect_filled(e_rect, CornerRadius::same(2), pill_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(e_rect.min.x + 3.0, e_rect.center().y.round()),
+                            enh_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        cursor_x = (e_rect.max.x + 4.0).round();
+                    }
+                } else if !stab_processing
+                    && let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id)
+                {
                     let prog_txt = format!("{label} {pct}%");
                     let prog_bg = Color32::from_rgb(0x00, 0x6D, 0x75);
                     let pw = cleartype_text.measure_width(
@@ -5367,7 +5399,9 @@ pub(super) fn paint_timeline_clip(
                     }
                 }
                 for badge in clip.active_effect_badges() {
-                    if stab_processing && badge == "Stabilize" {
+                    if (stab_processing && badge == "Stabilize")
+                        || (enh_phase.is_some() && badge == "Enhance quality")
+                    {
                         continue;
                     }
                     if cursor_x >= vis_head.max.x {
