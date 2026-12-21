@@ -41,6 +41,7 @@ mod ai_avatar_panel_ui;
 mod ai_avatar_thumbs;
 mod audio_library_ui;
 mod auto_captions_engine;
+mod auto_removal_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
 mod effect_thumbs;
