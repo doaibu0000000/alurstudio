@@ -28010,3 +28010,204 @@ fn capcut_10_text_font_size_veslider_drag_numeric_9999_dblclick_reset_and_undo()
         15.0
     );
 }
+
+#[test]
+fn capcut_10_player_default_text_scales_linearly_without_wrapping_clips_to_frame_and_bounds_atlas() {
+    use super::player::{
+        compute_player_frame_rect_zoomed, resolve_active_caption_box_layouts, show_player_panel,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextScalingParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Exact 16:9 CapCut 10.0 Player frame (`381×215`) from reference video.
+    let frame_rect = Rect::from_min_size(Pos2::new(869.0, 217.0), Vec2::new(381.0, 215.0));
+    let measure_at = |font_size: f32, st: &mut EditorWorkspaceState| {
+        if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+            clip.text = "Default text".to_owned();
+            clip.fixed_width_norm = None;
+            let ts = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            ts.font_size = font_size;
+        }
+        let mut layouts = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| {
+                layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, st);
+            },
+        )
+        .textures_delta
+        .clear();
+        layouts.into_iter().find(|l| l.clip_id == tid).unwrap()
+    };
+
+    let l8 = measure_at(8.0, &mut st);
+    let l15 = measure_at(15.0, &mut st);
+    let l38 = measure_at(38.0, &mut st);
+    let l56 = measure_at(56.0, &mut st);
+    let l75 = measure_at(75.0, &mut st);
+    let l129 = measure_at(129.0, &mut st);
+    let l300 = measure_at(300.0, &mut st);
+    let l500 = measure_at(500.0, &mut st);
+
+    // 1. Single-line non-wrapping across ALL sizes (`8..=500`) when `fixed_width_norm == None`.
+    for (label, lay) in [
+        ("8", &l8),
+        ("15", &l15),
+        ("38", &l38),
+        ("56", &l56),
+        ("75", &l75),
+        ("129", &l129),
+        ("300", &l300),
+        ("500", &l500),
+    ] {
+        assert_eq!(
+            lay.primary_lines,
+            vec!["Default text".to_owned()],
+            "Default text at sz={label} must stay single-line without premature auto-wrap"
+        );
+        assert!(
+            lay.font_id.size <= ::timeline::TEXT_RASTER_LARGE_BUCKET_PX + 1e-3,
+            "atlas raster size at sz={label} must stay bounded <= 192px (got {})",
+            lay.font_id.size
+        );
+        assert!(
+            (lay.font_id.size * lay.font_gpu_scale - lay.desired_font_px).abs() < 0.05,
+            "raster*gpu_scale must equal desired_font_px at sz={label}"
+        );
+    }
+
+    // 2. Linear unclipped growth matching CapCut 10.0 video (`frame_021`, `frame_024`, `frame_030`, `frame_027`).
+    assert!((l15.desired_font_px - 41.26).abs() < 0.3);
+    assert!((l38.desired_font_px - 104.5).abs() < 0.5);
+    assert!((l56.desired_font_px - 154.0).abs() < 0.6);
+    assert!(l300.desired_font_px > 800.0 && (l300.desired_font_px / l15.desired_font_px - 20.0).abs() < 0.05);
+    assert!(l500.desired_font_px > l300.desired_font_px * 1.6);
+    assert!(
+        l38.draw_rect.width() > frame_rect.width(),
+        "at sz=38 Default text must expand past 16:9 frame width (box_w={}, frame_w={})",
+        l38.draw_rect.width(),
+        frame_rect.width()
+    );
+    assert!(
+        l75.draw_rect.height() > frame_rect.height(),
+        "at sz=75 selection box height must exceed 16:9 frame height (box_h={}, frame_h={})",
+        l75.draw_rect.height(),
+        frame_rect.height()
+    );
+    assert!(
+        l300.draw_rect.width() > l15.draw_rect.width() * 15.0,
+        "at sz=300 Default text box must scale >15x from sz=15 without capping"
+    );
+
+    // 3. Explicit `\n` splits lines; explicit `fixed_width_norm` still wraps cleanly.
+    if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+        clip.text = "Hello\nWorld".to_owned();
+        clip.text_style.as_mut().unwrap().font_size = 38.0;
+    }
+    let mut nl_layouts = Vec::new();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            nl_layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, &st);
+        },
+    )
+    .textures_delta
+    .clear();
+    assert_eq!(nl_layouts[0].primary_lines, vec!["Hello", "World"]);
+
+    if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+        clip.text = "Default text".to_owned();
+        clip.fixed_width_norm = Some(0.45);
+        clip.text_style.as_mut().unwrap().font_size = 15.0;
+    }
+    let mut wrap_layouts = Vec::new();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            wrap_layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, &st);
+        },
+    )
+    .textures_delta
+    .clear();
+    assert!(
+        wrap_layouts[0].primary_lines.len() >= 2,
+        "explicit fixed_width_norm must still wrap Text overlays"
+    );
+
+    // 4. Full Player render at sz=75 clips EVERY text primitive strictly inside the black video frame
+    //    while keeping the white selection frame & rotate handle visible in the outer canvas margins!
+    if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+        clip.fixed_width_norm = None;
+        clip.text_style.as_mut().unwrap().font_size = 75.0;
+    }
+    st.timeline_playhead_secs = 1.0;
+    let player_rect = Rect::from_min_size(Pos2::new(860.0, 44.0), Vec2::new(398.0, 560.0));
+    let body_top = player_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let ctrl_top = player_rect.max.y - EditorLayoutMetrics::PLAYER_CONTROL_HEIGHT;
+    let canvas_rect = Rect::from_min_max(
+        Pos2::new(player_rect.min.x + 8.0, body_top + 1.0),
+        Pos2::new(player_rect.max.x - 8.0, ctrl_top - 8.0),
+    );
+    let (expected_frame, _) = compute_player_frame_rect_zoomed(canvas_rect, 1920.0, 1080.0, 1.0, 1.0);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    out.textures_delta.clear();
+    let mut saw_text_shape = false;
+    for clipped in &out.shapes {
+        if let egui::Shape::Text(ts) = &clipped.shape {
+            if ts.galley.job.text == "Default text" {
+                saw_text_shape = true;
+                assert!(
+                    clipped.clip_rect.min.y >= expected_frame.min.y - 1.0
+                        && clipped.clip_rect.max.y <= expected_frame.max.y + 1.0
+                        && clipped.clip_rect.min.x >= expected_frame.min.x - 1.0
+                        && clipped.clip_rect.max.x <= expected_frame.max.x + 1.0,
+                    "Default text glyphs must be strictly clipped to black video frame {:?}, got clip_rect {:?}",
+                    expected_frame,
+                    clipped.clip_rect
+                );
+            }
+        }
+    }
+    assert!(saw_text_shape, "expected rendered Default text shape inside Player frame");
+
+    // 5. Hovering `Default text` card triggers clean `"Previewing — Text"` render without panics.
+    ui_st.default_text_card_hovered = true;
+    let mut hover_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    hover_out.textures_delta.clear();
+    assert!(
+        hover_out.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(ts) if ts.galley.job.text == "Default text")),
+        "hovering Default text card must render clean Previewing — Text overlay"
+    );
+}
