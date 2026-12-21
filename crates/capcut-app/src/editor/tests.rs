@@ -29048,3 +29048,111 @@ bentuk vektor dengan";
         "Selected text box in Player must stroke 1px PLAYER_EDIT_BORDER_COLOR (#C8C8C8), not pure #FFFFFF"
     );
 }
+
+#[test]
+fn capcut_10_player_all_fonts_normalize_line_gap_and_extreme_hhea_bounds_like_douyinsans() {
+    use super::player::{
+        layout_caption_line_scaled_for_test, resolve_active_caption_box_layouts,
+    };
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::app::base_font_definitions());
+
+    let mut st = EditorWorkspaceState::new_project("FontMetricsParity", "C:/Drafts");
+    let tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    let frame_rect = Rect::from_min_size(Pos2::new(14.0, 194.0), Vec2::new(382.0, 215.0));
+
+    // Measure default System font first as the `45px` CapCut baseline.
+    let measure_font = |font_name: &str, text: &str, st: &mut EditorWorkspaceState| {
+        if let Some(clip) = st.caption_clips.iter_mut().find(|c| c.id == tid) {
+            clip.text = text.to_owned();
+            clip.fixed_width_norm = None;
+            let ts = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            ts.font_family = font_name.to_owned();
+            ts.font_size = 15.0;
+            ts.line_spacing = 0.0;
+        }
+        let mut layouts = Vec::new();
+        let mut ink_bounds = Rect::NOTHING;
+        // Run 2 frames so dynamic `.ttf`/`.otf` `ctx.set_fonts(...)` loads apply on frame 2.
+        for _ in 0..2 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 650.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, st);
+                    if let Some(lay) = layouts.iter().find(|l| l.clip_id == tid) {
+                        let gal = layout_caption_line_scaled_for_test(
+                            ui.painter(),
+                            lay.primary_lines.first().map_or("", String::as_str),
+                            &lay.font_id,
+                            lay.font_gpu_scale,
+                        );
+                        ink_bounds = gal.mesh_bounds;
+                    }
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        (
+            layouts.into_iter().find(|l| l.clip_id == tid).unwrap(),
+            ink_bounds,
+        )
+    };
+
+    let (sys_lay, sys_ink) = measure_font("System", "Default text", &mut st);
+    assert!((43.0..=47.0).contains(&sys_lay.draw_rect.height()));
+    assert!(sys_ink.is_positive() && sys_ink.max.y <= sys_lay.draw_rect.height());
+
+    // DouyinSans (`hhea.lineGap = 1000`, raw `epaint` row_height = `2.0 * em = 67px` -> `71px` box):
+    // must match CapCut's tight `45px` centered box with ZERO bottom empty void!
+    let (dy_lay, dy_ink) = measure_font("DouyinSans", "Default text", &mut st);
+    assert!(
+        (43.0..=47.0).contains(&dy_lay.draw_rect.height()),
+        "DouyinSans Default text box_h must match CapCut (~45px, NOT 71px!), got {}",
+        dy_lay.draw_rect.height()
+    );
+    assert!(
+        dy_ink.is_positive(),
+        "DouyinSans ink bounds must be positive"
+    );
+    let dy_pad_top = dy_lay.top_pad_for_test() + dy_ink.min.y;
+    let dy_pad_bot = dy_lay.draw_rect.height() - (dy_lay.top_pad_for_test() + dy_ink.max.y);
+    assert!(
+        dy_pad_top >= 6.0 && dy_pad_bot >= 6.0 && (dy_pad_top - dy_pad_bot).abs() <= 5.0,
+        "DouyinSans text must sit vertically centered inside box (pad_top={dy_pad_top:.1}, pad_bot={dy_pad_bot:.1}, box_h={:.1})",
+        dy_lay.draw_rect.height()
+    );
+
+    // 2-line DouyinSans must also grow cleanly by `34px` (`~79px`), never `100px+`.
+    let (dy2_lay, _) = measure_font("DouyinSans", "Default text\nLine 2", &mut st);
+    assert!(
+        (76.0..=82.0).contains(&dy2_lay.draw_rect.height()),
+        "2-line DouyinSans box_h must match CapCut (~79px), got {}",
+        dy2_lay.draw_rect.height()
+    );
+
+    // Also test diverse Windows & CapCut fonts (`Arial`, `Georgia`, `Segoe UI`, `Poppins`, `CC-Manga`)
+    // to ensure NONE produce inflated `hhea` empty voids or off-box glyphs.
+    for font in ["Arial", "Georgia", "Segoe UI", "Poppins", "CC-Manga"] {
+        let (lay, ink) = measure_font(font, "Default text", &mut st);
+        assert!(
+            (42.0..=52.0).contains(&lay.draw_rect.height()),
+            "Font '{font}' Default text box_h must stay compact CapCut height (~45px), got {}",
+            lay.draw_rect.height()
+        );
+        if ink.is_positive() {
+            let pt = lay.top_pad_for_test() + ink.min.y;
+            let pb = lay.draw_rect.height() - (lay.top_pad_for_test() + ink.max.y);
+            assert!(
+                pt >= 2.0 && pb >= 2.0,
+                "Font '{font}' ink must remain cleanly inside selection box (pad_top={pt:.1}, pad_bot={pb:.1})"
+            );
+        }
+    }
+}

@@ -3072,7 +3072,17 @@ fn paint_font_picker_row_label(
     );
     let galley = ui.painter().layout_job(job);
     let w = galley.size().x.min(max_text_w);
-    let draw_pos = Pos2::new(text_x, (center_y - galley.size().y * 0.5).round());
+    // Center on actual ink bounds so fonts with large `hhea.lineGap` / `hhea.descent`
+    // (e.g. `DouyinSans.otf`, `CC-Manga.ttf`) stay vertically centered inside the 28px row.
+    let ink_center_y = if galley.mesh_bounds.is_positive()
+        && galley.mesh_bounds.min.y.is_finite()
+        && galley.mesh_bounds.max.y.is_finite()
+    {
+        galley.mesh_bounds.center().y
+    } else {
+        galley.size().y * 0.5
+    };
+    let draw_pos = Pos2::new(text_x, (center_y - ink_center_y).round());
     ui.painter().galley(draw_pos, galley, Color32::TRANSPARENT);
     text_x + w
 }
