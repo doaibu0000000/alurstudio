@@ -716,7 +716,8 @@ pub fn render_stabilize_section(
     }
 }
 
-/// Renders CapCut 10.0 `Video > Basic > Enhance quality` (`[✓] Enhance quality 💎 ▲`, `Level ?`).
+/// Renders CapCut 10.0 `Video > Basic > Enhance quality` (`[✓] Enhance quality 💎 ▲`,
+/// right-aligned `Waiting...` / `Enhancing image quality... %.1f%` status summary, and `Level ?`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_enhance_quality_section(
     ui: &mut egui::Ui,
@@ -724,6 +725,7 @@ pub fn render_enhance_quality_section(
     enabled_state: UniformScaleCheckState,
     level: VideoEnhanceQualityLevel,
     level_is_mix: bool,
+    enhance_quality_phase: Option<::timeline::EnhanceQualityPhase>,
     scroll_rect: Rect,
     left_x: f32,
     right_x: f32,
@@ -736,6 +738,8 @@ pub fn render_enhance_quality_section(
     feedback: &mut VideoInspectorFeedback,
 ) {
     let mut expanded = state.enhance_quality_expanded;
+    let progress_summary =
+        enhance_quality_phase.map(::timeline::format_enhance_quality_inspector_summary);
     let (next_enabled, _, picked) = render_pro_combo_section(
         ui,
         "ed_venhq",
@@ -743,7 +747,7 @@ pub fn render_enhance_quality_section(
         "Level",
         Some(ENHANCE_QUALITY_LEVEL_TOOLTIP),
         false,
-        None,
+        progress_summary.as_deref(),
         enabled_state,
         &mut expanded,
         level,
@@ -764,7 +768,7 @@ pub fn render_enhance_quality_section(
     if let Some(enabled) = next_enabled {
         if state.set_enhance_quality_enabled(enabled) {
             feedback.pause_playback = true;
-            feedback.action = Some(VideoBasicAction::RefreshFxCache);
+            feedback.action = Some(VideoBasicAction::ToggleEnhanceQuality(enabled));
         }
         if enabled {
             state.enhance_quality_expanded = true;
@@ -774,7 +778,7 @@ pub fn render_enhance_quality_section(
         && state.set_enhance_quality_level(lvl)
     {
         feedback.pause_playback = true;
-        feedback.action = Some(VideoBasicAction::RefreshFxCache);
+        feedback.action = Some(VideoBasicAction::EnhanceQualityLevelSwitched);
     }
 }
 
@@ -2376,9 +2380,12 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
             apply_all_clicked = true;
         }
     } else if let Some(summary_txt) = header_summary {
-        // CapCut 10.0 `PanelSettingsGroup.qml` L207–214 (`LVFont.ButtonRegular11`, `LVColor.Grey1`).
+        // CapCut 10.0 `PanelSettingsGroup.qml` L207–214 (`LVFont.ButtonRegular11`, `LVColor.Grey1`,
+        // `limitSummaryWidth: CAPCUT` elides cleanly if Inspector panel is narrow).
         let summary_col = Color32::from_rgb(0x8E, 0x8E, 0x94);
-        let sum_w = cleartype_text.measure_width(
+        let min_x = caret_x + 10.0;
+        let max_summary_w = (right_x - min_x).max(24.0);
+        let raw_w = cleartype_text.measure_width(
             ui,
             summary_txt,
             11.0,
@@ -2386,12 +2393,41 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
             summary_col,
             panel_bg,
         );
-        let min_x = caret_x + 14.0;
-        let sum_x = (right_x - sum_w).max(min_x).round();
+        let (draw_summary, draw_w) = if raw_w <= max_summary_w {
+            (summary_txt.to_owned(), raw_w)
+        } else {
+            let mut s = summary_txt.to_owned();
+            while s.len() > 3 {
+                s.pop();
+                let cand = format!("{s}...");
+                let cw = cleartype_text.measure_width(
+                    ui,
+                    &cand,
+                    11.0,
+                    CtWeight::Regular,
+                    summary_col,
+                    panel_bg,
+                );
+                if cw <= max_summary_w {
+                    s = cand;
+                    break;
+                }
+            }
+            let fw = cleartype_text.measure_width(
+                ui,
+                &s,
+                11.0,
+                CtWeight::Regular,
+                summary_col,
+                panel_bg,
+            );
+            (s, fw)
+        };
+        let sum_x = (right_x - draw_w).max(min_x).round();
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(sum_x, hdr_cy),
-            summary_txt,
+            &draw_summary,
             11.0,
             CtWeight::Regular,
             summary_col,

@@ -49,6 +49,7 @@ pub fn show_video_inspector_panel(
     tab_scroll_x: &mut f32,
     saved_relight_presets: &[RelightPresetRecord],
     stabilize_progress_pct: Option<f32>,
+    enhance_quality_phase: Option<::timeline::EnhanceQualityPhase>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -671,6 +672,7 @@ pub fn show_video_inspector_panel(
                 eq_enabled,
                 eq_level,
                 eq_mix,
+                enhance_quality_phase,
                 scroll_rect,
                 left_x,
                 right_x,
