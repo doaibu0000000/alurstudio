@@ -18,7 +18,6 @@ pub(super) struct EmptyCtaLayout {
 /// `NewLoadTipPanel.qml` L290-302:
 /// `noDataTips1.width = Math.min(noDataPage.width - (linkTextInNewline ? 0 : noDataTips2.contentWidth) - 16, implicitWidth)`.
 #[must_use]
-#[allow(dead_code)]
 pub(super) fn compute_empty_cta_layout(
     body_width: f32,
     prefix_width: f32,
@@ -43,7 +42,6 @@ pub(super) fn compute_empty_cta_layout(
 /// `NewLoadTipPanel.qml` L263: `topMargin: 80` for the `48×48` empty icon box,
 /// clamped gracefully when the panel is vertically short so icon + caption stay inside `body_r`.
 #[must_use]
-#[allow(dead_code)]
 pub(super) fn compute_empty_icon_top(body_min_y: f32, body_height: f32, qml_top_margin: f32) -> f32 {
     let desired = body_min_y + qml_top_margin;
     let max_top = body_min_y + ((body_height - 76.0) * 0.5).max(8.0);
@@ -81,7 +79,6 @@ pub(super) fn compute_grid_columns(avail_width: f32, item_width: f32, item_spaci
 /// Greedy word-wrap reproducing Qt `Text.Wrap` inside `noDataTips1` so
 /// `"Your favorite items will appear here."` breaks into
 /// `["Your favorite items will appear", "here."]` at narrow CapCut panel widths.
-#[allow(dead_code)]
 pub(super) fn wrap_words_to_width<F>(text: &str, max_width: f32, mut measure: F) -> Vec<String>
 where
     F: FnMut(&str) -> f32,

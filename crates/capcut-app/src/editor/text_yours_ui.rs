@@ -16,7 +16,10 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph, paint_text_effect_art};
-use super::text_yours_layout::compute_category_pill_width;
+use super::text_yours_layout::{
+    compute_category_pill_width, compute_empty_cta_layout, compute_empty_icon_top,
+    wrap_words_to_width,
+};
 use super::{media_import, EditorIconTextures, EditorUiState};
 
 /// Active filter tab inside CapCut 10.0 `Text > Yours > Favorites` (`Effects | Text template`).
@@ -135,11 +138,22 @@ pub(super) fn show_text_yours_favorites_panel(
                 })
                 .collect();
             if fav_fx.is_empty() {
-                if paint_favorites_empty_with_cta(
+                if yst.commercial_only {
+                    paint_text_commercial_empty_state(
+                        ui,
+                        body_r,
+                        editor_icons,
+                        cleartype_text,
+                        panel_bg,
+                        uv,
+                    );
+                } else if paint_text_favorites_empty_with_cta(
                     ui,
                     body_r,
+                    editor_icons,
                     cleartype_text,
                     panel_bg,
+                    uv,
                     "View text effects",
                     "ed_txt_fav_view_effects",
                 ) {
@@ -169,11 +183,22 @@ pub(super) fn show_text_yours_favorites_panel(
                     .filter(|t| state.is_text_template_favorite(t.id))
                     .collect();
             if fav_tpls.is_empty() {
-                if paint_favorites_empty_with_cta(
+                if yst.commercial_only {
+                    paint_text_commercial_empty_state(
+                        ui,
+                        body_r,
+                        editor_icons,
+                        cleartype_text,
+                        panel_bg,
+                        uv,
+                    );
+                } else if paint_text_favorites_empty_with_cta(
                     ui,
                     body_r,
+                    editor_icons,
                     cleartype_text,
                     panel_bg,
+                    uv,
                     "View text templates",
                     "ed_txt_fav_view_templates",
                 ) {
@@ -357,6 +382,109 @@ pub(super) fn paint_commercial_filter_popup(
             *filter_popup_open = false;
         }
     }
+}
+
+/// Renders CapCut 10.0 `NewLoadTipPanel.qml` L258-349 empty state for `Text > Yours > Favorites`
+/// (`collection_empty_icon.svg` 48×48 + wrapped `"Your favorite items will appear here."` beside
+/// vertically centered cyan `"View text effects"` / `"View text templates"` CTA link).
+#[allow(clippy::too_many_arguments)]
+fn paint_text_favorites_empty_with_cta(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    link_label: &str,
+    link_id: &'static str,
+) -> bool {
+    let cx = body_r.center().x.round();
+    let icon_top = compute_empty_icon_top(body_r.min.y, body_r.height(), 80.0);
+    let icon_r = Rect::from_min_size(Pos2::new((cx - 24.0).round(), icon_top), Vec2::splat(48.0));
+    ui.painter()
+        .image(editor_icons.text_collection_empty.id(), icon_r, uv, Color32::WHITE);
+
+    let prefix = "Your favorite items will appear here.";
+    let muted_col = Color32::from_rgb(0x86, 0x86, 0x8C);
+    let cyan_col = rgb(EditorPalette::BRAND_CYAN);
+    let pre_w = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, muted_col, panel_bg);
+    let link_w = cleartype_text.measure_width(ui, link_label, 11.0, CtWeight::Regular, cyan_col, panel_bg);
+    let link_gap = 6.0_f32;
+    let layout = compute_empty_cta_layout(body_r.width(), pre_w, link_w + link_gap, false);
+
+    let lines = if layout.wrapped {
+        wrap_words_to_width(prefix, layout.prefix_max_width, |s| {
+            cleartype_text.measure_width(ui, s, 11.0, CtWeight::Regular, muted_col, panel_bg)
+        })
+    } else {
+        vec![prefix.to_owned()]
+    };
+    let line_h = 15.0_f32;
+    let block_h = (lines.len().max(1) as f32) * line_h;
+    let text_top = (icon_r.max.y + 4.0).round();
+    let start_x = (cx - layout.total_row_width * 0.5).max(body_r.min.x + 8.0).round();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let ly = (text_top + (idx as f32) * line_h + line_h * 0.5).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(start_x, ly),
+            line,
+            11.0,
+            CtWeight::Regular,
+            muted_col,
+            panel_bg,
+        );
+    }
+
+    let link_x = (start_x + layout.prefix_max_width + link_gap).round();
+    let link_cy = (text_top + block_h * 0.5).round();
+    let link_r = Rect::from_min_size(Pos2::new(link_x, link_cy - 10.0), Vec2::new(link_w + 4.0, 20.0));
+    let resp = ui.interact(link_r.intersect(body_r), egui::Id::NULL.with(link_id), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let link_col = if resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        cyan_col
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(link_r.min.x, link_cy),
+        link_label,
+        11.0,
+        CtWeight::Regular,
+        link_col,
+        panel_bg,
+    );
+    resp.clicked()
+}
+
+/// Renders CapCut 10.0 `NewLoadTipPanel.qml` L352-389 commercial empty placeholder
+/// (`media_common_empty_icon.svg` 49×48 + `"No available commercial materials yet"`).
+fn paint_text_commercial_empty_state(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+) {
+    let cx = body_r.center().x.round();
+    let icon_top = compute_empty_icon_top(body_r.min.y, body_r.height(), 80.0);
+    let icon_r = Rect::from_min_size(Pos2::new((cx - 24.5).round(), icon_top), Vec2::new(49.0, 48.0));
+    ui.painter()
+        .image(editor_icons.media_common_empty.id(), icon_r, uv, Color32::WHITE);
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(cx, (icon_r.max.y + 12.0).round()),
+        "No available commercial materials yet",
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x86, 0x86, 0x8C),
+        panel_bg,
+    );
 }
 
 pub(super) fn paint_favorites_empty_with_cta(

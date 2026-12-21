@@ -91,9 +91,7 @@ pub struct EditorIconTextures {
     pub import_from_device: TextureHandle,
     pub import_from_library: TextureHandle,
     pub favorites_empty_box: TextureHandle,
-    #[allow(dead_code)]
     pub text_collection_empty: TextureHandle,
-    #[allow(dead_code)]
     pub media_common_empty: TextureHandle,
     pub presets_empty_icon: TextureHandle,
     pub brand_assets_empty_icon: TextureHandle,
