@@ -728,6 +728,26 @@ impl TimelineClip {
         out
     }
 
+    /// Level-independent FNV-1a signature for `Video > Basic > Stabilize` motion analysis
+    /// (`vidstabdetect` `.trf` trajectory), keyed strictly by `(source_path, trim_in, trim_out)`
+    /// so switching `Level` (`Recommended` / `Minimum cut` / `Most stable`) reuses the cached
+    /// camera trajectory instantaneously without re-analyzing frames.
+    #[must_use]
+    pub fn stabilize_motion_signature(&self, source_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix_bytes(&mut h, b"stabilize_trf_v1:");
+        mix_bytes(&mut h, source_path.as_bytes());
+        mix_bytes(&mut h, &self.trim_in_secs.to_bits().to_le_bytes());
+        mix_bytes(&mut h, &self.trim_out_secs.to_bits().to_le_bytes());
+        h
+    }
+
     /// Computes a deterministic content-addressed FNV-1a signature when this clip has one or more
     /// heavy FFmpeg pre-processing effects enabled (`Stabilize`, `Enhance quality`, `Reduce image noise`,
     /// `Optical flow`, `Remove flickers`, `Motion blur`, applied `AI remove` / `AI expand` / `AI remix`).
