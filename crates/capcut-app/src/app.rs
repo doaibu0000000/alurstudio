@@ -757,6 +757,11 @@ fn set_main_window_chrome(
 
 impl eframe::App for AlurStudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.screen == AppScreen::Editor
+            && self.editor_ui.screen_recorder.has_transparent_overlay_open()
+        {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
         let c = match self.screen {
             AppScreen::Home => rgb(Palette::BG_WINDOW),
             AppScreen::Editor => rgb(EditorPalette::WINDOW_BG),

@@ -239,6 +239,7 @@ pub(super) fn poll_media_imports_and_playback(
         && !ui_state.media_rename_dialog.open
         && !ui_state.media_delete_confirm.open
         && !ui_state.voiceover_dialog.open
+        && !ui_state.screen_recorder.is_active()
         && !ui.ctx().egui_wants_keyboard_input()
     {
         dispatch_editor_shortcuts(ui, state, ui_state);
@@ -901,6 +902,15 @@ pub(super) fn dispatch_editor_shortcuts(
     let now = ui.input(|i| i.time);
     let sc = ui_state.shortcuts_state.clone();
     let pressed = |id: &str| ui.input(|i| sc.matches_pressed(i, id));
+
+    // --- Built-in Screen Recorder (`tl_record_screen` / `Shift+Ctrl+R`) ---
+    let shift_ctrl_r = ui.input(|i| {
+        i.modifiers.ctrl && i.modifiers.shift && !i.modifiers.alt && i.key_pressed(egui::Key::R)
+    });
+    if pressed("tl_record_screen") || shift_ctrl_r {
+        ui_state.screen_recorder.open_region_selector(ui.ctx());
+        return;
+    }
 
     // --- Play / Pause & J/K/L Shuttle ---
     if pressed("pl_play_pause") {

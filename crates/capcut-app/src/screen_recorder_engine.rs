@@ -1,7 +1,6 @@
 //! Native Windows screen capture, DirectShow device discovery, filmstrip extraction,
 //! and frame-accurate trim/export engine backing AlurStudio's CapCut 10.0-matched
 //! built-in Screen Recorder.
-#![allow(dead_code)]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

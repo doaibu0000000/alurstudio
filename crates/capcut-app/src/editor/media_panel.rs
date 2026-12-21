@@ -2566,7 +2566,7 @@ pub(super) fn show_media_panel(
                 rec_btn_bg,
             );
             if rec_btn_resp.clicked() {
-                ui_state.show_toast("Screen & camera recorder ready", now);
+                ui_state.screen_recorder.open_region_selector(ui.ctx());
             }
 
             // Crisp `1×8` vertical dividers matching `LocalMediaImport.qml` (`sep` `White0A` `#373737`,
@@ -5118,7 +5118,11 @@ pub(super) fn show_media_panel(
                 cbg,
             );
             if cresp.clicked() {
-                ui_state.show_toast(format!("{label} tool selected"), now);
+                if i == 2 {
+                    ui_state.screen_recorder.open_region_selector(ui.ctx());
+                } else {
+                    ui_state.show_toast(format!("{label} tool selected"), now);
+                }
             }
         }
     } else if state.active_media_tab == MediaMainTab::Media
