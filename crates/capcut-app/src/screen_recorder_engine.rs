@@ -552,7 +552,6 @@ pub(crate) fn reveal_recording_in_explorer(path: &Path) {
 }
 
 /// Returns the current global cursor position in logical screen pixels (`GetCursorPos / ppp`).
-#[allow(dead_code)]
 pub(crate) fn current_cursor_pos_logical(ppp: f32) -> Option<(f32, f32)> {
     #[cfg(target_os = "windows")]
     {
@@ -585,7 +584,6 @@ pub(crate) fn current_cursor_pos_logical(ppp: f32) -> Option<(f32, f32)> {
 /// (front-most first) using `DWMWA_EXTENDED_FRAME_BOUNDS` (shadow-free exact frame bounds),
 /// converted to logical screen pixels and excluding any window title in `skip_titles`.
 /// Matches CapCut 10.0 `RegionSelectViewModel::refreshWindowArea` (`RecordArea.qml:109-201`).
-#[allow(dead_code)]
 pub(crate) fn enumerate_visible_desktop_windows(
     ppp: f32,
     skip_titles: &[&str],
