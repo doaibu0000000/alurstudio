@@ -536,9 +536,18 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::RemoveBackground => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.auto_removal = !q.auto_removal;
-                });
+                let next_on = !state
+                    .selected_timeline_clip()
+                    .is_some_and(|c| c.quick_tools.auto_removal);
+                if state.set_auto_removal_enabled(next_on) {
+                    handle_video_basic_action(
+                        crate::video_transform_ui::VideoBasicAction::ToggleAutoRemoval(next_on),
+                        state,
+                        ui_state,
+                        ui.ctx(),
+                        now,
+                    );
+                }
                 ui_state.left_tb_popup_item = Some(item);
                 ui_state.left_tb_popup_anchor = Some(anchor);
                 ui_state.left_tb_popup_leave_since = None;

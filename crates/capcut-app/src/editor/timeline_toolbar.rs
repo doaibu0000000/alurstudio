@@ -442,7 +442,18 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                     paint_popup_checkbox(ui.painter(), cb_rect, qt.auto_removal, editor_icons);
                     if cb_resp.clicked() {
-                        let _ = state.mutate_selected_clip_quick_tools(true, |q| q.auto_removal = !q.auto_removal);
+                        let next_on = !qt.auto_removal;
+                        if state.set_auto_removal_enabled(next_on) {
+                            handle_video_basic_action(
+                                crate::video_transform_ui::VideoBasicAction::ToggleAutoRemoval(
+                                    next_on,
+                                ),
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                                ui.input(|i| i.time),
+                            );
+                        }
                     }
                     ui.painter().rect_filled(
                         Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
@@ -452,11 +463,27 @@ pub(super) fn show_left_toolbar_hover_popup(
                     if qt.auto_removal {
                         let r1 = Rect::from_min_size(Pos2::new(rect.min.x, hdr.max.y + 6.0), Vec2::new(rect.width(), 32.0));
                         if let Some(v) = paint_popup_slider_row(ui, "pop_ar_feather", r1, "Feather", i32::from(qt.auto_removal_feather), 0, 100, cleartype_text) {
-                            let _ = state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_feather = v as u8);
+                            if state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_feather = v as u8) {
+                                handle_video_basic_action(
+                                    crate::video_transform_ui::VideoBasicAction::RefreshAutoRemovalStroke,
+                                    state,
+                                    ui_state,
+                                    ui.ctx(),
+                                    ui.input(|i| i.time),
+                                );
+                            }
                         }
                         let r2 = Rect::from_min_size(Pos2::new(rect.min.x, hdr.max.y + 38.0), Vec2::new(rect.width(), 32.0));
                         if let Some(v) = paint_popup_slider_row(ui, "pop_ar_expand", r2, "Expand", i32::from(qt.auto_removal_expand), -20, 20, cleartype_text) {
-                            let _ = state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_expand = v as i8);
+                            if state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_expand = v as i8) {
+                                handle_video_basic_action(
+                                    crate::video_transform_ui::VideoBasicAction::RefreshAutoRemovalStroke,
+                                    state,
+                                    ui_state,
+                                    ui.ctx(),
+                                    ui.input(|i| i.time),
+                                );
+                            }
                         }
                     } else {
                         cleartype_text.paint_left_center_w(

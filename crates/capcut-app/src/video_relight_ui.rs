@@ -2388,8 +2388,12 @@ pub fn render_remove_bg_stroke_section(
         state.remove_bg_stroke_enabled = next_enabled;
         if next_enabled {
             state.remove_bg_stroke_expanded = true;
+            if state.remove_bg_stroke_idx == 0 {
+                state.remove_bg_stroke_idx = 1;
+            }
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshAutoRemovalStroke);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
@@ -2482,10 +2486,15 @@ pub fn render_remove_bg_stroke_section(
         if tresp.is_some_and(|r| r.clicked()) {
             state.remove_bg_stroke_idx = idx;
             feedback.pause_playback = true;
+            feedback.action = Some(VideoBasicAction::RefreshAutoRemovalStroke);
         }
     }
     *y += 168.0;
     if state.remove_bg_stroke_idx > 0 {
+        let prev_sz = state.remove_bg_stroke_size;
+        let prev_sp = state.remove_bg_stroke_spacing;
+        let prev_tx = state.remove_bg_stroke_texture;
+
         let mut sz = state.remove_bg_stroke_size;
         paint_relight_slider(ui, "ed_vremovebg_st_sz", "Size", &mut sz, 35.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.remove_bg_stroke_size = sz;
@@ -2497,6 +2506,10 @@ pub fn render_remove_bg_stroke_section(
         let mut tx = state.remove_bg_stroke_texture;
         paint_relight_slider(ui, "ed_vremovebg_st_tx", "Object texture", &mut tx, 60.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.remove_bg_stroke_texture = tx;
+
+        if (sz - prev_sz).abs() > 0.4 || (sp - prev_sp).abs() > 0.4 || (tx - prev_tx).abs() > 0.4 {
+            feedback.action = Some(VideoBasicAction::RefreshAutoRemovalStroke);
+        }
     }
 }
 

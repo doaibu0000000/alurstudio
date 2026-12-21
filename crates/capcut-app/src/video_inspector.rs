@@ -50,6 +50,7 @@ pub fn show_video_inspector_panel(
     saved_relight_presets: &[RelightPresetRecord],
     stabilize_progress_pct: Option<f32>,
     enhance_quality_phase: Option<::timeline::EnhanceQualityPhase>,
+    auto_removal_phase: Option<::timeline::AutoRemovalPhase>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -399,25 +400,10 @@ pub fn show_video_inspector_panel(
         ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             ui.set_clip_rect(scroll_rect);
             let mut y = (scroll_rect.min.y + 8.0).round();
-            render_inspector_section_rows(
-                ui,
-                "ed_vremovebg_auto",
-                &VIDEO_REMOVE_BG_SECTIONS[0..1],
-                true,
-                scroll_rect,
-                left_x,
-                right_x,
-                content_w,
-                &mut y,
-                panel_bg,
-                editor_icons,
-                cleartype_text,
-                uv,
-            );
-            y -= 4.0;
-            render_remove_bg_stroke_section(
+            let auto_checked = render_auto_removal_section(
                 ui,
                 state,
+                auto_removal_phase,
                 scroll_rect,
                 left_x,
                 right_x,
@@ -428,6 +414,30 @@ pub fn show_video_inspector_panel(
                 cleartype_text,
                 uv,
                 &mut feedback,
+            );
+            // CapCut `capcut_remove_bg_1.qml:248`: `Stroke ▾` is ONLY visible when
+            // `Auto removal` is checked (`frame_004` unchecked hides it; `frame_007` checked reveals it).
+            if ::timeline::should_show_auto_removal_stroke(auto_checked, true) {
+                y -= 4.0;
+                render_remove_bg_stroke_section(
+                    ui,
+                    state,
+                    scroll_rect,
+                    left_x,
+                    right_x,
+                    content_w,
+                    &mut y,
+                    panel_bg,
+                    editor_icons,
+                    cleartype_text,
+                    uv,
+                    &mut feedback,
+                );
+            }
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
             );
             render_custom_removal_section(
                 ui,
@@ -1550,11 +1560,152 @@ fn paint_mask_glyph(painter: &egui::Painter, center: Pos2, idx: usize, color: Co
 }
 
 /// Exact CapCut 9.9 `Video > Remove BG` collapsible sections.
+#[cfg(test)]
 const VIDEO_REMOVE_BG_SECTIONS: [VideoBasicSectionSpec; 3] = [
     VideoBasicSectionSpec { label: "Auto removal", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: false, right: BasicRight::None },
     VideoBasicSectionSpec { label: "Custom removal", default_checked: false, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ResetMuted },
     VideoBasicSectionSpec { label: "Chroma key", default_checked: false, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ResetAndKeyframe },
 ];
+
+/// Renders CapCut `10.0.0.4298` `Video > Remove BG > Auto removal` (`capcut_remove_bg_1.qml`
+/// `aiMattingGroup`: `12×12` cyan checkbox with `"Hide"` hover tooltip, `"Auto removal"`, purple
+/// Pro diamond badge, and right-aligned integer `"Processing XX%"` progress summary).
+/// Returns `true` when `Auto removal` is checked so the caller can reveal `Stroke ▾` conditionally.
+#[allow(clippy::too_many_arguments)]
+fn render_auto_removal_section(
+    ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
+    auto_removal_phase: Option<::timeline::AutoRemovalPhase>,
+    scroll_rect: Rect,
+    left_x: f32,
+    right_x: f32,
+    content_w: f32,
+    y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    feedback: &mut VideoInspectorFeedback,
+) -> bool {
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    let chk_state = state
+        .auto_removal_inspector_summary()
+        .unwrap_or(timeline::UniformScaleCheckState::Unchecked);
+    let mut is_checked = chk_state == timeline::UniformScaleCheckState::Checked;
+
+    let row_h = 40.0;
+    let row_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, row_h));
+    let cy = row_rect.center().y.round();
+
+    let chk_rect = Rect::from_min_size(Pos2::new(left_x, (cy - 6.0).round()), Vec2::splat(12.0));
+    let chk_hit = chk_rect.expand(4.0).intersect(scroll_rect);
+    let chk_resp = if chk_hit.is_positive() {
+        Some(ui.interact(chk_hit, egui::Id::NULL.with("ed_vremovebg_auto_chk"), Sense::click()))
+    } else {
+        None
+    };
+    let chk_hovered = chk_resp.as_ref().is_some_and(egui::Response::hovered);
+    if chk_hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if let Some(ref resp) = chk_resp {
+        if is_checked {
+            resp.clone().on_hover_text("Hide");
+        }
+    }
+
+    // Paint 12×12 CapCut section checkbox (`#00C1CD` cyan fill + dark check when active).
+    if is_checked {
+        let fill = rgb(EditorPalette::BRAND_CYAN);
+        ui.painter().rect_filled(chk_rect, CornerRadius::same(2), fill);
+        let st = Stroke::new(1.5, Color32::from_rgb(0x11, 0x12, 0x14));
+        ui.painter().line_segment(
+            [
+                Pos2::new(chk_rect.min.x + 2.8, chk_rect.center().y + 0.3),
+                Pos2::new(chk_rect.min.x + 5.1, chk_rect.max.y - 3.0),
+            ],
+            st,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(chk_rect.min.x + 5.1, chk_rect.max.y - 3.0),
+                Pos2::new(chk_rect.max.x - 2.6, chk_rect.min.y + 3.0),
+            ],
+            st,
+        );
+    } else {
+        let stroke_col = if chk_hovered {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0x76, 0x76, 0x7E)
+        };
+        ui.painter().rect_stroke(
+            chk_rect,
+            CornerRadius::same(2),
+            Stroke::new(1.2, stroke_col),
+            StrokeKind::Inside,
+        );
+    }
+
+    if chk_resp.is_some_and(|r| r.clicked()) {
+        let next = !is_checked;
+        if state.set_auto_removal_enabled(next) {
+            is_checked = next;
+            feedback.pause_playback = true;
+            feedback.action = Some(crate::video_transform_ui::VideoBasicAction::ToggleAutoRemoval(
+                next,
+            ));
+        }
+    }
+
+    let lbl_x = (chk_rect.max.x + 8.0).round();
+    let lbl = ::timeline::AUTO_REMOVAL_LABEL;
+    let lbl_w = cleartype_text.measure_width(ui, lbl, 11.5, CtWeight::Medium, text_primary, panel_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(lbl_x, cy),
+        lbl,
+        11.5,
+        CtWeight::Medium,
+        text_primary,
+        panel_bg,
+    );
+    let badge_x = (lbl_x + lbl_w + 5.0).round();
+    ui.painter().image(
+        editor_icons.proj_vip_diamond.id(),
+        Rect::from_min_size(Pos2::new(badge_x, (cy - 6.5).round()), Vec2::splat(13.0)),
+        uv,
+        Color32::WHITE,
+    );
+
+    // Right-aligned live CapCut summary (`"Queued for processing"` / `"Processing 13%"`..`"Processing 99%"`).
+    let summary_text = ::timeline::format_auto_removal_summary(auto_removal_phase);
+    if !summary_text.is_empty() {
+        let summary_col = Color32::from_rgb(0x8E, 0x8E, 0x95);
+        let sw = cleartype_text.measure_width(
+            ui,
+            &summary_text,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
+        let min_x = (badge_x + 18.0).round();
+        let sx = (right_x - sw).max(min_x).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(sx, cy),
+            &summary_text,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
+    }
+
+    *y += row_h;
+    is_checked
+}
 
 /// Exact CapCut 9.9 `Video > Basic` collapsible section stack below `Transform`.
 #[cfg(test)]
