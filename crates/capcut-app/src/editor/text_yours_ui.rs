@@ -16,6 +16,7 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph, paint_text_effect_art};
+use super::text_yours_layout::compute_category_pill_width;
 use super::{media_import, EditorIconTextures, EditorUiState};
 
 /// Active filter tab inside CapCut 10.0 `Text > Yours > Favorites` (`Effects | Text template`).
@@ -63,7 +64,7 @@ pub(super) fn show_text_yours_favorites_panel(
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + 12.0).round();
 
     let st_id = text_yours_ui_state_id();
     let mut yst = ui
@@ -71,10 +72,15 @@ pub(super) fn show_text_yours_favorites_panel(
         .data(|d| d.get_temp::<TextYoursUiState>(st_id))
         .unwrap_or_default();
 
-    // 1. Sub-tab pills (`Effects` | `Text template`) + Filter dropdown button (`ins/fav_001..003`).
-    let eff_w = (cleartype_text.measure_width(ui, "Effects", 11.0, CtWeight::SemiBold, Color32::WHITE, panel_bg)
-        + 22.0)
-        .ceil();
+    // 1. Sub-tab pills (`Effects` | `Text template`) + Filter dropdown button (`FourthCategoryTabPanel.qml`).
+    let eff_w = compute_category_pill_width(cleartype_text.measure_width(
+        ui,
+        "Effects",
+        11.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        panel_bg,
+    ));
     let eff_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(eff_w, 24.0));
     let eff_resp = ui.interact(eff_r, egui::Id::NULL.with("ed_txt_fav_tab_effects"), Sense::click());
     paint_pill_tab(
@@ -90,15 +96,14 @@ pub(super) fn show_text_yours_favorites_panel(
         yst.filter_popup_open = false;
     }
 
-    let tpl_w = (cleartype_text.measure_width(
+    let tpl_w = compute_category_pill_width(cleartype_text.measure_width(
         ui,
         "Text template",
         11.0,
         CtWeight::SemiBold,
         Color32::WHITE,
         panel_bg,
-    ) + 22.0)
-        .ceil();
+    ));
     let tpl_r = Rect::from_min_size(Pos2::new(eff_r.max.x + 8.0, top_y), Vec2::new(tpl_w, 24.0));
     let tpl_resp = ui.interact(tpl_r, egui::Id::NULL.with("ed_txt_fav_tab_template"), Sense::click());
     paint_pill_tab(
@@ -114,7 +119,7 @@ pub(super) fn show_text_yours_favorites_panel(
         yst.filter_popup_open = false;
     }
 
-    let flt_r = paint_commercial_filter_button(ui, right_x, top_y, &mut yst);
+    let flt_r = paint_text_commercial_filter_button(ui, right_x, top_y, &mut yst, editor_icons, uv);
 
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 32.0).round()),
@@ -211,11 +216,15 @@ pub(super) fn paint_pill_tab(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let bg = if active {
-        Color32::from_rgb(0x46, 0x46, 0x4C)
+        if hovered {
+            Color32::from_rgb(0x58, 0x58, 0x5E)
+        } else {
+            Color32::from_rgb(0x4F, 0x4F, 0x4F)
+        }
     } else if hovered {
-        Color32::from_rgb(0x34, 0x34, 0x39)
+        Color32::from_rgb(0x46, 0x46, 0x4C)
     } else {
-        Color32::from_rgb(0x2A, 0x2A, 0x2E)
+        Color32::from_rgb(0x3B, 0x3B, 0x3B)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
     cleartype_text.paint_center_w(
@@ -223,11 +232,11 @@ pub(super) fn paint_pill_tab(
         rect.center(),
         label,
         11.0,
-        if active { CtWeight::SemiBold } else { CtWeight::Regular },
+        CtWeight::SemiBold,
         if active {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xAA, 0xAA, 0xB4)
+            Color32::from_rgb(0x9E, 0x9E, 0xA6)
         },
         bg,
     );
@@ -335,6 +344,19 @@ pub(super) fn paint_commercial_filter_popup(
                 }
             }
         });
+
+    if *filter_popup_open {
+        let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !pop_r.contains(p) && !anchor.contains(p))
+        });
+        if esc_pressed || clicked_outside {
+            *filter_popup_open = false;
+        }
+    }
 }
 
 pub(super) fn paint_favorites_empty_with_cta(
@@ -928,20 +950,64 @@ pub(super) fn paint_text_template_gallery_grid(
     }
 }
 
-fn paint_commercial_filter_button(
+/// Renders CapCut 10.0 `MaterialCommonFilterButton.qml` + `NewCommercialFilterButton.qml`
+/// (`32×24`, transparent idle fill, `rgba(255,255,255,0.12)` hover, exact SVG funnel & chevron).
+fn paint_text_commercial_filter_button(
     ui: &mut egui::Ui,
     right_x: f32,
     top_y: f32,
     yst: &mut TextYoursUiState,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
 ) -> Rect {
-    paint_commercial_filter_button_with_flag(
-        ui,
-        right_x,
-        top_y,
-        yst.commercial_only,
-        &mut yst.filter_popup_open,
-        "ed_txt_fav_filter_btn",
-    )
+    let flt_r = Rect::from_min_size(Pos2::new((right_x - 32.0).round(), top_y), Vec2::new(32.0, 24.0));
+    let flt_resp = ui.interact(flt_r, egui::Id::NULL.with("ed_txt_fav_filter_btn"), Sense::click());
+    if flt_resp.is_pointer_button_down_on() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            flt_r,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x1A),
+        );
+    } else if flt_resp.hovered() || yst.filter_popup_open {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            flt_r,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x1F),
+        );
+    }
+    let cy = flt_r.center().y.round();
+    let filter_tex = if yst.commercial_only {
+        editor_icons.media_bar_filter_active.id()
+    } else {
+        editor_icons.media_bar_filter.id()
+    };
+    ui.painter().image(
+        filter_tex,
+        Rect::from_center_size(Pos2::new((flt_r.min.x + 12.0).round(), cy), Vec2::splat(20.0)),
+        uv,
+        Color32::WHITE,
+    );
+    let arrow_tex = match (yst.commercial_only, yst.filter_popup_open) {
+        (false, false) => editor_icons.media_bar_compose_down.id(),
+        (false, true) => editor_icons.media_bar_compose_up.id(),
+        (true, false) => editor_icons.media_bar_compose_down_cyan.id(),
+        (true, true) => editor_icons.media_bar_compose_up_cyan.id(),
+    };
+    ui.painter().image(
+        arrow_tex,
+        Rect::from_center_size(Pos2::new((flt_r.min.x + 26.0).round(), cy), Vec2::new(8.0, 16.0)),
+        uv,
+        Color32::WHITE,
+    );
+    if flt_resp.hovered() {
+        flt_resp.clone().on_hover_text("Filter");
+    }
+    if flt_resp.clicked() {
+        yst.filter_popup_open = !yst.filter_popup_open;
+    }
+    flt_r
 }
 
 pub(super) fn paint_commercial_filter_button_with_flag(
@@ -1023,7 +1089,7 @@ pub(super) fn show_text_left_effects_or_template_panel(
         Color32::WHITE,
         panel_bg,
     );
-    let flt_r = paint_commercial_filter_button(ui, right_x, top_y, &mut yst);
+    let flt_r = paint_text_commercial_filter_button(ui, right_x, top_y, &mut yst, editor_icons, uv);
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 32.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 80.0)),

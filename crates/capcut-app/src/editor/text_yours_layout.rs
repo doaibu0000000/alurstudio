@@ -53,7 +53,6 @@ pub(super) fn compute_empty_icon_top(body_min_y: f32, body_height: f32, qml_top_
 /// `CanDropExpandCategoryView.qml` L58-59:
 /// `textLeftMargin: 12`, `textRightMargin: 12` => `ceil(text_width + 24)`.
 #[must_use]
-#[allow(dead_code)]
 pub(super) fn compute_category_pill_width(text_width: f32) -> f32 {
     (text_width.max(0.0) + 24.0).ceil()
 }
