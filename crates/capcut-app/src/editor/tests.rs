@@ -16064,15 +16064,16 @@ fn capcut_10_text_yours_favorites_empty_links_and_starred_grids_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
     let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
-    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 10.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 12.0).round();
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 32.0).round()),
         Pos2::new(right_x, (panel_rect.max.y - 6.0).max(top_y + 80.0)),
     );
-    let cy = body_r.center().y.round();
+    let icon_top = text_yours_layout::compute_empty_icon_top(body_r.min.y, body_r.height(), 80.0);
+    let cta_y = (icon_top + 48.0 + 4.0 + 8.0).round();
 
     // 1. Empty `Effects` -> click `"View text effects"` link -> jumps to `TextEffects / EffectsTrending`.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(body_r.center().x + 88.0, cy + 6.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(body_r.center().x + 88.0, cta_y));
     assert_eq!(
         st.selected_text_nav,
         TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending)
@@ -16082,7 +16083,7 @@ fn capcut_10_text_yours_favorites_empty_links_and_starred_grids_work() {
     st.select_text_child(TextTreeGroup::Yours, TextTreeChild::Favorites);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(left_x + 92.0, top_y + 12.0));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(body_r.center().x + 92.0, cy + 6.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(body_r.center().x + 92.0, cta_y));
     assert_eq!(
         st.selected_text_nav,
         TextTreeSelection::GroupChild(TextTreeGroup::TextTemplate, TextTreeChild::TemplateTrending)
@@ -18203,10 +18204,19 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
         Pos2::new(right_x, (panel_rect.max.y - 6.0).max(top_y + 80.0)),
     );
 
+    let fav_top_y = (content_min_y + 12.0).round();
+    let fav_body_r = Rect::from_min_max(
+        Pos2::new(left_x, (fav_top_y + 32.0).round()),
+        Pos2::new((panel_rect.max.x - 12.0).round(), (panel_rect.max.y - 6.0).max(fav_top_y + 80.0)),
+    );
+    let fav_icon_top =
+        text_yours_layout::compute_empty_icon_top(fav_body_r.min.y, fav_body_r.height(), 80.0);
+    let fav_cta_y = (fav_icon_top + 48.0 + 4.0 + 8.0).round();
+
     // 1. Click `Yours` group -> opens `Favorites`, click `View text effects` -> star Commercial effect `trend_inferno_ember` (slot 2).
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(tree_x, tree_top + 32.0 + 12.0));
     assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(body_r.center().x + 88.0, body_r.center().y.round() + 6.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(fav_body_r.center().x + 88.0, fav_cta_y));
     assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending));
 
     let star2 = Pos2::new(left_x + 1.0 + 2.0 * (86.0 + 12.0) + 86.0 - 11.0, body_r.min.y + 4.0 + 11.0);
