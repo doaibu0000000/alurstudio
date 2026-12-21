@@ -1289,6 +1289,9 @@ fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
     }];
     assert_eq!(state.apply_generated_captions(first, false), 1);
     assert_eq!(state.active_captions_at(1.0).len(), 1);
+    // CapCut end-of-timeline hold: exact end `t == total == 2.0s` keeps the final caption visible,
+    // while timestamps strictly past the end (`2.5s`) return empty.
+    assert_eq!(state.active_captions_at(2.0).len(), 1);
     assert_eq!(state.active_captions_at(2.5).len(), 0);
     assert!((state.timeline_duration_secs() - 2.0).abs() < 1e-6);
 
