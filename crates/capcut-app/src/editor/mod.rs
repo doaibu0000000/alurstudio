@@ -51,6 +51,7 @@ mod filter_thumbs;
 mod filters_panel_ui;
 pub(crate) use filters_panel_ui::render_active_filter_inspector_strip;
 mod font_catalog;
+mod font_sync_win;
 mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
