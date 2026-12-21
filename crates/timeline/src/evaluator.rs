@@ -63,6 +63,12 @@ impl EditorWorkspaceState {
         self.timeline_clips.iter().any(|c| c.track_index == 0)
     }
 
+    /// Returns `true` when the Timeline holds any clip across video, audio, or text/caption tracks.
+    #[must_use]
+    pub fn has_any_timeline_content(&self) -> bool {
+        !self.timeline_clips.is_empty() || !self.caption_clips.is_empty()
+    }
+
     /// Number of overlay video tracks currently present above the main track (`0` when only main exists).
     #[must_use]
     pub fn overlay_track_count(&self) -> usize {

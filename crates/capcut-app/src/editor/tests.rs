@@ -29156,3 +29156,118 @@ fn capcut_10_player_all_fonts_normalize_line_gap_and_extreme_hhea_bounds_like_do
         }
     }
 }
+
+#[test]
+fn capcut_10_first_default_text_insert_shows_full_headers_placeholder_pill_and_auto_zoom() {
+    use super::timeline::show_timeline_panel;
+    use super::timeline_layout::timeline_px_per_sec;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FirstTextTimeline", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    assert!(!st.has_any_timeline_content());
+
+    // Simulate inserting the very first `"Default text"` into an empty Timeline (`722×50` viewport):
+    let was_empty = !st.has_any_timeline_content();
+    assert!(was_empty);
+    let _tid = st
+        .add_default_text_clip(0.0, ::timeline::DEFAULT_TEXT_DURATION_SECS)
+        .expect("default text clip");
+    let (vp_w, left_m) = ui_st.timeline_viewport_metrics();
+    st.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+    assert!(st.has_any_timeline_content());
+    assert!(!st.has_main_track_clips());
+
+    // 1. Empty-project `kWidthRatioForEmptyProject = 0.33` auto-zoom sizes 3.0s bar to `~222px`
+    //    matching CapCut `330b98e6.png` (`224px` outer border), NOT cramped `53px`.
+    let pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let bar_w = 3.0_f32 * pps;
+    assert!(
+        (210.0..=235.0).contains(&bar_w),
+        "First Default text bar must span ~222px (33% of 672px canvas), got {bar_w:.1}px"
+    );
+
+    // 2. Render full Timeline panel and verify CapCut 10.0 TrackHeader icons, empty Main Track
+    //    `#2D2D2D` placeholder + `32×32` filmstrip icon, and `#A65C4B` text pill highlight!
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 360.0), Vec2::new(852.0, 280.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 660.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = show_timeline_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+
+    let mut has_main_placeholder = false;
+    let mut has_text_label_pill = false;
+    let mut has_th_text = false;
+    let mut has_th_video = false;
+    let mut has_th_mute = false;
+    let mut has_th_more = false;
+    let mut has_placeholder_film = false;
+    let mut white_lock_xs: Vec<f32> = Vec::new();
+    let mut white_hide_xs: Vec<f32> = Vec::new();
+
+    for cs in &out.shapes {
+        match &cs.shape {
+            egui::Shape::Rect(r) => {
+                if r.fill == Color32::from_rgb(0x2D, 0x2D, 0x2D)
+                    && r.rect.width() > 150.0
+                    && (70.0..=78.0).contains(&r.rect.height())
+                {
+                    has_main_placeholder = true;
+                }
+                if r.fill == Color32::from_rgb(0xA6, 0x5C, 0x4B)
+                    && (13.0..=15.0).contains(&r.rect.height())
+                    && r.rect.width() >= 40.0
+                {
+                    has_text_label_pill = true;
+                }
+            }
+            egui::Shape::Mesh(m) => {
+                let tid = m.texture_id;
+                let min_x = m.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                let max_x = m.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+                let cx = (min_x + max_x) * 0.5;
+                let all_white = m.vertices.iter().all(|v| v.color == Color32::WHITE);
+                if tid == icons.th_text.id() {
+                    has_th_text = true;
+                    assert!((cx - (panel_rect.min.x + 15.0)).abs() <= 1.5, "th_text cx={cx}");
+                } else if tid == icons.th_video.id() {
+                    has_th_video = true;
+                } else if tid == icons.th_mute_off.id() {
+                    has_th_mute = true;
+                } else if tid == icons.th_more.id() {
+                    has_th_more = true;
+                } else if tid == icons.tl_placeholder_film.id() {
+                    has_placeholder_film = true;
+                } else if tid == icons.th_lock_off.id() && all_white {
+                    white_lock_xs.push(cx);
+                } else if tid == icons.th_hide_off.id() && all_white {
+                    white_hide_xs.push(cx);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.textures_delta.clear();
+
+    assert!(has_main_placeholder, "Empty Main Track #2D2D2D 74px placeholder must render under Text track");
+    assert!(has_placeholder_film, "Empty Main Track 32x32 filmstrip icon must render inside placeholder");
+    assert!(has_th_text, "Text track header must paint CapCut TrackHeader/text.svg");
+    assert!(has_th_video && has_th_mute && has_th_more, "Main track header must show all 5 CapCut icons");
+    assert!(
+        white_lock_xs.len() >= 2 && white_hide_xs.len() >= 2,
+        "Both Text & Main headers must paint bright untinted Lock/Eye icons (locks={white_lock_xs:?}, hides={white_hide_xs:?})"
+    );
+    assert!(
+        (white_lock_xs[0] - white_lock_xs[1]).abs() <= 1.0
+            && (white_hide_xs[0] - white_hide_xs[1]).abs() <= 1.0,
+        "Text & Main Track Lock/Eye icons must align on the exact same vertical X columns"
+    );
+    assert!(has_text_label_pill, "Default text clip must render CapCut's subtle 14px #A65C4B label pill");
+}

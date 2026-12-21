@@ -166,7 +166,7 @@ pub(super) fn show_timeline_panel(
     let sel_qt = sel_clip_unlocked.map(|c| c.quick_tools).unwrap_or_default();
     let can_undo = !state.timeline_undo_stack.is_empty();
     let can_redo = !state.timeline_redo_stack.is_empty();
-    let has_any_clips = !state.timeline_clips.is_empty();
+    let has_any_clips = state.has_any_timeline_content();
     let marker_at_playhead = has_any_clips && state.has_timeline_marker_at_playhead();
     // Exact CapCut 10.0 `VEAnimBaseButton.qml:150-156`: `disabledBgColor: Clear`, `disabledMaskColor: #262626 @ 0.7`
     // -> draw disabled glyph directly at 30% alpha (`77/255`) with ZERO grey background box!
@@ -826,7 +826,7 @@ pub(super) fn show_timeline_panel(
     // 8. Zoom to fit timeline (`quicklyAdjustZoomFit`, `/TimeLine/resources/ToolBar/timeline.svg`, 24×24).
     // 9. Zoom out (`-`, `zoom_in.svg`, 24×24), 10. Optional `VESlider`, 11. Zoom in (`+`, `zoom_out.svg`).
     // All zoom controls are disabled (`opacity: 0.4`) when the Timeline is empty, matching CapCut 10.0.
-    let has_timeline_clips = !state.timeline_clips.is_empty();
+    let has_timeline_clips = state.has_any_timeline_content();
     let zoom_before_tb = state.timeline.zoom_level;
     let (prev_vp_w, prev_left_m) = ui_state.last_timeline_viewport_metrics;
     let min_zoom_level = TimelineToolState::min_zoom_for_duration(
@@ -973,12 +973,12 @@ pub(super) fn show_timeline_panel(
     let populated_header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
     let populated_viewport_w = (rect.width() - 6.0 - populated_header_w).max(60.0);
     ui_state.last_timeline_viewport_metrics = (populated_viewport_w, time_left_margin);
-    if did_zoom_fit && !state.timeline_clips.is_empty() {
+    if did_zoom_fit && state.has_any_timeline_content() {
         state.zoom_fit_to_viewport(viewport_w, time_left_margin);
         ui_state.timeline_scroll_x = 0.0;
     } else if !did_zoom_fit
         && (state.timeline.zoom_level - zoom_before_tb).abs() > 1e-5
-        && !state.timeline_clips.is_empty()
+        && state.has_any_timeline_content()
     {
         let old_pps = timeline_px_per_sec(zoom_before_tb);
         let new_pps = timeline_px_per_sec(state.timeline.zoom_level);
@@ -996,7 +996,7 @@ pub(super) fn show_timeline_panel(
     // CapCut 10.0 `VECreator.dll` `0x1811ddd10` (`kWidthRatioForEmptyProject = 0.33`, verified
     // `f_030`, `f_073`, `f_122`, `f_195`): while dragging media over an empty Timeline, preview
     // the exact auto-zoom scale (`~33%` of scrollable canvas width) on ruler, ghost, and placeholder.
-    if state.timeline_clips.is_empty() && dragging_over_timeline {
+    if !state.has_any_timeline_content() && dragging_over_timeline {
         if let Some(lead_id) = dragging_media {
             let ids: &[u64] = if ui_state.dragging_media_ids.is_empty() {
                 std::slice::from_ref(&lead_id)
@@ -1030,7 +1030,7 @@ pub(super) fn show_timeline_panel(
     // (`tl_left_right`, default `Alt+Scroll`, plus `Shift+Scroll`/horizontal wheel), and plain
     // vertical track scroll (`tl_up_down`, `Scroll`, `MainTimeLine.qml` L1045-1106).
     let mut manual_hscroll = false;
-    if !state.timeline_clips.is_empty() {
+    if state.has_any_timeline_content() {
         if tl_pointer.is_some_and(|p| canvas_area.contains(p)) {
             let (mods, scroll, zoom_delta) = ui.input(|i| (i.modifiers, i.smooth_scroll_delta, i.zoom_delta()));
             let zoom_mod = ui_state.shortcuts_state.matches_wheel_modifier(mods, "tl_zoom_scroll");
@@ -1446,7 +1446,7 @@ pub(super) fn show_timeline_panel(
     });
     if let Some(sx) = effective_seek_x {
         if show_ruler {
-            if !state.timeline_clips.is_empty() {
+            if state.has_any_timeline_content() {
                 scrub_timeline_playhead(
                     state,
                     ui_state,
@@ -1495,7 +1495,7 @@ pub(super) fn show_timeline_panel(
     }
     let preview_axis_allowed = state.timeline.preview_axis
         && show_ruler
-        && !state.timeline_clips.is_empty()
+        && state.has_any_timeline_content()
         && !state.is_playing
         && !scrub_blocked
         && !ui_state.playhead_scrubbing
@@ -2449,7 +2449,7 @@ pub(super) fn show_main_track_content(
 ) -> (bool, Option<(Pos2, &'static str)>, Option<(f32, f32)>) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let now = ui.input(|i| i.time);
-    let has_clips = !state.timeline_clips.is_empty();
+    let has_clips = state.has_any_timeline_content();
     let clip_h = if has_clips {
         state.main_track.height_mode.clip_height_px()
     } else {
@@ -3241,7 +3241,7 @@ pub(super) fn show_main_track_content(
             (false, false) => Color32::from_rgb(0x28, 0x28, 0x28),
         };
         let main_canvas_lane = compute_track_lane_canvas_rect(origin_x, layout.lane, canvas_clip);
-        if main_canvas_lane.is_positive() {
+        if main_canvas_lane.is_positive() && (state.has_main_track_clips() || drag_media.is_some()) {
             ui.painter()
                 .rect_filled(main_canvas_lane, CornerRadius::ZERO, main_lane_bg);
             if main_highlighted {
@@ -3281,7 +3281,7 @@ pub(super) fn show_main_track_content(
             let hdr_bg = if adsorbed {
                 Color32::from_rgb(0x2F, 0x2F, 0x2F)
             } else {
-                Color32::from_rgb(0x29, 0x29, 0x29)
+                Color32::from_rgb(0x2A, 0x2A, 0x2A)
             };
             ui.painter()
                 .rect_filled(header_band, CornerRadius::ZERO, hdr_bg);
@@ -3918,6 +3918,12 @@ pub(super) fn show_main_track_content(
         }
         if cap_out.any_edge_hovered {
             any_edge_hovered = true;
+        }
+        if cap_out.header_icon_interacted {
+            header_icon_interacted = true;
+        }
+        if let Some(tip) = cap_out.header_tip {
+            header_tip = Some(tip);
         }
         selected_caption_count = cap_out.selected_count;
         caption_trim_delta = cap_out.trim_delta;
@@ -6075,6 +6081,8 @@ pub(super) fn collect_visible_caption_clip_rects(
 struct CaptionTrackPassOutput {
     over_caption: bool,
     any_edge_hovered: bool,
+    header_icon_interacted: bool,
+    header_tip: Option<(Pos2, &'static str)>,
     selected_count: usize,
     trim_delta: Option<(u64, bool, f64, bool, bool)>,
     started_drag: Option<TimelineCaptionDragState>,
@@ -6501,15 +6509,54 @@ fn paint_caption_clip_bar(
                 ui.set_clip_rect(text_clip);
                 let cy = bar_r.center().y.round();
                 if clip.is_text_overlay() {
-                    cleartype_text.paint_left_center_w(
+                    // CapCut 10.0 `MainTimeLineSegmentText`: single-line text (`OverlineRegular10`,
+                    // `#E0E0E0`) seated inside a subtle `14px`-tall `radius: 2` `Alpha10W_White_01`
+                    // highlight pill (`#A65C4B` over `#9C4937`, `leftMargin: 5`).
+                    let single_line: String = clip
+                        .text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let label = if single_line.is_empty() {
+                        clip.text.as_str()
+                    } else {
+                        single_line.as_str()
+                    };
+                    let pill_alpha = 26.0_f32 / 255.0; // LVColor.Alpha10W_White_01 (exact #A65C4B over #9C4937)
+                    let blend = |c: u8| -> u8 {
+                        (f32::from(c) * (1.0 - pill_alpha) + 255.0 * pill_alpha).round() as u8
+                    };
+                    let pill_bg = Color32::from_rgb(blend(fill.r()), blend(fill.g()), blend(fill.b()));
+                    let text_col = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+                    let text_w = cleartype_text.measure_width(
                         ui,
-                        Pos2::new(text_clip.min.x + 2.0, cy),
-                        &clip.text,
+                        label,
                         10.0,
-                        CtWeight::Medium,
-                        Color32::WHITE,
-                        fill,
+                        CtWeight::Regular,
+                        text_col,
+                        pill_bg,
                     );
+                    let pill_x = (bar_r.min.x + 5.0).round();
+                    let pill_max_w = (text_clip.max.x - pill_x).max(0.0);
+                    if pill_max_w >= 4.0 {
+                        let pill_w = (text_w + 6.0).min(pill_max_w).round();
+                        let pill_r = Rect::from_min_size(
+                            Pos2::new(pill_x, (cy - 7.0).round()),
+                            Vec2::new(pill_w, 14.0),
+                        );
+                        ui.painter().rect_filled(pill_r, CornerRadius::same(2), pill_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(pill_x + 3.0, cy),
+                            label,
+                            10.0,
+                            CtWeight::Regular,
+                            text_col,
+                            pill_bg,
+                        );
+                    }
                     return;
                 }
                 let ax = text_clip.min.x + 1.0;
@@ -6669,6 +6716,8 @@ fn render_timeline_caption_tracks(
     let mut out = CaptionTrackPassOutput {
         over_caption: false,
         any_edge_hovered: false,
+        header_icon_interacted: false,
+        header_tip: None,
         selected_count: selected_cap_count,
         trim_delta: None,
         started_drag: None,
@@ -6716,75 +6765,135 @@ fn render_timeline_caption_tracks(
             }
         }
 
-        // Left track header matching `frame_032.png` / `frame_038.png`: monochrome `TI` icon + Lock SVG + Eye SVG.
+        // Left track header matching CapCut 10.0 `TimeLineTrackHeader.qml` (`24px` column grid
+        // aligned 1:1 with Main Track: `+15` `TrackHeader/text.svg` `#808080`, `+39` `lockOff.svg`
+        // `#FAFAFA`, `+63` `hideOff.svg` `#FAFAFA`, `16×16` icons, hover mask & tooltips).
         let hdr_band = Rect::from_min_max(
             Pos2::new(panel_rect.min.x, lane_top),
             Pos2::new(canvas.header_divider.min.x, lane_bottom),
         )
         .intersect(header_clip);
         if hdr_band.is_positive() {
-            let hdr_bg = Color32::from_rgb(0x29, 0x29, 0x29);
+            let hdr_bg = Color32::from_rgb(0x2A, 0x2A, 0x2A);
             ui.painter().rect_filled(hdr_band, CornerRadius::ZERO, hdr_bg);
+            let cy = hdr_band.center().y.round();
+            let icon_sz = Vec2::splat(16.0);
             if !ui_state.timeline_header_folded {
-                let cy = hdr_band.center().y.round();
-                let icon_sz = Vec2::splat(14.0);
-                ui.painter().image(
-                    editor_icons.tab_text.id(),
-                    Rect::from_center_size(Pos2::new(panel_rect.min.x + 18.0, cy), icon_sz),
-                    uv,
-                    Color32::from_rgb(0x9A, 0x9A, 0xA2),
-                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(header_clip), |ui| {
+                    ui.set_clip_rect(header_clip);
+                    let text_r = Rect::from_center_size(
+                        Pos2::new((panel_rect.min.x + 15.0).round(), cy),
+                        icon_sz,
+                    );
+                    ui.painter()
+                        .image(editor_icons.th_text.id(), text_r, uv, Color32::WHITE);
 
-                let lock_r = Rect::from_center_size(Pos2::new(panel_rect.min.x + 42.0, cy), Vec2::splat(16.0));
-                let lock_resp = ui.interact(lock_r, egui::Id::NULL.with(("ed_tl_cap_lock", lane)), Sense::click());
-                if lock_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if lock_resp.clicked() {
-                    state.caption_track_locked = !state.caption_track_locked;
-                    if state.caption_track_locked {
-                        state.clear_caption_selection();
+                    let lock_r = Rect::from_center_size(
+                        Pos2::new((panel_rect.min.x + 39.0).round(), cy),
+                        icon_sz,
+                    );
+                    let lock_hit = lock_r.expand(1.0).intersect(header_clip);
+                    if lock_hit.is_positive() {
+                        let lock_resp = ui.interact(
+                            lock_hit,
+                            egui::Id::NULL.with(("ed_tl_cap_lock", lane)),
+                            Sense::click(),
+                        );
+                        let lock_pressed = lock_resp.is_pointer_button_down_on();
+                        if lock_resp.hovered() || lock_pressed {
+                            out.header_icon_interacted = true;
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            paint_track_header_button_mask(
+                                ui.painter(),
+                                lock_r,
+                                lock_resp.hovered(),
+                                lock_pressed,
+                            );
+                            if lock_resp.hovered() {
+                                out.header_tip = Some((
+                                    Pos2::new(
+                                        lock_r.center().x,
+                                        lock_r.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                                    ),
+                                    if state.caption_track_locked {
+                                        "Unlock track"
+                                    } else {
+                                        "Lock track"
+                                    },
+                                ));
+                            }
+                        }
+                        if lock_resp.clicked() {
+                            out.header_icon_interacted = true;
+                            state.caption_track_locked = !state.caption_track_locked;
+                            if state.caption_track_locked {
+                                state.clear_caption_selection();
+                            }
+                        }
                     }
-                }
-                let lock_tex = if state.caption_track_locked {
-                    &editor_icons.th_lock_on
-                } else {
-                    &editor_icons.th_lock_off
-                };
-                ui.painter().image(
-                    lock_tex.id(),
-                    Rect::from_center_size(lock_r.center(), icon_sz),
-                    uv,
-                    if state.caption_track_locked || lock_resp.hovered() {
-                        Color32::WHITE
+                    let lock_tex = if state.caption_track_locked {
+                        &editor_icons.th_lock_on
                     } else {
-                        Color32::from_rgb(0x9E, 0x9E, 0xA6)
-                    },
-                );
+                        &editor_icons.th_lock_off
+                    };
+                    ui.painter()
+                        .image(lock_tex.id(), lock_r, uv, Color32::WHITE);
 
-                let hide_r = Rect::from_center_size(Pos2::new(panel_rect.min.x + 64.0, cy), Vec2::splat(16.0));
-                let hide_resp = ui.interact(hide_r, egui::Id::NULL.with(("ed_tl_cap_hide", lane)), Sense::click());
-                if hide_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if hide_resp.clicked() {
-                    state.caption_track_hidden = !state.caption_track_hidden;
-                }
-                let hide_tex = if state.caption_track_hidden {
-                    &editor_icons.th_hide_on
-                } else {
-                    &editor_icons.th_hide_off
-                };
-                ui.painter().image(
-                    hide_tex.id(),
-                    Rect::from_center_size(hide_r.center(), icon_sz),
-                    uv,
-                    if state.caption_track_hidden || hide_resp.hovered() {
-                        Color32::WHITE
+                    let hide_r = Rect::from_center_size(
+                        Pos2::new((panel_rect.min.x + 63.0).round(), cy),
+                        icon_sz,
+                    );
+                    let hide_hit = hide_r.expand(1.0).intersect(header_clip);
+                    if hide_hit.is_positive() {
+                        let hide_resp = ui.interact(
+                            hide_hit,
+                            egui::Id::NULL.with(("ed_tl_cap_hide", lane)),
+                            Sense::click(),
+                        );
+                        let hide_pressed = hide_resp.is_pointer_button_down_on();
+                        if hide_resp.hovered() || hide_pressed {
+                            out.header_icon_interacted = true;
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            paint_track_header_button_mask(
+                                ui.painter(),
+                                hide_r,
+                                hide_resp.hovered(),
+                                hide_pressed,
+                            );
+                            if hide_resp.hovered() {
+                                out.header_tip = Some((
+                                    Pos2::new(
+                                        hide_r.center().x,
+                                        hide_r.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                                    ),
+                                    if state.caption_track_hidden {
+                                        "Show track"
+                                    } else {
+                                        "Hide track"
+                                    },
+                                ));
+                            }
+                        }
+                        if hide_resp.clicked() {
+                            out.header_icon_interacted = true;
+                            state.caption_track_hidden = !state.caption_track_hidden;
+                        }
+                    }
+                    let hide_tex = if state.caption_track_hidden {
+                        &editor_icons.th_hide_on
                     } else {
-                        Color32::from_rgb(0x9E, 0x9E, 0xA6)
-                    },
+                        &editor_icons.th_hide_off
+                    };
+                    ui.painter()
+                        .image(hide_tex.id(), hide_r, uv, Color32::WHITE);
+                });
+            } else {
+                let folded_r = Rect::from_center_size(
+                    Pos2::new((panel_rect.min.x + 14.0).round(), cy),
+                    icon_sz,
                 );
+                ui.painter()
+                    .image(editor_icons.th_text.id(), folded_r, uv, Color32::WHITE);
             }
         }
 

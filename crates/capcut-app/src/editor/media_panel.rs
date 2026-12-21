@@ -6169,6 +6169,7 @@ pub(super) fn show_text_panel_content(
             }
 
             if insert_default_text {
+                let was_empty = !state.has_any_timeline_content();
                 if state
                     .add_default_text_clip(
                         state.timeline_playhead_secs,
@@ -6176,6 +6177,11 @@ pub(super) fn show_text_panel_content(
                     )
                     .is_some()
                 {
+                    if was_empty {
+                        let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                        state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                        ui_state.timeline_scroll_x = 0.0;
+                    }
                     state.auto_saved_time = Some(media_import::local_time_hms());
                     ui_state.reset_player_cache();
                     ui_state.show_toast("Added Default text to track", now);
