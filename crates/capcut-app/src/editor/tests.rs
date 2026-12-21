@@ -27822,3 +27822,191 @@ fn capcut_10_font_picker_live_hover_preview_keyboard_scrollbar_and_undo_e2e() {
     assert!(!ui_st.font_picker.scrollbar_dragging);
     assert!(ui_st.font_picker.open, "Releasing scrollbar drag outside popup must keep popup open");
 }
+
+#[test]
+fn capcut_10_text_font_size_veslider_drag_numeric_9999_dblclick_reset_and_undo() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextFontSizeSlider", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.is_playing = true;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 420.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let lbl_y = divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 22.0 + 16.0;
+    let sl_y = lbl_y + 13.0 + 11.0;
+    let left_x = panel_rect.min.x + 12.0;
+    let right_x = panel_rect.max.x - 12.0;
+    let sl_w = (right_x - left_x - 54.0 - 16.0 - 3.0 - 18.0).max(60.0);
+    let track_left = left_x + 4.0;
+    let track_span = (sl_w - 8.0).max(1.0);
+    let num_center = Pos2::new(right_x - 16.0 - 3.0 - 27.0, sl_y);
+    let lbl_pt = Pos2::new(left_x + 24.0, lbl_y + 5.0);
+
+    // 1. Multi-frame slider drag: press near 38, drag to 300 (even vertically drifting 20px below),
+    //    then release -> auto-pauses playback and pushes ONE atomic Undo snapshot.
+    let undo_before = st.caption_undo_stack.len();
+    let pt_38 = Pos2::new(track_left + ((38.0 - 5.0) / 295.0) * track_span, sl_y);
+    let pt_300 = Pos2::new(track_left + track_span + 8.0, sl_y + 20.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.10,
+        vec![
+            egui::Event::PointerMoved(pt_38),
+            egui::Event::PointerButton {
+                pos: pt_38,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let sz_press = st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size;
+    assert!((sz_press - 38.0).abs() <= 1.0, "expected ~38 on mouse-down, got {sz_press}");
+    assert!(!st.is_playing, "dragging Font size must auto-pause playback");
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.15, vec![egui::Event::PointerMoved(pt_300)]);
+    let sz_max = st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size;
+    assert_eq!(sz_max, 300.0, "dragging to right end must reach CapCut max slider 300");
+
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.20,
+        vec![
+            egui::Event::PointerMoved(pt_300),
+            egui::Event::PointerButton {
+                pos: pt_300,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(
+        st.caption_undo_stack.len(),
+        undo_before + 1,
+        "multi-frame slider drag must push exactly one Undo snapshot on release"
+    );
+
+    // 2. Numeric edit box auto-selects existing digits on click and supports `separateEditLimit`
+    //    up to `9999` (e.g. clicking box and typing `500` replaces `300` -> `500`).
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.30,
+        vec![
+            egui::Event::PointerMoved(num_center),
+            egui::Event::PointerButton {
+                pos: num_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: num_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.35,
+        vec![
+            egui::Event::Text("500".to_owned()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size,
+        500.0,
+        "numeric input must allow values above slider max 300 up to 9999"
+    );
+
+    // 3. Double-clicking `"Font size"` label resets back to CapCut default `15` (with Undo!).
+    let click_lbl = vec![
+        egui::Event::PointerMoved(lbl_pt),
+        egui::Event::PointerButton {
+            pos: lbl_pt,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: lbl_pt,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 2.00, click_lbl.clone());
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 2.08, click_lbl);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size,
+        15.0,
+        "double-clicking Font size label must reset back to 15"
+    );
+
+    // Undo restores 500 -> Undo restores 300 -> Undo restores 15!
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size,
+        500.0
+    );
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size,
+        300.0
+    );
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size,
+        15.0
+    );
+}
