@@ -25,6 +25,14 @@ pub const SCREEN_RECORD_MAX_DURATION_SECS: u64 = 7200; // 02:00:00
 pub const SCREEN_RECORD_MAX_DURATION_LABEL: &str = "02:00:00";
 pub const SCREEN_RECORD_DEFAULT_FPS: u32 = 30;
 pub const SCREEN_RECORD_MIN_REGION_PX: i32 = 64;
+/// CapCut 10.0 `VEBoxFrame.qml:32-33` exact white handle geometry (`16×16` corners, `48×16` side pills).
+pub const VE_BOX_FRAME_DOT_WIDTH_PX: f32 = 16.0;
+pub const VE_BOX_FRAME_DOT_LENGTH_PX: f32 = 48.0;
+/// CapCut 10.0 `RecordArea.qml:147` click-vs-marquee drag threshold in logical pixels.
+pub const SCREEN_RECORD_CLICK_THRESHOLD_PX: f64 = 10.0;
+/// CapCut 10.0 `VideoRecordPanel.qml:82` sleek Init & Recording control bar widths (no extra close button).
+pub const VIDEO_RECORD_PANEL_INIT_WIDTH: f32 = 357.0;
+pub const VIDEO_RECORD_PANEL_RECORDING_WIDTH: f32 = 429.0;
 
 /// Even-dimension desktop capture rectangle in logical screen pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +294,94 @@ pub fn format_playback_timecode(secs: f64, fps: u32) -> String {
     format!("{hh:02}:{mm:02}:{ss:02}:{ff:02}")
 }
 
+/// Gesture classification in `RecordArea.qml:147` (`<10px` on either axis = single-click lock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionGestureKind {
+    Click,
+    Marquee,
+}
+
+/// CapCut 10.0 `VEBoxFrame.qml:32-33` & `RecordArea.qml:415-427` handle and crosshair visibility.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VeBoxFrameSpec {
+    pub dot_width: f32,
+    pub dot_length: f32,
+    pub show_corners: bool,
+    pub show_side_pills: bool,
+    pub show_crosshair: bool,
+}
+
+/// Hit-tests a pointer `(px, py)` against top-to-bottom Z-ordered desktop windows (`RecordArea.qml:109-201`),
+/// falling back to the full primary monitor rect when over bare desktop wallpaper or taskbar.
+pub fn hit_test_desktop_window(
+    windows: &[ScreenRecordRect],
+    px: f64,
+    py: f64,
+    screen_w: f64,
+    screen_h: f64,
+) -> ScreenRecordRect {
+    for win in windows {
+        if px >= win.x as f64
+            && px < win.right() as f64
+            && py >= win.y as f64
+            && py < win.bottom() as f64
+        {
+            return clamp_even_capture_rect(
+                win.x as f64,
+                win.y as f64,
+                win.w as f64,
+                win.h as f64,
+                screen_w,
+                screen_h,
+            );
+        }
+    }
+    clamp_even_capture_rect(0.0, 0.0, screen_w, screen_h, screen_w, screen_h)
+}
+
+/// Classifies a mouse press/release span in `RecordArea.qml:147`:
+/// movement `< 10px` on either axis is treated as a single-click lock; otherwise a custom marquee drag.
+pub fn classify_selection_gesture(
+    start_x: f64,
+    start_y: f64,
+    end_x: f64,
+    end_y: f64,
+) -> SelectionGestureKind {
+    let dx = (end_x - start_x).abs();
+    let dy = (end_y - start_y).abs();
+    if dx < SCREEN_RECORD_CLICK_THRESHOLD_PX || dy < SCREEN_RECORD_CLICK_THRESHOLD_PX {
+        SelectionGestureKind::Click
+    } else {
+        SelectionGestureKind::Marquee
+    }
+}
+
+/// Computes `VEBoxFrame.qml` handle sizes and visibility flags (`RecordArea.qml:415-427`).
+pub fn box_frame_handle_spec(
+    w: i32,
+    h: i32,
+    is_resizing: bool,
+    is_recording: bool,
+) -> VeBoxFrameSpec {
+    let less_than_min_size = w < 100 || h < 100;
+    VeBoxFrameSpec {
+        dot_width: VE_BOX_FRAME_DOT_WIDTH_PX,
+        dot_length: VE_BOX_FRAME_DOT_LENGTH_PX,
+        show_corners: !is_recording,
+        show_side_pills: !is_resizing && !less_than_min_size && !is_recording,
+        show_crosshair: !is_recording,
+    }
+}
+
+/// Returns the exact CapCut `VideoRecordPanel.qml:82` capsule width for Init vs Recording/Paused.
+pub const fn record_panel_width(is_recording: bool) -> f32 {
+    if is_recording {
+        VIDEO_RECORD_PANEL_RECORDING_WIDTH
+    } else {
+        VIDEO_RECORD_PANEL_INIT_WIDTH
+    }
+}
+
 /// Clamps and evaluates `RecordPlaybackWindow`'s filmstrip trim handles (`rangeSliderLeft`/`Right`).
 pub fn compute_trim_range(
     left_frac: f64,
@@ -453,5 +549,55 @@ mod tests {
         assert_eq!(trimmed.start_secs, 2.0);
         assert_eq!(trimmed.end_secs, 8.0);
         assert_eq!(trimmed.trimmed_secs, 6.0);
+    }
+
+    #[test]
+    fn hover_window_hit_test_gesture_and_veboxframe_match_audit_reference() {
+        let windows = [
+            ScreenRecordRect::new(594, 292, 1268, 650),
+            ScreenRecordRect::new(112, 31, 1168, 648),
+        ];
+        assert_eq!(
+            hit_test_desktop_window(&windows, 900.0, 500.0, 1920.0, 1080.0),
+            ScreenRecordRect::new(594, 292, 1268, 650)
+        );
+        assert_eq!(
+            hit_test_desktop_window(&windows, 250.0, 200.0, 1920.0, 1080.0),
+            ScreenRecordRect::new(112, 31, 1168, 648)
+        );
+        assert_eq!(
+            hit_test_desktop_window(&windows, 20.0, 20.0, 1920.0, 1080.0),
+            ScreenRecordRect::new(0, 0, 1920, 1080)
+        );
+
+        assert_eq!(
+            classify_selection_gesture(100.0, 100.0, 105.0, 108.0),
+            SelectionGestureKind::Click
+        );
+        assert_eq!(
+            classify_selection_gesture(100.0, 100.0, 250.0, 104.0),
+            SelectionGestureKind::Click
+        );
+        assert_eq!(
+            classify_selection_gesture(100.0, 100.0, 250.0, 220.0),
+            SelectionGestureKind::Marquee
+        );
+
+        let locked = box_frame_handle_spec(1168, 648, false, false);
+        assert_eq!(locked.dot_width, 16.0);
+        assert_eq!(locked.dot_length, 48.0);
+        assert!(locked.show_corners && locked.show_side_pills && locked.show_crosshair);
+
+        let small = box_frame_handle_spec(80, 80, false, false);
+        assert!(small.show_corners && !small.show_side_pills && small.show_crosshair);
+
+        let marquee = box_frame_handle_spec(1168, 648, true, false);
+        assert!(marquee.show_corners && !marquee.show_side_pills && marquee.show_crosshair);
+
+        let rec = box_frame_handle_spec(1168, 648, false, true);
+        assert!(!rec.show_corners && !rec.show_side_pills && !rec.show_crosshair);
+
+        assert_eq!(record_panel_width(false), 357.0);
+        assert_eq!(record_panel_width(true), 429.0);
     }
 }
