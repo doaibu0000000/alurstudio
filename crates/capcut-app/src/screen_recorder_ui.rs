@@ -1429,7 +1429,7 @@ impl ScreenRecorderState {
         }
     }
 
-    /// Entry point invoked from `editor/mod.rs` each frame (PR #810 adds the review modal here).
+    /// Entry point invoked from `editor/mod.rs` each frame.
     pub(crate) fn show_all(
         &mut self,
         ctx: &egui::Context,
@@ -1447,6 +1447,15 @@ impl ScreenRecorderState {
         }
         if self.is_control_panel_visible() {
             self.show_record_control_panel(ctx, now, editor_icons, cleartype_text);
+        }
+        if self.phase == ScreenRecorderPhase::ReviewModal {
+            crate::screen_recorder_review::show_review_modal_viewport(
+                self,
+                ctx,
+                editor_icons,
+                cleartype_text,
+                &mut outcome,
+            );
         }
         outcome
     }
