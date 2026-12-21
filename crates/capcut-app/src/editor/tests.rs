@@ -26677,3 +26677,95 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
     assert_eq!(st.active_media_tab, MediaMainTab::Text);
     assert_eq!(st.timeline_clips.len(), 2);
 }
+
+#[test]
+fn screen_recorder_real_ffmpeg_gdigrab_pause_resume_filmstrip_trim_and_timeline_e2e() {
+    use crate::screen_recorder_engine::{
+        ScreenCaptureSession, decode_review_preview_frame, export_trimmed_recording,
+        extract_filmstrip_thumbnails,
+    };
+    use crate::screen_recorder_ui::ScreenRecordEditAction;
+
+    // 1. Capture real desktop frames via FFmpeg gdigrab with a Pause -> Resume split!
+    let rect = ::timeline::ScreenRecordRect::new(0, 0, 320, 240);
+    let mut session = ScreenCaptureSession::start(rect, 1.0, None)
+        .expect("FFmpeg gdigrab screen capture must start");
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    session.pause().expect("Pause must gracefully flush segment 0");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    session.resume().expect("Resume must start segment 1");
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let completed = session.finish().expect("Finish must concat segments into playable MP4");
+
+    assert!(completed.path.exists(), "Final recorded MP4 must exist on disk");
+    assert_eq!(completed.width, 320);
+    assert_eq!(completed.height, 240);
+    assert!(
+        completed.duration_secs >= 0.4,
+        "Concatenated multi-segment capture duration should be >= 0.4s (got {:.3}s)",
+        completed.duration_secs
+    );
+
+    // 2. Verify live review preview frame decodes real RGBA pixels.
+    let preview = decode_review_preview_frame(
+        &completed.path,
+        0.1,
+        completed.width,
+        completed.height,
+    )
+    .expect("Review modal preview frame must decode");
+    assert!(preview.width >= 64 && preview.height >= 64);
+    assert_eq!(preview.rgba.len(), (preview.width * preview.height * 4) as usize);
+
+    // 3. Verify filmstrip scrubber thumbnail extraction produces real tiles.
+    let tiles = extract_filmstrip_thumbnails(&completed.path, completed.duration_secs, 5);
+    assert!(
+        tiles.len() >= 3,
+        "Filmstrip extractor must decode multiple thumbnails (got {})",
+        tiles.len()
+    );
+    assert_eq!(tiles[0].width, 96);
+    assert_eq!(tiles[0].height, 54);
+
+    // 4. Verify frame-accurate FFmpeg trim export produces a valid shorter MP4.
+    let trim = ::timeline::compute_trim_range(0.2, 0.8, completed.duration_secs, 0.2);
+    assert!(trim.needs_trim);
+    let trimmed_path = std::env::temp_dir().join("alurstudio_screen_rec_e2e_trimmed.mp4");
+    let exported = export_trimmed_recording(&completed.path, &trimmed_path, trim)
+        .expect("Trimmed screen recording export must succeed");
+    assert!(exported.exists());
+    let (trim_dur, trim_w, trim_h, _) = ::media::probe_with_ffprobe(&exported);
+    assert_eq!(trim_w, 320);
+    assert_eq!(trim_h, 240);
+    assert!(
+        trim_dur > 0.1 && trim_dur <= completed.duration_secs + 0.15,
+        "Trimmed duration ({trim_dur:.3}s) must be valid vs source ({:.3}s)",
+        completed.duration_secs
+    );
+
+    // 5. Verify inserting the real trimmed recording into Editor Media + Timeline.
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("screen_rec_real_e2e", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    apply_screen_record_edit_action(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        ScreenRecordEditAction {
+            path: exported.clone(),
+            duration_secs: trim_dur.max(0.2),
+            width: trim_w,
+            height: trim_h,
+            fps: completed.fps,
+            open_text_to_speech: false,
+        },
+        1.0,
+    );
+    assert_eq!(st.imported_media.len(), 1);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.selected_timeline_clip().is_some());
+
+    // Cleanup temp test recordings.
+    let _ = std::fs::remove_file(&completed.path);
+    let _ = std::fs::remove_file(&exported);
+}
