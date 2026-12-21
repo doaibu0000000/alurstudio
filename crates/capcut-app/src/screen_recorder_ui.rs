@@ -18,15 +18,18 @@ use timeline::{
     SCREEN_RECORD_MAX_DURATION_LABEL, SCREEN_RECORD_MAX_DURATION_SECS, SCREEN_RECORD_MIC_LABEL,
     SCREEN_RECORD_MIC_OFF_TIP, SCREEN_RECORD_PAUSE_BTN, SCREEN_RECORD_RESUME_BTN,
     SCREEN_RECORD_START_BTN, SCREEN_RECORD_STOP_BTN, ScreenRecordHandle, ScreenRecordRect,
-    clamp_even_capture_rect, compute_record_panel_pos, compute_size_badge_pos, countdown_state_at,
-    format_record_elapsed, move_capture_rect, resize_capture_rect,
+    SelectionGestureKind, VE_BOX_FRAME_DOT_LENGTH_PX, VE_BOX_FRAME_DOT_WIDTH_PX,
+    VeBoxFrameSpec, box_frame_handle_spec, clamp_even_capture_rect, classify_selection_gesture,
+    compute_record_panel_pos, compute_size_badge_pos, countdown_state_at, format_record_elapsed,
+    hit_test_desktop_window, move_capture_rect, record_panel_width, resize_capture_rect,
 };
 
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::screen_recorder_engine::{
-    CompletedRecording, DshowDeviceInventory, ScreenCaptureSession, enumerate_dshow_devices,
-    primary_screen_size_logical, set_window_exclude_from_capture,
+    CompletedRecording, DshowDeviceInventory, ScreenCaptureSession, current_cursor_pos_logical,
+    enumerate_dshow_devices, enumerate_visible_desktop_windows, primary_screen_size_logical,
+    set_window_exclude_from_capture,
 };
 
 pub(crate) const RECORD_AREA_VIEWPORT_TITLE: &str = "AlurStudio Record Area";
@@ -54,7 +57,12 @@ pub(crate) struct ScreenRecorderOutcome {
 
 /// Active drag interaction inside `RecordArea.qml`.
 #[derive(Debug, Clone, Copy)]
-enum AreaDragMode {
+pub(crate) enum AreaDragMode {
+    HoverPress {
+        anchor: Pos2,
+        current: Pos2,
+        is_marquee: bool,
+    },
     Move {
         anchor_pointer: Pos2,
         initial_rect: ScreenRecordRect,
@@ -65,6 +73,7 @@ enum AreaDragMode {
     },
     Marquee {
         anchor: Pos2,
+        initial_rect: ScreenRecordRect,
     },
 }
 
@@ -72,6 +81,11 @@ enum AreaDragMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScreenRecorderPhase {
     Idle,
+    /// CapCut `RecordArea.qml:109-201`: live desktop window hover detection (`1px` cyan border,
+    /// 60% outside mask, NO handles, NO `{w}*{h}` badge, NO floating control bar until clicked/dragged).
+    HoverWindow,
+    /// CapCut `RecordArea.qml:405-460`: locked `VEBoxFrame` selection with `16×16` corners,
+    /// `48×16` side pills, `[1, 4]` dotted crosshair, `{w}*{h}` badge, and floating `VideoRecordPanel`.
     SelectingRegion,
     Countdown,
     Recording,
@@ -131,6 +145,11 @@ impl ReviewModalState {
 pub(crate) struct ScreenRecorderState {
     pub phase: ScreenRecorderPhase,
     pub capture_rect: ScreenRecordRect,
+    /// Live top-most desktop window rect under pointer during `HoverWindow` (`windowHoveredShowBox`).
+    pub hovered_window_rect: ScreenRecordRect,
+    /// Top-to-bottom Z-ordered visible desktop windows cached for fast hover hit-testing.
+    pub desktop_windows: Vec<ScreenRecordRect>,
+    last_windows_refresh_at: f64,
     pub screen_size_logical: (f32, f32),
     pub panel_pos: Pos2,
     pub panel_drag_moved: bool,
@@ -159,6 +178,9 @@ impl Default for ScreenRecorderState {
         Self {
             phase: ScreenRecorderPhase::Idle,
             capture_rect: ScreenRecordRect::new(271, 121, 1268, 650),
+            hovered_window_rect: ScreenRecordRect::new(271, 121, 1268, 650),
+            desktop_windows: Vec::new(),
+            last_windows_refresh_at: -10.0,
             screen_size_logical: (1920.0, 1080.0),
             panel_pos: Pos2::new(709.0, 787.0),
             panel_drag_moved: false,
@@ -190,7 +212,8 @@ impl ScreenRecorderState {
     pub(crate) fn has_transparent_overlay_open(&self) -> bool {
         matches!(
             self.phase,
-            ScreenRecorderPhase::SelectingRegion
+            ScreenRecorderPhase::HoverWindow
+                | ScreenRecorderPhase::SelectingRegion
                 | ScreenRecorderPhase::Countdown
                 | ScreenRecorderPhase::Recording
                 | ScreenRecorderPhase::Paused
@@ -202,8 +225,9 @@ impl ScreenRecorderState {
         self.phase != ScreenRecorderPhase::Idle
     }
 
-    /// Opens the CapCut-matched full-desktop region selector snapped initially to AlurStudio's
-    /// outer window rect (or centered `1268×650` when window rect is unavailable).
+    /// Opens CapCut 10.0's `RecordArea.qml` in `HoverWindow` mode: enumerates visible desktop
+    /// windows in Z-order and highlights whichever window sits under the mouse cursor with a
+    /// crisp `1px` cyan `#00CAE0` border (keeping `VideoRecordPanel` hidden until clicked/dragged).
     pub(crate) fn open_region_selector(&mut self, ctx: &egui::Context) {
         if self.phase != ScreenRecorderPhase::Idle {
             return;
@@ -212,7 +236,13 @@ impl ScreenRecorderState {
         let (sw, sh) = primary_screen_size_logical(ppp);
         self.screen_size_logical = (sw, sh);
 
-        let initial_rect = ctx
+        self.desktop_windows = enumerate_visible_desktop_windows(
+            ppp,
+            &[RECORD_AREA_VIEWPORT_TITLE, RECORD_PANEL_VIEWPORT_TITLE],
+        );
+        self.last_windows_refresh_at = ctx.input(|i| i.time);
+
+        let fallback_rect = ctx
             .input(|i| i.viewport().outer_rect.or(i.viewport().inner_rect))
             .map(|r| {
                 clamp_even_capture_rect(
@@ -224,23 +254,19 @@ impl ScreenRecorderState {
                     sh as f64,
                 )
             })
-            .unwrap_or_else(|| {
-                let w = 1268.0_f64.min((sw as f64 - 80.0).max(320.0));
-                let h = 650.0_f64.min((sh as f64 - 120.0).max(240.0));
-                clamp_even_capture_rect(
-                    (sw as f64 - w) * 0.5,
-                    (sh as f64 - h) * 0.5,
-                    w,
-                    h,
-                    sw as f64,
-                    sh as f64,
-                )
-            });
+            .unwrap_or_else(|| clamp_even_capture_rect(0.0, 0.0, sw as f64, sh as f64, sw as f64, sh as f64));
 
-        self.capture_rect = initial_rect;
+        let initial_hover = current_cursor_pos_logical(ppp)
+            .map(|(cx, cy)| {
+                hit_test_desktop_window(&self.desktop_windows, cx as f64, cy as f64, sw as f64, sh as f64)
+            })
+            .unwrap_or(fallback_rect);
+
+        self.hovered_window_rect = initial_hover;
+        self.capture_rect = initial_hover;
         self.panel_drag_moved = false;
         self.sync_panel_pos_to_region();
-        self.phase = ScreenRecorderPhase::SelectingRegion;
+        self.phase = ScreenRecorderPhase::HoverWindow;
         self.device_popup = PanelDevicePopup::None;
         self.recorded_elapsed_secs = 0.0;
         self.last_error = None;
@@ -260,6 +286,35 @@ impl ScreenRecorderState {
         });
     }
 
+    /// Updates `hovered_window_rect` from the cached Z-order desktop window list at `pos`.
+    pub(crate) fn update_hover_window_at(&mut self, pos: Pos2) {
+        let (sw, sh) = self.screen_size_logical;
+        self.hovered_window_rect = hit_test_desktop_window(
+            &self.desktop_windows,
+            pos.x as f64,
+            pos.y as f64,
+            sw as f64,
+            sh as f64,
+        );
+    }
+
+    /// Locks a hovered or drawn rect into `SelectingRegion` and positions `VideoRecordPanel`.
+    pub(crate) fn lock_selection_rect(&mut self, rect: ScreenRecordRect) {
+        let (sw, sh) = self.screen_size_logical;
+        self.capture_rect = clamp_even_capture_rect(
+            rect.x as f64,
+            rect.y as f64,
+            rect.w as f64,
+            rect.h as f64,
+            sw as f64,
+            sh as f64,
+        );
+        self.phase = ScreenRecorderPhase::SelectingRegion;
+        self.drag_mode = None;
+        self.panel_drag_moved = false;
+        self.sync_panel_pos_to_region();
+    }
+
     /// Recomputes `panel_pos` below (or inside bottom of) `capture_rect` unless manually dragged.
     pub(crate) fn sync_panel_pos_to_region(&mut self) {
         if self.panel_drag_moved {
@@ -276,23 +331,23 @@ impl ScreenRecorderState {
         self.panel_pos = Pos2::new(px as f32, py as f32);
     }
 
-    /// Width of `VideoRecordPanel.qml` (`Init` vs `Recording`/`Paused` bar width).
+    /// Exact CapCut `VideoRecordPanel.qml:82` width (`357px` Init / `429px` Recording).
     pub(crate) fn current_panel_width(&self) -> f32 {
-        match self.phase {
-            ScreenRecorderPhase::Recording | ScreenRecorderPhase::Paused => 436.0,
-            _ => 408.0,
-        }
+        record_panel_width(matches!(
+            self.phase,
+            ScreenRecorderPhase::Recording | ScreenRecorderPhase::Paused
+        ))
     }
 
     /// Returns true when the floating `VideoRecordPanel.qml` control bar should be visible.
-    /// Hidden during the 3-2-1 countdown (`VideoRecordSystemWindow.qml:295`).
+    /// Hidden during `HoverWindow`, during active box drag/resize (`adjustingArea(true)`),
+    /// and during the 3-2-1 countdown (`VideoRecordSystemWindow.qml:185-188, 295`).
     pub(crate) fn is_control_panel_visible(&self) -> bool {
-        matches!(
-            self.phase,
-            ScreenRecorderPhase::SelectingRegion
-                | ScreenRecorderPhase::Recording
-                | ScreenRecorderPhase::Paused
-        )
+        match self.phase {
+            ScreenRecorderPhase::SelectingRegion => self.drag_mode.is_none(),
+            ScreenRecorderPhase::Recording | ScreenRecorderPhase::Paused => true,
+            _ => false,
+        }
     }
 
     /// Starts the `3 -> 2 -> 1` countdown matching `VideoRecordSystemWindow.qml:291-326`.
@@ -478,8 +533,8 @@ impl ScreenRecorderState {
         }
     }
 
-    /// Renders CapCut 10.0 `RecordArea.qml` full-desktop region selector, `3-2-1` countdown
-    /// circle, and live passthrough capture border viewport.
+    /// Renders CapCut 10.0 `RecordArea.qml` full-desktop hover window detector, locked
+    /// `VEBoxFrame` selection, `3-2-1` countdown circle, and live passthrough capture frame.
     pub(crate) fn show_record_area_overlay(
         &mut self,
         ctx: &egui::Context,
@@ -491,8 +546,22 @@ impl ScreenRecorderState {
         }
 
         let (sw, sh) = self.screen_size_logical;
-        let is_selecting = self.phase == ScreenRecorderPhase::SelectingRegion;
-        let passthrough = !is_selecting;
+        let interactive = matches!(
+            self.phase,
+            ScreenRecorderPhase::HoverWindow | ScreenRecorderPhase::SelectingRegion
+        );
+        let passthrough = !interactive;
+
+        // Refresh Z-ordered desktop windows periodically during `HoverWindow` so newly raised/moved apps track live.
+        if self.phase == ScreenRecorderPhase::HoverWindow && now - self.last_windows_refresh_at >= 0.25 {
+            let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
+            self.desktop_windows = enumerate_visible_desktop_windows(
+                ppp,
+                &[RECORD_AREA_VIEWPORT_TITLE, RECORD_PANEL_VIEWPORT_TITLE],
+            );
+            self.last_windows_refresh_at = now;
+        }
+
         let viewport_id = ViewportId::from_hash_of("alurstudio_screen_record_area");
         let builder = ViewportBuilder::default()
             .with_title(RECORD_AREA_VIEWPORT_TITLE)
@@ -505,14 +574,9 @@ impl ScreenRecorderState {
             .with_resizable(false)
             .with_mouse_passthrough(passthrough);
 
-        let mut next_rect = self.capture_rect;
-        let mut drag_mode = self.drag_mode;
-        let mut cancel_requested = false;
-        let mut start_requested = false;
-        let phase = self.phase;
-        let countdown_started_at = self.countdown_started_at;
         let mut affinity_hwnd = self.area_affinity_hwnd;
         let need_passthrough_cmd = self.last_passthrough != passthrough;
+        let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
             affinity_hwnd =
@@ -520,11 +584,8 @@ impl ScreenRecorderState {
             if need_passthrough_cmd {
                 vui.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
             }
-            if is_selecting && vui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if interactive && vui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 cancel_requested = true;
-            }
-            if is_selecting && vui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                start_requested = true;
             }
 
             let frame = egui::Frame::NONE
@@ -534,267 +595,438 @@ impl ScreenRecorderState {
             egui::CentralPanel::default().frame(frame).show(vui, |ui| {
                 let full = ui.max_rect();
                 ui.set_min_size(full.size());
-
-                let sel = Rect::from_min_size(
-                    Pos2::new(next_rect.x as f32, next_rect.y as f32),
-                    Vec2::new(next_rect.w as f32, next_rect.h as f32),
-                );
-
-                // Interactive region dragging / 8-handle resizing / marquee redraw (`RecordArea.qml`)
-                if is_selecting {
-                    let resp = ui.interact(
-                        full,
-                        egui::Id::NULL.with("screen_rec_area_canvas"),
-                        Sense::click_and_drag(),
-                    );
-                    if resp.secondary_clicked() {
-                        cancel_requested = true;
-                    }
-                    let pointer_pos = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
-
-                    if let Some(pos) = pointer_pos {
-                        if drag_mode.is_none() {
-                            if let Some(h) = hit_test_resize_handle(sel, pos) {
-                                ui.ctx().set_cursor_icon(cursor_for_handle(h));
-                            } else if sel.contains(pos) {
-                                ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                            } else {
-                                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                            }
-                        }
-                    }
-
-                    if resp.drag_started_by(egui::PointerButton::Primary) {
-                        if let Some(pos) = pointer_pos {
-                            if let Some(handle) = hit_test_resize_handle(sel, pos) {
-                                drag_mode = Some(AreaDragMode::Resize {
-                                    handle,
-                                    initial_rect: next_rect,
-                                });
-                            } else if sel.contains(pos) {
-                                drag_mode = Some(AreaDragMode::Move {
-                                    anchor_pointer: pos,
-                                    initial_rect: next_rect,
-                                });
-                            } else {
-                                drag_mode = Some(AreaDragMode::Marquee { anchor: pos });
-                            }
-                        }
-                    }
-
-                    if resp.dragged_by(egui::PointerButton::Primary) {
-                        if let (Some(mode), Some(pos)) = (drag_mode, pointer_pos) {
-                            match mode {
-                                AreaDragMode::Move {
-                                    anchor_pointer,
-                                    initial_rect,
-                                } => {
-                                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                                    next_rect = move_capture_rect(
-                                        initial_rect,
-                                        (pos.x - anchor_pointer.x) as f64,
-                                        (pos.y - anchor_pointer.y) as f64,
-                                        sw as f64,
-                                        sh as f64,
-                                    );
-                                }
-                                AreaDragMode::Resize {
-                                    handle,
-                                    initial_rect,
-                                } => {
-                                    ui.ctx().set_cursor_icon(cursor_for_handle(handle));
-                                    next_rect = resize_capture_rect(
-                                        handle,
-                                        initial_rect,
-                                        pos.x as f64,
-                                        pos.y as f64,
-                                        sw as f64,
-                                        sh as f64,
-                                    );
-                                }
-                                AreaDragMode::Marquee { anchor } => {
-                                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                                    let min_x = anchor.x.min(pos.x);
-                                    let min_y = anchor.y.min(pos.y);
-                                    let w = (pos.x - anchor.x).abs();
-                                    let h = (pos.y - anchor.y).abs();
-                                    if w >= 24.0 && h >= 24.0 {
-                                        next_rect = clamp_even_capture_rect(
-                                            min_x as f64,
-                                            min_y as f64,
-                                            w as f64,
-                                            h as f64,
-                                            sw as f64,
-                                            sh as f64,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if resp.drag_stopped() {
-                        drag_mode = None;
-                    }
-                }
-
-                // Recompute painted selection rect after pointer interaction.
-                let sel = Rect::from_min_size(
-                    Pos2::new(next_rect.x as f32, next_rect.y as f32),
-                    Vec2::new(next_rect.w as f32, next_rect.h as f32),
-                );
-                let painter = ui.painter();
-
-                // 1. 4-side dimmed mask (`opacity: 0.6` = alpha 153) during `SelectingRegion`.
-                if is_selecting {
-                    let mask = Color32::from_rgba_unmultiplied(0, 0, 0, 153);
-                    // Top
-                    if sel.min.y > full.min.y {
-                        painter.rect_filled(
-                            Rect::from_min_max(full.min, Pos2::new(full.max.x, sel.min.y)),
-                            CornerRadius::ZERO,
-                            mask,
-                        );
-                    }
-                    // Bottom
-                    if sel.max.y < full.max.y {
-                        painter.rect_filled(
-                            Rect::from_min_max(Pos2::new(full.min.x, sel.max.y), full.max),
-                            CornerRadius::ZERO,
-                            mask,
-                        );
-                    }
-                    // Left
-                    if sel.min.x > full.min.x {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(full.min.x, sel.min.y),
-                                Pos2::new(sel.min.x, sel.max.y),
-                            ),
-                            CornerRadius::ZERO,
-                            mask,
-                        );
-                    }
-                    // Right
-                    if sel.max.x < full.max.x {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(sel.max.x, sel.min.y),
-                                Pos2::new(full.max.x, sel.max.y),
-                            ),
-                            CornerRadius::ZERO,
-                            mask,
-                        );
-                    }
-                }
-
-                // 2. Crisp `1px` white capture region border (`RecordArea.qml`).
-                painter.rect_stroke(
-                    sel,
-                    CornerRadius::ZERO,
-                    Stroke::new(1.0, Color32::WHITE),
-                    StrokeKind::Outside,
-                );
-
-                // 3. Subtle dashed midline guide & 8 resize handles while `SelectingRegion`.
-                if is_selecting {
-                    if drag_mode.is_some() {
-                        paint_dashed_line(
-                            painter,
-                            Pos2::new(sel.min.x, sel.center().y),
-                            Pos2::new(sel.max.x, sel.center().y),
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 110),
-                        );
-                        paint_dashed_line(
-                            painter,
-                            Pos2::new(sel.center().x, sel.min.y),
-                            Pos2::new(sel.center().x, sel.max.y),
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 110),
-                        );
-                    }
-                    paint_resize_handles(painter, sel);
-                }
-
-                // 4. White dimension pill (`sizeRec`, `RecordArea.qml:229-260`, `"{w}*{h}"`).
-                let badge_text = next_rect.badge_label();
-                let text_w = cleartype_text.measure_width(
-                    ui,
-                    &badge_text,
-                    11.0,
-                    CtWeight::SemiBold,
-                    Color32::BLACK,
-                    Color32::WHITE,
-                );
-                let badge_w = (text_w + 20.0).max(50.0).round();
-                let badge_h = 25.0;
-                let (bx, by) = compute_size_badge_pos(
-                    next_rect.x as f64,
-                    next_rect.y as f64,
-                    badge_w as f64,
-                    badge_h as f64,
-                    sw as f64,
-                );
-                let badge_rect = Rect::from_min_size(
-                    Pos2::new(bx as f32, by as f32),
-                    Vec2::new(badge_w, badge_h),
-                );
-                painter.rect(
-                    badge_rect,
-                    CornerRadius::same(4),
-                    Color32::WHITE,
-                    Stroke::new(1.0, Color32::from_rgb(0xCC, 0xCC, 0xCC)),
-                    StrokeKind::Inside,
-                );
-                cleartype_text.paint_center_w(
-                    ui,
-                    badge_rect.center(),
-                    &badge_text,
-                    11.0,
-                    CtWeight::SemiBold,
-                    Color32::BLACK,
-                    Color32::WHITE,
-                );
-
-                // 5. Centered `240×240` translucent dark countdown circle (`3 -> 2 -> 1`,
-                //    `RecordArea.qml:400-445` & `VideoRecordSystemWindow.qml:291-326`).
-                if phase == ScreenRecorderPhase::Countdown {
-                    let elapsed_ms = ((now - countdown_started_at).max(0.0) * 1000.0) as u64;
-                    let cd = countdown_state_at(elapsed_ms);
-                    if cd.visible && cd.number > 0 {
-                        let diameter = 240.0_f32
-                            .min(sel.width() * 0.65)
-                            .min(sel.height() * 0.65)
-                            .max(72.0);
-                        let radius = diameter * 0.5;
-                        painter.circle_filled(
-                            sel.center(),
-                            radius,
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 102),
-                        );
-                        painter.text(
-                            sel.center(),
-                            Align2::CENTER_CENTER,
-                            cd.number.to_string(),
-                            FontId::proportional((diameter * 0.5).round()),
-                            Color32::WHITE,
-                        );
-                    }
+                if self.render_record_area_canvas(ui, full, now, cleartype_text) {
+                    cancel_requested = true;
                 }
             });
         });
 
         self.area_affinity_hwnd = affinity_hwnd;
         self.last_passthrough = passthrough;
-        self.drag_mode = drag_mode;
-        if next_rect != self.capture_rect {
-            self.capture_rect = next_rect;
-            self.sync_panel_pos_to_region();
-        }
         if cancel_requested {
             self.cancel_all();
-        } else if start_requested {
-            self.start_countdown(now);
         }
+    }
+
+    /// Renders `RecordArea.qml` + `VEBoxFrame.qml` inside `full`. Returns `true` if cancelled
+    /// via right-click or `Escape`. Extracted so headless egui tests exercise the exact live code.
+    pub(crate) fn render_record_area_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: Rect,
+        now: f64,
+        cleartype_text: &mut ClearTypeTextCache,
+    ) -> bool {
+        let (sw, sh) = self.screen_size_logical;
+        let is_hover = self.phase == ScreenRecorderPhase::HoverWindow;
+        let is_selecting = self.phase == ScreenRecorderPhase::SelectingRegion;
+        let interactive = is_hover || is_selecting;
+        let mut cancel_requested = false;
+
+        if interactive {
+            let resp = ui.interact(
+                full,
+                egui::Id::NULL.with("screen_rec_area_canvas"),
+                Sense::click_and_drag(),
+            );
+            if resp.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel_requested = true;
+            }
+            let pointer_pos = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+
+            if is_hover {
+                if let Some(pos) = pointer_pos {
+                    if self.drag_mode.is_none() {
+                        self.update_hover_window_at(pos);
+                        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                    }
+                }
+                if ui.input(|i| i.pointer.primary_pressed()) {
+                    if let Some(pos) = pointer_pos {
+                        self.drag_mode = Some(AreaDragMode::HoverPress {
+                            anchor: pos,
+                            current: pos,
+                            is_marquee: false,
+                        });
+                    }
+                }
+                if ui.input(|i| i.pointer.primary_down()) {
+                    if let (
+                        Some(AreaDragMode::HoverPress {
+                            anchor,
+                            ref mut current,
+                            ref mut is_marquee,
+                        }),
+                        Some(pos),
+                    ) = (self.drag_mode, pointer_pos)
+                    {
+                        *current = pos;
+                        if classify_selection_gesture(
+                            anchor.x as f64,
+                            anchor.y as f64,
+                            pos.x as f64,
+                            pos.y as f64,
+                        ) == SelectionGestureKind::Marquee
+                        {
+                            *is_marquee = true;
+                            let min_x = anchor.x.min(pos.x);
+                            let min_y = anchor.y.min(pos.y);
+                            let w = (pos.x - anchor.x).abs();
+                            let h = (pos.y - anchor.y).abs();
+                            self.capture_rect = clamp_even_capture_rect(
+                                min_x as f64,
+                                min_y as f64,
+                                w as f64,
+                                h as f64,
+                                sw as f64,
+                                sh as f64,
+                            );
+                        }
+                    }
+                }
+                if ui.input(|i| i.pointer.primary_released()) {
+                    if let Some(AreaDragMode::HoverPress {
+                        anchor,
+                        current,
+                        is_marquee,
+                    }) = self.drag_mode.take()
+                    {
+                        let end = pointer_pos.unwrap_or(current);
+                        if !is_marquee
+                            && classify_selection_gesture(
+                                anchor.x as f64,
+                                anchor.y as f64,
+                                end.x as f64,
+                                end.y as f64,
+                            ) == SelectionGestureKind::Click
+                        {
+                            self.update_hover_window_at(end);
+                            let target = self.hovered_window_rect;
+                            self.lock_selection_rect(target);
+                        } else {
+                            let min_x = anchor.x.min(end.x);
+                            let min_y = anchor.y.min(end.y);
+                            let w = (end.x - anchor.x).abs();
+                            let h = (end.y - anchor.y).abs();
+                            let drawn = clamp_even_capture_rect(
+                                min_x as f64,
+                                min_y as f64,
+                                w as f64,
+                                h as f64,
+                                sw as f64,
+                                sh as f64,
+                            );
+                            self.lock_selection_rect(drawn);
+                        }
+                    }
+                }
+            } else if is_selecting {
+                let sel = Rect::from_min_size(
+                    Pos2::new(self.capture_rect.x as f32, self.capture_rect.y as f32),
+                    Vec2::new(self.capture_rect.w as f32, self.capture_rect.h as f32),
+                );
+                let spec = box_frame_handle_spec(
+                    self.capture_rect.w,
+                    self.capture_rect.h,
+                    matches!(self.drag_mode, Some(AreaDragMode::Marquee { .. })),
+                    false,
+                );
+                if let Some(pos) = pointer_pos {
+                    if self.drag_mode.is_none() {
+                        if let Some(h) = hit_test_resize_handle(sel, pos, spec) {
+                            ui.ctx().set_cursor_icon(cursor_for_handle(h));
+                        } else if sel.contains(pos) {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                        } else {
+                            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                        }
+                    }
+                }
+
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = pointer_pos {
+                        if let Some(handle) = hit_test_resize_handle(sel, pos, spec) {
+                            self.drag_mode = Some(AreaDragMode::Resize {
+                                handle,
+                                initial_rect: self.capture_rect,
+                            });
+                        } else if sel.contains(pos) {
+                            self.drag_mode = Some(AreaDragMode::Move {
+                                anchor_pointer: pos,
+                                initial_rect: self.capture_rect,
+                            });
+                        } else {
+                            self.drag_mode = Some(AreaDragMode::Marquee {
+                                anchor: pos,
+                                initial_rect: self.capture_rect,
+                            });
+                        }
+                    }
+                }
+
+                if resp.dragged_by(egui::PointerButton::Primary) {
+                    if let (Some(mode), Some(pos)) = (self.drag_mode, pointer_pos) {
+                        match mode {
+                            AreaDragMode::Move {
+                                anchor_pointer,
+                                initial_rect,
+                            } => {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                self.capture_rect = move_capture_rect(
+                                    initial_rect,
+                                    (pos.x - anchor_pointer.x) as f64,
+                                    (pos.y - anchor_pointer.y) as f64,
+                                    sw as f64,
+                                    sh as f64,
+                                );
+                            }
+                            AreaDragMode::Resize {
+                                handle,
+                                initial_rect,
+                            } => {
+                                ui.ctx().set_cursor_icon(cursor_for_handle(handle));
+                                self.capture_rect = resize_capture_rect(
+                                    handle,
+                                    initial_rect,
+                                    pos.x as f64,
+                                    pos.y as f64,
+                                    sw as f64,
+                                    sh as f64,
+                                );
+                            }
+                            AreaDragMode::Marquee { anchor, .. } => {
+                                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                                if classify_selection_gesture(
+                                    anchor.x as f64,
+                                    anchor.y as f64,
+                                    pos.x as f64,
+                                    pos.y as f64,
+                                ) == SelectionGestureKind::Marquee
+                                {
+                                    let min_x = anchor.x.min(pos.x);
+                                    let min_y = anchor.y.min(pos.y);
+                                    let w = (pos.x - anchor.x).abs();
+                                    let h = (pos.y - anchor.y).abs();
+                                    self.capture_rect = clamp_even_capture_rect(
+                                        min_x as f64,
+                                        min_y as f64,
+                                        w as f64,
+                                        h as f64,
+                                        sw as f64,
+                                        sh as f64,
+                                    );
+                                }
+                            }
+                            AreaDragMode::HoverPress { .. } => {}
+                        }
+                    }
+                }
+
+                if resp.drag_stopped() {
+                    if let Some(AreaDragMode::Marquee {
+                        anchor,
+                        initial_rect,
+                    }) = self.drag_mode
+                    {
+                        if let Some(pos) = pointer_pos {
+                            if classify_selection_gesture(
+                                anchor.x as f64,
+                                anchor.y as f64,
+                                pos.x as f64,
+                                pos.y as f64,
+                            ) == SelectionGestureKind::Click
+                            {
+                                // `RecordArea.qml:166-173`: tiny stray click outside restores previous box!
+                                self.capture_rect = initial_rect;
+                            }
+                        }
+                    }
+                    self.drag_mode = None;
+                    self.panel_drag_moved = false;
+                    self.sync_panel_pos_to_region();
+                }
+            }
+        }
+
+        // Determine active cutout rect & render mode (`windowHoveredShowBox` vs `operationBox`)
+        let active_hover_marquee = matches!(
+            self.drag_mode,
+            Some(AreaDragMode::HoverPress { is_marquee: true, .. })
+        );
+        let pure_hover_mode = self.phase == ScreenRecorderPhase::HoverWindow && !active_hover_marquee;
+        let show_masks = matches!(
+            self.phase,
+            ScreenRecorderPhase::HoverWindow | ScreenRecorderPhase::SelectingRegion
+        );
+        let active_rect = if pure_hover_mode {
+            self.hovered_window_rect
+        } else {
+            self.capture_rect
+        };
+        let sel = Rect::from_min_size(
+            Pos2::new(active_rect.x as f32, active_rect.y as f32),
+            Vec2::new(active_rect.w as f32, active_rect.h as f32),
+        );
+        let painter = ui.painter();
+
+        // 1. 4-side dimmed mask (`opacity: 0.6` = alpha 153, `RecordArea.qml:247-299`).
+        if show_masks {
+            let mask = Color32::from_rgba_unmultiplied(0, 0, 0, 153);
+            if sel.min.y > full.min.y {
+                painter.rect_filled(
+                    Rect::from_min_max(full.min, Pos2::new(full.max.x, sel.min.y)),
+                    CornerRadius::ZERO,
+                    mask,
+                );
+            }
+            if sel.max.y < full.max.y {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(full.min.x, sel.max.y), full.max),
+                    CornerRadius::ZERO,
+                    mask,
+                );
+            }
+            if sel.min.x > full.min.x {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(full.min.x, sel.min.y),
+                        Pos2::new(sel.min.x, sel.max.y),
+                    ),
+                    CornerRadius::ZERO,
+                    mask,
+                );
+            }
+            if sel.max.x < full.max.x {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(sel.max.x, sel.min.y),
+                        Pos2::new(full.max.x, sel.max.y),
+                    ),
+                    CornerRadius::ZERO,
+                    mask,
+                );
+            }
+        }
+
+        if pure_hover_mode {
+            // `RecordArea.qml:110-121` `windowHoveredShowBox`: subtle `1px` cyan `#00CAE0` border only!
+            painter.rect_stroke(
+                sel,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x00, 0xCA, 0xE0, 145)),
+                StrokeKind::Inside,
+            );
+            return cancel_requested;
+        }
+
+        // 2. Crisp `1px` solid pure-white `operationBox` border (`RecordArea.qml:424`).
+        painter.rect_stroke(
+            sel,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::WHITE),
+            StrokeKind::Outside,
+        );
+
+        // 3. Exact `VEBoxFrame.qml` dotted midline crosshair (`[1, 4]`) & pure-white `16×16` / `48×16` handles.
+        let is_marquee_resizing = active_hover_marquee
+            || matches!(self.drag_mode, Some(AreaDragMode::Marquee { .. }));
+        let is_recording_or_countdown = matches!(
+            self.phase,
+            ScreenRecorderPhase::Countdown
+                | ScreenRecorderPhase::Recording
+                | ScreenRecorderPhase::Paused
+        );
+        let spec = box_frame_handle_spec(
+            active_rect.w,
+            active_rect.h,
+            is_marquee_resizing,
+            is_recording_or_countdown,
+        );
+        if spec.show_crosshair {
+            paint_dotted_crosshair_line(
+                painter,
+                Pos2::new(sel.min.x, sel.center().y),
+                Pos2::new(sel.max.x, sel.center().y),
+                Color32::WHITE,
+            );
+            paint_dotted_crosshair_line(
+                painter,
+                Pos2::new(sel.center().x, sel.min.y),
+                Pos2::new(sel.center().x, sel.max.y),
+                Color32::WHITE,
+            );
+        }
+        if spec.show_corners || spec.show_side_pills {
+            paint_ve_box_frame_handles(painter, sel, spec);
+        }
+
+        // 4. White dimension pill (`sizeRec`, `RecordArea.qml:381-401`, `"{w}*{h}"`).
+        let badge_text = active_rect.badge_label();
+        let text_w = cleartype_text.measure_width(
+            ui,
+            &badge_text,
+            11.0,
+            CtWeight::SemiBold,
+            Color32::BLACK,
+            Color32::WHITE,
+        );
+        let badge_w = (text_w + 20.0).max(50.0).round();
+        let badge_h = 25.0;
+        let (bx, by) = compute_size_badge_pos(
+            active_rect.x as f64,
+            active_rect.y as f64,
+            badge_w as f64,
+            badge_h as f64,
+            sw as f64,
+        );
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(bx as f32, by as f32),
+            Vec2::new(badge_w, badge_h),
+        );
+        painter.rect(
+            badge_rect,
+            CornerRadius::same(4),
+            Color32::WHITE,
+            Stroke::new(1.0, Color32::from_rgb(0xCC, 0xCC, 0xCC)),
+            StrokeKind::Inside,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            badge_rect.center(),
+            &badge_text,
+            11.0,
+            CtWeight::SemiBold,
+            Color32::BLACK,
+            Color32::WHITE,
+        );
+
+        // 5. Centered `240×240` translucent dark countdown circle (`3 -> 2 -> 1`,
+        //    `RecordArea.qml:462-481` & `VideoRecordSystemWindow.qml:291-326`).
+        if self.phase == ScreenRecorderPhase::Countdown {
+            let elapsed_ms = ((now - self.countdown_started_at).max(0.0) * 1000.0) as u64;
+            let cd = countdown_state_at(elapsed_ms);
+            if cd.visible && cd.number > 0 {
+                let diameter = 240.0_f32
+                    .min(sel.width() * 0.65)
+                    .min(sel.height() * 0.65)
+                    .max(72.0);
+                let radius = diameter * 0.5;
+                painter.circle_filled(
+                    sel.center(),
+                    radius,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 102),
+                );
+                painter.text(
+                    sel.center(),
+                    Align2::CENTER_CENTER,
+                    cd.number.to_string(),
+                    FontId::proportional((diameter * 0.5).round()),
+                    Color32::WHITE,
+                );
+            }
+        }
+
+        cancel_requested
     }
 
     /// Renders CapCut 10.0 `VideoRecordPanel.qml` floating always-on-top control bar
@@ -1025,25 +1257,20 @@ impl ScreenRecorderState {
                     }
                 }
 
-                // Main floating capsule (`VideoRecordPanel.qml`: `height: 60`, `radius: 12`, `#1F1F23`)
+                // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `#16161A`, borderless)
                 let bar_rect = Rect::from_min_size(
                     Pos2::new(full.min.x, full.max.y - bar_h),
                     Vec2::new(full.width(), bar_h),
                 );
-                let panel_bg = Color32::from_rgb(0x1F, 0x1F, 0x23);
+                let panel_bg = Color32::from_rgb(0x16, 0x16, 0x1A);
                 let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 16);
-                ui.painter().rect(
-                    bar_rect,
-                    CornerRadius::same(12),
-                    panel_bg,
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-                    StrokeKind::Inside,
-                );
+                ui.painter()
+                    .rect_filled(bar_rect, CornerRadius::same(12), panel_bg);
 
                 let cy = bar_rect.center().y;
                 let mut x = bar_rect.min.x + 12.0;
 
-                // 1. 6-dot drag grip (`mouseMoveItem`, `36×36`, `moveItem.svg`)
+                // 1. 6-dot drag grip (`mouseMoveItem`, `36×36`, `moveItem.svg` `24×24`)
                 let move_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
                 let move_resp = ui.interact(
                     move_rect,
@@ -1060,11 +1287,11 @@ impl ScreenRecorderState {
                 }
                 ui.painter().image(
                     editor_icons.rec_move_grip.id(),
-                    Rect::from_center_size(move_rect.center(), Vec2::splat(22.0)),
+                    Rect::from_center_size(move_rect.center(), Vec2::splat(24.0)),
                     uv,
                     Color32::WHITE,
                 );
-                x += 36.0 + 4.0;
+                x += 36.0 + 8.0;
 
                 // 2. Camera icon (`36×36`) + chevron (`16×36` in Init only)
                 let cam_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
@@ -1205,18 +1432,18 @@ impl ScreenRecorderState {
                     x += 16.0;
                 }
 
-                // 4. Vertical divider (`1×14`, `rgba(255,255,255,24)`, `VideoRecordPanel.qml:260`)
-                x += 10.0;
+                // 4. Vertical divider (`spaceItem`: `width: 33`, centered `1×12` `White0 @ 0.08`, `VideoRecordPanel.qml:377-393`)
+                let sep_cx = x + 16.5;
                 ui.painter().line_segment(
-                    [Pos2::new(x, cy - 7.0), Pos2::new(x, cy + 7.0)],
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+                    [Pos2::new(sep_cx, cy - 6.0), Pos2::new(sep_cx, cy + 6.0)],
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
                 );
-                x += 12.0;
+                x += 33.0;
 
-                // 5. Right action controls: Init vs Recording/Paused
+                // 5. Right action controls (`VideoRecordPanel.qml:395-517` — NO extra `[×]` button!)
                 if is_init {
                     // Red CTA pill button `● Start recording` (`#F13F40`, `height: 36`, `radius: 8`)
-                    let btn_w = (bar_rect.max.x - x - 42.0).max(138.0);
+                    let btn_w = (bar_rect.max.x - x - 12.0).max(128.0);
                     let start_rect =
                         Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(btn_w, 36.0));
                     let start_resp = ui.interact(
@@ -1229,7 +1456,7 @@ impl ScreenRecorderState {
                         Color32::from_rgb(0xD9, 0x32, 0x34)
                     } else if start_resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0xFF, 0x52, 0x53)
+                        Color32::from_rgb(0xF7, 0x4A, 0x4B)
                     } else {
                         Color32::from_rgb(0xF1, 0x3F, 0x40)
                     };
@@ -1239,69 +1466,38 @@ impl ScreenRecorderState {
                         ui,
                         SCREEN_RECORD_START_BTN,
                         12.0,
-                        CtWeight::SemiBold,
+                        CtWeight::Regular,
                         Color32::WHITE,
                         start_bg,
                     );
-                    let content_w = 16.0 + 7.0 + text_w;
+                    let content_w = 18.0 + 8.0 + text_w;
                     let content_x = (start_rect.center().x - content_w * 0.5).round();
                     ui.painter().image(
                         editor_icons.rec_start_dot.id(),
-                        Rect::from_min_size(Pos2::new(content_x, cy - 8.0), Vec2::splat(16.0)),
+                        Rect::from_min_size(Pos2::new(content_x, cy - 9.0), Vec2::splat(18.0)),
                         uv,
                         Color32::WHITE,
                     );
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(content_x + 23.0, cy),
+                        Pos2::new(content_x + 26.0, cy),
                         SCREEN_RECORD_START_BTN,
                         12.0,
-                        CtWeight::SemiBold,
+                        CtWeight::Regular,
                         Color32::WHITE,
                         start_bg,
                     );
                     if start_resp.clicked() {
                         action_start = true;
                     }
-
-                    // Compact close `[×]` cancel button on right edge
-                    let close_rect = Rect::from_min_size(
-                        Pos2::new(bar_rect.max.x - 36.0, cy - 14.0),
-                        Vec2::splat(28.0),
-                    );
-                    let close_resp = ui.interact(
-                        close_rect,
-                        egui::Id::NULL.with("rec_panel_close_btn"),
-                        Sense::click(),
-                    );
-                    if close_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter()
-                            .rect_filled(close_rect, CornerRadius::same(6), hover_bg);
-                    }
-                    let c = close_rect.center();
-                    let arm = 4.5;
-                    let x_col = Color32::from_rgb(0xB8, 0xB8, 0xC0);
-                    ui.painter().line_segment(
-                        [Pos2::new(c.x - arm, c.y - arm), Pos2::new(c.x + arm, c.y + arm)],
-                        Stroke::new(1.4, x_col),
-                    );
-                    ui.painter().line_segment(
-                        [Pos2::new(c.x + arm, c.y - arm), Pos2::new(c.x - arm, c.y + arm)],
-                        Stroke::new(1.4, x_col),
-                    );
-                    if close_resp.clicked() {
-                        action_cancel = true;
-                    }
-                    close_resp.on_hover_text("Cancel (Esc)");
                 } else {
-                    // Recording / Paused: `00:00:04 / 02:00:00` + `[⏸/▶]` + `[■]`
+                    // Recording / Paused: `00:00:04 / 02:00:00` (`16px` Bold) + `[⏸/▶]` + `[■]`
                     let elapsed_str = format_record_elapsed(elapsed_secs);
                     let limit_str = format!(" / {SCREEN_RECORD_MAX_DURATION_LABEL}");
                     let elapsed_w = cleartype_text.measure_width(
                         ui,
                         &elapsed_str,
-                        14.0,
+                        16.0,
                         CtWeight::Bold,
                         Color32::WHITE,
                         panel_bg,
@@ -1310,7 +1506,7 @@ impl ScreenRecorderState {
                         ui,
                         Pos2::new(x, cy),
                         &elapsed_str,
-                        14.0,
+                        16.0,
                         CtWeight::Bold,
                         if is_recording {
                             Color32::from_rgb(0xFA, 0xFA, 0xFA)
@@ -1323,15 +1519,15 @@ impl ScreenRecorderState {
                         ui,
                         Pos2::new(x + elapsed_w, cy),
                         &limit_str,
-                        14.0,
+                        16.0,
                         CtWeight::Bold,
                         Color32::from_rgb(0x88, 0x88, 0x90),
                         panel_bg,
                     );
 
-                    // Pause / Resume (`36×36`)
+                    // Pause / Resume (`36×36`, `spacing: 12`)
                     let stop_x = bar_rect.max.x - 12.0 - 36.0;
-                    let pause_x = stop_x - 10.0 - 36.0;
+                    let pause_x = stop_x - 12.0 - 36.0;
                     let pause_rect =
                         Rect::from_min_size(Pos2::new(pause_x, cy - 18.0), Vec2::splat(36.0));
                     let pause_resp = ui.interact(
@@ -1475,10 +1671,33 @@ fn handle_positions(sel: Rect) -> [(ScreenRecordHandle, Pos2); 8] {
     ]
 }
 
-fn hit_test_resize_handle(sel: Rect, pos: Pos2) -> Option<ScreenRecordHandle> {
-    const HIT_RADIUS: f32 = 12.0;
+fn hit_test_resize_handle(
+    sel: Rect,
+    pos: Pos2,
+    spec: VeBoxFrameSpec,
+) -> Option<ScreenRecordHandle> {
+    let half_w = spec.dot_width * 0.5 + 3.0;
+    let half_len = spec.dot_length * 0.5 + 3.0;
     for (handle, center) in handle_positions(sel) {
-        if center.distance(pos) <= HIT_RADIUS {
+        let hit = match handle {
+            ScreenRecordHandle::TopLeft
+            | ScreenRecordHandle::TopRight
+            | ScreenRecordHandle::BottomRight
+            | ScreenRecordHandle::BottomLeft => {
+                spec.show_corners && center.distance(pos) <= half_w
+            }
+            ScreenRecordHandle::Top | ScreenRecordHandle::Bottom => {
+                spec.show_side_pills
+                    && Rect::from_center_size(center, Vec2::new(half_len * 2.0, half_w * 2.0))
+                        .contains(pos)
+            }
+            ScreenRecordHandle::Left | ScreenRecordHandle::Right => {
+                spec.show_side_pills
+                    && Rect::from_center_size(center, Vec2::new(half_w * 2.0, half_len * 2.0))
+                        .contains(pos)
+            }
+        };
+        if hit {
             return Some(handle);
         }
     }
@@ -1494,45 +1713,57 @@ fn cursor_for_handle(handle: ScreenRecordHandle) -> CursorIcon {
     }
 }
 
-fn paint_resize_handles(painter: &egui::Painter, sel: Rect) {
-    let rim = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 140));
+/// Paints exact CapCut 10.0 `VEBoxFrame.qml:32-33, 482-676` solid pure-white handles:
+/// - 4 corner circles: `16×16` (`radius: 8`), zero dark border rim
+/// - 4 side capsules: `48×16` horizontal (`dotT`/`dotB`) & `16×48` vertical (`dotL`/`dotR`) (`radius: 8`).
+fn paint_ve_box_frame_handles(painter: &egui::Painter, sel: Rect, spec: VeBoxFrameSpec) {
+    let dot_w = spec.dot_width.max(VE_BOX_FRAME_DOT_WIDTH_PX);
+    let dot_l = spec.dot_length.max(VE_BOX_FRAME_DOT_LENGTH_PX);
+    let radius_px = (dot_w * 0.5).round() as u8;
     for (handle, center) in handle_positions(sel) {
         match handle {
             ScreenRecordHandle::TopLeft
             | ScreenRecordHandle::TopRight
             | ScreenRecordHandle::BottomRight
             | ScreenRecordHandle::BottomLeft => {
-                painter.circle(center, 4.5, Color32::WHITE, rim);
+                if spec.show_corners {
+                    painter.circle_filled(center, dot_w * 0.5, Color32::WHITE);
+                }
             }
             ScreenRecordHandle::Top | ScreenRecordHandle::Bottom => {
-                let r = Rect::from_center_size(center, Vec2::new(18.0, 5.0));
-                painter.rect(r, CornerRadius::same(3), Color32::WHITE, rim, StrokeKind::Outside);
+                if spec.show_side_pills {
+                    let r = Rect::from_center_size(center, Vec2::new(dot_l, dot_w));
+                    painter.rect_filled(r, CornerRadius::same(radius_px), Color32::WHITE);
+                }
             }
             ScreenRecordHandle::Left | ScreenRecordHandle::Right => {
-                let r = Rect::from_center_size(center, Vec2::new(5.0, 18.0));
-                painter.rect(r, CornerRadius::same(3), Color32::WHITE, rim, StrokeKind::Outside);
+                if spec.show_side_pills {
+                    let r = Rect::from_center_size(center, Vec2::new(dot_w, dot_l));
+                    painter.rect_filled(r, CornerRadius::same(radius_px), Color32::WHITE);
+                }
             }
         }
     }
 }
 
-fn paint_dashed_line(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
+/// Paints exact CapCut 10.0 `VEBoxFrame.qml:445-480` white `1px` dotted crosshair (`dashPattern: [1, 4]`).
+fn paint_dotted_crosshair_line(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
     let delta = end - start;
     let total = delta.length();
     if total < 2.0 {
         return;
     }
     let dir = delta / total;
-    let dash = 6.0;
-    let gap = 4.0;
+    let dot = 1.5;
+    let step = 5.0;
     let mut t = 0.0;
     while t < total {
-        let seg_end = (t + dash).min(total);
+        let seg_end = (t + dot).min(total);
         painter.add(Shape::line_segment(
             [start + dir * t, start + dir * seg_end],
             Stroke::new(1.0, color),
         ));
-        t += dash + gap;
+        t += step;
     }
 }
 
@@ -1571,37 +1802,47 @@ mod tests {
     #[test]
     fn hit_test_resize_handles_covers_all_eight_points() {
         let sel = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let spec = box_frame_handle_spec(400, 300, false, false);
         assert_eq!(
-            hit_test_resize_handle(sel, Pos2::new(100.0, 100.0)),
+            hit_test_resize_handle(sel, Pos2::new(100.0, 100.0), spec),
             Some(ScreenRecordHandle::TopLeft)
         );
         assert_eq!(
-            hit_test_resize_handle(sel, Pos2::new(300.0, 100.0)),
+            hit_test_resize_handle(sel, Pos2::new(318.0, 100.0), spec),
             Some(ScreenRecordHandle::Top)
         );
         assert_eq!(
-            hit_test_resize_handle(sel, Pos2::new(500.0, 400.0)),
+            hit_test_resize_handle(sel, Pos2::new(500.0, 400.0), spec),
             Some(ScreenRecordHandle::BottomRight)
         );
         assert_eq!(
-            hit_test_resize_handle(sel, Pos2::new(100.0, 250.0)),
+            hit_test_resize_handle(sel, Pos2::new(100.0, 268.0), spec),
             Some(ScreenRecordHandle::Left)
         );
-        assert_eq!(hit_test_resize_handle(sel, Pos2::new(300.0, 250.0)), None);
+        assert_eq!(hit_test_resize_handle(sel, Pos2::new(300.0, 250.0), spec), None);
     }
 
     #[test]
-    fn control_panel_visibility_hides_during_countdown_and_review() {
+    fn control_panel_visibility_hides_during_hover_drag_countdown_and_review() {
         let mut st = ScreenRecorderState::default();
+        assert!(!st.is_control_panel_visible());
+        st.phase = ScreenRecorderPhase::HoverWindow;
+        assert!(st.has_transparent_overlay_open());
         assert!(!st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::SelectingRegion;
         assert!(st.is_control_panel_visible());
-        assert_eq!(st.current_panel_width(), 408.0);
+        assert_eq!(st.current_panel_width(), 357.0);
+        st.drag_mode = Some(AreaDragMode::Move {
+            anchor_pointer: Pos2::ZERO,
+            initial_rect: st.capture_rect,
+        });
+        assert!(!st.is_control_panel_visible());
+        st.drag_mode = None;
         st.start_countdown(5.0);
         assert!(!st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::Recording;
         assert!(st.is_control_panel_visible());
-        assert_eq!(st.current_panel_width(), 436.0);
+        assert_eq!(st.current_panel_width(), 429.0);
         st.phase = ScreenRecorderPhase::Paused;
         assert!(st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::ReviewModal;

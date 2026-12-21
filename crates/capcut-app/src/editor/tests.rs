@@ -26592,15 +26592,16 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
 
     run_media(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
     run_media(&mut st, &mut ui_st, &mut ct, 1.1, click_at(record_card_center));
-    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::SelectingRegion);
-    assert_eq!(ui_st.screen_recorder.capture_rect.w % 2, 0);
-    assert_eq!(ui_st.screen_recorder.capture_rect.h % 2, 0);
+    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::HoverWindow);
+    assert_eq!(ui_st.screen_recorder.hovered_window_rect.w % 2, 0);
+    assert_eq!(ui_st.screen_recorder.hovered_window_rect.h % 2, 0);
     assert!(ui_st.screen_recorder.has_transparent_overlay_open());
+    assert!(!ui_st.screen_recorder.is_control_panel_visible());
 
     ui_st.screen_recorder.cancel_all();
     assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::Idle);
 
-    // 2. Populated Media panel -> clicking toolbar `Record` button opens `SelectingRegion`.
+    // 2. Populated Media panel -> clicking toolbar `Record` button opens `HoverWindow`.
     let _ = st.add_imported_media(
         "C:/Media/sample.mp4".to_string(),
         "sample.mp4".to_string(),
@@ -26614,7 +26615,7 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
     let tb_layout = compute_media_toolbar_layout(content_rect);
     run_media(&mut st, &mut ui_st, &mut ct, 2.0, vec![]);
     run_media(&mut st, &mut ui_st, &mut ct, 2.1, click_at(tb_layout.record_btn.center()));
-    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::SelectingRegion);
+    assert_eq!(ui_st.screen_recorder.phase, ScreenRecorderPhase::HoverWindow);
     ui_st.screen_recorder.cancel_all();
 
     // 3. `RecordPlaybackWindow` (`600×731`): clicking `Edit more` imports to Media + Timeline!
