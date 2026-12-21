@@ -26770,3 +26770,220 @@ fn screen_recorder_real_ffmpeg_gdigrab_pause_resume_filmstrip_trim_and_timeline_
     let _ = std::fs::remove_file(&completed.path);
     let _ = std::fs::remove_file(&exported);
 }
+
+#[test]
+fn screen_recorder_hover_window_cyan_snap_veboxframe_16x48_and_marquee_audit_parity() {
+    use crate::screen_recorder_ui::{ScreenRecorderPhase, ScreenRecorderState};
+    use ::timeline::ScreenRecordRect;
+
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+
+    let capcut_win = ScreenRecordRect::new(594, 292, 1268, 650);
+    let alur_win = ScreenRecordRect::new(112, 31, 1168, 648);
+
+    let mut sr = ScreenRecorderState::default();
+    sr.screen_size_logical = (1920.0, 1080.0);
+    sr.desktop_windows = vec![capcut_win, alur_win];
+    sr.hovered_window_rect = capcut_win;
+    sr.capture_rect = capcut_win;
+    sr.phase = ScreenRecorderPhase::HoverWindow;
+
+    let run_area = |sr: &mut ScreenRecorderState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>|
+     -> (bool, Vec<egui::epaint::ClippedShape>) {
+        let mut canceled = false;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            canceled = sr.render_record_area_canvas(ui, screen, t, ct);
+        });
+        out.textures_delta.clear();
+        (canceled, out.shapes)
+    };
+
+    // 1. Hovering exposed AlurStudio area snaps `hovered_window_rect` to `1168*648`,
+    //    paints `1px` cyan `#00CAE0` border, zero white 16x16 circles, and hides control bar!
+    let (canceled, hover_shapes) = run_area(
+        &mut sr,
+        &mut ct,
+        1.0,
+        vec![egui::Event::PointerMoved(Pos2::new(250.0, 200.0))],
+    );
+    assert!(!canceled);
+    assert_eq!(sr.phase, ScreenRecorderPhase::HoverWindow);
+    assert_eq!(sr.hovered_window_rect, alur_win);
+    assert!(!sr.is_control_panel_visible());
+    let expected_cyan = Color32::from_rgba_unmultiplied(0x00, 0xCA, 0xE0, 145);
+    let has_cyan_border = hover_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs) if rs.stroke.color == expected_cyan
+        )
+    });
+    assert!(has_cyan_border, "HoverWindow must paint 1px cyan #00CAE0 border");
+    let hover_corner_dots = hover_shapes
+        .iter()
+        .filter(|cs| matches!(&cs.shape, egui::Shape::Circle(c) if (c.radius - 8.0).abs() < 0.5))
+        .count();
+    assert_eq!(hover_corner_dots, 0, "HoverWindow must NOT paint VEBoxFrame resize dots");
+
+    // 2. Moving cursor onto front-most CapCut window snaps instantly to `1268*650`;
+    //    moving onto bare desktop wallpaper falls back to full `1920*1080`.
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        1.1,
+        vec![egui::Event::PointerMoved(Pos2::new(900.0, 500.0))],
+    );
+    assert_eq!(sr.hovered_window_rect, capcut_win);
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        1.2,
+        vec![egui::Event::PointerMoved(Pos2::new(20.0, 20.0))],
+    );
+    assert_eq!(sr.hovered_window_rect, ScreenRecordRect::new(0, 0, 1920, 1080));
+
+    // 3. Single-click on AlurStudio (`250, 200`) locks `1168*648` into `SelectingRegion`,
+    //    shows compact 357px `VideoRecordPanel`, 4 pure-white `16x16` corners, 4 `48x16` side pills,
+    //    and always-visible white dotted midline crosshair!
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        1.3,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(250.0, 200.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(250.0, 200.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let (_, locked_shapes) = run_area(
+        &mut sr,
+        &mut ct,
+        1.35,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(252.0, 201.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(252.0, 201.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(sr.phase, ScreenRecorderPhase::SelectingRegion);
+    assert_eq!(sr.capture_rect, alur_win);
+    assert!(sr.is_control_panel_visible());
+    assert_eq!(sr.current_panel_width(), 357.0);
+
+    let white_corner_dots = locked_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Circle(c) if c.fill == Color32::WHITE && (c.radius - 8.0).abs() < 0.5
+            )
+        })
+        .count();
+    assert_eq!(white_corner_dots, 4, "Locked VEBoxFrame must render 4 pure-white 16x16 corners");
+
+    let white_side_pills = locked_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Rect(rs)
+                    if rs.fill == Color32::WHITE
+                        && (((rs.rect.width() - 48.0).abs() < 0.5 && (rs.rect.height() - 16.0).abs() < 0.5)
+                            || ((rs.rect.width() - 16.0).abs() < 0.5 && (rs.rect.height() - 48.0).abs() < 0.5))
+            )
+        })
+        .count();
+    assert_eq!(white_side_pills, 4, "Locked VEBoxFrame must render 4 pure-white 48x16/16x48 side pills");
+
+    let dotted_crosshair_segments = locked_shapes
+        .iter()
+        .filter(|cs| matches!(&cs.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == Color32::WHITE))
+        .count();
+    assert!(
+        dotted_crosshair_segments > 100,
+        "Locked VEBoxFrame must always render white dotted midline crosshair (got {dotted_crosshair_segments} segments)"
+    );
+
+    // 4. Right-click cancels cleanly (`RecordArea.qml:177-180`).
+    let (rc_cancel, _) = run_area(
+        &mut sr,
+        &mut ct,
+        1.5,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(400.0, 300.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(400.0, 300.0),
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: Pos2::new(400.0, 300.0),
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(rc_cancel, "Right-click must cancel Screen Recorder cleanly");
+
+    // 5. Marquee drag from `HoverWindow` (`300,200` -> `800,520`) locks custom `500*320` rect directly!
+    sr.phase = ScreenRecorderPhase::HoverWindow;
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        2.0,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(300.0, 200.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(300.0, 200.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        2.05,
+        vec![egui::Event::PointerMoved(Pos2::new(800.0, 520.0))],
+    );
+    assert!(!sr.is_control_panel_visible(), "Control bar must remain hidden while drawing marquee");
+    let _ = run_area(
+        &mut sr,
+        &mut ct,
+        2.10,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(800.0, 520.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(800.0, 520.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(sr.phase, ScreenRecorderPhase::SelectingRegion);
+    assert_eq!(sr.capture_rect, ScreenRecordRect::new(300, 200, 500, 320));
+    assert!(sr.is_control_panel_visible());
+}
