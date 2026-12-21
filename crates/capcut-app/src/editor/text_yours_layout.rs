@@ -58,7 +58,6 @@ pub(super) fn compute_category_pill_width(text_width: f32) -> f32 {
 /// `BrandMaterialMenuBar.qml` L22:
 /// `isShowEnter: groupViewModel.length <= 1` (show space switcher chevron only when `> 1` space).
 #[must_use]
-#[allow(dead_code)]
 pub(super) const fn brand_space_shows_dropdown(group_count: usize) -> bool {
     group_count > 1
 }

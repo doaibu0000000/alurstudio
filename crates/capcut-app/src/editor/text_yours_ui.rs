@@ -17,8 +17,8 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph, paint_text_effect_art};
 use super::text_yours_layout::{
-    compute_category_pill_width, compute_empty_cta_layout, compute_empty_icon_top,
-    compute_grid_columns, wrap_words_to_width,
+    brand_space_shows_dropdown, compute_category_pill_width, compute_empty_cta_layout,
+    compute_empty_icon_top, compute_grid_columns, wrap_words_to_width,
 };
 use super::{media_import, EditorIconTextures, EditorUiState};
 
@@ -40,6 +40,9 @@ pub(super) struct TextYoursUiState {
     pub gallery_scroll_y: f32,
     pub presets_scroll_y: f32,
     pub presets_refresh_count: u32,
+    pub brand_space_menu_open: bool,
+    pub preset_rename_idx: Option<usize>,
+    pub preset_rename_buf: String,
     pub no_access_modal_open: bool,
     pub ai_fonts_scroll_y: f32,
     pub ai_fonts_refresh_count: u32,
@@ -1544,6 +1547,374 @@ fn apply_brand_preset_to_clip(clip: &mut CaptionClip, bp: &::timeline::BrandText
     st.background_enabled = false;
 }
 
+#[derive(Clone)]
+struct PresetCardContextMenu {
+    pos: Pos2,
+    idx: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetContextAction {
+    Rename,
+    Delete,
+}
+
+/// Renders CapCut 10.0 `TextPresetMenu.qml` right-click menu (`Rename`, `Delete`) on saved presets.
+fn paint_text_preset_context_menu(
+    ctx: &egui::Context,
+    menu: &PresetCardContextMenu,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> (Option<PresetContextAction>, bool) {
+    let pop_w = 136.0_f32;
+    let pop_h = 68.0_f32;
+    let screen = ctx.content_rect();
+    let x = menu.pos.x.min((screen.max.x - pop_w - 6.0).max(screen.min.x)).round();
+    let y = menu.pos.y.min((screen.max.y - pop_h - 6.0).max(screen.min.y)).round();
+    let pop_r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(pop_w, pop_h));
+    let bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+    let mut chosen: Option<PresetContextAction> = None;
+    let mut keep_open = true;
+
+    egui::Area::new(egui::Id::NULL.with("ed_txt_preset_ctx_menu_area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect(
+                pop_r,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                StrokeKind::Inside,
+            );
+            let rows = [
+                (PresetContextAction::Rename, "Rename"),
+                (PresetContextAction::Delete, "Delete"),
+            ];
+            for (idx, (act, lbl)) in rows.into_iter().enumerate() {
+                let row_r = Rect::from_min_size(
+                    Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (idx as f32) * 28.0),
+                    Vec2::new(pop_w - 12.0, 26.0),
+                );
+                let resp = ui.interact(
+                    row_r,
+                    egui::Id::NULL.with(("ed_txt_preset_ctx_opt", idx)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let rbg = if resp.hovered() {
+                    Color32::from_rgb(0x34, 0x34, 0x3A)
+                } else {
+                    bg
+                };
+                if resp.hovered() {
+                    ui.painter().rect_filled(row_r, CornerRadius::same(5), rbg);
+                }
+                let fg = if act == PresetContextAction::Delete {
+                    Color32::from_rgb(0xF2, 0x6A, 0x6A)
+                } else {
+                    Color32::WHITE
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                    lbl,
+                    11.0,
+                    CtWeight::Regular,
+                    fg,
+                    rbg,
+                );
+                if resp.clicked() {
+                    chosen = Some(act);
+                    keep_open = false;
+                }
+            }
+        });
+
+    if keep_open {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let out_click = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|p| !pop_r.contains(p))
+        });
+        if esc || out_click {
+            keep_open = false;
+        }
+    }
+    (chosen, keep_open)
+}
+
+/// Renders CapCut 10.0 `BrandMaterialMenuWindow.qml` space switcher popup when `brand_spaces.len() > 1`.
+fn paint_brand_space_dropdown_popup(
+    ctx: &egui::Context,
+    anchor: Rect,
+    state: &mut EditorWorkspaceState,
+    open: &mut bool,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let row_h = 28.0_f32;
+    let pop_w = (anchor.width() + 28.0).clamp(180.0, 240.0).round();
+    let pop_h = (state.brand_spaces.len().max(1) as f32) * row_h + 12.0;
+    let pop_r = Rect::from_min_size(
+        Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round()),
+        Vec2::new(pop_w, pop_h),
+    );
+    let bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+    let mut switch_to: Option<usize> = None;
+
+    egui::Area::new(egui::Id::NULL.with("ed_txt_brand_space_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect(
+                pop_r,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                StrokeKind::Inside,
+            );
+            for (idx, space_name) in state.brand_spaces.iter().enumerate() {
+                let row_r = Rect::from_min_size(
+                    Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (idx as f32) * row_h),
+                    Vec2::new(pop_w - 12.0, row_h - 2.0),
+                );
+                let resp = ui.interact(
+                    row_r,
+                    egui::Id::NULL.with(("ed_txt_brand_space_opt", idx)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let active = idx == state.active_brand_space_index;
+                let rbg = if resp.hovered() {
+                    Color32::from_rgb(0x34, 0x34, 0x3A)
+                } else {
+                    bg
+                };
+                if resp.hovered() {
+                    ui.painter().rect_filled(row_r, CornerRadius::same(5), rbg);
+                }
+                let label_disp = fit_label_ellipsis(
+                    ui,
+                    cleartype_text,
+                    space_name,
+                    11.0,
+                    if active { CtWeight::SemiBold } else { CtWeight::Regular },
+                    Color32::WHITE,
+                    rbg,
+                    (row_r.width() - 34.0).max(40.0),
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                    &label_disp,
+                    11.0,
+                    if active { CtWeight::SemiBold } else { CtWeight::Regular },
+                    Color32::WHITE,
+                    rbg,
+                );
+                if active {
+                    ui.painter().image(
+                        editor_icons.combobox_hook_cyan.id(),
+                        Rect::from_center_size(
+                            Pos2::new(row_r.max.x - 12.0, row_r.center().y),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
+                if resp.clicked() {
+                    switch_to = Some(idx);
+                    *open = false;
+                }
+            }
+        });
+
+    if let Some(idx) = switch_to {
+        state.switch_brand_space(idx);
+    } else if *open {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let out_click = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !pop_r.contains(p) && !anchor.contains(p))
+        });
+        if esc || out_click {
+            *open = false;
+        }
+    }
+}
+
+/// Renders CapCut 10.0 modal dialog for renaming a saved user text preset.
+fn paint_preset_rename_modal(
+    ctx: &egui::Context,
+    rename_idx: &mut Option<usize>,
+    rename_buf: &mut String,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    now: f64,
+) {
+    let Some(idx) = *rename_idx else {
+        return;
+    };
+    let screen = ctx.content_rect();
+    let mw = 288.0_f32;
+    let mh = 138.0_f32;
+    let mrect = Rect::from_center_size(screen.center(), Vec2::new(mw, mh));
+    let mbg = Color32::from_rgb(0x26, 0x26, 0x2A);
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    let mut confirm = false;
+    let mut cancel = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_txt_preset_rename_modal"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let scrim = ui.interact(
+                screen,
+                egui::Id::NULL.with("ed_txt_preset_rename_scrim"),
+                Sense::click(),
+            );
+            ui.painter().rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+            );
+            ui.painter().rect(
+                mrect,
+                CornerRadius::same(10),
+                mbg,
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(mrect.min.x + 18.0, mrect.min.y + 24.0),
+                "Rename preset",
+                13.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                mbg,
+            );
+
+            let input_r = Rect::from_min_size(
+                Pos2::new(mrect.min.x + 18.0, mrect.min.y + 44.0),
+                Vec2::new(mw - 36.0, 30.0),
+            );
+            let input_bg = Color32::from_rgb(0x1D, 0x1D, 0x20);
+            ui.painter().rect(
+                input_r,
+                CornerRadius::same(6),
+                input_bg,
+                Stroke::new(1.0, cyan),
+                StrokeKind::Inside,
+            );
+            let edit_r = input_r.shrink2(Vec2::new(8.0, 5.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+                let mut visuals = ui.style().visuals.clone();
+                visuals.extreme_bg_color = Color32::TRANSPARENT;
+                *ui.visuals_mut() = visuals;
+                let resp = ui.add_sized(
+                    edit_r.size(),
+                    egui::TextEdit::singleline(rename_buf)
+                        .id_salt("ed_txt_preset_rename_input")
+                        .font(FontId::new(11.5, FontFamily::Proportional))
+                        .text_color(Color32::WHITE)
+                        .frame(egui::Frame::NONE),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    confirm = true;
+                }
+            });
+
+            let btn_w = 88.0_f32;
+            let btn_h = 30.0_f32;
+            let btn_y = mrect.max.y - 44.0;
+            let confirm_r = Rect::from_min_size(
+                Pos2::new(mrect.max.x - 18.0 - btn_w, btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+            let cancel_r = Rect::from_min_size(
+                Pos2::new(confirm_r.min.x - 8.0 - btn_w, btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+            let cancel_resp = ui.interact(
+                cancel_r,
+                egui::Id::NULL.with("ed_txt_preset_rename_cancel"),
+                Sense::click(),
+            );
+            let confirm_resp = ui.interact(
+                confirm_r,
+                egui::Id::NULL.with("ed_txt_preset_rename_confirm"),
+                Sense::click(),
+            );
+            if cancel_resp.hovered() || confirm_resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let cancel_bg = if cancel_resp.hovered() {
+                Color32::from_rgb(0x46, 0x46, 0x4E)
+            } else {
+                Color32::from_rgb(0x38, 0x38, 0x3E)
+            };
+            ui.painter().rect_filled(cancel_r, CornerRadius::same(6), cancel_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                cancel_r.center(),
+                "Cancel",
+                11.5,
+                CtWeight::Regular,
+                Color32::WHITE,
+                cancel_bg,
+            );
+
+            let can_confirm = !rename_buf.trim().is_empty();
+            let confirm_bg = if !can_confirm {
+                Color32::from_rgb(0x28, 0x58, 0x5C)
+            } else if confirm_resp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                cyan
+            };
+            ui.painter().rect_filled(confirm_r, CornerRadius::same(6), confirm_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                confirm_r.center(),
+                "Confirm",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0x0E, 0x16, 0x18),
+                confirm_bg,
+            );
+
+            if confirm_resp.clicked() && can_confirm {
+                confirm = true;
+            }
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let out_click = scrim.clicked()
+                && ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| !mrect.contains(p)));
+            if cancel_resp.clicked() || esc || out_click {
+                cancel = true;
+            }
+        });
+
+    if confirm {
+        let trimmed = rename_buf.trim().to_owned();
+        if state.rename_text_preset(idx, &trimmed) {
+            ui_state.show_toast(format!("Renamed preset to \"{trimmed}\""), now);
+        }
+        *rename_idx = None;
+    } else if cancel {
+        *rename_idx = None;
+    }
+}
+
 /// Renders CapCut 10.0 `Text > Yours > Presets` (`BrandMaterialMenuBar.qml` pinned header with
 /// `<brand_space_name>` + `[↻] | [⏣]`, `"No content"` empty state with `media_common_empty_icon.svg`,
 /// and populated `My presets` / Brand Space preset cards).
@@ -1589,7 +1960,8 @@ pub(super) fn show_text_yours_presets_panel(
         Vec2::splat(24.0),
     );
 
-    let space_max_w = (ref_r.min.x - header_left - 10.0).max(40.0);
+    let show_space_dropdown = brand_space_shows_dropdown(state.brand_spaces.len());
+    let space_max_w = (ref_r.min.x - header_left - if show_space_dropdown { 22.0 } else { 10.0 }).max(40.0);
     let space_col = Color32::from_rgb(0xE0, 0xE0, 0xE8);
     let space_disp = fit_label_ellipsis(
         ui,
@@ -1601,15 +1973,78 @@ pub(super) fn show_text_yours_presets_panel(
         panel_bg,
         space_max_w,
     );
-    cleartype_text.paint_left_center_w(
+    let space_text_w = cleartype_text.measure_width(
         ui,
-        Pos2::new(header_left, header_cy),
         &space_disp,
         11.5,
         CtWeight::Regular,
         space_col,
         panel_bg,
     );
+    let space_anchor_r = Rect::from_min_size(
+        Pos2::new(header_left - 4.0, header_top),
+        Vec2::new(
+            (space_text_w + if show_space_dropdown { 22.0 } else { 8.0 }).min(ref_r.min.x - header_left),
+            header_h,
+        ),
+    );
+    if show_space_dropdown {
+        let space_resp = ui.interact(
+            space_anchor_r,
+            egui::Id::NULL.with("ed_txt_presets_space_switcher"),
+            Sense::click(),
+        );
+        if space_resp.hovered() || yst.brand_space_menu_open {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(
+                space_anchor_r,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            );
+        }
+        let sbg = if space_resp.hovered() || yst.brand_space_menu_open {
+            Color32::from_rgb(0x36, 0x36, 0x3A)
+        } else {
+            panel_bg
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(header_left, header_cy),
+            &space_disp,
+            11.5,
+            CtWeight::Regular,
+            space_col,
+            sbg,
+        );
+        let arrow_tex = if yst.brand_space_menu_open {
+            editor_icons.media_bar_compose_up.id()
+        } else {
+            editor_icons.media_bar_compose_down.id()
+        };
+        ui.painter().image(
+            arrow_tex,
+            Rect::from_center_size(
+                Pos2::new((header_left + space_text_w + 8.0).round(), header_cy),
+                Vec2::new(8.0, 16.0),
+            ),
+            uv,
+            Color32::WHITE,
+        );
+        if space_resp.clicked() {
+            yst.brand_space_menu_open = !yst.brand_space_menu_open;
+        }
+    } else {
+        yst.brand_space_menu_open = false;
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(header_left, header_cy),
+            &space_disp,
+            11.5,
+            CtWeight::Regular,
+            space_col,
+            panel_bg,
+        );
+    }
 
     let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_txt_presets_refresh_btn"), Sense::click());
     let gear_resp = ui.interact(gear_r, egui::Id::NULL.with("ed_txt_presets_brand_gear_btn"), Sense::click());
@@ -1670,6 +2105,9 @@ pub(super) fn show_text_yours_presets_panel(
         Pos2::new(content_rect.max.x, (content_rect.max.y - 6.0).max(header_top + header_h + 64.0)),
     );
 
+    let preset_ctx_id = egui::Id::NULL.with("ed_txt_my_preset_ctx_menu");
+    let mut preset_ctx = ui.ctx().data(|d| d.get_temp::<PresetCardContextMenu>(preset_ctx_id));
+
     if presets.is_empty() && brand_presets.is_empty() {
         // Exact CapCut 10.0 `TextBrandPresetPanelView.qml` + `NewLoadTipPanel.qml` empty state:
         // centered `media_common_empty_icon.svg` (49×48) + `"No content"`.
@@ -1690,9 +2128,10 @@ pub(super) fn show_text_yours_presets_panel(
     } else {
         let brand_rows = brand_presets.len().div_ceil(cols);
         let my_rows = presets.len().div_ceil(cols);
+        let preset_row_pitch = card_w + 26.0;
         let mut total_h = 4.0_f32;
         if !presets.is_empty() {
-            total_h += (my_rows as f32) * (card_w + gap) + if brand_presets.is_empty() { 4.0 } else { 12.0 };
+            total_h += (my_rows as f32) * preset_row_pitch + if brand_presets.is_empty() { 4.0 } else { 12.0 };
         }
         if !brand_presets.is_empty() {
             total_h += (brand_rows as f32) * (card_w + 28.0) + 8.0;
@@ -1703,7 +2142,7 @@ pub(super) fn show_text_yours_presets_panel(
             ui.set_clip_rect(body_r);
             let mut cursor_y = (body_r.min.y - yst.presets_scroll_y).round();
 
-            // 2a. User-saved `My presets` cards.
+            // 2a. User-saved `My presets` cards (`86×86` card + `18px` caption = `104px` cell height).
             if !presets.is_empty() {
                 for (idx, preset) in presets.iter().enumerate() {
                     let col = idx % cols;
@@ -1711,19 +2150,20 @@ pub(super) fn show_text_yours_presets_panel(
                     let cr = Rect::from_min_size(
                         Pos2::new(
                             (left_start + (col as f32) * (card_w + gap)).round(),
-                            (cursor_y + (row as f32) * (card_w + gap)).round(),
+                            (cursor_y + (row as f32) * preset_row_pitch).round(),
                         ),
                         Vec2::splat(card_w),
                     );
-                    if cr.max.y < body_r.min.y || cr.min.y > body_r.max.y {
+                    if cr.max.y + 18.0 < body_r.min.y || cr.min.y > body_r.max.y {
                         continue;
                     }
                     let add_r = Rect::from_min_size(
                         Pos2::new((cr.max.x - 4.0 - 18.0).round(), (cr.max.y - 4.0 - 18.0).round()),
                         Vec2::splat(18.0),
                     );
+                    let over_add = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| add_r.contains(p)));
                     let card_resp = ui.interact(
-                        cr.intersect(body_r),
+                        if over_add { Rect::NOTHING } else { cr.intersect(body_r) },
                         egui::Id::NULL.with(("ed_txt_my_preset_card", idx)),
                         Sense::click(),
                     );
@@ -1752,7 +2192,7 @@ pub(super) fn show_text_yours_presets_panel(
                             StrokeKind::Inside,
                         );
                     }
-                    let preview_center = Pos2::new(cr.center().x.round(), (cr.center().y - 6.0).round());
+                    let preview_center = cr.center().round();
                     if let Some(b_spec) = preset
                         .style
                         .bubble_style_index
@@ -1798,14 +2238,25 @@ pub(super) fn show_text_yours_presets_panel(
                             card_bg,
                         );
                     }
-                    cleartype_text.paint_center_w(
+                    let name_col = Color32::from_rgb(0xB4, 0xB4, 0xBE);
+                    let name_disp = fit_label_ellipsis(
                         ui,
-                        Pos2::new(cr.center().x.round(), (cr.max.y - 16.0).round()),
+                        cleartype_text,
                         &preset.name,
-                        10.0,
+                        10.5,
                         CtWeight::Regular,
-                        Color32::from_rgb(0xB8, 0xB8, 0xC2),
-                        card_bg,
+                        name_col,
+                        panel_bg,
+                        card_w,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(cr.min.x, (cr.max.y + 9.0).round()),
+                        &name_disp,
+                        10.5,
+                        CtWeight::Regular,
+                        name_col,
+                        panel_bg,
                     );
                     if hovered {
                         let btn_fill = if add_resp.hovered() {
@@ -1818,6 +2269,12 @@ pub(super) fn show_text_yours_presets_panel(
                         if add_resp.hovered() {
                             add_resp.clone().on_hover_text("Add to track");
                         }
+                    }
+                    if card_resp.secondary_clicked() {
+                        let pos = ui
+                            .input(|i| i.pointer.interact_pos())
+                            .unwrap_or_else(|| cr.center());
+                        preset_ctx = Some(PresetCardContextMenu { pos, idx });
                     }
                     if add_resp.clicked() || card_resp.double_clicked() {
                         if state
@@ -1839,7 +2296,7 @@ pub(super) fn show_text_yours_presets_panel(
                         }
                     }
                 }
-                cursor_y += (my_rows as f32) * (card_w + gap) + 12.0;
+                cursor_y += (my_rows as f32) * preset_row_pitch + 12.0;
             }
 
             // 2b. Brand Space preset cards (when synced/present in active space).
@@ -1946,6 +2403,59 @@ pub(super) fn show_text_yours_presets_panel(
                 }
             }
         });
+    }
+
+    if let Some(menu) = preset_ctx.clone() {
+        let (action, keep_open) = paint_text_preset_context_menu(ui.ctx(), &menu, cleartype_text);
+        if let Some(act) = action {
+            match act {
+                PresetContextAction::Rename => {
+                    if let Some(p) = state.text_presets.get(menu.idx) {
+                        yst.preset_rename_idx = Some(menu.idx);
+                        yst.preset_rename_buf = p.name.clone();
+                    }
+                }
+                PresetContextAction::Delete => {
+                    if let Some(removed) = state.remove_text_preset(menu.idx) {
+                        ui_state.show_toast(format!("Deleted preset \"{}\"", removed.name), now);
+                    }
+                }
+            }
+        }
+        if !keep_open {
+            preset_ctx = None;
+        }
+    }
+    ui.ctx().data_mut(|d| {
+        if let Some(m) = preset_ctx {
+            d.insert_temp(preset_ctx_id, m);
+        } else {
+            d.remove::<PresetCardContextMenu>(preset_ctx_id);
+        }
+    });
+
+    if yst.brand_space_menu_open && show_space_dropdown {
+        paint_brand_space_dropdown_popup(
+            ui.ctx(),
+            space_anchor_r,
+            state,
+            &mut yst.brand_space_menu_open,
+            editor_icons,
+            cleartype_text,
+            uv,
+        );
+    }
+
+    if yst.preset_rename_idx.is_some() {
+        paint_preset_rename_modal(
+            ui.ctx(),
+            &mut yst.preset_rename_idx,
+            &mut yst.preset_rename_buf,
+            state,
+            ui_state,
+            cleartype_text,
+            now,
+        );
     }
 
     if yst.no_access_modal_open {
