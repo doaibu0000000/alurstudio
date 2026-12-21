@@ -12,8 +12,8 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use capcut_core::editor::{
-    EditorPalette, MediaAssetKind, VideoBlendMode, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
-    VideoReduceNoiseLevel, VideoTransform,
+    EditorPalette, MediaAssetKind, VideoBlendMode, VideoOpticalFlowFps, VideoReduceNoiseLevel,
+    VideoTransform,
 };
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
@@ -1972,6 +1972,30 @@ pub fn build_timeline_export_snapshot_for_clips(
             if !used_cache {
                 let q = &clip.quick_tools;
                 let fx = &clip.meta.basic_fx;
+                let enhance_only = q.enhance_quality
+                    && !(q.stabilize && !is_photo)
+                    && !q.reduce_image_noise
+                    && !(q.optical_flow && !is_photo)
+                    && !(fx.remove_flickers_enabled && !is_photo)
+                    && !(fx.motion_blur_enabled && !is_photo)
+                    && !(fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty())
+                    && !(fx.ai_expand_enabled && fx.ai_expand_applied)
+                    && !(fx.ai_remix_enabled && fx.ai_remix_local_style.is_some());
+                if enhance_only {
+                    let eq_sig = clip.enhance_quality_signature(&asset.path);
+                    let ext = if is_photo { "png" } else { "mp4" };
+                    let eq_cached = fx_cache_dir.join(format!("eq_{eq_sig:016x}.{ext}"));
+                    if eq_cached.is_file()
+                        && std::fs::metadata(&eq_cached).is_ok_and(|m| m.len() > 256)
+                    {
+                        resolved_path = eq_cached;
+                        used_cache = true;
+                    }
+                }
+            }
+            if !used_cache {
+                let q = &clip.quick_tools;
+                let fx = &clip.meta.basic_fx;
                 if q.stabilize && !is_photo {
                     let motion_sig = clip.stabilize_motion_signature(&asset.path);
                     let trf_path = fx_cache_dir.join(format!("stab_motion_{motion_sig:016x}.trf"));
@@ -1992,18 +2016,8 @@ pub fn build_timeline_export_snapshot_for_clips(
                 }
                 if q.enhance_quality {
                     inline_vf_filters.push(
-                        match q.enhance_quality_level {
-                            VideoEnhanceQualityLevel::Hd => {
-                                "hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.75:3:3:0.3,eq=contrast=1.04:saturation=1.05"
-                            }
-                            VideoEnhanceQualityLevel::Uhd => {
-                                "hqdn3d=2:1.5:4:3,unsharp=5:5:1.25:5:5:0.5,eq=contrast=1.07:saturation=1.08"
-                            }
-                            VideoEnhanceQualityLevel::AiHd => {
-                                "hqdn3d=2.5:2:5:4,unsharp=7:7:1.5:5:5:0.6,eq=contrast=1.09:saturation=1.10"
-                            }
-                        }
-                        .to_owned(),
+                        ::timeline::enhance_quality_level_params(q.enhance_quality_level)
+                            .ffmpeg_vf_chain(),
                     );
                 }
                 if q.reduce_image_noise {
