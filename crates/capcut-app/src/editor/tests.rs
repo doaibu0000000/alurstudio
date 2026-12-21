@@ -24803,3 +24803,313 @@ fn capcut_10_text_add_default_card_enter_quick_insert_and_context_menu_parity() 
     assert_eq!(st.caption_clips.len(), 2);
     assert!(ctx.data(|d| d.get_temp::<Pos2>(ctx_id)).is_none());
 }
+
+#[test]
+fn capcut_10_text_yours_favorites_narrow_wrapped_cta_and_filter_dismissal_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextFavQmlParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+
+    // Narrow panel width (`410px` -> `body_r.width = 266px`) matches CapCut Images 2 & 3 where
+    // `"Your favorite items will appear here."` wraps onto 2 lines beside the vertically centered cyan link.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(410.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    let init_shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let has_active_pill = init_shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::Rect(rs) => rs.fill == Color32::from_rgb(0x4F, 0x4F, 0x4F),
+        _ => false,
+    });
+    let has_inactive_pill = init_shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::Rect(rs) => rs.fill == Color32::from_rgb(0x3B, 0x3B, 0x3B),
+        _ => false,
+    });
+    assert!(has_active_pill && has_inactive_pill, "Favorites pills must use CapCut #4F4F4F/#3B3B3B fills");
+
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 12.0).round();
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 32.0).round()),
+        Pos2::new(right_x, (panel_rect.max.y - 6.0).max(top_y + 80.0)),
+    );
+    let icon_top = text_yours_layout::compute_empty_icon_top(body_r.min.y, body_r.height(), 80.0);
+    // Wrapped 2-line caption height = 30px -> cyan link center is `icon_top + 48 + 4 + 15`.
+    let wrapped_cta_y = (icon_top + 48.0 + 4.0 + 15.0).round();
+
+    // 1. Click wrapped `"View text effects"` link on narrow panel -> navigates to `EffectsTrending`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_r.max.x - 42.0, wrapped_cta_y));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending)
+    );
+
+    // 2. Return to `Favorites`, switch to `Text template`, click wrapped `"View text templates"`.
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new(left_x + 96.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_r.max.x - 42.0, wrapped_cta_y));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextTemplate, TextTreeChild::TemplateTrending)
+    );
+
+    // 3. Return to `Favorites`: open Filter popup -> `Escape` dismisses cleanly.
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, vec![]);
+    let flt_c = Pos2::new(right_x - 16.0, top_y + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, flt_c);
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .filter_popup_open
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(
+        !ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .filter_popup_open
+    );
+
+    // 4. Open Filter popup -> click outside dismisses cleanly.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, flt_c);
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .filter_popup_open
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(body_r.min.x + 20.0, body_r.max.y - 20.0));
+    assert!(
+        !ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .filter_popup_open
+    );
+
+    // 5. Select `Commercial` while Favorites is empty -> shows commercial empty placeholder (no CTA navigation).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, flt_c);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(right_x - 60.0, top_y + 24.0 + 4.0 + 6.0 + 27.0 + 13.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .commercial_only
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(body_r.max.x - 42.0, wrapped_cta_y));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+    );
+}
+
+#[test]
+fn capcut_10_text_yours_favorites_card_context_menu_add_and_unstar_parity() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextFavCtxMenu", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+    st.toggle_favorite_text_effect("trend_gold_sparkle");
+    st.toggle_favorite_text_template("tpl_headline_pop");
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_btn = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     pos: Pos2,
+                     button: egui::PointerButton| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 12.0).round();
+    let body_top = (top_y + 32.0).round();
+    let card0_c = Pos2::new(left_x + 1.0 + 36.0, body_top + 4.0 + 36.0);
+
+    // 1. Right-click favorited Effect -> `"Add to track"` inserts styled text clip.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 19.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).text_effect_index,
+        Some(0)
+    );
+
+    // 2. Right-click favorited Effect -> `"Remove from favorites"` unstars cleanly.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 47.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(!st.is_text_effect_favorite("trend_gold_sparkle"));
+
+    // 3. Switch to `Text template` tab -> right-click `"Add to track"` then `"Remove from favorites"`.
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(left_x + 96.0, top_y + 12.0),
+        egui::PointerButton::Primary,
+    );
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 19.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.selected_text_clip().unwrap().text, "BIG STORY");
+
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, card0_c, egui::PointerButton::Secondary);
+    click_btn(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        Pos2::new(card0_c.x + 40.0, card0_c.y + 47.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(!st.is_text_template_favorite("tpl_headline_pop"));
+}
