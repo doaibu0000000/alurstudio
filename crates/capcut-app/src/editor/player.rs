@@ -2736,9 +2736,9 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) style: ::timeline::CaptionStyle,
     pub(super) anim_frame: ::timeline::TextAnimationFrame,
     pub(super) draw_rect: Rect,
-    geom: PlayerEditControlGeometry,
-    left_pill_center: Pos2,
-    right_pill_center: Pos2,
+    pub(super) geom: PlayerEditControlGeometry,
+    pub(super) left_pill_center: Pos2,
+    pub(super) right_pill_center: Pos2,
 }
 
 /// Computes exact screen-space text wrap lines, bounding rect, and CapCut 10.0 `EditControl.qml`
@@ -3232,7 +3232,8 @@ fn update_player_caption_edit_interaction(
                                 None,
                             );
                         }
-                        ui.ctx().set_cursor_icon(CursorIcon::Move);
+                        // CapCut `EditControl.qml:634, 2824-2825`: keep `Qt.ArrowCursor` (`Default`)
+                        // throughout text/caption body drag (even while cyan snap guides appear).
                     }
                     PlayerCaptionDragMode::Scale {
                         corner,
@@ -3358,7 +3359,7 @@ fn update_player_caption_edit_interaction(
                                 Some(snapped),
                             );
                         }
-                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        // CapCut `EditControl.qml:1903-1910`: `rotationMouseArea` keeps `Qt.ArrowCursor`.
                     }
                 }
             }
@@ -3408,10 +3409,13 @@ fn update_player_caption_edit_interaction(
         .rev()
         .find(|l| state.is_caption_clip_selected(l.clip_id));
 
-    let dot_hit_r = PLAYER_EDIT_DOT_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
+    let dot_hit_box = Vec2::splat(PLAYER_EDIT_DOT_WIDTH + PLAYER_EDIT_DOT_HIT_MARGIN * 2.0);
     let close_hit_r = PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5 + 2.0;
     let rot_hit_r = PLAYER_EDIT_ROT_BTN_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
-    let pill_hit_r = 9.0_f32;
+    // CapCut `EditControl.qml:1740, 1829-1844`: `leftHandle`/`rightHandle` is `4×12` (`anchors.fill: parent`),
+    // so keep vertical hit extent strictly `12px` (±6px) to avoid colliding with `dotRT`/`dotLB`/`dotRB`
+    // on single-line text boxes (`height ~25..31px`).
+    let pill_hit_box = Vec2::new(8.0, 12.0);
 
     let mut hovered_handle: Option<PlayerCaptionHoverHandle> = None;
     let mut over_selected_handle = false;
@@ -3419,15 +3423,31 @@ fn update_player_caption_edit_interaction(
     if let Some(sel) = selected_layout {
         if !state.caption_track_locked {
             if pos.distance(sel.geom.lt) <= close_hit_r {
+                // CapCut `EditControl.qml:1572`: `dotLT` close button keeps `Qt.ArrowCursor`.
                 over_selected_handle = true;
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            } else if pos.distance(sel.right_pill_center) <= pill_hit_r {
+            } else if sel.draw_rect.height() > 12.0
+                && sel.draw_rect.width() > 12.0
+                && point_in_rotated_box(
+                    pos,
+                    sel.right_pill_center,
+                    pill_hit_box,
+                    sel.geom.rotation_deg,
+                )
+            {
                 over_selected_handle = true;
                 hovered_handle = Some(PlayerCaptionHoverHandle::SideWidth(
                     false,
                     sel.geom.rotation_deg,
                 ));
-            } else if pos.distance(sel.left_pill_center) <= pill_hit_r {
+            } else if sel.draw_rect.height() > 12.0
+                && sel.draw_rect.width() >= 20.0
+                && point_in_rotated_box(
+                    pos,
+                    sel.left_pill_center,
+                    pill_hit_box,
+                    sel.geom.rotation_deg,
+                )
+            {
                 over_selected_handle = true;
                 hovered_handle = Some(PlayerCaptionHoverHandle::SideWidth(
                     true,
@@ -3439,7 +3459,12 @@ fn update_player_caption_edit_interaction(
                     PlayerEditCorner::Rt,
                     PlayerEditCorner::Lb,
                 ] {
-                    if pos.distance(sel.geom.corner_pos(corner)) <= dot_hit_r {
+                    if point_in_rotated_box(
+                        pos,
+                        sel.geom.corner_pos(corner),
+                        dot_hit_box,
+                        sel.geom.rotation_deg,
+                    ) {
                         over_selected_handle = true;
                         hovered_handle = Some(PlayerCaptionHoverHandle::Corner(
                             corner,
@@ -3450,8 +3475,8 @@ fn update_player_caption_edit_interaction(
                 }
             }
             if !over_selected_handle && pos.distance(sel.geom.rot_btn_center) <= rot_hit_r {
+                // CapCut `EditControl.qml:1903-1910`: `rotationBtn` keeps `Qt.ArrowCursor`.
                 over_selected_handle = true;
-                ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         }
     }
@@ -3460,9 +3485,7 @@ fn update_player_caption_edit_interaction(
         point_in_rotated_box(pos, l.geom.center, l.geom.size, l.geom.rotation_deg)
     });
 
-    if !over_selected_handle && body_hit.is_some() && !state.caption_track_locked {
-        ui.ctx().set_cursor_icon(CursorIcon::Move);
-    }
+    // CapCut `EditControl.qml:1110, 2824-2825`: hovering text/caption body keeps `Qt.ArrowCursor` (`Default`).
 
     if !primary_pressed {
         return (over_selected_handle || body_hit.is_some(), hovered_handle);
@@ -4101,7 +4124,7 @@ fn paint_player_caption_overlay(
             paint_rotated_image(
                 &cursor_painter,
                 editor_icons.player_edit_cursor_scale.id(),
-                pointer,
+                Pos2::new(pointer.x.round(), pointer.y.round()),
                 Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
                 cursor_deg.to_radians(),
                 Color32::WHITE,
@@ -6404,7 +6427,7 @@ pub(super) fn paint_player_edit_control_overlay(
             paint_rotated_image(
                 &cursor_painter,
                 editor_icons.player_edit_cursor_scale.id(),
-                pointer,
+                Pos2::new(pointer.x.round(), pointer.y.round()),
                 Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
                 cursor_deg.to_radians(),
                 Color32::WHITE,

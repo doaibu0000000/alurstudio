@@ -556,7 +556,7 @@ impl EditorIconTextures {
             player_progress_dot: upload("ed_player_progress_dot", 8.0, 8.0, 16, 16, OPS_PLAYER_PROGRESS_DOT),
             player_edit_close: upload_linear("ed_player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
             player_edit_rotate: upload_linear("ed_player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
-            player_edit_cursor_scale: upload_linear("ed_player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
+            player_edit_cursor_scale: upload_linear("ed_player_edit_cursor_scale", 30.0, 20.0, 30, 20, OPS_PLAYER_EDIT_CURSOR_SCALE),
             checkbox_checked: upload("ed_checkbox_checked", 12.0, 12.0, 12, 12, OPS_CHECKBOX_CHECKED),
             checkbox_partial: upload("ed_checkbox_partial", 12.0, 12.0, 12, 12, OPS_CHECKBOX_PARTIAL),
             linkage_icon_effect: upload("ed_linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
@@ -2797,12 +2797,14 @@ const OPS_PLAYER_EDIT_ROTATE: &[DrawOp] = &[
     },
 ];
 
-// CapCut 10.0 REA SVG: `Player/resource/Image/cursor_shape.svg` (`30×20` viewBox, `#363B3E` + `1px #FFFFFF`, `EditControl.qml:1538`)
+// CapCut 10.0 REA SVG: `Player/resource/Image/cursor_shape.svg` (`30×20` viewBox, `sourceSize: Qt.size(30, 20)`,
+// `EditControl.qml:1537-1538, 1819-1820`). Exact miter-joined `0.85px` outer contour (`#CCCCCC`, calibrated for
+// egui's linear-light alpha premultiplication so 0°/±45° rotated outlines match CapCut's Qt sRGB soft-silver
+// luminance) painted behind the exact solid `#363B3E` inner double-arrow polygon (`8×8` supersampled at 30×20).
 const OPS_PLAYER_EDIT_CURSOR_SCALE: &[DrawOp] = &[
-    DrawOp::Stroke {
-        path: "M19 5V7.5H11V5V3.95969L10.1877 4.60957L5.18765 8.60957L4.69961 9L5.18765 9.39043L10.1877 13.3904L11 14.0403V13V10.5H19V13V14.0403L19.8123 13.3904L24.8123 9.39043L25.3004 9L24.8123 8.60957L19.8123 4.60957L19 3.95969V5Z",
-        width: 1.0,
-        color: Color32::WHITE,
+    DrawOp::FillEvenOdd {
+        path: "M11.350 10.850H18.650V14.769L25.861 9L18.650 3.231V7.150H11.350V3.231L4.139 9L11.350 14.769V10.850Z",
+        color: Color32::from_rgb(0xCC, 0xCC, 0xCC),
     },
     DrawOp::FillEvenOdd {
         path: "M10.5 10H19.5V13L24.5 9L19.5 5V8H10.5V5L5.5 9L10.5 13V10Z",
@@ -3574,7 +3576,7 @@ mod tests {
             ("player_progress_dot", 8.0, 8.0, 16, 16, OPS_PLAYER_PROGRESS_DOT),
             ("player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
             ("player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
-            ("player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
+            ("player_edit_cursor_scale", 30.0, 20.0, 30, 20, OPS_PLAYER_EDIT_CURSOR_SCALE),
             ("checkbox_checked", 12.0, 12.0, 12, 12, OPS_CHECKBOX_CHECKED),
             ("checkbox_partial", 12.0, 12.0, 12, 12, OPS_CHECKBOX_PARTIAL),
             ("linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
@@ -3840,5 +3842,24 @@ mod tests {
             .filter(|c| c.r() < 40 && c.g() < 40 && c.b() < 40 && c.a() > 200)
             .count();
         assert!(dark_badge_px > 120);
+
+        // CapCut 10.0 `Player/resource/Image/cursor_shape.svg` (`30×20` exact `sourceSize`):
+        // verify solid opaque `#363B3E` slate-grey shaft & arrowheads plus calibrated soft miter rim.
+        let scale_cur = rasterize_linear_rect(30.0, 20.0, 30, 20, OPS_PLAYER_EDIT_CURSOR_SCALE);
+        assert_eq!(scale_cur.resolution(), [30, 20]);
+        let shaft_mid = scale_cur.pixels()[8 * 30 + 15];
+        assert_eq!(shaft_mid.a(), 255);
+        assert_eq!(
+            (shaft_mid.r(), shaft_mid.g(), shaft_mid.b()),
+            (0x36, 0x3B, 0x3E),
+            "cursor_shape.svg shaft interior must be solid #363B3E"
+        );
+        let left_head = scale_cur.pixels()[9 * 30 + 8];
+        assert_eq!(left_head.a(), 255);
+        assert_eq!((left_head.r(), left_head.g(), left_head.b()), (0x36, 0x3B, 0x3E));
+        let top_rim = scale_cur.pixels()[7 * 30 + 15];
+        assert!(top_rim.a() > 160 && top_rim.r() >= 0xA0 && top_rim.r() <= 0xD2);
+        // Outside the cursor must remain fully transparent.
+        assert_eq!(scale_cur.pixels()[0].a(), 0);
     }
 }
