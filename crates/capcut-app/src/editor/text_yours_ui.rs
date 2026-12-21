@@ -18,7 +18,7 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph, paint_text_effect_art};
 use super::text_yours_layout::{
     compute_category_pill_width, compute_empty_cta_layout, compute_empty_icon_top,
-    wrap_words_to_width,
+    compute_grid_columns, wrap_words_to_width,
 };
 use super::{media_import, EditorIconTextures, EditorUiState};
 
@@ -755,6 +755,109 @@ pub(super) fn paint_sparkle_icon(painter: &egui::Painter, center: Pos2) {
     painter.circle_filled(Pos2::new(center.x - 3.0, center.y + 3.2), 1.0, gold);
 }
 
+/// Ephemeral right-click context menu state for Text Effect / Text Template gallery cards.
+#[derive(Clone)]
+struct TextCardContextMenu {
+    pos: Pos2,
+    spec_idx: usize,
+    spec_id: &'static str,
+    spec_name: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextCardContextAction {
+    AddToTrack,
+    ToggleFavorite,
+}
+
+/// Renders CapCut 10.0 right-click context menu (`Add to track`, `Add/Remove from favorites`)
+/// for Text Effect and Text Template gallery cards, dismissing on `Escape` or outside click.
+fn paint_text_card_context_menu(
+    ctx: &egui::Context,
+    menu: &TextCardContextMenu,
+    is_fav: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    id_salt: &'static str,
+) -> (Option<TextCardContextAction>, bool) {
+    let pop_w = 160.0_f32;
+    let pop_h = 68.0_f32;
+    let screen = ctx.content_rect();
+    let x = menu.pos.x.min((screen.max.x - pop_w - 6.0).max(screen.min.x)).round();
+    let y = menu.pos.y.min((screen.max.y - pop_h - 6.0).max(screen.min.y)).round();
+    let pop_r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(pop_w, pop_h));
+    let bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+    let mut chosen: Option<TextCardContextAction> = None;
+    let mut keep_open = true;
+
+    egui::Area::new(egui::Id::NULL.with((id_salt, "ctx_menu_area")))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect(
+                pop_r,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                StrokeKind::Inside,
+            );
+            let rows = [
+                (TextCardContextAction::AddToTrack, "Add to track"),
+                (
+                    TextCardContextAction::ToggleFavorite,
+                    if is_fav {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    },
+                ),
+            ];
+            for (idx, (act, lbl)) in rows.into_iter().enumerate() {
+                let row_r = Rect::from_min_size(
+                    Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (idx as f32) * 28.0),
+                    Vec2::new(pop_w - 12.0, 26.0),
+                );
+                let resp =
+                    ui.interact(row_r, egui::Id::NULL.with((id_salt, "ctx_opt", idx)), Sense::click());
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let rbg = if resp.hovered() {
+                    Color32::from_rgb(0x34, 0x34, 0x3A)
+                } else {
+                    bg
+                };
+                if resp.hovered() {
+                    ui.painter().rect_filled(row_r, CornerRadius::same(5), rbg);
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                    lbl,
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::WHITE,
+                    rbg,
+                );
+                if resp.clicked() {
+                    chosen = Some(act);
+                    keep_open = false;
+                }
+            }
+        });
+
+    if keep_open {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let out_click = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|p| !pop_r.contains(p))
+        });
+        if esc || out_click {
+            keep_open = false;
+        }
+    }
+    (chosen, keep_open)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_text_effect_gallery_grid(
     ui: &mut egui::Ui,
@@ -770,10 +873,10 @@ pub(super) fn paint_text_effect_gallery_grid(
     scroll_y: &mut f32,
     id_salt: &'static str,
 ) {
-    let _ = (cleartype_text, panel_bg);
+    let _ = panel_bg;
     let card_w = 86.0_f32;
     let gap = 12.0_f32;
-    let cols = (((body_r.width() + gap) / (card_w + gap)).floor() as usize).max(1);
+    let cols = compute_grid_columns(body_r.width(), card_w, gap);
     let rows = items.len().div_ceil(cols);
     let content_h = (rows as f32) * (card_w + gap);
     update_grid_scroll(ui, body_r, content_h, scroll_y);
@@ -781,6 +884,9 @@ pub(super) fn paint_text_effect_gallery_grid(
     let active_idx = state
         .selected_text_clip()
         .and_then(|c| c.effective_style(&state.caption_style).text_effect_index);
+
+    let ctx_menu_id = egui::Id::NULL.with((id_salt, "ctx_menu_state"));
+    let mut ctx_menu = ui.ctx().data(|d| d.get_temp::<TextCardContextMenu>(ctx_menu_id));
 
     let mut toggle_fav: Option<&'static str> = None;
     let mut apply_idx: Option<usize> = None;
@@ -801,7 +907,7 @@ pub(super) fn paint_text_effect_gallery_grid(
             if cr.max.y < body_r.min.y || cr.min.y > body_r.max.y {
                 continue;
             }
-            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 18.0, cr.min.y + 4.0), Vec2::splat(14.0));
+            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.min.y + 4.0), Vec2::splat(18.0));
             let add_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.max.y - 22.0), Vec2::splat(18.0));
             let over_sub = ui.input(|i| {
                 i.pointer.interact_pos().is_some_and(|p| star_r.contains(p) || add_r.contains(p))
@@ -843,20 +949,39 @@ pub(super) fn paint_text_effect_gallery_grid(
                     Stroke::new(1.0, Color32::from_rgb(0x6C, 0x6C, 0x74)),
                     StrokeKind::Inside,
                 );
+            } else {
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+                    StrokeKind::Inside,
+                );
             }
             let is_fav = state.is_text_effect_favorite(spec.id);
             if hovered || is_fav {
+                ui.painter().circle_filled(
+                    star_r.center(),
+                    9.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                );
                 paint_star_glyph(
                     ui.painter(),
                     star_r.center(),
-                    5.5,
+                    5.0,
                     if is_fav {
                         Color32::from_rgb(0xFF, 0xC8, 0x3D)
                     } else {
-                        Color32::from_rgb(0xB8, 0xB8, 0xC4)
+                        Color32::from_rgb(0xD2, 0xD2, 0xDE)
                     },
                     is_fav,
                 );
+                if star_resp.hovered() {
+                    star_resp.clone().on_hover_text(if is_fav {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    });
+                }
             }
             if hovered || selected {
                 let bcol = if add_resp.hovered() {
@@ -866,6 +991,20 @@ pub(super) fn paint_text_effect_gallery_grid(
                 };
                 ui.painter().circle_filled(add_r.center(), 9.0, bcol);
                 ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                if add_resp.hovered() {
+                    add_resp.clone().on_hover_text("Add to track");
+                }
+            }
+            if card_resp.secondary_clicked() {
+                let pos = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .unwrap_or_else(|| cr.center());
+                ctx_menu = Some(TextCardContextMenu {
+                    pos,
+                    spec_idx,
+                    spec_id: spec.id,
+                    spec_name: spec.name,
+                });
             }
             if star_resp.clicked() {
                 toggle_fav = Some(spec.id);
@@ -874,6 +1013,28 @@ pub(super) fn paint_text_effect_gallery_grid(
             } else if card_resp.clicked() {
                 apply_idx = Some(spec_idx);
             }
+        }
+    });
+
+    if let Some(menu) = ctx_menu.clone() {
+        let is_fav = state.is_text_effect_favorite(menu.spec_id);
+        let (action, keep_open) =
+            paint_text_card_context_menu(ui.ctx(), &menu, is_fav, cleartype_text, id_salt);
+        if let Some(act) = action {
+            match act {
+                TextCardContextAction::AddToTrack => add_idx = Some((menu.spec_idx, menu.spec_name)),
+                TextCardContextAction::ToggleFavorite => toggle_fav = Some(menu.spec_id),
+            }
+        }
+        if !keep_open {
+            ctx_menu = None;
+        }
+    }
+    ui.ctx().data_mut(|d| {
+        if let Some(m) = ctx_menu {
+            d.insert_temp(ctx_menu_id, m);
+        } else {
+            d.remove::<TextCardContextMenu>(ctx_menu_id);
         }
     });
 
@@ -940,10 +1101,13 @@ pub(super) fn paint_text_template_gallery_grid(
     let card_w = 86.0_f32;
     let gap = 12.0_f32;
     let row_h = card_w + 18.0;
-    let cols = (((body_r.width() + gap) / (card_w + gap)).floor() as usize).max(1);
+    let cols = compute_grid_columns(body_r.width(), card_w, gap);
     let rows = items.len().div_ceil(cols);
     let content_h = (rows as f32) * (row_h + 6.0);
     update_grid_scroll(ui, body_r, content_h, scroll_y);
+
+    let ctx_menu_id = egui::Id::NULL.with((id_salt, "ctx_menu_state"));
+    let mut ctx_menu = ui.ctx().data(|d| d.get_temp::<TextCardContextMenu>(ctx_menu_id));
 
     let mut toggle_fav: Option<&'static str> = None;
     let mut apply_tpl: Option<&'static TextTemplateSpec> = None;
@@ -964,7 +1128,7 @@ pub(super) fn paint_text_template_gallery_grid(
             if cr.max.y + 18.0 < body_r.min.y || cr.min.y > body_r.max.y {
                 continue;
             }
-            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 18.0, cr.min.y + 4.0), Vec2::splat(14.0));
+            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.min.y + 4.0), Vec2::splat(18.0));
             let add_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.max.y - 22.0), Vec2::splat(18.0));
             let over_sub = ui.input(|i| {
                 i.pointer.interact_pos().is_some_and(|p| star_r.contains(p) || add_r.contains(p))
@@ -1011,13 +1175,25 @@ pub(super) fn paint_text_template_gallery_grid(
                     Stroke::new(1.2, rgb(EditorPalette::BRAND_CYAN)),
                     StrokeKind::Inside,
                 );
+            } else {
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+                    StrokeKind::Inside,
+                );
             }
             let is_fav = state.is_text_template_favorite(spec.id);
             if hovered || is_fav {
+                ui.painter().circle_filled(
+                    star_r.center(),
+                    9.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                );
                 paint_star_glyph(
                     ui.painter(),
                     star_r.center(),
-                    5.5,
+                    5.0,
                     if is_fav {
                         Color32::from_rgb(0xFF, 0xC8, 0x3D)
                     } else {
@@ -1025,6 +1201,13 @@ pub(super) fn paint_text_template_gallery_grid(
                     },
                     is_fav,
                 );
+                if star_resp.hovered() {
+                    star_resp.clone().on_hover_text(if is_fav {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    });
+                }
             }
             if hovered {
                 let bcol = if add_resp.hovered() {
@@ -1034,6 +1217,9 @@ pub(super) fn paint_text_template_gallery_grid(
                 };
                 ui.painter().circle_filled(add_r.center(), 9.0, bcol);
                 ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                if add_resp.hovered() {
+                    add_resp.clone().on_hover_text("Add to track");
+                }
             }
             cleartype_text.paint_center_w(
                 ui,
@@ -1045,6 +1231,17 @@ pub(super) fn paint_text_template_gallery_grid(
                 panel_bg,
             );
 
+            if card_resp.secondary_clicked() {
+                let pos = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .unwrap_or_else(|| cr.center());
+                ctx_menu = Some(TextCardContextMenu {
+                    pos,
+                    spec_idx: slot,
+                    spec_id: spec.id,
+                    spec_name: spec.name,
+                });
+            }
             if star_resp.clicked() {
                 toggle_fav = Some(spec.id);
             } else if add_resp.clicked() || card_resp.double_clicked() {
@@ -1052,6 +1249,32 @@ pub(super) fn paint_text_template_gallery_grid(
             } else if card_resp.clicked() {
                 apply_tpl = Some(spec);
             }
+        }
+    });
+
+    if let Some(menu) = ctx_menu.clone() {
+        let is_fav = state.is_text_template_favorite(menu.spec_id);
+        let (action, keep_open) =
+            paint_text_card_context_menu(ui.ctx(), &menu, is_fav, cleartype_text, id_salt);
+        if let Some(act) = action {
+            match act {
+                TextCardContextAction::AddToTrack => {
+                    if let Some(&spec) = items.iter().find(|s| s.id == menu.spec_id) {
+                        add_tpl = Some(spec);
+                    }
+                }
+                TextCardContextAction::ToggleFavorite => toggle_fav = Some(menu.spec_id),
+            }
+        }
+        if !keep_open {
+            ctx_menu = None;
+        }
+    }
+    ui.ctx().data_mut(|d| {
+        if let Some(m) = ctx_menu {
+            d.insert_temp(ctx_menu_id, m);
+        } else {
+            d.remove::<TextCardContextMenu>(ctx_menu_id);
         }
     });
 
