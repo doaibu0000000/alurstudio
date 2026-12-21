@@ -10686,7 +10686,7 @@ fn capcut_10_text_my_presets_renders_saved_preset_and_applies_or_adds_to_track()
         panel_rect.max,
     );
     let preset_card = Rect::from_min_size(
-        Pos2::new((content_rect.min.x + 13.0).round(), (content_rect.min.y + 12.0).round()),
+        Pos2::new((content_rect.min.x + 13.0).round(), (content_rect.min.y + 40.0).round()),
         Vec2::splat(86.0),
     );
     let add_btn = Rect::from_min_size(
@@ -16290,14 +16290,13 @@ fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
     let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let top_row_y = (content_min_y + 10.0).round();
-    let gear_min_x = (right_x - 20.0).round();
-    let div_x = (gear_min_x - 8.0).round();
-    let ref_min_x = (div_x - 26.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_row_y = (content_min_y + 12.0).round();
+    let gear_min_x = (right_x - 24.0).round();
+    let ref_min_x = (gear_min_x - 9.0 - 24.0).round();
 
     // 1. Click `[↻ Refresh]` button -> increments `presets_refresh_count` & emits toast.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(ref_min_x + 10.0, top_row_y + 10.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(ref_min_x + 12.0, top_row_y + 12.0));
     assert_eq!(
         ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
             .unwrap()
@@ -16383,9 +16382,9 @@ fn capcut_10_text_yours_brand_kit_no_access_modal_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
     let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let top_row_y = (content_min_y + 10.0).round();
-    let gear_c = Pos2::new((right_x - 20.0).round() + 10.0, top_row_y + 10.0);
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_row_y = (content_min_y + 12.0).round();
+    let gear_c = Pos2::new((right_x - 24.0).round() + 12.0, top_row_y + 12.0);
 
     // 1. Click Brand Kit Settings hex icon (`⏣`) -> opens `No access` modal.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, gear_c);
@@ -18239,7 +18238,7 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     st.load_sample_brand_text_presets();
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(tree_x, tree_top + 96.0 + 12.0));
     assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new((right_x - 20.0).round() + 10.0, top_y + 10.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new((panel_rect.max.x - 12.0).round() - 12.0, (content_min_y + 12.0).round() + 12.0));
     let mrect = Rect::from_center_size(screen.center(), Vec2::new(300.0, 192.0));
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(mrect.center().x, mrect.max.y - 35.0));
     let bp2_pos = Pos2::new((content_min_x + 13.0).round() + 86.0 + 12.0 + 36.0, (content_min_y + 12.0 + 28.0).round() + 36.0);
