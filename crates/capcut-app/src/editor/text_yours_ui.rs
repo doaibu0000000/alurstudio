@@ -52,6 +52,22 @@ impl TextYoursDragPayload {
     }
 }
 
+fn add_text_clip_with_empty_auto_zoom(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    start_secs: f64,
+) -> Option<u64> {
+    let was_empty = !state.has_any_timeline_content();
+    let eff_start = if was_empty { 0.0 } else { start_secs };
+    let id = state.add_default_text_clip(eff_start, DEFAULT_TEXT_DURATION_SECS)?;
+    if was_empty {
+        let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+        state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+        ui_state.timeline_scroll_x = 0.0;
+    }
+    Some(id)
+}
+
 /// Commits a dragged `Text > Yours` card onto the Timeline at `drop_secs`.
 pub(super) fn drop_text_yours_payload_on_timeline(
     payload: TextYoursDragPayload,
@@ -62,10 +78,7 @@ pub(super) fn drop_text_yours_payload_on_timeline(
 ) -> bool {
     match payload {
         TextYoursDragPayload::Effect { index, name } => {
-            if state
-                .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
-                .is_some()
-            {
+            if add_text_clip_with_empty_auto_zoom(state, ui_state, drop_secs).is_some() {
                 if let Some(clip) = state.selected_text_clip_mut() {
                     let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
                     st.apply_text_effect(Some(index));
@@ -79,10 +92,7 @@ pub(super) fn drop_text_yours_payload_on_timeline(
         TextYoursDragPayload::Template { id, name } => {
             let spec = filter_text_templates(None, false).into_iter().find(|t| t.id == id);
             if let Some(spec) = spec {
-                if state
-                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
-                    .is_some()
-                {
+                if add_text_clip_with_empty_auto_zoom(state, ui_state, drop_secs).is_some() {
                     if let Some(clip) = state.selected_text_clip_mut() {
                         apply_text_template_to_clip(clip, spec, true);
                     }
@@ -96,10 +106,7 @@ pub(super) fn drop_text_yours_payload_on_timeline(
         TextYoursDragPayload::UserPreset { index, name } => {
             let preset = state.text_presets.get(index).cloned();
             if let Some(preset) = preset {
-                if state
-                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
-                    .is_some()
-                {
+                if add_text_clip_with_empty_auto_zoom(state, ui_state, drop_secs).is_some() {
                     if let Some(clip) = state.selected_text_clip_mut() {
                         clip.text_style = Some(preset.style);
                     }
@@ -113,10 +120,7 @@ pub(super) fn drop_text_yours_payload_on_timeline(
         TextYoursDragPayload::BrandPreset { index, name } => {
             let bp = state.brand_text_presets.get(index).cloned();
             if let Some(bp) = bp {
-                if state
-                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
-                    .is_some()
-                {
+                if add_text_clip_with_empty_auto_zoom(state, ui_state, drop_secs).is_some() {
                     if let Some(clip) = state.selected_text_clip_mut() {
                         apply_brand_preset_to_clip(clip, &bp, true);
                     }
@@ -130,10 +134,7 @@ pub(super) fn drop_text_yours_payload_on_timeline(
         TextYoursDragPayload::AiFont { id, name } => {
             let font = state.saved_ai_fonts.iter().find(|f| f.id == id).cloned();
             if let Some(font) = font {
-                if state
-                    .add_default_text_clip(drop_secs, DEFAULT_TEXT_DURATION_SECS)
-                    .is_some()
-                {
+                if add_text_clip_with_empty_auto_zoom(state, ui_state, drop_secs).is_some() {
                     if let Some(clip) = state.selected_text_clip_mut() {
                         apply_saved_ai_font_to_clip(clip, &font, true);
                     }
@@ -1168,10 +1169,8 @@ pub(super) fn paint_text_effect_gallery_grid(
     if let Some(id) = toggle_fav {
         state.toggle_favorite_text_effect(id);
     } else if let Some((idx, name)) = add_idx {
-        if state
-            .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
-            .is_some()
-        {
+        let ph = state.timeline_playhead_secs;
+        if add_text_clip_with_empty_auto_zoom(state, ui_state, ph).is_some() {
             if let Some(clip) = state.selected_text_clip_mut() {
                 let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
                 st.apply_text_effect(Some(idx));
@@ -1414,10 +1413,8 @@ pub(super) fn paint_text_template_gallery_grid(
     if let Some(id) = toggle_fav {
         state.toggle_favorite_text_template(id);
     } else if let Some(spec) = add_tpl {
-        if state
-            .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
-            .is_some()
-        {
+        let ph = state.timeline_playhead_secs;
+        if add_text_clip_with_empty_auto_zoom(state, ui_state, ph).is_some() {
             if let Some(clip) = state.selected_text_clip_mut() {
                 apply_text_template_to_clip(clip, spec, true);
             }
@@ -2413,10 +2410,8 @@ pub(super) fn show_text_yours_presets_panel(
                         preset_ctx = Some(PresetCardContextMenu { pos, idx });
                     }
                     if add_resp.clicked() || card_resp.double_clicked() {
-                        if state
-                            .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
-                            .is_some()
-                        {
+                        let ph = state.timeline_playhead_secs;
+                        if add_text_clip_with_empty_auto_zoom(state, ui_state, ph).is_some() {
                             if let Some(clip) = state.selected_text_clip_mut() {
                                 clip.text_style = Some(preset.style.clone());
                             }
@@ -2526,10 +2521,8 @@ pub(super) fn show_text_yours_presets_panel(
                     });
                 }
                 if a_resp.clicked() || c_resp.double_clicked() {
-                    if state
-                        .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
-                        .is_some()
-                    {
+                    let ph = state.timeline_playhead_secs;
+                    if add_text_clip_with_empty_auto_zoom(state, ui_state, ph).is_some() {
                         if let Some(clip) = state.selected_text_clip_mut() {
                             apply_brand_preset_to_clip(clip, bp, true);
                         }
@@ -3220,10 +3213,8 @@ pub(super) fn show_text_yours_ai_fonts_panel(
                 ui_state.show_toast(format!("Deleted AI font \"{name}\""), now);
             }
         } else if let Some(font_item) = add_font {
-            if state
-                .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
-                .is_some()
-            {
+            let ph = state.timeline_playhead_secs;
+            if add_text_clip_with_empty_auto_zoom(state, ui_state, ph).is_some() {
                 if let Some(clip) = state.selected_text_clip_mut() {
                     apply_saved_ai_font_to_clip(clip, &font_item, true);
                 }

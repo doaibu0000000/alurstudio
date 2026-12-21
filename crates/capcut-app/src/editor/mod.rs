@@ -2029,7 +2029,10 @@ pub fn show_editor_workspace(
         } else if released {
             ui_state.dragging_default_text = false;
             if over_timeline {
-                let drop_secs = if let Some(p) = pointer {
+                let was_empty = !state.has_any_timeline_content();
+                let drop_secs = if was_empty {
+                    0.0
+                } else if let Some(p) = pointer {
                     let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
                     let header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
                     let origin_x = effective_timeline_rect.min.x + header_w + left_margin - ui_state.timeline_scroll_x;
@@ -2042,6 +2045,11 @@ pub fn show_editor_workspace(
                     .add_default_text_clip(drop_secs, ::timeline::DEFAULT_TEXT_DURATION_SECS)
                     .is_some()
                 {
+                    if was_empty {
+                        let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                        state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                        ui_state.timeline_scroll_x = 0.0;
+                    }
                     state.auto_saved_time = Some(media_import::local_time_hms());
                     ui_state.reset_player_cache();
                     ui_state.show_toast("Added Default text to track", ui.input(|i| i.time));
