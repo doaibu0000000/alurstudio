@@ -25826,3 +25826,192 @@ fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
         "Completed stabilized clip must expose Stabilize badge on Timeline"
     );
 }
+
+#[test]
+fn capcut_10_stabilize_level_switch_toast_live_uv_warp_and_trf_export_parity() {
+    use capcut_core::editor::VideoStabilizeLevel;
+    use crate::export_dialog::{build_ffmpeg_video_args, build_timeline_export_snapshot, ExportSettings};
+    use crate::video_transform_ui::VideoBasicAction;
+
+    // 1. Generate a tiny real shaky synthetic video (`0.8s`, `160x120`, `15fps`) in temp dir.
+    let tmp_video = std::env::temp_dir().join("alur_stab_parity_shaky_test.mp4");
+    let _ = std::fs::remove_file(&tmp_video);
+    let gen_ok = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=200x160:rate=15:duration=0.8,crop=160:120:20+12*sin(2*PI*t*3):20+8*cos(2*PI*t*2.5)",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            tmp_video.to_str().unwrap(),
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(gen_ok && tmp_video.is_file(), "FFmpeg must synthesize shaky test video");
+
+    let mut st = EditorWorkspaceState::new_project("StabilizeLevelSwitchParity", "C:/Drafts");
+    let video_path = tmp_video.to_string_lossy().replace('\\', "/");
+    let mid = st.add_imported_media(
+        video_path.clone(),
+        "shaky_test.mp4".to_owned(),
+        MediaAssetKind::Video,
+        0.8,
+        160,
+        120,
+        15.0,
+        "10:10:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "10:10:01".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+
+    let motion_sig = st.timeline_clips[0].stabilize_motion_signature(&video_path);
+    let cached_trf = stabilize_trf_cache_path(motion_sig);
+    let _ = std::fs::remove_file(&cached_trf);
+
+    let ctx = egui::Context::default();
+    let mut ui_st = EditorUiState::default();
+
+    // 2. Enable Stabilize -> triggers real `ffmpeg vidstabdetect=fileformat=ascii` worker.
+    assert!(st.set_stabilize_enabled(true));
+    handle_video_basic_action(
+        VideoBasicAction::ToggleStabilize(true),
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        1.0,
+    );
+    assert!(
+        ui_st.stabilize_in_flight.contains(&motion_sig),
+        "Enabling Stabilize must launch real vidstabdetect TRF worker"
+    );
+
+    // Poll async channel until real FFmpeg `.trf` worker completes (typically < 1.5s).
+    let start = std::time::Instant::now();
+    let mut now = 1.1;
+    while !ui_st.stabilize_trajectories.contains_key(&motion_sig) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "Timed out waiting for real FFmpeg vidstabdetect worker"
+        );
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(now),
+                ..Default::default()
+            },
+            |ui| {
+                poll_video_basic_async(ui, &mut st, &mut ui_st);
+            },
+        );
+        out.textures_delta.clear();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        now += 0.03;
+    }
+
+    assert!(
+        cached_trf.is_file(),
+        "Persistent level-independent .trf cache must exist on disk: {:?}",
+        cached_trf
+    );
+    assert!(ui_st.stabilize_in_flight.is_empty());
+    assert!(ui_st.stabilize_progress_pct.is_empty());
+    assert_eq!(
+        ui_st.task_center_last_finished.as_ref().map(|(l, _)| l.as_str()),
+        Some("Stabilize"),
+        "Completion must trigger TaskCenter 'Stabilize applied' hold"
+    );
+
+    // 3. Switching `Level` (`Minimum cut` -> `Most stable` -> `Recommended`) is O(1) instant:
+    //    zero re-processing and emits CapCut white VEToast `"The stabilized effect switched"`.
+    let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut widths = Vec::new();
+    for (idx, level) in [
+        VideoStabilizeLevel::MinimumCut,
+        VideoStabilizeLevel::Recommended,
+        VideoStabilizeLevel::MostStable,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(st.set_stabilize_level(level));
+        let t = 5.0 + idx as f64;
+        handle_video_basic_action(
+            VideoBasicAction::StabilizeLevelSwitched,
+            &mut st,
+            &mut ui_st,
+            &ctx,
+            t,
+        );
+        assert!(
+            ui_st.stabilize_in_flight.is_empty() && ui_st.stabilize_progress_pct.is_empty(),
+            "Switching level to {:?} must NEVER re-run analysis",
+            level
+        );
+        assert_eq!(
+            ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+            Some(::timeline::STABILIZE_SWITCHED_TOAST),
+            "Switching level must emit exact CapCut en.po toast"
+        );
+
+        let traj = ui_st
+            .stabilize_trajectories
+            .get(&motion_sig)
+            .expect("trajectory cached");
+        let off = traj.sample_offset(0.35, level);
+        let cropped = apply_stabilize_uv_crop(full_uv, off);
+        assert!(
+            cropped.min.x >= -1e-5
+                && cropped.min.y >= -1e-5
+                && cropped.max.x <= 1.0 + 1e-5
+                && cropped.max.y <= 1.0 + 1e-5,
+            "Stabilized UV crop must remain strictly border-free inside [0..1]: {:?}",
+            cropped
+        );
+        assert!(cropped.width() < 1.0 && cropped.height() < 1.0);
+        widths.push(cropped.width());
+
+        // 4. Export reuses cached `.trf` with exact per-level `vidstabtransform` smoothing/zoom.
+        let snap = build_timeline_export_snapshot(&st);
+        let args = build_ffmpeg_video_args(
+            &snap,
+            &ExportSettings::default(),
+            &[true],
+            std::path::Path::new("C:/tmp/export_stab_trf.mp4"),
+        );
+        let fc_idx = args
+            .iter()
+            .position(|a| a == "-filter_complex")
+            .expect("filter_complex");
+        let fc = &args[fc_idx + 1];
+        let p = ::timeline::stabilize_level_params(level);
+        assert!(
+            fc.contains("vidstabtransform=input='")
+                && fc.contains(&format!("stab_motion_{motion_sig:016x}.trf"))
+                && fc.contains(&format!(
+                    ":smoothing={}:zoom={}:interpol=bicubic",
+                    p.vidstab_smoothing, p.vidstab_zoom
+                )),
+            "Export filter_complex missing cached vidstabtransform for {:?}: {fc}",
+            level
+        );
+    }
+
+    assert!(
+        widths[0] > widths[1] && widths[1] > widths[2],
+        "Stabilize UV crop must tighten monotonically MinimumCut > Recommended > MostStable: {:?}",
+        widths
+    );
+
+    // Cleanup temporary synthetic test artifacts.
+    let _ = std::fs::remove_file(&tmp_video);
+    let _ = std::fs::remove_file(&cached_trf);
+}
