@@ -26019,3 +26019,277 @@ fn capcut_10_stabilize_level_switch_toast_live_uv_warp_and_trf_export_parity() {
     let _ = std::fs::remove_file(&tmp_video);
     let _ = std::fs::remove_file(&cached_trf);
 }
+
+#[test]
+fn capcut_10_enhance_quality_inspector_taskcenter_cancel_and_timeline_parity() {
+    use capcut_core::editor::VideoEnhanceQualityLevel;
+    use crate::video_transform_ui::VideoBasicAction;
+
+    let mut st = EditorWorkspaceState::new_project("EnhanceQualityUiParity", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/desk_study.mp4".to_owned(),
+        "desk_study.mp4".to_owned(),
+        MediaAssetKind::Video,
+        3.2,
+        1080,
+        1920,
+        30.0,
+        "09:56:49".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "09:56:50".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+    st.transform_expanded = false;
+    st.blend_expanded = false;
+    st.stabilize_expanded = false;
+    st.enhance_quality_expanded = false;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let insp_rect = Rect::from_min_size(Pos2::new(500.0, 44.0), Vec2::new(360.0, 460.0));
+    let narrow_insp_rect = Rect::from_min_size(Pos2::new(500.0, 44.0), Vec2::new(260.0, 460.0));
+    let player_rect = Rect::from_min_size(Pos2::new(868.0, 44.0), Vec2::new(560.0, 460.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 512.0), Vec2::new(1424.0, 360.0));
+
+    // 1. Default level matches CapCut 10.0 (`UHD`) and exact `en.po` formatters.
+    assert_eq!(
+        st.selected_timeline_clip().unwrap().quick_tools.enhance_quality_level,
+        VideoEnhanceQualityLevel::Uhd
+    );
+    assert_eq!(
+        ::timeline::format_enhance_quality_inspector_summary(::timeline::EnhanceQualityPhase::Waiting),
+        "Waiting..."
+    );
+    assert_eq!(
+        ::timeline::format_enhance_quality_inspector_summary(::timeline::EnhanceQualityPhase::Enhancing(28.8)),
+        "Enhancing image quality... 28.8%"
+    );
+    assert_eq!(
+        ::timeline::format_enhance_quality_timeline_pill(::timeline::EnhanceQualityPhase::Waiting),
+        "In line to enhance image quality..."
+    );
+    assert_eq!(
+        ::timeline::format_enhance_quality_timeline_pill(::timeline::EnhanceQualityPhase::Enhancing(28.8)),
+        "Enhancing..."
+    );
+
+    // 2. Clicking the `Enhance quality` checkbox emits `ToggleEnhanceQuality(true)`, enables it,
+    //    and auto-expands the `Level` row.
+    let mut run_insp = |st: &mut EditorWorkspaceState,
+                        ui_st: &mut EditorUiState,
+                        rect: Rect,
+                        phase: Option<::timeline::EnhanceQualityPhase>,
+                        click_pos: Option<Pos2>,
+                        t: f64|
+     -> video_inspector::VideoInspectorFeedback {
+        let mut fb_out = video_inspector::VideoInspectorFeedback::default();
+        let mut events = Vec::new();
+        if let Some(p) = click_pos {
+            events.push(egui::Event::PointerMoved(p));
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                fb_out = video_inspector::show_video_inspector_panel(
+                    ui,
+                    rect,
+                    st,
+                    &mut ui_st.video_inspector_scroll_y,
+                    &mut ui_st.video_inspector_tab_scroll_x,
+                    &[],
+                    None,
+                    phase,
+                    &icons,
+                    &mut ct,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        fb_out
+    };
+
+    let _ = run_insp(&mut st, &mut ui_st, insp_rect, None, None, 1.0);
+    let cb_center = ctx
+        .read_response(egui::Id::NULL.with("ed_venhq_chk"))
+        .expect("Enhance quality checkbox registered")
+        .rect
+        .center();
+    let fb_on = run_insp(&mut st, &mut ui_st, insp_rect, None, Some(cb_center), 1.1);
+    assert_eq!(fb_on.action, Some(VideoBasicAction::ToggleEnhanceQuality(true)));
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.enhance_quality);
+    assert!(st.enhance_quality_expanded);
+
+    // Render `Waiting...`, `Enhancing image quality... 28.8%`, and narrow width (`limitSummaryWidth`).
+    let _ = run_insp(
+        &mut st,
+        &mut ui_st,
+        insp_rect,
+        Some(::timeline::EnhanceQualityPhase::Waiting),
+        None,
+        1.2,
+    );
+    let _ = run_insp(
+        &mut st,
+        &mut ui_st,
+        insp_rect,
+        Some(::timeline::EnhanceQualityPhase::Enhancing(28.8)),
+        None,
+        1.3,
+    );
+    let _ = run_insp(
+        &mut st,
+        &mut ui_st,
+        narrow_insp_rect,
+        Some(::timeline::EnhanceQualityPhase::Enhancing(84.2)),
+        None,
+        1.4,
+    );
+
+    // 3. Player header `TaskCenterComboBox` -> open `TaskCenterPanel` -> click `[×]` cancels Enhance quality.
+    let mut run_player_and_tl = |st: &mut EditorWorkspaceState,
+                                 ui_st: &mut EditorUiState,
+                                 events: Vec<egui::Event>,
+                                 t: f64| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_player_panel(ui, player_rect, st, ui_st, &icons, &mut ct);
+                show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out.textures_delta.clear();
+    };
+
+    // Queued `Waiting` phase renders cleanly on Player TaskCenter & Timeline (`In line to enhance image quality...`).
+    ui_st
+        .enhance_quality_progress
+        .insert(cid, ::timeline::EnhanceQualityPhase::Waiting);
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 10.0);
+
+    // Active `Enhancing(28.8)` phase -> open TaskCenterPanel -> click `[×]`.
+    ui_st
+        .enhance_quality_progress
+        .insert(cid, ::timeline::EnhanceQualityPhase::Enhancing(28.8));
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 10.1);
+    let combo_center = ctx
+        .read_response(egui::Id::NULL.with("ed_player_task_center_combo"))
+        .expect("TaskCenterComboBox active while enhancing")
+        .rect
+        .center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(combo_center),
+            egui::Event::PointerButton {
+                pos: combo_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: combo_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.2,
+    );
+    assert!(ui_st.task_center_popup_open);
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 10.25);
+
+    let cancel_center = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_cancel_enhance", cid)))
+        .expect("Enhance quality [x] cancel button registered")
+        .rect
+        .center();
+    run_player_and_tl(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(cancel_center)], 10.28);
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_center),
+            egui::Event::PointerButton {
+                pos: cancel_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.31,
+    );
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_center),
+            egui::Event::PointerButton {
+                pos: cancel_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        10.34,
+    );
+    assert!(
+        ui_st.enhance_quality_progress.is_empty(),
+        "Cancel [x] must clear enhance_quality_progress"
+    );
+    assert!(
+        !st.timeline_clips[0].quick_tools.enhance_quality,
+        "Cancel [x] must turn off clip enhance_quality"
+    );
+    assert!(!ui_st.task_center_popup_open);
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::ENHANCE_QUALITY_CANCELED_TOAST),
+        "Cancel [x] must emit CapCut en.po 'Image enhancement canceled' toast"
+    );
+
+    // 4. Completion hold (`Enhance quality applied` for 3.0s) -> auto-returns to `Player-Timeline 01`.
+    st.timeline_clips[0].quick_tools.enhance_quality = true;
+    ui_st.task_center_last_finished =
+        Some((::timeline::ENHANCE_QUALITY_TASK_LABEL.to_owned(), 20.0));
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 21.8);
+    assert!(ui_st.task_center_last_finished.is_some());
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 23.2);
+    assert!(
+        ui_st.task_center_last_finished.is_none(),
+        "After 3.0s hold, Player header must return to Player-Timeline 01"
+    );
+    assert!(
+        st.timeline_clips[0]
+            .active_effect_badges()
+            .contains(&"Enhance quality"),
+        "Completed clip must expose Enhance quality badge on Timeline"
+    );
+}
