@@ -26992,3 +26992,228 @@ fn screen_recorder_hover_window_cyan_snap_veboxframe_16x48_and_marquee_audit_par
     assert_eq!(sr.capture_rect, ScreenRecordRect::new(300, 200, 500, 320));
     assert!(sr.is_control_panel_visible());
 }
+
+#[test]
+fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_undo_parity() {
+    use crate::video_transform_ui::VideoBasicAction;
+    use capcut_core::editor::{VideoBasicSubTab, VideoInspectorTab};
+
+    let mut st = EditorWorkspaceState::new_project("AutoRemovalUiParity", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/1220.mp4".to_owned(),
+        "1220.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.37,
+        1280,
+        720,
+        30.0,
+        "11:55:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "11:55:01".to_owned())
+        .expect("timeline clip");
+    st.select_single_timeline_clip(cid);
+    st.video_inspector_tab = VideoInspectorTab::Video;
+    st.video_sub_tab = VideoBasicSubTab::RemoveBg;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let insp_rect = Rect::from_min_size(Pos2::new(500.0, 44.0), Vec2::new(360.0, 460.0));
+    let player_rect = Rect::from_min_size(Pos2::new(868.0, 44.0), Vec2::new(560.0, 460.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 512.0), Vec2::new(1424.0, 360.0));
+
+    let mut run_insp = |st: &mut EditorWorkspaceState,
+                        ui_st: &mut EditorUiState,
+                        phase: Option<::timeline::AutoRemovalPhase>,
+                        click_pos: Option<Pos2>,
+                        t: f64|
+     -> video_inspector::VideoInspectorFeedback {
+        let mut fb_out = video_inspector::VideoInspectorFeedback::default();
+        let mut events = Vec::new();
+        if let Some(p) = click_pos {
+            events.push(egui::Event::PointerMoved(p));
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                fb_out = video_inspector::show_video_inspector_panel(
+                    ui,
+                    insp_rect,
+                    st,
+                    &mut ui_st.video_inspector_scroll_y,
+                    &mut ui_st.video_inspector_tab_scroll_x,
+                    &[],
+                    None,
+                    None,
+                    phase,
+                    &icons,
+                    &mut ct,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        fb_out
+    };
+
+    // 1. CapCut `frame_004` unchecked state: `Auto removal` visible, `Stroke ▾` MUST be hidden!
+    let _ = run_insp(&mut st, &mut ui_st, None, None, 1.0);
+    let auto_chk_rect = ctx
+        .read_response(egui::Id::NULL.with("ed_vremovebg_auto_chk"))
+        .expect("Auto removal checkbox registered")
+        .rect;
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("ed_vremovebg_stroke_chk"))
+            .is_none(),
+        "Stroke sub-row must be hidden while Auto removal is unchecked (`capcut_remove_bg_1.qml:248`)"
+    );
+
+    // 2. Clicking `Auto removal` checkbox (`frame_007`) enables it, emits `ToggleAutoRemoval(true)`,
+    //    and reveals `Stroke ▾` immediately!
+    let fb_on = run_insp(&mut st, &mut ui_st, None, Some(auto_chk_rect.center()), 1.1);
+    assert_eq!(fb_on.action, Some(VideoBasicAction::ToggleAutoRemoval(true)));
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.auto_removal);
+
+    // Render live processing frame (`Processing 44%`) -> `Stroke ▾` is now registered & visible!
+    let _ = run_insp(
+        &mut st,
+        &mut ui_st,
+        Some(::timeline::AutoRemovalPhase::Processing(44)),
+        None,
+        1.2,
+    );
+    let stroke_chk_rect = ctx
+        .read_response(egui::Id::NULL.with("ed_vremovebg_stroke_chk"))
+        .expect("Stroke sub-row must appear immediately when Auto removal is checked")
+        .rect;
+
+    // 3. Clicking `Stroke` checkbox enables Stroke, selects preset 1, and emits `RefreshAutoRemovalStroke`.
+    let fb_stroke = run_insp(&mut st, &mut ui_st, None, Some(stroke_chk_rect.center()), 1.3);
+    assert!(st.remove_bg_stroke_enabled);
+    assert_eq!(st.remove_bg_stroke_idx, 1);
+    assert_eq!(fb_stroke.action, Some(VideoBasicAction::RefreshAutoRemovalStroke));
+
+    // 4. Player header `TaskCenterComboBox` + Timeline `"Applying Auto removal..."` banner + `[×]` cancel!
+    ui_st
+        .auto_removal_progress
+        .insert(cid, ::timeline::AutoRemovalPhase::Processing(44));
+    let mut run_player_and_tl = |st: &mut EditorWorkspaceState,
+                                 ui_st: &mut EditorUiState,
+                                 events: Vec<egui::Event>,
+                                 t: f64| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_player_panel(ui, player_rect, st, ui_st, &icons, &mut ct);
+                show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out.textures_delta.clear();
+    };
+
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 2.0);
+    let tc_combo_rect = ctx
+        .read_response(egui::Id::NULL.with("ed_player_task_center_combo"))
+        .expect("Player TaskCenterComboBox visible while Auto removal runs")
+        .rect;
+    let p_combo = tc_combo_rect.center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(p_combo),
+            egui::Event::PointerButton {
+                pos: p_combo,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p_combo,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        2.1,
+    );
+    assert!(ui_st.task_center_popup_open);
+    run_player_and_tl(&mut st, &mut ui_st, vec![], 2.2);
+    let cancel_pt = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_cancel_auto_removal", cid)))
+        .expect("TaskCenterPanel Auto removal [x] button registered")
+        .rect
+        .center();
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(cancel_pt)],
+        2.25,
+    );
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_pt),
+            egui::Event::PointerButton {
+                pos: cancel_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        2.28,
+    );
+    run_player_and_tl(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(cancel_pt),
+            egui::Event::PointerButton {
+                pos: cancel_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        2.31,
+    );
+    assert!(ui_st.auto_removal_progress.is_empty());
+    assert!(!st.timeline_clips[0].quick_tools.auto_removal);
+    assert!(!ui_st.task_center_popup_open);
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::AUTO_REMOVAL_CANCELED_TOAST)
+    );
+
+    // 5. Undo/Redo toggles `auto_removal` non-destructively!
+    assert!(st.undo_timeline());
+    assert!(st.timeline_clips[0].quick_tools.auto_removal);
+    assert!(st.redo_timeline());
+    assert!(!st.timeline_clips[0].quick_tools.auto_removal);
+}
