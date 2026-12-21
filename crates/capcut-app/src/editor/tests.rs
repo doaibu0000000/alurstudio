@@ -16477,11 +16477,11 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
     let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let left_x = (content_min_x + 12.0).round();
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let top_y = (content_min_y + 10.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (content_min_y + 8.0).round();
 
     // 1. Empty `AI fonts` -> click top-right refresh `[↻]` -> increments refresh count.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new((right_x - 20.0).round() + 10.0, top_y + 10.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new((right_x - 24.0).round() + 12.0, top_y + 12.0));
     assert!(st.saved_ai_fonts.is_empty());
     assert_eq!(
         ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
@@ -16502,10 +16502,10 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
     assert_eq!(st.saved_ai_fonts.len(), 1);
     assert_eq!(st.saved_ai_fonts[0].effect_id.as_deref(), Some("trend_neon_chrome"));
 
-    // 3. Switch to `Yours > AI fonts` -> `+` adds clip with AI font style, then `×` deletes back to empty.
+    // 3. Switch to `Yours > AI fonts` -> `+` adds clip with AI font style, then trash icon deletes back to empty.
     st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
-    let body_top = (top_y + 28.0).round();
+    let body_top = (content_min_y + 32.0).round();
     let card0_min = Pos2::new(left_x + 1.0, body_top + 4.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(card0_min.x + 86.0 - 13.0, card0_min.y + 86.0 - 13.0));
     assert_eq!(st.caption_clips.len(), 2);
@@ -18257,7 +18257,7 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
 
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, Pos2::new(tree_x, tree_top + 128.0 + 12.0));
     assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts));
-    let ai_top = (top_y + 28.0).round();
+    let ai_top = (content_min_y + 32.0).round();
     let ai_add = Pos2::new(left_x + 1.0 + 86.0 - 13.0, ai_top + 4.0 + 86.0 - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, ai_add);
     assert_eq!(st.caption_clips.len(), 2);
