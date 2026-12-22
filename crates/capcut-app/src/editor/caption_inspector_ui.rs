@@ -23,7 +23,6 @@ use timeline::{
 };
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
-use super::captions_panel_ui::paint_chevron;
 use super::font_catalog::FontCatalogEntry;
 use super::{paint_panel_shell, EditorUiState};
 use crate::app::rgb;
@@ -2035,15 +2034,16 @@ fn show_caption_text_tab(
                 font_size_instant_commit = true;
                 font_size_pause_playback = true;
             }
-            y += preset_grid_h + 12.0;
+            y += preset_grid_h + 16.0;
 
-            // 10. `Transform` collapsible section (`Scale`, `Uniform scale`, `Position X/Y`, `Plane rotation`, Canvas Snap Bar).
+            // 10. `Transform` collapsible section (`TextPositionPanel.qml`: `rowHeight: 22`, `rowSpacing: 16`,
+            // `PanelSettingsGroup.qml`: `dataY: titleHeight (22) + 16 = 38`, `TextSplitLine`: `16px` top/bottom).
             ui.painter().rect_filled(
                 Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            y += 10.0;
+            y += 17.0;
             let tf_exp_id = egui::Id::NULL.with("ed_cap_tf_expanded");
             let mut tf_expanded = ui.ctx().data(|d| d.get_temp::<bool>(tf_exp_id)).unwrap_or(true);
             let hdr_act = paint_collapsible_section_header(
@@ -2067,7 +2067,7 @@ fn show_caption_text_tab(
                 style_changed = true;
                 transform_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
 
             if tf_expanded {
                 let scale_pct = (cur_style.scale * 100.0).round() as i32;
@@ -2098,7 +2098,7 @@ fn show_caption_text_tab(
                     style_changed = true;
                     transform_changed = true;
                 }
-                y += 42.0;
+                y += 51.0;
 
                 if !cur_style.uniform_scale {
                     let sx_pct = (cur_style.scale_x * 100.0).round() as i32;
@@ -2126,7 +2126,7 @@ fn show_caption_text_tab(
                         style_changed = true;
                         transform_changed = true;
                     }
-                    y += 42.0;
+                    y += 51.0;
                     let sy_pct = (cur_style.scale_y * 100.0).round() as i32;
                     if let Some(new_y) = paint_slider_num_stepper_kf(
                         ui,
@@ -2152,21 +2152,25 @@ fn show_caption_text_tab(
                         style_changed = true;
                         transform_changed = true;
                     }
-                    y += 42.0;
+                    y += 51.0;
                 }
 
-                // `Uniform scale` switch row.
+                // `Uniform scale` switch row (`TextPositionPanel.qml:283-336`: `rowHeight: 22`,
+                // `VESwitchButton` `36×16` pill with `8×8` white dot, `rowSpacing: 16` -> `y += 38`).
                 let us_cy = (y + 11.0).round();
                 cleartype_text.paint_left_center_w(
                     ui,
                     Pos2::new(left_x, us_cy),
                     "Uniform scale",
-                    11.5,
+                    11.0,
                     CtWeight::Regular,
                     lbl_fg,
                     panel_bg,
                 );
-                let sw_r = Rect::from_min_size(Pos2::new(right_x - 36.0, y + 2.0), Vec2::new(36.0, 18.0));
+                let sw_r = Rect::from_min_size(
+                    Pos2::new((right_x - 36.0).round(), (y + 3.0).round()),
+                    Vec2::new(36.0, 16.0),
+                );
                 if paint_cyan_switch(ui, sw_r, "ed_cap_tf_unif", cur_style.uniform_scale) {
                     cur_style.uniform_scale = !cur_style.uniform_scale;
                     if cur_style.uniform_scale {
@@ -2176,15 +2180,14 @@ fn show_caption_text_tab(
                     style_changed = true;
                     transform_changed = true;
                 }
-                y += 32.0;
+                y += 38.0;
 
-                // `Position` `X` / `Y` + `< ◇ >` row.
+                // `Position` `X` / `Y` + `< ◇ >` row (`TextPositionPanel.qml:337-384`).
                 let pos_x_val = (cur_style.pos_offset_norm[0] * 1000.0).round() as i32;
                 let pos_y_val = (-cur_style.pos_offset_norm[1] * 1000.0).round() as i32;
                 let (nx_opt, ny_opt) = paint_position_xy_row(
                     ui,
                     left_x,
-                    ctrl_x,
                     right_x,
                     y,
                     pos_x_val,
@@ -2207,13 +2210,12 @@ fn show_caption_text_tab(
                     style_changed = true;
                     transform_changed = true;
                 }
-                y += 34.0;
+                y += 38.0;
 
-                // `Plane rotation` box + stepper + circular dial + `< ◇ >` row.
+                // `Plane rotation` `0.00°` box + stepper + `VERotatingDial` + `< ◇ >` row (`TextPositionPanel.qml:386-482`).
                 if let Some(new_deg) = paint_plane_rotation_row(
                     ui,
                     left_x,
-                    ctrl_x,
                     right_x,
                     y,
                     cur_style.rotation_deg,
@@ -2229,11 +2231,16 @@ fn show_caption_text_tab(
                     style_changed = true;
                     transform_changed = true;
                 }
-                y += 34.0;
+                y += 38.0;
 
-                // 8-button Canvas Align / Snap Bar (`Left | Center H | Right | Top | Middle V | Bottom | Dist H | Dist V`).
-                let snap_bar = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 24.0));
-                if let Some(snap_idx) = paint_canvas_snap_bar(ui, snap_bar, ctrl_fill, ctrl_hover) {
+                // 8-button Canvas Align / Snap Bar (`TextPositionPanel.qml:484-679`: `294×22`, `#3B3B3B`, `r=4`).
+                let snap_bar = Rect::from_min_size(
+                    Pos2::new(left_x, y),
+                    Vec2::new(inner_w.min(294.0), 22.0),
+                );
+                if let Some(snap_idx) =
+                    paint_canvas_snap_bar(ui, snap_bar, ctrl_fill, ctrl_hover, editor_icons)
+                {
                     let y_mid = if is_text { 0.0 } else { -0.268 };
                     match snap_idx {
                         0 => cur_style.pos_offset_norm[0] = -0.36,
@@ -2247,16 +2254,16 @@ fn show_caption_text_tab(
                     style_changed = true;
                     transform_changed = true;
                 }
-                y += 36.0;
+                y += 38.0;
             }
 
-            // 11. `[✓] Blend` section (`Opacity` slider + `%` box + stepper).
+            // 11. `[✓] Blend` section (`TextMixPanel.qml` + `PanelSettingsGroup.qml`: `Opacity` slider + `%` box).
             ui.painter().rect_filled(
                 Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            y += 10.0;
+            y += 17.0;
             let blend_exp_id = egui::Id::NULL.with("ed_cap_blend_expanded");
             let mut blend_expanded = ui.ctx().data(|d| d.get_temp::<bool>(blend_exp_id)).unwrap_or(true);
             let blend_act = paint_collapsible_section_header(
@@ -2283,7 +2290,7 @@ fn show_caption_text_tab(
                 cur_style.reset_blend();
                 style_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
             if blend_expanded {
                 let op_val = cur_style.opacity.round() as i32;
                 if let Some(new_op) = paint_slider_num_stepper_kf(
@@ -2309,7 +2316,7 @@ fn show_caption_text_tab(
                     cur_style.blend_enabled = true;
                     style_changed = true;
                 }
-                y += 42.0;
+                y += 51.0;
             }
 
             // 12. `[ ] Stroke` section (`Color` swatch + `Thickness` slider + stepper).
@@ -2318,7 +2325,7 @@ fn show_caption_text_tab(
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            y += 10.0;
+            y += 17.0;
             let stroke_exp_id = egui::Id::NULL.with("ed_cap_stroke_expanded");
             let mut stroke_expanded = ui
                 .ctx()
@@ -2352,7 +2359,7 @@ fn show_caption_text_tab(
                 cur_style.reset_stroke();
                 style_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
             if stroke_expanded {
                 let (st_anc, _) = paint_color_swatch_row_slot(
                     ui,
@@ -2372,7 +2379,7 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[1] = st_anc;
-                y += row_h + 14.0;
+                y += 38.0;
                 let th_val = cur_style.stroke_thickness.round() as i32;
                 if let Some(new_th) = paint_slider_num_stepper_kf(
                     ui,
@@ -2397,7 +2404,7 @@ fn show_caption_text_tab(
                     cur_style.stroke_enabled = true;
                     style_changed = true;
                 }
-                y += 42.0;
+                y += 51.0;
             }
 
             // 13. `[ ] Background` section (`Color`, `Opacity`, `Corner radius`, `Width`, `Height`).
@@ -2431,7 +2438,7 @@ fn show_caption_text_tab(
                 cur_style.reset_background();
                 style_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
             if bg_exp {
                 let (bg_anc, _) = paint_color_swatch_row_slot(
                     ui,
@@ -2451,7 +2458,7 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[2] = bg_anc;
-                y += row_h + 14.0;
+                y += 38.0;
                 for (sid, lbl, val, max_v, sfx) in [
                     ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100, "%"),
                     ("ed_cap_bg_rad", "Corner radius", cur_style.background_radius.round() as i32, 100, "%"),
@@ -2471,7 +2478,7 @@ fn show_caption_text_tab(
                         cur_style.background_enabled = true;
                         style_changed = true;
                     }
-                    y += 42.0;
+                    y += 51.0;
                 }
             }
 
@@ -2501,7 +2508,7 @@ fn show_caption_text_tab(
                 glow_exp = !glow_exp;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), glow_exp));
             }
-            y += 26.0;
+            y += 38.0;
             if glow_exp {
                 let (gl_anc, _) = paint_color_swatch_row_slot(
                     ui,
@@ -2521,7 +2528,7 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[3] = gl_anc;
-                y += row_h + 14.0;
+                y += 38.0;
                 for (sid, lbl, val) in [
                     ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32),
                     ("ed_cap_glow_rng", "Range", cur_style.glow_range.round() as i32),
@@ -2538,7 +2545,7 @@ fn show_caption_text_tab(
                         cur_style.glow_enabled = true;
                         style_changed = true;
                     }
-                    y += 42.0;
+                    y += 51.0;
                 }
             }
 
@@ -2572,7 +2579,7 @@ fn show_caption_text_tab(
                 cur_style.reset_shadow();
                 style_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
             if sh_exp {
                 let (sh_anc, _) = paint_color_swatch_row_slot(
                     ui,
@@ -2592,7 +2599,7 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[4] = sh_anc;
-                y += row_h + 14.0;
+                y += 38.0;
                 for (sid, lbl, val, min_v, max_v, sfx) in [
                     ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%"),
                     ("ed_cap_sh_blur", "Blur", cur_style.shadow_blur.round() as i32, 0, 100, "%"),
@@ -2612,7 +2619,7 @@ fn show_caption_text_tab(
                         cur_style.shadow_enabled = true;
                         style_changed = true;
                     }
-                    y += 42.0;
+                    y += 51.0;
                 }
             }
 
@@ -2646,7 +2653,7 @@ fn show_caption_text_tab(
                 cur_style.reset_curve();
                 style_changed = true;
             }
-            y += 26.0;
+            y += 38.0;
             if cv_exp {
                 let cv_val = cur_style.curve_strength.round() as i32;
                 if let Some(nv) = paint_slider_num_stepper_kf(
@@ -2672,7 +2679,7 @@ fn show_caption_text_tab(
                     cur_style.curve_enabled = true;
                     style_changed = true;
                 }
-                y += 42.0;
+                y += 51.0;
             }
 
             content_height = y - (scroll_rect.min.y - scroll_y);
@@ -4803,8 +4810,9 @@ struct SectionHeaderAction {
     reset_clicked: bool,
 }
 
-/// Paints a collapsible CapCut 10.0 Inspector section header (`[✓] Label ▴/▾`, optional `↺` reset,
-/// and `< ◇ >` keyframe cluster on the right).
+/// Paints a collapsible CapCut 10.0 `PanelSettingsGroup.qml` Inspector section header
+/// (`12×12` `GroupCheckbox`, `8px` gap, `Label`, `6×3` solid triangle `new_color_table_collapseArrow.svg`,
+/// `TitleButton` `insp_reset`, and `< ◇ >` keyframe cluster).
 #[allow(clippy::too_many_arguments)]
 fn paint_collapsible_section_header(
     ui: &mut egui::Ui,
@@ -4827,26 +4835,27 @@ fn paint_collapsible_section_header(
     let cy = rect.center().y.round();
 
     if let Some(is_on) = enabled_check {
-        let chk_r = Rect::from_min_size(Pos2::new(rect.min.x, (cy - 7.0).round()), Vec2::splat(14.0));
+        // Exact CapCut 10.0 `PanelSettingsGroup.qml:470-471`: `12×12` `GroupCheckbox`, `titleBar.spacing: 8`.
+        let chk_r = Rect::from_min_size(Pos2::new(rect.min.x, (cy - 6.0).round()), Vec2::splat(12.0));
         let chk_resp = ui.interact(chk_r.expand(2.0), egui::Id::NULL.with((id_salt, "chk")), Sense::click());
         if chk_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if is_on {
-            ui.painter().rect_filled(chk_r, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+            ui.painter().rect_filled(chk_r, CornerRadius::same(2), rgb(EditorPalette::BRAND_CYAN));
             let c = chk_r.center();
             ui.painter().line_segment(
-                [Pos2::new(c.x - 3.2, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.8)],
-                Stroke::new(1.5, Color32::WHITE),
+                [Pos2::new(c.x - 2.8, c.y + 0.1), Pos2::new(c.x - 0.5, c.y + 2.4)],
+                Stroke::new(1.4, Color32::WHITE),
             );
             ui.painter().line_segment(
-                [Pos2::new(c.x - 0.6, c.y + 2.8), Pos2::new(c.x + 3.6, c.y - 2.2)],
-                Stroke::new(1.5, Color32::WHITE),
+                [Pos2::new(c.x - 0.5, c.y + 2.4), Pos2::new(c.x + 3.1, c.y - 2.0)],
+                Stroke::new(1.4, Color32::WHITE),
             );
         } else {
             ui.painter().rect_filled(
                 chk_r,
-                CornerRadius::same(3),
+                CornerRadius::same(2),
                 if chk_resp.hovered() {
                     Color32::from_rgb(0x52, 0x52, 0x58)
                 } else {
@@ -4857,7 +4866,7 @@ fn paint_collapsible_section_header(
         if chk_resp.clicked() {
             act.toggled_enable = true;
         }
-        text_x += 22.0;
+        text_x += 20.0;
     }
 
     let lbl_w = cleartype_text.measure_width(ui, label, 11.5, CtWeight::Medium, Color32::WHITE, panel_bg);
@@ -4873,49 +4882,60 @@ fn paint_collapsible_section_header(
         Color32::from_rgb(0xDC, 0xDC, 0xE4)
     };
     cleartype_text.paint_left_center_w(ui, Pos2::new(text_x, cy), label, 11.5, CtWeight::Medium, fg, panel_bg);
-    paint_chevron(ui.painter(), Pos2::new(text_x + lbl_w + 10.0, cy), expanded, fg);
+
+    // Exact CapCut 10.0 `FunctionPanel/resources/new_color_table_collapseArrow.svg`:
+    // solid filled `6×3` `#929292` triangle (`▲` when expanded, `▼` when collapsed).
+    let tri_col = if hdr_resp.hovered() {
+        Color32::from_rgb(0xC8, 0xC8, 0xD0)
+    } else {
+        Color32::from_rgb(0x92, 0x92, 0x92)
+    };
+    let tri_cx = (text_x + lbl_w + 8.0).round();
+    let tri_pts = if expanded {
+        vec![
+            Pos2::new(tri_cx - 3.0, cy + 1.5),
+            Pos2::new(tri_cx, cy - 1.5),
+            Pos2::new(tri_cx + 3.0, cy + 1.5),
+        ]
+    } else {
+        vec![
+            Pos2::new(tri_cx - 3.0, cy - 1.5),
+            Pos2::new(tri_cx, cy + 1.5),
+            Pos2::new(tri_cx + 3.0, cy - 1.5),
+        ]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(tri_pts, tri_col, Stroke::NONE));
+
     if hdr_resp.clicked() {
         act.toggled_expand = true;
     }
 
     let _ = paint_keyframe_cluster_live(ui, rect.max.x, cy, &format!("{id_salt}_kf"), false, false, false, editor_icons);
     if show_reset {
-        let rst_pos = Pos2::new(rect.max.x - 48.0, cy);
-        if paint_reset_circle_arrow(ui, rst_pos, egui::Id::NULL.with((id_salt, "rst"))) {
+        let rst_rect = Rect::from_center_size(Pos2::new((rect.max.x - 51.0).round(), cy), Vec2::splat(18.0));
+        let rst_resp = ui
+            .interact(rst_rect, egui::Id::NULL.with((id_salt, "rst")), Sense::click())
+            .on_hover_text("Reset");
+        let rst_tint = if rst_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xC8, 0xC8, 0xCE)
+        };
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter()
+            .image(editor_icons.insp_reset.id(), rst_rect, uv, rst_tint);
+        if rst_resp.clicked() {
             act.reset_clicked = true;
         }
     }
     act
 }
 
-/// Paints CapCut 10.0's compact `↺` circular reset arrow button.
-fn paint_reset_circle_arrow(ui: &mut egui::Ui, center: Pos2, id: egui::Id) -> bool {
-    let hit = Rect::from_center_size(center, Vec2::splat(16.0));
-    let resp = ui.interact(hit, id, Sense::click());
-    let col = if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::WHITE
-    } else {
-        Color32::from_rgb(0x8E, 0x8E, 0x98)
-    };
-    let r = 4.6_f32;
-    let steps = 14;
-    let mut arc_pts = Vec::with_capacity(steps + 1);
-    let a0 = -2.2_f32;
-    let a1 = 2.6_f32;
-    for i in 0..=steps {
-        let t = (i as f32) / (steps as f32);
-        let a = a0 + (a1 - a0) * t;
-        arc_pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
-    }
-    ui.painter().add(egui::Shape::line(arc_pts, Stroke::new(1.25, col)));
-    let tip = Pos2::new(center.x + r * a0.cos(), center.y + r * a0.sin());
-    ui.painter().line_segment([tip, Pos2::new(tip.x + 2.8, tip.y - 0.5)], Stroke::new(1.25, col));
-    ui.painter().line_segment([tip, Pos2::new(tip.x - 0.6, tip.y + 2.8)], Stroke::new(1.25, col));
-    resp.clicked()
-}
-
-/// Paints a stacked CapCut 10.0 row with top label, slider, `#1C1C1C` value+stepper, and `< ◇ >`.
+/// Paints a stacked CapCut 10.0 `ParamSettingSliderView` + `VESpinBoxSlider` row (`label` + `13px`
+/// offset -> `22px` slider row, `18px` slider-to-box gap, `54px` dark box + `2px` + `16px` stepper,
+/// `4px` gap to `< ◇ >`).
 #[allow(clippy::too_many_arguments)]
 fn paint_slider_num_stepper_kf(
     ui: &mut egui::Ui,
@@ -4945,16 +4965,22 @@ fn paint_slider_num_stepper_kf(
         lbl_fg,
         panel_bg,
     );
-    let sy = y + 14.0;
+    let sy = y + 13.0;
     let row_h = 22.0;
-    let num_w = 50.0;
+    let num_w = 54.0;
     let step_w = 16.0;
-    let step_gap = 3.0;
-    let kf_w = 38.0;
+    let step_gap = 2.0;
+    let kf_w = 34.0;
+    let kf_gap = 4.0;
+    let slider_gap = 18.0;
     let box_total_w = num_w + step_gap + step_w;
+    let box_r = Rect::from_min_size(
+        Pos2::new((right_x - kf_w - kf_gap - box_total_w).round(), sy),
+        Vec2::new(box_total_w, row_h),
+    );
     let slider_r = Rect::from_min_size(
         Pos2::new(left_x, sy),
-        Vec2::new((right_x - left_x - box_total_w - kf_w - 12.0).max(52.0), row_h),
+        Vec2::new((box_r.min.x - slider_gap - left_x).max(52.0), row_h),
     );
 
     let mut updated: Option<i32> = None;
@@ -4993,10 +5019,6 @@ fn paint_slider_num_stepper_kf(
         Color32::WHITE,
     );
 
-    let box_r = Rect::from_min_size(
-        Pos2::new(right_x - kf_w - box_total_w, sy),
-        Vec2::new(box_total_w, row_h),
-    );
     if let Some(v) = paint_compact_int_stepper(
         ui,
         box_r,
@@ -5017,7 +5039,7 @@ fn paint_slider_num_stepper_kf(
     updated
 }
 
-/// Paints a `#00C1CD` cyan pill switch (`36×18`, returning `true` when clicked).
+/// Paints a CapCut 10.0 `VESwitchButton` (`36×16` cyan pill with `8×8` white knob / `4px` padding).
 pub(super) fn paint_cyan_switch(ui: &mut egui::Ui, rect: Rect, id_salt: &str, on: bool) -> bool {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
     if resp.hovered() {
@@ -5030,23 +5052,294 @@ pub(super) fn paint_cyan_switch(ui: &mut egui::Ui, rect: Rect, id_salt: &str, on
     } else {
         Color32::from_rgb(0x44, 0x44, 0x4C)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(9), track_col);
+    let radius = (rect.height() * 0.5).round().max(4.0) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(radius), track_col);
+    let pad = (rect.height() * 0.25).round().max(3.0);
+    let knob_r = (rect.height() * 0.5 - pad).max(3.0);
     let thumb_x = if on {
-        rect.max.x - 9.0
+        rect.max.x - pad - knob_r
     } else {
-        rect.min.x + 9.0
+        rect.min.x + pad + knob_r
     };
     ui.painter()
-        .circle_filled(Pos2::new(thumb_x, rect.center().y), 6.5, Color32::WHITE);
+        .circle_filled(Pos2::new(thumb_x, rect.center().y), knob_r, Color32::WHITE);
     resp.clicked()
 }
 
-/// Paints `Position` row with side-by-side `X` & `Y` numeric steppers and `< ◇ >` keyframes.
+/// Shared left X origin for CapCut 10.0 `Position` & `Plane rotation` value columns
+/// (`TextPositionPanel.qml` `TableRowItemXS`: aligned `102px` right of `left_x`, clamped for narrow panels).
+fn transform_value_col_x(left_x: f32, right_x: f32) -> f32 {
+    (left_x + 102.0)
+        .min(right_x - 38.0 - 184.0)
+        .max(left_x + 76.0)
+        .round()
+}
+
+/// Paints a CapCut 10.0 `VEDoubleSpinBox` axis (`68px` dark box with `X`/`Y` prefix at `leftMargin: 8`,
+/// `4px` gap, `16px` stepper).
+#[allow(clippy::too_many_arguments)]
+fn paint_prefixed_int_stepper(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    prefix: &str,
+    value: i32,
+    min: i32,
+    max: i32,
+    box_bg: Color32,
+    step_bg: Color32,
+    step_hover: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+    editor_icons: &EditorIconTextures,
+) -> Option<i32> {
+    let step_w = 16.0;
+    let step_gap = 4.0;
+    let box_r = Rect::from_min_size(
+        rect.min,
+        Vec2::new((rect.width() - step_w - step_gap).max(36.0), rect.height()),
+    );
+    let step_r = Rect::from_min_size(
+        Pos2::new(rect.max.x - step_w, rect.min.y),
+        Vec2::new(step_w, rect.height()),
+    );
+    let cy = rect.center().y.round();
+
+    let mut out: Option<i32> = None;
+    let ed_id = egui::Id::NULL.with((id_salt, "buf"));
+    let active_id = egui::Id::NULL.with((id_salt, "editing"));
+    ui.painter().rect_filled(box_r, CornerRadius::same(4), box_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((box_r.min.x + 8.0).round(), cy),
+        prefix,
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0x78, 0x78, 0x84),
+        box_bg,
+    );
+
+    let val_r = Rect::from_min_max(Pos2::new(box_r.min.x + 20.0, box_r.min.y), box_r.max);
+    let mut editing = ui.ctx().data(|d| d.get_temp::<bool>(active_id)).unwrap_or(false);
+    if editing {
+        let mut txt = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(ed_id))
+            .unwrap_or_else(|| format!("{value}"));
+        let ed_inner = val_r.shrink2(Vec2::new(2.0, 2.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ed_inner));
+        let resp = child.centered_and_justified(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut txt)
+                    .id(ed_id)
+                    .frame(egui::Frame::NONE)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                    .text_color(Color32::WHITE)
+                    .desired_width(ed_inner.width()),
+            )
+        });
+        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.inner.lost_focus();
+        if cancel {
+            editing = false;
+        } else if commit {
+            if let Ok(parsed) = txt.trim().parse::<i32>() {
+                let clamped = parsed.clamp(min, max);
+                if clamped != value {
+                    out = Some(clamped);
+                }
+            }
+            editing = false;
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            let clamped = (value + 1).clamp(min, max);
+            txt = format!("{clamped}");
+            if clamped != value {
+                out = Some(clamped);
+            }
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            let clamped = (value - 1).clamp(min, max);
+            txt = format!("{clamped}");
+            if clamped != value {
+                out = Some(clamped);
+            }
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(ed_id, txt);
+            d.insert_temp(active_id, editing);
+        });
+    } else {
+        let hit = ui.interact(box_r, egui::Id::NULL.with((id_salt, "box_hit")), Sense::click());
+        if hit.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+        let disp = format!("{value}");
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(val_r.center().x.round(), cy),
+            &disp,
+            11.5,
+            CtWeight::Regular,
+            Color32::WHITE,
+            box_bg,
+        );
+        if hit.clicked() {
+            let len = disp.chars().count();
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ed_id, disp);
+                d.insert_temp(active_id, true);
+            });
+            let mut ts = egui::TextEdit::load_state(ui.ctx(), ed_id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+            ts.store(ui.ctx(), ed_id);
+            ui.ctx().memory_mut(|m| m.request_focus(ed_id));
+        }
+    }
+
+    if let Some(dir) = paint_up_down_stepper(ui, step_r, id_salt, step_bg, step_hover, editor_icons) {
+        let clamped = (value + dir).clamp(min, max);
+        if clamped != value {
+            out = Some(clamped);
+            ui.ctx().data_mut(|d| d.insert_temp(active_id, false));
+        }
+    }
+    out
+}
+
+/// Paints a CapCut 10.0 `VENamedSpinBox` (`86×22`, `decimals: 2`, e.g. `0.00°`, `stepSize: 1`).
+#[allow(clippy::too_many_arguments)]
+fn paint_compact_float_stepper(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+    suffix: &str,
+    box_bg: Color32,
+    step_bg: Color32,
+    step_hover: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+    editor_icons: &EditorIconTextures,
+) -> Option<f32> {
+    let step_w = 16.0;
+    let step_gap = 2.0;
+    let box_r = Rect::from_min_size(
+        rect.min,
+        Vec2::new((rect.width() - step_w - step_gap).max(40.0), rect.height()),
+    );
+    let step_r = Rect::from_min_size(
+        Pos2::new(rect.max.x - step_w, rect.min.y),
+        Vec2::new(step_w, rect.height()),
+    );
+
+    let clean_val = if value.abs() < 0.005 { 0.0 } else { value };
+    let fmt_val = |v: f32| -> String {
+        let c = if v.abs() < 0.005 { 0.0 } else { v };
+        format!("{c:.2}{suffix}")
+    };
+
+    let mut out: Option<f32> = None;
+    let ed_id = egui::Id::NULL.with((id_salt, "buf"));
+    let active_id = egui::Id::NULL.with((id_salt, "editing"));
+    ui.painter().rect_filled(box_r, CornerRadius::same(4), box_bg);
+
+    let mut editing = ui.ctx().data(|d| d.get_temp::<bool>(active_id)).unwrap_or(false);
+    if editing {
+        let mut txt = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(ed_id))
+            .unwrap_or_else(|| fmt_val(clean_val));
+        let ed_inner = box_r.shrink2(Vec2::new(4.0, 2.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ed_inner));
+        let resp = child.centered_and_justified(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut txt)
+                    .id(ed_id)
+                    .frame(egui::Frame::NONE)
+                    .align(egui::Align2::CENTER_CENTER)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                    .text_color(Color32::WHITE)
+                    .desired_width(ed_inner.width()),
+            )
+        });
+        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.inner.lost_focus();
+        if cancel {
+            editing = false;
+        } else if commit {
+            if let Ok(parsed) = txt.trim().trim_end_matches(suffix).trim().parse::<f32>() {
+                let clamped = ((parsed * 100.0).round() / 100.0).clamp(min, max);
+                if (clamped - value).abs() > 1e-4 {
+                    out = Some(clamped);
+                }
+            }
+            editing = false;
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            let clamped = (((value + 1.0) * 100.0).round() / 100.0).clamp(min, max);
+            txt = fmt_val(clamped);
+            if (clamped - value).abs() > 1e-4 {
+                out = Some(clamped);
+            }
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            let clamped = (((value - 1.0) * 100.0).round() / 100.0).clamp(min, max);
+            txt = fmt_val(clamped);
+            if (clamped - value).abs() > 1e-4 {
+                out = Some(clamped);
+            }
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(ed_id, txt);
+            d.insert_temp(active_id, editing);
+        });
+    } else {
+        let hit = ui.interact(box_r, egui::Id::NULL.with((id_salt, "box_hit")), Sense::click());
+        if hit.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+        let disp = fmt_val(clean_val);
+        cleartype_text.paint_center_w(
+            ui,
+            box_r.center().round(),
+            &disp,
+            11.5,
+            CtWeight::Regular,
+            Color32::WHITE,
+            box_bg,
+        );
+        if hit.clicked() {
+            let len = disp.chars().count();
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ed_id, disp);
+                d.insert_temp(active_id, true);
+            });
+            let mut ts = egui::TextEdit::load_state(ui.ctx(), ed_id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+            ts.store(ui.ctx(), ed_id);
+            ui.ctx().memory_mut(|m| m.request_focus(ed_id));
+        }
+    }
+
+    if let Some(dir) = paint_up_down_stepper(ui, step_r, id_salt, step_bg, step_hover, editor_icons) {
+        let clamped = (((value + dir as f32) * 100.0).round() / 100.0).clamp(min, max);
+        if (clamped - value).abs() > 1e-4 {
+            out = Some(clamped);
+            ui.ctx().data_mut(|d| d.insert_temp(active_id, false));
+        }
+    }
+    out
+}
+
+/// Paints CapCut 10.0 `Position` row (`VEDoubleSpinBox`: two `68px + 4px + 16px` axes with `8px` gap) + `< ◇ >`.
 #[allow(clippy::too_many_arguments)]
 fn paint_position_xy_row(
     ui: &mut egui::Ui,
     left_x: f32,
-    ctrl_x: f32,
     right_x: f32,
     y: f32,
     pos_x: i32,
@@ -5061,71 +5354,53 @@ fn paint_position_xy_row(
 ) -> (Option<i32>, Option<i32>) {
     let row_h = 22.0;
     let cy = (y + row_h * 0.5).round();
-    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cy), "Position", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-    let kf_w = 38.0;
-    let avail = (right_x - kf_w - (ctrl_x - 16.0)).max(130.0);
-    let half_w = ((avail - 6.0) * 0.5).floor();
-    let x0 = (ctrl_x - 16.0).round();
+    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cy), "Position", 11.0, CtWeight::Regular, lbl_fg, panel_bg);
+    let x0 = transform_value_col_x(left_x, right_x);
+    let xy_gap = 8.0;
+    let max_pair_w = (right_x - 38.0 - x0).max(120.0);
+    let axis_w = ((max_pair_w - xy_gap) * 0.5).floor().min(88.0).max(56.0);
 
-    let rx = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(half_w, row_h));
-    let nx = paint_compact_int_stepper(
+    let rx = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(axis_w, row_h));
+    let nx = paint_prefixed_int_stepper(
         ui,
         rx,
         "ed_cap_tf_px",
+        "X",
         pos_x,
         -1000,
         1000,
-        "",
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
         cleartype_text,
         editor_icons,
     );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(rx.min.x + 5.0, cy),
-        "X",
-        10.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x78, 0x78, 0x84),
-        box_dark_bg,
-    );
 
-    let ry = Rect::from_min_size(Pos2::new(rx.max.x + 6.0, y), Vec2::new(half_w, row_h));
-    let ny = paint_compact_int_stepper(
+    let ry = Rect::from_min_size(Pos2::new(rx.max.x + xy_gap, y), Vec2::new(axis_w, row_h));
+    let ny = paint_prefixed_int_stepper(
         ui,
         ry,
         "ed_cap_tf_py",
+        "Y",
         pos_y,
         -1000,
         1000,
-        "",
         box_dark_bg,
         ctrl_fill,
         ctrl_hover,
         cleartype_text,
         editor_icons,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(ry.min.x + 5.0, cy),
-        "Y",
-        10.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x78, 0x78, 0x84),
-        box_dark_bg,
     );
     let _ = paint_keyframe_cluster_live(ui, right_x, cy, "ed_cap_tf_pos_kf", false, false, false, editor_icons);
     (nx, ny)
 }
 
-/// Paints `Plane rotation` degree stepper + interactive circular dial knob + `< ◇ >` keyframes.
+/// Paints CapCut 10.0 `Plane rotation` row (`VENamedSpinBox` `86×22` `0.00°` + `VERotatingDial` `22×22`
+/// at `leftMargin: 32` + `< ◇ >` keyframes).
 #[allow(clippy::too_many_arguments)]
 fn paint_plane_rotation_row(
     ui: &mut egui::Ui,
     left_x: f32,
-    ctrl_x: f32,
     right_x: f32,
     y: f32,
     rotation_deg: f32,
@@ -5143,20 +5418,21 @@ fn paint_plane_rotation_row(
         ui,
         Pos2::new(left_x, cy),
         "Plane rotation",
-        11.5,
+        11.0,
         CtWeight::Regular,
         lbl_fg,
         panel_bg,
     );
     let mut updated: Option<f32> = None;
-    let deg_box = Rect::from_min_size(Pos2::new((ctrl_x - 16.0).round(), y), Vec2::new(82.0, row_h));
-    if let Some(v) = paint_compact_int_stepper(
+    let x0 = transform_value_col_x(left_x, right_x);
+    let deg_box = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(86.0, row_h));
+    if let Some(v) = paint_compact_float_stepper(
         ui,
         deg_box,
         "ed_cap_tf_rot",
-        rotation_deg.round() as i32,
-        -180,
-        180,
+        rotation_deg,
+        -180.0,
+        180.0,
         "°",
         box_dark_bg,
         ctrl_fill,
@@ -5164,14 +5440,19 @@ fn paint_plane_rotation_row(
         cleartype_text,
         editor_icons,
     ) {
-        updated = Some(v as f32);
+        updated = Some(v);
     }
 
-    // Circular interactive rotation dial knob.
-    let knob_c = Pos2::new((deg_box.max.x + 28.0).round(), cy);
+    // Exact CapCut 10.0 `VERotatingDial` (`TextPositionPanel.qml:429-455`: `22×22`, `leftMargin: 32`,
+    // `ring_width: 1`, `ring_color: #444347`, `±10°` cyan arc, `#E0E0E0` white pointer spoke `r=3..7`).
+    let dial_x = (deg_box.max.x + 32.0)
+        .min(right_x - 38.0 - 22.0)
+        .max(deg_box.max.x + 8.0)
+        .round();
+    let dial_rect = Rect::from_min_size(Pos2::new(dial_x, y), Vec2::splat(22.0));
+    let knob_c = dial_rect.center();
     let knob_r = 9.0_f32;
-    let knob_hit = Rect::from_center_size(knob_c, Vec2::splat(22.0));
-    let kresp = ui.interact(knob_hit, egui::Id::NULL.with("ed_cap_tf_rot_knob"), Sense::click_and_drag());
+    let kresp = ui.interact(dial_rect, egui::Id::NULL.with("ed_cap_tf_rot_knob"), Sense::click_and_drag());
     if kresp.hovered() || kresp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -5183,113 +5464,94 @@ fn paint_plane_rotation_row(
             updated = Some(dv.y.atan2(dv.x).to_degrees().round().clamp(-180.0, 180.0));
         }
     }
+    let rad = updated.unwrap_or(rotation_deg).to_radians();
+    // 1. Inner dark circle + 1px `#444347` ring (`drawBkCircle`).
     ui.painter().circle(
         knob_c,
         knob_r,
         box_dark_bg,
-        Stroke::new(1.2, Color32::from_rgb(0x46, 0x46, 0x4E)),
+        Stroke::new(1.0, Color32::from_rgb(0x44, 0x43, 0x47)),
     );
-    let rad = updated.unwrap_or(rotation_deg).to_radians();
-    let rim = Pos2::new(knob_c.x + (knob_r - 2.5) * rad.cos(), knob_c.y + (knob_r - 2.5) * rad.sin());
-    ui.painter().line_segment([knob_c, rim], Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)));
-    ui.painter().circle_filled(rim, 1.8, Color32::WHITE);
+    // 2. Cyan `±10°` arc indicator (`drawArcSlider`: `Brand_Primary_Default`).
+    let half_arc = 10.0_f32.to_radians();
+    const ARC_STEPS: usize = 8;
+    let mut arc_pts = Vec::with_capacity(ARC_STEPS + 1);
+    for i in 0..=ARC_STEPS {
+        let a = (rad - half_arc) + (2.0 * half_arc) * (i as f32 / ARC_STEPS as f32);
+        arc_pts.push(Pos2::new(knob_c.x + a.cos() * knob_r, knob_c.y + a.sin() * knob_r));
+    }
+    ui.painter().add(egui::Shape::line(
+        arc_pts,
+        Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+    ));
+    // 3. Crisp white radial pointer bar (`drawPointer`: `pointer_margin: 3`, `pointer_size: 2`).
+    let p0 = Pos2::new(knob_c.x + rad.cos() * 3.0, knob_c.y + rad.sin() * 3.0);
+    let p1 = Pos2::new(knob_c.x + rad.cos() * (knob_r - 2.0), knob_c.y + rad.sin() * (knob_r - 2.0));
+    ui.painter()
+        .line_segment([p0, p1], Stroke::new(1.8, rgb(EditorPalette::TEXT_PRIMARY)));
 
     let _ = paint_keyframe_cluster_live(ui, right_x, cy, "ed_cap_tf_rot_kf", false, false, false, editor_icons);
     updated
 }
 
-/// Paints CapCut 10.0's 8-button Canvas Align / Snap Bar (`Left | Center H | Right | Top | Middle V | Bottom | Dist`).
+/// Paints CapCut 10.0's `segAlignItem` 8-button Canvas Align / Snap Bar (`TextPositionPanel.qml:484-679`:
+/// `294×22`, `#3B3B3B`, `radius: 4`, 6 buttons `26×22` at `leftMargin: 6` + `spacing: 9`, vertical
+/// `spaceline` at `x + 218`, and 2 disabled distribute buttons at `leftMargin: 228`).
 fn paint_canvas_snap_bar(
     ui: &mut egui::Ui,
     rect: Rect,
     bg: Color32,
     hover_bg: Color32,
+    editor_icons: &EditorIconTextures,
 ) -> Option<usize> {
     ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-    let cell_w = rect.width() / 8.0;
-    let mut picked: Option<usize> = None;
+    let scale = (rect.width() / 294.0).min(1.0);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let icons: [&egui::TextureHandle; 8] = [
+        &editor_icons.insp_align_left,
+        &editor_icons.insp_align_hcenter,
+        &editor_icons.insp_align_right,
+        &editor_icons.insp_align_top,
+        &editor_icons.insp_align_vcenter,
+        &editor_icons.insp_align_bottom,
+        &editor_icons.insp_dist_h,
+        &editor_icons.insp_dist_v,
+    ];
+    let sep_x = (rect.min.x + 218.0 * scale).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(sep_x, rect.min.y + 2.0), Vec2::new(1.5, rect.height() - 4.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36),
+    );
 
-    for i in 0..8 {
-        let cr = Rect::from_min_max(
-            Pos2::new((rect.min.x + (i as f32) * cell_w).round(), rect.min.y),
-            Pos2::new(
-                if i == 7 {
-                    rect.max.x
-                } else {
-                    (rect.min.x + ((i + 1) as f32) * cell_w).round()
-                },
-                rect.max.y,
-            ),
-        );
+    let mut picked: Option<usize> = None;
+    for (i, tex) in icons.into_iter().enumerate() {
+        let rel_x = if i < 6 {
+            6.0 + (i as f32) * 35.0
+        } else {
+            228.0 + ((i - 6) as f32) * 35.0
+        };
+        let bx = (rect.min.x + rel_x * scale).round();
+        let bw = (26.0 * scale).round().max(16.0);
+        let cr = Rect::from_min_size(Pos2::new(bx, rect.min.y), Vec2::new(bw, rect.height()));
         let enabled = i < 6;
         let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_snap_btn", i)), Sense::click());
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             ui.painter().rect_filled(cr, CornerRadius::same(3), hover_bg);
         }
-        if i == 6 {
-            ui.painter().line_segment(
-                [Pos2::new(cr.min.x, rect.min.y + 4.0), Pos2::new(cr.min.x, rect.max.y - 4.0)],
-                Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
-            );
-        }
-        let col = if !enabled {
-            Color32::from_rgb(0x5E, 0x5E, 0x66)
+        let icon_rect = Rect::from_center_size(
+            cr.center(),
+            Vec2::new((24.0 * scale).min(bw), 20.0),
+        );
+        let tint = if !enabled {
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 72)
         } else if resp.hovered() {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xC6, 0xC6, 0xCE)
+            Color32::from_rgb(0xE2, 0xE2, 0xE8)
         };
-        let st = Stroke::new(1.3, col);
-        let c = cr.center();
-        match i {
-            0 => {
-                // Align Left
-                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y - 5.0), Pos2::new(c.x - 5.0, c.y + 5.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y - 2.0), Pos2::new(c.x + 4.0, c.y - 2.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y + 2.0), Pos2::new(c.x + 2.0, c.y + 2.0)], st);
-            }
-            1 => {
-                // Align Center H
-                ui.painter().line_segment([Pos2::new(c.x, c.y - 5.5), Pos2::new(c.x, c.y + 5.5)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 4.5, c.y - 2.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 2.8, c.y + 2.0), Pos2::new(c.x + 2.8, c.y + 2.0)], st);
-            }
-            2 => {
-                // Align Right
-                ui.painter().line_segment([Pos2::new(c.x + 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y + 5.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x + 3.0, c.y - 2.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y + 2.0), Pos2::new(c.x + 3.0, c.y + 2.0)], st);
-            }
-            3 => {
-                // Align Top
-                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y - 5.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 3.0), Pos2::new(c.x - 2.0, c.y + 4.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 3.0), Pos2::new(c.x + 2.0, c.y + 2.0)], st);
-            }
-            4 => {
-                // Align Middle V
-                ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y), Pos2::new(c.x + 5.5, c.y)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 4.5), Pos2::new(c.x - 2.0, c.y + 4.5)], st);
-                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 2.8), Pos2::new(c.x + 2.0, c.y + 2.8)], st);
-            }
-            5 => {
-                // Align Bottom
-                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y + 5.0), Pos2::new(c.x + 5.0, c.y + 5.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x - 2.0, c.y + 3.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 2.0), Pos2::new(c.x + 2.0, c.y + 3.0)], st);
-            }
-            6 => {
-                ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y - 4.5), Pos2::new(c.x - 4.0, c.y + 4.5)], st);
-                ui.painter().line_segment([Pos2::new(c.x, c.y - 3.0), Pos2::new(c.x, c.y + 3.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x + 4.0, c.y - 4.5), Pos2::new(c.x + 4.0, c.y + 4.5)], st);
-            }
-            _ => {
-                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.0), Pos2::new(c.x + 4.5, c.y - 4.0)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)], st);
-                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.0), Pos2::new(c.x + 4.5, c.y + 4.0)], st);
-            }
-        }
+        ui.painter().image(tex.id(), icon_rect, uv, tint);
         if enabled && resp.clicked() {
             picked = Some(i);
         }
@@ -5366,7 +5628,7 @@ fn begin_collapsible_effect_section(
         CornerRadius::ZERO,
         Color32::from_rgb(0x37, 0x37, 0x37),
     );
-    *y += 10.0;
+    *y += 17.0;
     let exp_id = egui::Id::NULL.with(format!("{key_prefix}_expanded"));
     let expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(enabled);
     let act = paint_collapsible_section_header(

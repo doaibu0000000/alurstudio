@@ -11554,7 +11554,7 @@ fn capcut_10_text_basic_transform_scale_position_rotation_and_snap_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -295.0),
+                delta: Vec2::new(0.0, -390.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11573,45 +11573,96 @@ fn capcut_10_text_basic_transform_scale_position_rotation_and_snap_work() {
     let left_x = (panel_rect.min.x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
     let inner_w = (right_x - left_x).max(160.0);
-    let ctrl_x = (left_x + 104.0).round();
 
     let base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_y;
-    // Transform starts after Preset style collapsed (`16 + 32` header + `96` collapsed grid + `12` gap + `10` divider pad).
-    let tf_hdr_y = base_y + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0 + 96.0 + 12.0 + 10.0);
-    let scale_y = tf_hdr_y + 26.0;
-    let unif_y = scale_y + 42.0;
-    let pos_y = unif_y + 32.0;
-    let rot_y = pos_y + 34.0;
-    let snap_y = rot_y + 34.0;
+    // Transform starts after Preset style collapsed (`16 + 32` header + `96` collapsed grid + `16` gap + `17` divider pad).
+    let tf_hdr_y = base_y + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 48.0 + 96.0 + 16.0 + 17.0);
+    let scale_y = tf_hdr_y + 38.0;
+    let unif_y = scale_y + 51.0;
+    let pos_y = unif_y + 38.0;
+    let rot_y = pos_y + 38.0;
+    let snap_y = rot_y + 38.0;
+
+    // Verify CapCut 10.0 REA visual geometry painted in Transform & Blend:
+    // - Uniform scale switch: `36×16` cyan pill with `8×8` (`r=4.0`) white dot.
+    // - Alignment bar: `294×22` (`< inner_w`), NOT full width.
+    // - Solid filled `6×3` collapse triangle (`▲`) on Transform header (convex polygon).
+    {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(1.45);
+        let out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                &mut st,
+                &mut ui_st,
+                &icons,
+                &mut ct,
+            );
+        });
+        let has_36x16_cyan_switch = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(rs) => {
+                (rs.rect.width() - 36.0).abs() <= 0.5
+                    && (rs.rect.height() - 16.0).abs() <= 0.5
+                    && rs.fill == rgb(EditorPalette::BRAND_CYAN)
+            }
+            _ => false,
+        });
+        assert!(has_36x16_cyan_switch, "Uniform scale switch must be CapCut 36x16 cyan pill");
+        let has_8px_white_knob = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Circle(c) => {
+                (c.radius - 4.0).abs() <= 0.25 && c.fill == Color32::WHITE
+            }
+            _ => false,
+        });
+        assert!(has_8px_white_knob, "Uniform scale switch must paint 8x8 (r=4.0) white knob");
+        let has_294x22_align_bar = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(rs) => {
+                (rs.rect.width() - 294.0).abs() <= 1.0
+                    && (rs.rect.height() - 22.0).abs() <= 0.5
+                    && rs.rect.width() < inner_w - 20.0
+            }
+            _ => false,
+        });
+        assert!(has_294x22_align_bar, "Alignment bar must match CapCut 294x22 width (not full-width)");
+        let has_solid_collapse_tri = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Path(ps) => {
+                ps.closed && ps.points.len() == 3 && ps.fill == Color32::from_rgb(0x92, 0x92, 0x92)
+            }
+            _ => false,
+        });
+        assert!(has_solid_collapse_tri, "Section header must paint CapCut 6x3 solid filled triangle");
+    }
 
     // 1. Click Scale `+` stepper (`100%` -> `101%`).
-    let scale_step_up = Pos2::new(right_x - 38.0 - 8.0, scale_y + 14.0 + 5.0);
+    let scale_step_up = Pos2::new(right_x - 38.0 - 8.0, scale_y + 13.0 + 5.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, scale_step_up);
     let clip = st.selected_text_clip().unwrap();
     assert!((clip.effective_scale(&st.caption_style) - 1.01).abs() < 1e-4);
 
-    // 2. Toggle `Uniform scale` switch OFF then back ON (`Scale X`+`Scale Y` shift Uniform switch `+84px` down while OFF).
+    // 2. Toggle `Uniform scale` switch OFF then back ON (`Scale X`+`Scale Y` shift Uniform switch `+102px` down while OFF).
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(right_x - 18.0, unif_y + 11.0));
     assert!(!st.selected_text_clip().unwrap().effective_style(&st.caption_style).uniform_scale);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(right_x - 18.0, unif_y + 84.0 + 11.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(right_x - 18.0, unif_y + 102.0 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).uniform_scale);
 
-    // 3. Increment `Position X` stepper (`0` -> `1`), `Plane rotation` (`0°` -> `1°`), and click Canvas Snap `Left`.
-    let avail = (right_x - 38.0 - (ctrl_x - 16.0)).max(130.0);
-    let half_w = ((avail - 6.0) * 0.5).floor();
-    let px_step_up = Pos2::new((ctrl_x - 16.0).round() + half_w - 8.0, pos_y + 5.0);
+    // 3. Increment `Position X` stepper (`0` -> `1`), `Plane rotation` (`0.00°` -> `1.00°`), and click Canvas Snap `Left`.
+    let x0 = (left_x + 102.0).min(right_x - 38.0 - 184.0).max(left_x + 76.0).round();
+    let axis_w = ((right_x - 38.0 - x0 - 8.0).max(120.0) * 0.5).floor().min(88.0).max(56.0);
+    let px_step_up = Pos2::new(x0 + axis_w - 8.0, pos_y + 5.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, px_step_up);
     assert!(st.selected_text_clip().unwrap().effective_pos_offset(&st.caption_style)[0] > 0.0);
 
-    let rot_step_up = Pos2::new((ctrl_x - 16.0).round() + 82.0 - 8.0, rot_y + 5.0);
+    let rot_step_up = Pos2::new(x0 + 86.0 - 8.0, rot_y + 5.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, rot_step_up);
     assert!((st.selected_text_clip().unwrap().effective_rotation_deg(&st.caption_style) - 1.0).abs() < 1e-4);
 
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, Pos2::new(left_x + inner_w / 16.0, snap_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, Pos2::new(left_x + 6.0 + 13.0, snap_y + 11.0));
     assert!((st.selected_text_clip().unwrap().effective_pos_offset(&st.caption_style)[0] + 0.36).abs() < 1e-4);
 
     // 4. Click Transform header `↺` reset button -> restores `scale == 1.0`, `pos == [0, 0]`, `rot == 0.0`.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.1, Pos2::new(right_x - 48.0, tf_hdr_y + 11.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.1, Pos2::new(right_x - 51.0, tf_hdr_y + 11.0));
     let reset_c = st.selected_text_clip().unwrap();
     assert!((reset_c.effective_scale(&st.caption_style) - 1.0).abs() < 1e-4);
     assert_eq!(reset_c.effective_pos_offset(&st.caption_style), [0.0, 0.0]);
@@ -11724,21 +11775,21 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let right_x = (panel_rect.max.x - 12.0).round();
     let ctrl_x = (left_x + 104.0).round();
 
-    // Base up to end of collapsed `Transform`: `20 + 38 + 51 + 38*5 + 48 + 96 + 12 + 10 + 26 = 491`.
-    let blend_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_y + 491.0 + 10.0;
-    let op_y = blend_hdr_y + 26.0;
-    let stroke_hdr_y = op_y + 42.0 + 10.0;
+    // Base up to end of collapsed `Transform`: `20 + 38 + 51 + 38*5 + 48 + 96 + 16 + 17 + 38 = 514`.
+    let blend_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_y + 514.0 + 17.0;
+    let op_y = blend_hdr_y + 38.0;
+    let stroke_hdr_y = op_y + 51.0 + 17.0;
 
     // 1. Opacity `-` stepper decrements from `100%` -> `99%`, and Blend checkbox disables/re-enables.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(right_x - 38.0 - 8.0, op_y + 14.0 + 17.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(right_x - 38.0 - 8.0, op_y + 13.0 + 17.0));
     assert!((st.selected_text_clip().unwrap().effective_style(&st.caption_style).opacity - 99.0).abs() < 1e-4);
 
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 7.0, blend_hdr_y + 11.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 6.0, blend_hdr_y + 11.0));
     assert!(!st.selected_text_clip().unwrap().effective_style(&st.caption_style).blend_enabled);
 
     // 2. Enable `Stroke` via its checkbox (which auto-expands), scroll to reveal its controls,
     //    change Stroke `Color` to Red, and bump `Thickness` (`20 -> 21`).
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(left_x + 7.0, stroke_hdr_y + 11.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(left_x + 6.0, stroke_hdr_y + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_enabled);
     step(
         &ctx,
@@ -11750,7 +11801,7 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -80.0),
+                delta: Vec2::new(0.0, -140.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11763,9 +11814,10 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let scroll_after = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let stroke_hdr_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_after + 569.0 + 10.0;
+    // End of expanded Blend = 514 + 17 + 38 + 51 = 620.
+    let stroke_hdr_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_after + 620.0 + 17.0;
 
-    let stroke_color_y = stroke_hdr_after + 26.0 + 11.0;
+    let stroke_color_y = stroke_hdr_after + 38.0 + 11.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 28.0, stroke_color_y));
     let color_pop = ctx
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
@@ -11788,8 +11840,8 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     let scroll_th = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let stroke_th_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_th + 569.0 + 10.0 + 26.0 + 36.0;
-    let th_pt = Pos2::new(right_x - 38.0 - 8.0, stroke_th_y + 14.0 + 5.0);
+    let stroke_th_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_th + 620.0 + 17.0 + 38.0 + 38.0;
+    let th_pt = Pos2::new(right_x - 38.0 - 8.0, stroke_th_y + 13.0 + 5.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, th_pt);
     let th_val = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness;
     assert!(
@@ -11889,7 +11941,7 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -400.0),
+                delta: Vec2::new(0.0, -540.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11907,17 +11959,17 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     let scroll_base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0;
 
     // Offsets when Transform, Blend, Stroke, Background, Glow, Shadow, Curve start collapsed:
-    // End of collapsed Stroke = 491 (Transform end) + 36 (Blend) + 36 (Stroke) = 563.
+    // End of collapsed Stroke = 514 (Transform end) + 55 (Blend) + 55 (Stroke) = 624.
     let sy = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let bg_hdr_y = scroll_base_y - sy + 563.0 + 10.0;
-    let glow_hdr_y = bg_hdr_y + 26.0 + 10.0;
-    let shadow_hdr_y = glow_hdr_y + 26.0 + 10.0;
-    let curve_hdr_y = shadow_hdr_y + 26.0 + 10.0;
+    let bg_hdr_y = scroll_base_y - sy + 624.0 + 17.0;
+    let glow_hdr_y = bg_hdr_y + 55.0;
+    let shadow_hdr_y = glow_hdr_y + 55.0;
+    let curve_hdr_y = shadow_hdr_y + 55.0;
 
     // 1. Toggle `Background`, `Glow`, `Shadow`, and `Curve` checkboxes cleanly (bottom-to-top so earlier coordinates stay fixed!).
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 7.0, curve_hdr_y + 11.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 6.0, curve_hdr_y + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_enabled);
 
     // Increase Curve `Strength` (`0%` -> `1%`) right under the newly auto-expanded `Curve` header!
@@ -11931,7 +11983,7 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -80.0),
+                delta: Vec2::new(0.0, -140.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11944,14 +11996,14 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     let sy2 = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
-    let curve_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 36.0 + 36.0 + 10.0;
+    let curve_hdr_2 = scroll_base_y - sy2 + 624.0 + 55.0 + 55.0 + 55.0 + 17.0;
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         1.5,
-        Pos2::new(right_x - 38.0 - 8.0, curve_hdr_2 + 26.0 + 14.0 + 5.0),
+        Pos2::new(right_x - 38.0 - 8.0, curve_hdr_2 + 38.0 + 13.0 + 5.0),
     );
     assert!(
         (st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_strength - 1.0).abs()
@@ -11959,16 +12011,16 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     );
 
     // 2. Toggle `Shadow`, `Glow`, and `Background` enable checkboxes cleanly and test Player curved render.
-    let shadow_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 36.0 + 10.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(left_x + 7.0, shadow_hdr_2 + 11.0));
+    let shadow_hdr_2 = scroll_base_y - sy2 + 624.0 + 55.0 + 55.0 + 17.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(left_x + 6.0, shadow_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).shadow_enabled);
 
-    let glow_hdr_2 = scroll_base_y - sy2 + 563.0 + 36.0 + 10.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(left_x + 7.0, glow_hdr_2 + 11.0));
+    let glow_hdr_2 = scroll_base_y - sy2 + 624.0 + 55.0 + 17.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(left_x + 6.0, glow_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).glow_enabled);
 
-    let bg_hdr_2 = scroll_base_y - sy2 + 563.0 + 10.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, Pos2::new(left_x + 7.0, bg_hdr_2 + 11.0));
+    let bg_hdr_2 = scroll_base_y - sy2 + 624.0 + 17.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, Pos2::new(left_x + 6.0, bg_hdr_2 + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).background_enabled);
 
     // Verify full Player canvas passes cleanly with Curve + Shadow + Glow + Background active.
