@@ -2137,8 +2137,11 @@ pub(super) fn show_media_panel(
     } else if state.active_media_tab == MediaMainTab::Adjustment {
         super::adjustment_panel_ui::render_adjustment_left_tree(ui, tree_rect, cleartype_text);
     } else {
+        if state.selected_tree_child.is_hidden_in_media_tree() {
+            state.selected_tree_child = MediaTreeChild::Media;
+        }
         let mut tree_row_count: usize = 0;
-        for g in MediaTreeGroup::ALL {
+        for g in MediaTreeGroup::VISIBLE {
             tree_row_count += 1;
             if state.is_group_expanded(g) {
                 tree_row_count += g.children().len();
@@ -2161,7 +2164,7 @@ pub(super) fn show_media_panel(
             let row_x = (tree_rect.min.x + 8.0).round();
             let row_w = (tree_rect.width() - 16.0).max(40.0);
 
-            for group in MediaTreeGroup::ALL {
+            for group in MediaTreeGroup::VISIBLE {
                 let expanded = state.is_group_expanded(group);
                 let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
                 let hit = group_rect.intersect(tree_rect);
@@ -2175,14 +2178,11 @@ pub(super) fn show_media_panel(
                 }
                 if resp.clicked() {
                     state.toggle_group(group);
-                    if state.is_group_expanded(group) {
-                        if group == MediaTreeGroup::Dreamina {
-                            state.selected_tree_child = MediaTreeChild::DreaminaAssets;
-                        } else if !group.children().contains(&state.selected_tree_child) {
-                            if let Some(&first) = group.children().first() {
-                                state.selected_tree_child = first;
-                            }
-                        }
+                    if state.is_group_expanded(group)
+                        && !group.children().contains(&state.selected_tree_child)
+                        && let Some(&first) = group.children().first()
+                    {
+                        state.selected_tree_child = first;
                     }
                 }
                 let group_bg = if resp.hovered() {
@@ -2191,11 +2191,7 @@ pub(super) fn show_media_panel(
                     rgb(EditorPalette::TREE_GROUP_BG)
                 };
                 ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
-                let is_group_active = if group == MediaTreeGroup::Dreamina {
-                    state.selected_tree_child == MediaTreeChild::DreaminaAssets
-                } else {
-                    group.children().contains(&state.selected_tree_child)
-                };
+                let is_group_active = group.children().contains(&state.selected_tree_child);
                 let text_fg = if is_group_active {
                     rgb(EditorPalette::BRAND_CYAN)
                 } else {

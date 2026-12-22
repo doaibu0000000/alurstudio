@@ -128,6 +128,10 @@ impl MediaTreeGroup {
         Self::Dreamina,
     ];
 
+    /// Top-level groups currently shown in the Media left navigation tree
+    /// (`Generate`, `Spaces`, and `Dreamina` are hidden per user preference).
+    pub const VISIBLE: [Self; 3] = [Self::Import, Self::Yours, Self::Library];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -156,7 +160,6 @@ impl MediaTreeGroup {
             Self::Yours => &[
                 MediaTreeChild::Favorites,
                 MediaTreeChild::Presets,
-                MediaTreeChild::BrandAssets,
             ],
             Self::Generate => &[
                 MediaTreeChild::AiImage,
@@ -231,6 +234,21 @@ impl MediaTreeChild {
             Self::Life => "Life",
             Self::DreaminaAssets => "Dreamina",
         }
+    }
+
+    /// Returns `true` for legacy/hidden Media sidebar nodes removed from the active tree
+    /// (`Brand assets`, `Generate` children, `Spaces`, and `Dreamina`).
+    #[must_use]
+    pub const fn is_hidden_in_media_tree(self) -> bool {
+        matches!(
+            self,
+            Self::BrandAssets
+                | Self::AiImage
+                | Self::AiVideo
+                | Self::AiDialogueScene
+                | Self::MySpace
+                | Self::DreaminaAssets
+        )
     }
 }
 

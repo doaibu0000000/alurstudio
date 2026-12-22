@@ -31020,3 +31020,37 @@ fn capcut_10_text_effects_live_1016_catalog_funnel_popup_expanded_drawer_and_pla
         out.textures_delta.clear();
     }
 }
+
+#[test]
+fn media_sidebar_hides_generate_spaces_dreamina_and_brand_assets_and_normalizes_selection() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("MediaCleanSidebar", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Media;
+    st.toggle_group(capcut_core::editor::MediaTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(470.0, 420.0));
+    for hidden in [
+        MediaTreeChild::BrandAssets,
+        MediaTreeChild::AiImage,
+        MediaTreeChild::AiVideo,
+        MediaTreeChild::AiDialogueScene,
+        MediaTreeChild::MySpace,
+        MediaTreeChild::DreaminaAssets,
+    ] {
+        st.selected_tree_child = hidden;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(panel_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            st.selected_tree_child,
+            MediaTreeChild::Media,
+            "hidden Media selection {hidden:?} must normalize back to Media"
+        );
+    }
+}
