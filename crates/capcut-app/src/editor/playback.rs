@@ -635,6 +635,7 @@ pub(super) fn build_timeline_audio_specs_with_ui(
 }
 
 /// Builds audio stream specs for all audio-bearing clips across all Timeline tracks (Main + Overlays).
+#[cfg(test)]
 pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudioClipSpec> {
     build_timeline_audio_specs_with_ui(state, None)
 }
