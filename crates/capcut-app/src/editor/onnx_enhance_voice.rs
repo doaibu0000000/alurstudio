@@ -15,8 +15,6 @@
 //!    warm centered mono vocal, smooth sibilance control, soft peak ceiling) and mixes
 //!    `soft_limit(vocal_studio + (1.0 - intensity/100.0) * background)`.
 
-#![allow(dead_code)]
-
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

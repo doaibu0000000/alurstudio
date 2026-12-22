@@ -23,6 +23,7 @@ use capcut_core::editor::MediaAssetKind;
 use eframe::egui;
 use timeline::EditorWorkspaceState;
 
+use super::onnx_enhance_voice::render_neural_enhance_voice_with_progress;
 use super::playback::start_timeline_playback_engine;
 use super::EditorUiState;
 
@@ -62,6 +63,18 @@ pub(crate) fn enhance_voice_cache_dir() -> PathBuf {
 #[must_use]
 pub(crate) fn enhance_voice_cache_path(sig: u64) -> PathBuf {
     enhance_voice_cache_dir().join(format!("enhv_{sig:016x}.wav"))
+}
+
+/// Deterministic intensity-independent cached 2-stem WAV paths `(vocal_studio, background)`
+/// keyed by `clip.enhance_voice_stem_signature(&asset.path)` so sliding `Intensity` across
+/// `0/25/50/75/100` re-mixes in `< 5ms` without re-running neural separation.
+#[must_use]
+pub(crate) fn enhance_voice_stem_paths(stem_sig: u64) -> (PathBuf, PathBuf) {
+    let dir = enhance_voice_cache_dir();
+    (
+        dir.join(format!("stem_{stem_sig:016x}_vocal.wav")),
+        dir.join(format!("stem_{stem_sig:016x}_bg.wav")),
+    )
 }
 
 /// Parses `out_time_us=<microseconds>` (or `out_time_ms=<microseconds>`) from FFmpeg `-progress pipe:2`.
@@ -267,7 +280,7 @@ pub(super) fn sync_and_poll_enhance_voice(
 
     // 2. Scan active clips and schedule uncached Enhance voice jobs.
     let mut wanted: HashSet<u64> = HashSet::new();
-    let mut to_spawn: Vec<(u64, u64, PathBuf, f64, f64, String)> = Vec::new();
+    let mut to_spawn: Vec<(u64, u64, u64, u8, PathBuf, f64, f64, String)> = Vec::new();
 
     for clip in &state.timeline_clips {
         if !clip.quick_tools.enhance_voice {
@@ -284,6 +297,8 @@ pub(super) fn sync_and_poll_enhance_voice(
         }
         wanted.insert(clip.id);
         let sig = clip.enhance_voice_signature(&asset.path);
+        let stem_sig = clip.enhance_voice_stem_signature(&asset.path);
+        let intensity = clip.meta.audio_basic.enhance_voice_intensity;
 
         if let Some(cached) = ui_state.enhance_voice_cache.get(&sig) {
             if is_valid_cached_wav(cached) {
@@ -310,6 +325,8 @@ pub(super) fn sync_and_poll_enhance_voice(
         to_spawn.push((
             clip.id,
             sig,
+            stem_sig,
+            intensity,
             src_path,
             clip.trim_in_secs,
             clip.duration_secs(),
@@ -334,7 +351,7 @@ pub(super) fn sync_and_poll_enhance_voice(
         .enhance_voice_progress
         .retain(|cid, _| wanted.contains(cid));
 
-    // 3. Spawn background FFmpeg studio-voice workers.
+    // 3. Spawn background neural `Kim_Vocal_2 + GTCRN` studio-voice workers (with offline FFmpeg fallback).
     if !to_spawn.is_empty() {
         if ui_state.enhance_voice_tx.is_none() || ui_state.enhance_voice_rx.is_none() {
             let (tx, rx) = mpsc::channel();
@@ -342,32 +359,59 @@ pub(super) fn sync_and_poll_enhance_voice(
             ui_state.enhance_voice_rx = Some(rx);
         }
         if let Some(tx) = ui_state.enhance_voice_tx.clone() {
-            for (clip_id, sig, src_path, trim_in, dur, filter_graph) in to_spawn {
+            for (clip_id, sig, stem_sig, intensity, src_path, trim_in, dur, filter_graph) in to_spawn {
                 let cancel = Arc::new(AtomicBool::new(false));
                 ui_state
                     .enhance_voice_in_flight
                     .insert(clip_id, (sig, Arc::clone(&cancel)));
                 ui_state.enhance_voice_progress.insert(clip_id, 0.0);
                 let out_wav = enhance_voice_cache_path(sig);
+                let (vocal_stem, bg_stem) = enhance_voice_stem_paths(stem_sig);
                 let tx_job = tx.clone();
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
-                    let res = render_enhanced_voice_wav_with_progress(
-                        &src_path,
-                        trim_in,
-                        dur,
-                        &filter_graph,
-                        &out_wav,
-                        &cancel,
-                        |pct| {
-                            let _ = tx_job.send(EnhanceVoiceAsyncEvent::Progress {
-                                clip_id,
-                                sig,
-                                pct,
-                            });
-                            ctx_job.request_repaint();
-                        },
-                    );
+                    let res = if is_valid_cached_wav(&out_wav) {
+                        Ok(out_wav.clone())
+                    } else {
+                        let neural = render_neural_enhance_voice_with_progress(
+                            &src_path,
+                            trim_in,
+                            dur,
+                            intensity,
+                            &vocal_stem,
+                            &bg_stem,
+                            &out_wav,
+                            &cancel,
+                            |pct| {
+                                let _ = tx_job.send(EnhanceVoiceAsyncEvent::Progress {
+                                    clip_id,
+                                    sig,
+                                    pct,
+                                });
+                                ctx_job.request_repaint();
+                            },
+                        );
+                        match neural {
+                            Ok(path) => Ok(path),
+                            Err(_) if cancel.load(Ordering::Relaxed) => Err("cancelled".to_owned()),
+                            Err(_) => render_enhanced_voice_wav_with_progress(
+                                &src_path,
+                                trim_in,
+                                dur,
+                                &filter_graph,
+                                &out_wav,
+                                &cancel,
+                                |pct| {
+                                    let _ = tx_job.send(EnhanceVoiceAsyncEvent::Progress {
+                                        clip_id,
+                                        sig,
+                                        pct,
+                                    });
+                                    ctx_job.request_repaint();
+                                },
+                            ),
+                        }
+                    };
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }

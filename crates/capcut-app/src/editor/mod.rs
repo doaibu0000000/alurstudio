@@ -58,7 +58,7 @@ mod text_effects_catalog_win;
 mod font_catalog;
 mod font_preview_wic;
 mod font_sync_win;
-mod enhance_voice_worker;
+pub(crate) mod enhance_voice_worker;
 mod loudness_normalize_worker;
 mod onnx_enhance_voice;
 mod thumb_canvas;
