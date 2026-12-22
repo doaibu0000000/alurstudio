@@ -565,6 +565,7 @@ enum TaskCenterCancelTarget {
     Stabilize(u64),
     EnhanceQuality(u64),
     AutoRemoval(u64),
+    EnhanceVoice(u64),
 }
 
 /// One live background row shown in CapCut 10.0 `TaskCenterPanel.qml`.
@@ -877,6 +878,9 @@ fn show_player_task_center_header(
                             TaskCenterCancelTarget::AutoRemoval(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_auto_removal", cid))
                             }
+                            TaskCenterCancelTarget::EnhanceVoice(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_enhance_voice", cid))
+                            }
                         };
                         let close_resp = ui
                             .interact(close_rect.expand(4.0), btn_id, Sense::click())
@@ -959,11 +963,15 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::AutoRemoval(cid) => {
                 cancel_auto_removal_for_clip(cid, state, ui_state, now);
             }
+            TaskCenterCancelTarget::EnhanceVoice(cid) => {
+                super::enhance_voice_worker::cancel_enhance_voice_for_clip(cid, state, ui_state);
+            }
         }
         if ui_state.stabilize_progress_pct.is_empty()
             && ui_state.enhance_quality_progress.is_empty()
             && ui_state.auto_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
+            && ui_state.enhance_voice_progress.is_empty()
         {
             ui_state.task_center_popup_open = false;
         }
@@ -1043,6 +1051,19 @@ pub(super) fn show_player_panel(
             tc_tasks.push(TaskCenterRunningEntry {
                 cancel: None,
                 name: lbl.clone(),
+                pct: p,
+                desc: format!("{p:.1}%"),
+            });
+        }
+    }
+    let mut enhv_ids: Vec<u64> = ui_state.enhance_voice_progress.keys().copied().collect();
+    enhv_ids.sort_unstable();
+    for cid in enhv_ids {
+        if let Some(&pct) = ui_state.enhance_voice_progress.get(&cid) {
+            let p = pct.clamp(0.0, 100.0);
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::EnhanceVoice(cid)),
+                name: "Enhance voice".to_owned(),
                 pct: p,
                 desc: format!("{p:.1}%"),
             });

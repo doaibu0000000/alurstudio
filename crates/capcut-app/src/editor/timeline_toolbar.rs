@@ -845,7 +845,12 @@ pub(super) fn show_left_toolbar_hover_popup(
                                     let _ = state.mutate_selected_clip_quick_tools(true, |q| q.reduce_noise = !q.reduce_noise);
                                 }
                                 1 => {
-                                    let _ = state.mutate_selected_clip_quick_tools(true, |q| q.enhance_voice = !q.enhance_voice);
+                                    let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
+                                    if state.set_selected_clip_enhance_voice(next) {
+                                        if state.is_playing && ui_state.timeline_playback.is_some() {
+                                            super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                                        }
+                                    }
                                 }
                                 2 => {
                                     let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
@@ -997,6 +1002,13 @@ pub(super) fn show_left_toolbar_hover_popup(
                             let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
                             if state.set_selected_clip_normalize_loudness(next) {
                                 sync_track_live_audio(state, ui_state);
+                            }
+                        } else if matches!(item, TimelineLeftItem::EnhanceVoice) {
+                            let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
+                            if state.set_selected_clip_enhance_voice(next) {
+                                if state.is_playing && ui_state.timeline_playback.is_some() {
+                                    super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                                }
                             }
                         } else {
                             let _ = state.mutate_selected_clip_quick_tools(true, |q| match item {

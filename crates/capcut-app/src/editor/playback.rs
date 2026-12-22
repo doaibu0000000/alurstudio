@@ -573,8 +573,12 @@ pub(super) fn toggle_media_preview_playback(
     ctx.request_repaint();
 }
 
-/// Builds audio stream specs for all audio-bearing clips across all Timeline tracks (Main + Overlays).
-pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudioClipSpec> {
+/// Builds audio stream specs for all audio-bearing clips across all Timeline tracks (Main + Overlays),
+/// substituting cached `Enhance voice` studio-enhanced PCM WAVs whenever active and ready.
+pub(super) fn build_timeline_audio_specs_with_ui(
+    state: &EditorWorkspaceState,
+    ui_state: Option<&EditorUiState>,
+) -> Vec<TimelineAudioClipSpec> {
     let mut specs: Vec<TimelineAudioClipSpec> = state
         .timeline_clips
         .iter()
@@ -597,13 +601,30 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
                 .quick_tools
                 .vocal_isolation
                 .then_some(clip.quick_tools.vocal_isolation_keep);
+            let enhanced_wav = ui_state
+                .filter(|_| clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some())
+                .and_then(|ui| {
+                    let sig = clip.enhance_voice_signature(&asset.path);
+                    ui.enhance_voice_cache
+                        .get(&sig)
+                        .filter(|p| p.is_file())
+                });
+            let (path, trim_in_secs, trim_out_secs) = if let Some(wav_path) = enhanced_wav {
+                (
+                    wav_path.to_string_lossy().into_owned(),
+                    0.0,
+                    clip.duration_secs(),
+                )
+            } else {
+                (asset.path.clone(), clip.trim_in_secs, clip.trim_out_secs)
+            };
             Some(TimelineAudioClipSpec {
                 clip_id: clip.id,
-                path: asset.path.clone(),
+                path,
                 start_secs: clip.start_secs,
                 end_secs: clip.end_secs(),
-                trim_in_secs: clip.trim_in_secs,
-                trim_out_secs: clip.trim_out_secs,
+                trim_in_secs,
+                trim_out_secs,
                 gain,
                 vocal_isolation,
             })
@@ -611,6 +632,11 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
         .collect();
     specs.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then_with(|| a.clip_id.cmp(&b.clip_id)));
     specs
+}
+
+/// Builds audio stream specs for all audio-bearing clips across all Timeline tracks (Main + Overlays).
+pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudioClipSpec> {
+    build_timeline_audio_specs_with_ui(state, None)
 }
 
 /// Collects live `(clip_id, linear_gain)` pairs at `playhead_secs`, respecting per-track
@@ -683,7 +709,7 @@ pub(super) fn start_timeline_playback_engine(
 ) {
     let start_secs = state.timeline_playhead_secs;
     let total = state.timeline_duration_secs();
-    let mut audio_clips = build_timeline_audio_specs(state);
+    let mut audio_clips = build_timeline_audio_specs_with_ui(state, Some(ui_state));
     if ui_state.voiceover_dialog.should_mute_project_audio() {
         for spec in &mut audio_clips {
             spec.gain = 0.0;

@@ -1803,10 +1803,14 @@ pub fn show_editor_workspace(
             let normalize_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied());
+            let enhance_voice_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
             let audio_basic_before = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
+                    c.quick_tools.enhance_voice,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1816,18 +1820,25 @@ pub fn show_editor_workspace(
                 state,
                 &mut ui_state.audio_inspector_scroll_y,
                 normalize_progress_pct,
+                enhance_voice_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
-            if state.selected_timeline_clip().map(|c| {
+            let audio_basic_after = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
+                    c.quick_tools.enhance_voice,
                     c.meta.audio_basic.clone(),
                 )
-            }) != audio_basic_before
-            {
+            });
+            if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
+                let enh_changed = audio_basic_before.as_ref().map(|b| (b.2, b.3.enhance_voice_intensity))
+                    != audio_basic_after.as_ref().map(|a| (a.2, a.3.enhance_voice_intensity));
+                if enh_changed && state.is_playing && ui_state.timeline_playback.is_some() {
+                    start_timeline_playback_engine(state, ui_state, ui.ctx());
+                }
             }
         } else {
             // `DraftInspectorVideo.qml` replaces `Details` while a Timeline Video/Photo clip is selected
@@ -1848,10 +1859,14 @@ pub fn show_editor_workspace(
             let normalize_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied());
+            let enhance_voice_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
             let audio_basic_before = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
+                    c.quick_tools.enhance_voice,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1866,18 +1881,25 @@ pub fn show_editor_workspace(
                 enhance_quality_phase,
                 auto_removal_phase,
                 normalize_progress_pct,
+                enhance_voice_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
-            if state.selected_timeline_clip().map(|c| {
+            let audio_basic_after = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
+                    c.quick_tools.enhance_voice,
                     c.meta.audio_basic.clone(),
                 )
-            }) != audio_basic_before
-            {
+            });
+            if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
+                let enh_changed = audio_basic_before.as_ref().map(|b| (b.2, b.3.enhance_voice_intensity))
+                    != audio_basic_after.as_ref().map(|a| (a.2, a.3.enhance_voice_intensity));
+                if enh_changed && state.is_playing && ui_state.timeline_playback.is_some() {
+                    start_timeline_playback_engine(state, ui_state, ui.ctx());
+                }
             }
             if fb.pause_playback && state.is_playing {
                 state.is_playing = false;
