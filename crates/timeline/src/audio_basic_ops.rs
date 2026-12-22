@@ -5,8 +5,9 @@
 use capcut_core::editor::ScalarKeyframe;
 
 use crate::clip::{
-    AUDIO_FADE_MAX_SECS, DEFAULT_TARGET_LOUDNESS_LUFS, LOUDNESS_GAIN_MAX_DB, LOUDNESS_GAIN_MIN_DB,
-    VOLUME_DB_MAX, VOLUME_DB_MIN,
+    snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, DEFAULT_TARGET_LOUDNESS_LUFS,
+    ENHANCE_VOICE_DEFAULT_INTENSITY, LOUDNESS_GAIN_MAX_DB, LOUDNESS_GAIN_MIN_DB, VOLUME_DB_MAX,
+    VOLUME_DB_MIN,
 };
 use crate::workspace::EditorWorkspaceState;
 
@@ -35,6 +36,8 @@ pub struct AudioBasicInspectorSnapshot {
     pub target_loudness_lufs: f32,
     pub measured_loudness_lufs: Option<f32>,
     pub normalize_gain_db: f32,
+    pub enhance_voice: bool,
+    pub enhance_voice_intensity: u8,
 }
 
 impl Default for AudioBasicInspectorSnapshot {
@@ -51,6 +54,8 @@ impl Default for AudioBasicInspectorSnapshot {
             target_loudness_lufs: DEFAULT_TARGET_LOUDNESS_LUFS,
             measured_loudness_lufs: None,
             normalize_gain_db: 0.0,
+            enhance_voice: false,
+            enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
         }
     }
 }
@@ -118,6 +123,10 @@ impl EditorWorkspaceState {
             target_loudness_lufs: ab.target_loudness_lufs,
             measured_loudness_lufs: ab.measured_loudness_lufs,
             normalize_gain_db: ab.normalize_gain_db,
+            enhance_voice: clip.quick_tools.enhance_voice,
+            enhance_voice_intensity: snap_enhance_voice_intensity(f32::from(
+                ab.enhance_voice_intensity,
+            )),
         }
     }
 
@@ -355,6 +364,92 @@ impl EditorWorkspaceState {
         c.meta.audio_basic.normalize_gain_db = gain_db;
         true
     }
+
+    /// Toggles `Audio > Basic > Enhance voice` (`VocalBeautifyViewModel.onSwitch(checked)`) on all
+    /// selected unlocked clips in a single undoable edit.
+    pub fn set_selected_clip_enhance_voice(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.quick_tools.enhance_voice != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.quick_tools.enhance_voice = enabled;
+            }
+        }
+        true
+    }
+
+    /// Sets `Audio > Basic > Enhance voice > Intensity` (`SoundEditSettingSubView.qml:631-639`),
+    /// snapping cleanly to CapCut's `degreeTable: [0, 25, 50, 75, 100]` across all selected
+    /// unlocked clips.
+    pub fn set_selected_clip_enhance_voice_intensity(
+        &mut self,
+        intensity: u8,
+        record_undo: bool,
+    ) -> bool {
+        let snapped = snap_enhance_voice_intensity(f32::from(intensity));
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.enhance_voice_intensity != snapped
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.enhance_voice_intensity = snapped;
+            }
+        }
+        true
+    }
+
+    /// Resets `Audio > Basic > Enhance voice > Intensity` back to CapCut's default `75`
+    /// (`SoundEditSettingSubView.qml:509`: `vocalBeautifyViewModel.resetIntensity()`).
+    pub fn reset_selected_clip_enhance_voice(&mut self) -> bool {
+        self.set_selected_clip_enhance_voice_intensity(ENHANCE_VOICE_DEFAULT_INTENSITY, true)
+    }
 }
 
 #[cfg(test)]
@@ -501,5 +596,57 @@ mod tests {
         assert!(st.undo_timeline());
         assert!(st.selected_clip_audio_basic_snapshot().normalize_loudness);
         assert!((st.selected_timeline_clip().unwrap().effective_normalize_gain_db() - (-14.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn capcut_10_enhance_voice_intensity_snap_signature_filter_and_undo() {
+        // Exact CapCut 10.0 `SoundEditSettingSubView.qml:631-639` degree snapping (`0/25/50/75/100`).
+        assert_eq!(snap_enhance_voice_intensity(0.0), 0);
+        assert_eq!(snap_enhance_voice_intensity(12.4), 0);
+        assert_eq!(snap_enhance_voice_intensity(12.5), 25);
+        assert_eq!(snap_enhance_voice_intensity(37.4), 25);
+        assert_eq!(snap_enhance_voice_intensity(37.5), 50);
+        assert_eq!(snap_enhance_voice_intensity(62.4), 50);
+        assert_eq!(snap_enhance_voice_intensity(62.5), 75);
+        assert_eq!(snap_enhance_voice_intensity(87.4), 75);
+        assert_eq!(snap_enhance_voice_intensity(87.5), 100);
+        assert_eq!(snap_enhance_voice_intensity(120.0), 100);
+
+        let mut st = make_audio_workspace(40.0);
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.enhance_voice);
+        assert_eq!(snap0.enhance_voice_intensity, 75);
+        assert!(st.selected_timeline_clip().unwrap().active_enhance_voice_filter().is_none());
+
+        // Enable `Enhance voice` -> activates default 75% FFmpeg vocal enhancement chain.
+        assert!(st.set_selected_clip_enhance_voice(true));
+        let clip_on = st.selected_timeline_clip().unwrap();
+        assert!(clip_on.quick_tools.enhance_voice);
+        let f75 = clip_on
+            .active_enhance_voice_filter()
+            .expect("intensity 75 produces vocal filter chain");
+        assert!(f75.contains("afftdn="));
+        assert!(f75.contains("acompressor="));
+        let sig75 = clip_on.enhance_voice_signature("C:/tmp/test.wav");
+
+        // Changing intensity snaps to nearest 25 and invalidates cache signature.
+        assert!(st.set_selected_clip_enhance_voice_intensity(41, true));
+        assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 50);
+        let sig50 = st
+            .selected_timeline_clip()
+            .unwrap()
+            .enhance_voice_signature("C:/tmp/test.wav");
+        assert_ne!(sig75, sig50);
+
+        // Intensity 0 bypasses filter cleanly while keeping Enhance voice checked.
+        assert!(st.set_selected_clip_enhance_voice_intensity(0, true));
+        assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 0);
+        assert!(st.selected_timeline_clip().unwrap().active_enhance_voice_filter().is_none());
+
+        // Reset restores default intensity `75` in one undoable step; Undo restores `0`.
+        assert!(st.reset_selected_clip_enhance_voice());
+        assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 75);
+        assert!(st.undo_timeline());
+        assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 0);
     }
 }
