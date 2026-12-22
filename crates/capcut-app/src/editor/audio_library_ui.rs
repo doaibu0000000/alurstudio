@@ -947,8 +947,8 @@ fn paint_extract_spinner(painter: &egui::Painter, center: Pos2, radius: f32, now
     ));
 }
 
-/// Exact CapCut 10.0 `MusicPreviewPanel.qml` (`height: 56` + `1px` top divider) docked at bottom
-/// of the Audio panel while auditioning local/extracted or catalog tracks.
+/// Exact CapCut 10.0 `MusicPreviewPanel.qml` (`height: 56` + `1px` top divider) & `playhandle.svg`
+/// docked at bottom of the Audio panel while auditioning local/extracted or catalog tracks.
 fn paint_music_preview_bar(
     ui: &mut egui::Ui,
     bar_rect: Rect,
@@ -958,18 +958,29 @@ fn paint_music_preview_bar(
     let divider_y = bar_rect.min.y;
     ui.painter().line_segment(
         [Pos2::new(bar_rect.min.x, divider_y), Pos2::new(bar_rect.max.x, divider_y)],
-        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3A)),
+        Stroke::new(1.0, Color32::from_rgb(0x34, 0x33, 0x37)),
     );
     let body = Rect::from_min_max(Pos2::new(bar_rect.min.x, divider_y + 1.0), bar_rect.max);
-    let bar_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
-    ui.painter().rect_filled(body, CornerRadius::ZERO, bar_bg);
+    let bar_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let cyan = Color32::from_rgb(0x00, 0xC1, 0xCD);
+    ui.painter().rect_filled(
+        body,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 0,
+            se: 8,
+        },
+        bar_bg,
+    );
 
     // Left `40×40` thumbnail + centered Play/Pause toggle (`MusicPreviewPanel.qml` lines 52-123).
     let thumb_r = Rect::from_min_size(
         Pos2::new((body.min.x + 12.0).round(), (body.center().y - 20.0).round()),
         Vec2::splat(40.0),
     );
-    paint_default_sound_icon(ui.painter(), thumb_r);
+    ui.painter()
+        .rect_filled(thumb_r, CornerRadius::same(4), Color32::from_rgb(0x22, 0x22, 0x22));
     paint_audio_play_pause_overlay(ui.painter(), thumb_r, audition.is_playing);
     let play_resp = ui.interact(
         thumb_r,
@@ -983,7 +994,7 @@ fn paint_music_preview_bar(
         pause_or_resume_audition(ui.ctx());
     }
 
-    // Right `24×24` circular stop/close button (`MusicPreviewPanel.qml` lines 213-238).
+    // Right `24×24` circular stop/close button (`MusicPreviewPanel.qml` lines 213-238, `LVColor.Indigo0`).
     let stop_r = Rect::from_min_size(
         Pos2::new((body.max.x - 12.0 - 24.0).round(), (body.center().y - 12.0).round()),
         Vec2::splat(24.0),
@@ -997,13 +1008,13 @@ fn paint_music_preview_bar(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let stop_bg = if stop_resp.hovered() {
-        Color32::from_rgb(0x4A, 0x4A, 0x52)
+        Color32::from_rgb(0x60, 0x60, 0x66)
     } else {
-        Color32::from_rgb(0x3A, 0x3A, 0x40)
+        Color32::from_rgb(0x50, 0x50, 0x56)
     };
     ui.painter().circle_filled(stop_r.center(), 12.0, stop_bg);
     let xc = stop_r.center();
-    let xst = Stroke::new(1.4, Color32::from_rgb(0xD8, 0xD8, 0xDE));
+    let xst = Stroke::new(1.4, Color32::from_rgb(0xDC, 0xDC, 0xE0));
     ui.painter().line_segment([Pos2::new(xc.x - 3.5, xc.y - 3.5), Pos2::new(xc.x + 3.5, xc.y + 3.5)], xst);
     ui.painter().line_segment([Pos2::new(xc.x + 3.5, xc.y - 3.5), Pos2::new(xc.x - 3.5, xc.y + 3.5)], xst);
     if stop_resp.clicked() {
@@ -1012,7 +1023,7 @@ fn paint_music_preview_bar(
 
     // Title (`MusicPreviewPanel.qml` lines 125-149).
     let text_left = thumb_r.max.x + 8.0;
-    let text_right = (stop_r.min.x - 16.0).max(text_left + 40.0);
+    let text_right = (stop_r.min.x - 24.0).max(text_left + 40.0);
     let title_full = if audition.author.is_empty() {
         audition.title.clone()
     } else {
@@ -1022,7 +1033,7 @@ fn paint_music_preview_bar(
         ui,
         cleartype_text,
         &title_full,
-        11.5,
+        12.0,
         CtWeight::Regular,
         Color32::WHITE,
         bar_bg,
@@ -1032,31 +1043,31 @@ fn paint_music_preview_bar(
         ui,
         Pos2::new(text_left, (thumb_r.min.y + 10.0).round()),
         &title_disp,
-        11.5,
+        12.0,
         CtWeight::Regular,
         Color32::WHITE,
         bar_bg,
     );
 
-    // Current time (`#00D6E2`) | Total time (`#808088`) + interactive progress slider.
+    // Current time (`#00C1CD`) | Total time (`#7E7E82`) + interactive `playhandle.svg` slider.
     let time_y = (body.max.y - 14.0).round();
     let cur_str = format_mm_ss(audition.current_secs);
     let tot_str = format_mm_ss(audition.duration_secs);
     let cur_w = cleartype_text.measure_width(
         ui,
         &cur_str,
-        11.0,
+        11.5,
         CtWeight::Regular,
-        rgb(EditorPalette::BRAND_CYAN),
+        cyan,
         bar_bg,
     );
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(text_left, time_y),
         &cur_str,
-        11.0,
+        11.5,
         CtWeight::Regular,
-        rgb(EditorPalette::BRAND_CYAN),
+        cyan,
         bar_bg,
     );
     let sep_x = (text_left + cur_w + 4.0).round();
@@ -1068,18 +1079,18 @@ fn paint_music_preview_bar(
     let tot_w = cleartype_text.measure_width(
         ui,
         &tot_str,
-        11.0,
+        11.5,
         CtWeight::Regular,
-        Color32::from_rgb(0x7E, 0x7E, 0x86),
+        Color32::from_rgb(0x7E, 0x7E, 0x82),
         bar_bg,
     );
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(tot_x, time_y),
         &tot_str,
-        11.0,
+        11.5,
         CtWeight::Regular,
-        Color32::from_rgb(0x7E, 0x7E, 0x86),
+        Color32::from_rgb(0x7E, 0x7E, 0x82),
         bar_bg,
     );
 
@@ -1101,23 +1112,26 @@ fn paint_music_preview_bar(
         let dur = audition.duration_secs.max(0.1);
         let ratio = (audition.current_secs / dur).clamp(0.0, 1.0) as f32;
         let track_r = Rect::from_min_max(
-            Pos2::new(slider_left, time_y - 1.5),
-            Pos2::new(slider_right, time_y + 1.5),
+            Pos2::new(slider_left, time_y - 1.0),
+            Pos2::new(slider_right, time_y + 1.0),
         );
         ui.painter().rect_filled(
             track_r,
-            CornerRadius::same(2),
-            Color32::from_rgb(0x45, 0x45, 0x4A),
+            CornerRadius::same(1),
+            Color32::from_rgb(0x4D, 0x4D, 0x4D),
         );
         let fill_x = slider_left + (slider_right - slider_left) * ratio;
         if fill_x > slider_left {
             ui.painter().rect_filled(
                 Rect::from_min_max(track_r.min, Pos2::new(fill_x, track_r.max.y)),
-                CornerRadius::same(2),
-                rgb(EditorPalette::BRAND_CYAN),
+                CornerRadius::same(1),
+                cyan,
             );
         }
-        ui.painter().circle_filled(Pos2::new(fill_x, time_y), 4.0, Color32::WHITE);
+        // CapCut `playhandle.svg`: `<circle r="3" fill="#00C1CD" stroke="#FFF" stroke-width="2"/>`.
+        let thumb_c = Pos2::new(fill_x, time_y);
+        ui.painter().circle_filled(thumb_c, 4.2, Color32::WHITE);
+        ui.painter().circle_filled(thumb_c, 2.3, cyan);
 
         if sresp.clicked() || sresp.dragged() {
             if let Some(pos) = sresp.interact_pointer_pos() {
