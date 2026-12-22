@@ -60,6 +60,7 @@ mod font_preview_wic;
 mod font_sync_win;
 mod enhance_voice_worker;
 mod loudness_normalize_worker;
+mod onnx_enhance_voice;
 mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
