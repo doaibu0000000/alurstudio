@@ -8,6 +8,31 @@ use capcut_core::editor::{
 pub const VOLUME_DB_MIN: f32 = -60.0;
 /// Maximum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1601: `volumeUp: 20`).
 pub const VOLUME_DB_MAX: f32 = 20.0;
+/// Maximum Timeline clip audio fade-in / fade-out duration in seconds (`SoundEditSettingSubView.qml:364,406`).
+pub const AUDIO_FADE_MAX_SECS: f32 = 10.0;
+
+/// Per-clip CapCut 10.0 `Audio > Basic` settings (`SoundEditSettingSubView.qml:219-441`):
+/// - `basic_enabled`: `Basic` group checkbox (when `false`, bypasses Volume & Fade edits)
+/// - `fade_in_secs` / `fade_out_secs`: non-keyframeable fade envelope durations (`0.0..=min(10.0, clip_dur)`)
+/// - `volume_keyframes`: per-clip Volume dB keyframes (`QmlKeyframe.KFTypeVolume`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioBasicSettings {
+    pub basic_enabled: bool,
+    pub fade_in_secs: f32,
+    pub fade_out_secs: f32,
+    pub volume_keyframes: Vec<ScalarKeyframe>,
+}
+
+impl Default for AudioBasicSettings {
+    fn default() -> Self {
+        Self {
+            basic_enabled: true,
+            fade_in_secs: 0.0,
+            fade_out_secs: 0.0,
+            volume_keyframes: Vec::new(),
+        }
+    }
+}
 
 /// Per-clip CapCut 10.0 quick-toolbar effect/transform/audio toggles (`MainTimeLineToolBar.qml`
 /// + `MainTimelineToolbarPopup.qml`).
@@ -539,6 +564,8 @@ pub struct ClipExtendedMeta {
     /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
     /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
     pub basic_fx: VideoBasicEffects,
+    /// Per-clip CapCut 10.0 `Audio > Basic` settings (`Basic` toggle, `Fade in`, `Fade out`, `Volume` keyframes).
+    pub audio_basic: AudioBasicSettings,
 }
 
 impl Default for ClipExtendedMeta {
@@ -559,6 +586,7 @@ impl Default for ClipExtendedMeta {
             active_filter: None,
             active_template: None,
             basic_fx: VideoBasicEffects::default(),
+            audio_basic: AudioBasicSettings::default(),
         }
     }
 }
@@ -584,6 +612,12 @@ impl ClipExtendedMeta {
             active_filter: self.active_filter.clone(),
             active_template: self.active_template.clone(),
             basic_fx: self.basic_fx.clone(),
+            audio_basic: AudioBasicSettings {
+                basic_enabled: self.audio_basic.basic_enabled,
+                fade_in_secs: 0.0,
+                fade_out_secs: self.audio_basic.fade_out_secs,
+                volume_keyframes: Vec::new(),
+            },
         }
     }
 }
@@ -947,6 +981,67 @@ impl TimelineClip {
         } else {
             10.0_f32.powf(self.volume_db.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX) / 20.0)
         }
+    }
+
+    /// Maximum legal Fade in / Fade out duration (`min(10.0s, clip_duration)` matching
+    /// `SoundEditSettingSubView.qml:364,406`).
+    #[must_use]
+    pub fn max_fade_duration_secs(&self) -> f32 {
+        (self.duration_secs() as f32).clamp(0.0, AUDIO_FADE_MAX_SECS)
+    }
+
+    /// Effective Volume in dB at `timeline_secs`, interpolating `audio_basic.volume_keyframes`
+    /// and returning neutral `0.0dB` when the `Audio > Basic` group checkbox is unchecked.
+    #[must_use]
+    pub fn effective_volume_db_at(&self, timeline_secs: f64) -> f32 {
+        if !self.meta.audio_basic.basic_enabled {
+            return 0.0;
+        }
+        let local = self.local_offset_secs(timeline_secs);
+        crate::video_basic_ops::sample_scalar_channel(
+            &self.meta.audio_basic.volume_keyframes,
+            local,
+            self.volume_db,
+        )
+        .clamp(VOLUME_DB_MIN, VOLUME_DB_MAX)
+    }
+
+    /// Smooth linear fade-in / fade-out envelope multiplier in `0.0..=1.0` at `timeline_secs`.
+    #[must_use]
+    pub fn fade_envelope_at(&self, timeline_secs: f64) -> f32 {
+        if !self.meta.audio_basic.basic_enabled {
+            return 1.0;
+        }
+        let dur = self.duration_secs().max(1e-4);
+        let max_fade = self.max_fade_duration_secs();
+        let fin = f64::from(self.meta.audio_basic.fade_in_secs.clamp(0.0, max_fade));
+        let fout = f64::from(self.meta.audio_basic.fade_out_secs.clamp(0.0, max_fade));
+        let local = (timeline_secs - self.start_secs).clamp(0.0, dur);
+        let gain_in = if fin > 1e-4 && local < fin {
+            (local / fin) as f32
+        } else {
+            1.0
+        };
+        let rem = dur - local;
+        let gain_out = if fout > 1e-4 && rem < fout {
+            (rem / fout) as f32
+        } else {
+            1.0
+        };
+        (gain_in * gain_out).clamp(0.0, 1.0)
+    }
+
+    /// Effective linear audio amplitude gain at `timeline_secs`, combining `Basic` bypass,
+    /// Volume keyframes (dB -> linear), and Fade in / Fade out envelopes.
+    #[must_use]
+    pub fn effective_audio_gain_at(&self, timeline_secs: f64) -> f32 {
+        let db = self.effective_volume_db_at(timeline_secs);
+        let base = if db <= VOLUME_DB_MIN + 1e-3 {
+            0.0
+        } else {
+            10.0_f32.powf(db / 20.0)
+        };
+        base * self.fade_envelope_at(timeline_secs)
     }
 }
 
