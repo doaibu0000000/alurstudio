@@ -35,7 +35,18 @@ use super::text_yours_ui::{
     paint_pill_tab, paint_refresh_circle_glyph, update_grid_scroll,
 };
 use super::tts_worker::paint_audition_equalizer;
-use super::{media_import, paint_small_chevron, EditorIconTextures, EditorUiState};
+use super::{
+    media_import, paint_small_chevron, EditorIconTextures, EditorUiState, MediaDragCandidate,
+};
+
+/// Floating `48px` row snapshot metadata while dragging a row out of `Audio > Import`
+/// (`MusicBaseNewItem.qml`, CapCut drag-to-timeline ghost card).
+#[derive(Clone, Debug)]
+pub(super) struct AudioRowDragVisual {
+    pub width: f32,
+    pub title: String,
+    pub duration_label: String,
+}
 
 /// Active sub-tab inside `Audio > Yours > Favorites` (`Music | Sound effects | TikTok sounds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1405,6 +1416,7 @@ fn show_audio_import_panel(
     let mut add_item: Option<(String, String, f64)> = None;
     let mut audition_item: Option<ImportedMediaAsset> = None;
     let mut open_ctx_menu: Option<(u64, Pos2)> = None;
+    let mut pending_drag: Option<(u64, Pos2, f32, String, String)> = None;
     let mut any_row_hit = false;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
@@ -1471,13 +1483,30 @@ fn show_audio_import_panel(
             let row_resp = ui.interact(
                 rr.intersect(list_r),
                 egui::Id::NULL.with(("ed_aud_imp_row", idx, item.id)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let add_resp = ui.interact(
                 add_r.intersect(list_r),
                 egui::Id::NULL.with(("ed_aud_imp_add", idx, item.id)),
                 Sense::click(),
             );
+            if row_resp.is_pointer_button_down_on()
+                && !add_resp.is_pointer_button_down_on()
+                && ui_state.dragging_media_id.is_none()
+                && ui_state.media_drag_candidate.is_none()
+            {
+                if let Some(press_pos) = ui.input(|i| i.pointer.press_origin()) {
+                    if !add_r.contains(press_pos) {
+                        pending_drag = Some((
+                            item.id,
+                            press_pos,
+                            rr.width(),
+                            item.file_name.clone(),
+                            item.format_card_duration(),
+                        ));
+                    }
+                }
+            }
             let tid = local_audio_track_id(item.id);
             let is_active = audition.active_track_id.as_deref() == Some(tid.as_str());
             let is_playing = is_active && audition.is_playing;
@@ -1582,6 +1611,18 @@ fn show_audio_import_panel(
 
     if let Some((path, name, dur)) = add_item {
         add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
+    }
+    if let Some((mid, press_pos, width, title, duration_label)) = pending_drag {
+        ui_state.media_drag_candidate = Some(MediaDragCandidate {
+            media_id: mid,
+            press_pos,
+        });
+        ui_state.dragging_library_card = None;
+        ui_state.dragging_audio_row = Some(AudioRowDragVisual {
+            width,
+            title,
+            duration_label,
+        });
     }
     if let Some(item) = audition_item {
         ast.import_context_menu = None;

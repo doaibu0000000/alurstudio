@@ -905,6 +905,7 @@ pub(super) fn update_media_drag_state(
     if !any_down {
         ui_state.media_drag_candidate = None;
         ui_state.dragging_library_card = None;
+        ui_state.dragging_audio_row = None;
         return;
     }
     let Some(p) = pos else {
@@ -1267,6 +1268,79 @@ pub(super) fn paint_media_drag_preview(
                     uv,
                     Color32::WHITE,
                 );
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(8),
+                    Stroke::new(2.0, MEDIA_DRAG_CARD_BORDER),
+                    StrokeKind::Inside,
+                );
+            },
+        );
+        return;
+    }
+
+    // CapCut 10.0 `MusicBaseNewItem.qml` floating `48px` Audio row drag ghost:
+    // `#3B3B3B` card with `2px #00C1CD` border (`r=8`), `#1E1E1E` `32×32` note icon,
+    // white title, muted duration, and cyan `#00C1CD` `+` button on the right.
+    if item_count == 1
+        && let Some(ref aud_vis) = ui_state.dragging_audio_row
+    {
+        let card_w = aud_vis.width.clamp(220.0, 380.0).round();
+        let card_h = 48.0_f32;
+        let rect = Rect::from_min_size(
+            Pos2::new(
+                (pointer.x - card_w * 0.25).round(),
+                (pointer.y - card_h * 0.5).round(),
+            ),
+            Vec2::new(card_w, card_h),
+        );
+        let area_rect = rect.expand(6.0);
+        ui.scope_builder(
+            egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),
+            |ui| {
+                ui.set_clip_rect(area_rect);
+                let bg = Color32::from_rgba_unmultiplied(0x3B, 0x3B, 0x3B, 242);
+                ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+                let icon_r = Rect::from_min_size(
+                    Pos2::new((rect.min.x + 8.0).round(), (rect.center().y - 16.0).round()),
+                    Vec2::splat(32.0),
+                );
+                super::audio_library_ui::paint_default_sound_icon(ui.painter(), icon_r);
+                let add_r = Rect::from_min_size(
+                    Pos2::new((rect.max.x - 8.0 - 18.0).round(), (rect.center().y - 9.0).round()),
+                    Vec2::splat(18.0),
+                );
+                let text_x = icon_r.max.x + 8.0;
+                let max_name_w = (add_r.min.x - text_x - 8.0).max(40.0);
+                let name_disp = super::text_yours_ui::fit_label_ellipsis(
+                    ui,
+                    cleartype_text,
+                    &aud_vis.title,
+                    11.0,
+                    CtWeight::SemiBold,
+                    Color32::WHITE,
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                    max_name_w,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(text_x, (rect.min.y + 15.0).round()),
+                    &name_disp,
+                    11.0,
+                    CtWeight::SemiBold,
+                    Color32::WHITE,
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(text_x, (rect.min.y + 32.0).round()),
+                    &aud_vis.duration_label,
+                    10.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0x8E, 0x8E, 0x98),
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                );
+                super::audio_library_ui::paint_audio_row_add_button(ui.painter(), add_r, true);
                 ui.painter().rect_stroke(
                     rect,
                     CornerRadius::same(8),
@@ -4279,6 +4353,7 @@ pub(super) fn show_media_panel(
         if drag_candidate.is_some() {
             ui_state.media_drag_candidate = drag_candidate;
             ui_state.dragging_library_card = None;
+            ui_state.dragging_audio_row = None;
         }
         if let Some((id, outcome)) = media_action {
             ui_state.playback_clip_id = None;
