@@ -30430,3 +30430,195 @@ fn capcut_10_text_basic_glow_styles_sliders_and_player_rays_match_rea() {
         out.textures_delta.clear();
     }
 }
+
+#[test]
+fn capcut_10_text_basic_shadow_defaults_dualway_angle_and_optical_render_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextShadowRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // 1. Exact CapCut `TextShadowPanel.qml` defaults (`#000000`, Opacity=90%, Bluriness=15%, Distance=5, Angle=-45°).
+    let def_ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(!def_ts.shadow_enabled);
+    assert_eq!(def_ts.shadow_color_rgba, [0, 0, 0, 255]);
+    assert!((def_ts.shadow_opacity - 90.0).abs() < 1e-4);
+    assert!((def_ts.shadow_blur - 15.0).abs() < 1e-4);
+    assert!((def_ts.shadow_distance - 5.0).abs() < 1e-4);
+    assert!((def_ts.shadow_angle_deg - (-45.0)).abs() < 1e-4);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(820.0, 36.0), Vec2::new(340.0, 680.0));
+    let step = |st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::caption_inspector_ui::show_caption_inspector_panel(
+                ui, panel_rect, st, ui_st, &icons, ct,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click = |st: &mut EditorWorkspaceState,
+                 ui_st: &mut EditorUiState,
+                 ct: &mut ClearTypeTextCache,
+                 t: f64,
+                 pos: Pos2|
+     -> Vec<egui::epaint::ClippedShape> {
+        let _ = step(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // Collapse Transform/Blend/Stroke/Background/Glow, expand Shadow, and scroll directly to Shadow.
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_blend_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_stroke_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_shadow_expanded"), true);
+        d.insert_temp(egui::Id::NULL.with(("ed_cap_basic_scroll", true)), 700.0_f32);
+    });
+    // Warmup frame settles clamped scroll offset, then capture settled frame shapes.
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.05, vec![]);
+    let shapes = step(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    // End of collapsed Glow = 679.0 + 55.0 = 734.0; Shadow header sits at +17.0.
+    let sh_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_val + 734.0 + 17.0;
+    let color_y = sh_hdr_y + 38.0;
+    let sliders_y0 = color_y + 38.0;
+    let angle_cy = (sliders_y0 + 153.0 + 13.0 + 11.0).round();
+
+    // 2. Verify `Angle` (`-45°`) uses CapCut's `DualWay` bidirectional slider:
+    //    - vertical `1×8` white center tick at `0°` (`zx`),
+    //    - white active fill strictly between `-45°` (`tx`) and `0°` (`zx`), NOT starting at `left_x`.
+    let has_dualway_center_tick = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            rs.fill == Color32::WHITE
+                && (rs.rect.width() - 1.0).abs() < 0.2
+                && (rs.rect.height() - 8.0).abs() < 0.2
+                && (rs.rect.center().y - angle_cy).abs() < 1.5
+        } else {
+            false
+        }
+    });
+    assert!(has_dualway_center_tick, "Shadow Angle DualWay slider must render 1x8 white 0-degree center tick");
+    let has_dualway_center_fill = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            rs.fill == Color32::WHITE
+                && (rs.rect.height() - 2.0).abs() < 0.2
+                && (rs.rect.center().y - angle_cy).abs() < 1.5
+                && rs.rect.min.x > left_x + 20.0
+        } else {
+            false
+        }
+    });
+    assert!(
+        has_dualway_center_fill,
+        "Shadow Angle (-45°) white fill must run from thumb to 0° center, not from left edge"
+    );
+
+    // 3. Step all 4 Shadow sliders (`Opacity: 90->91`, `Bluriness: 15->16`, `Distance: 5->6`, `Angle: -45->-44`).
+    let step_x = right_x - 38.0 - 8.0;
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.20, Pos2::new(step_x, sliders_y0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.25, Pos2::new(step_x, sliders_y0 + 51.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.30, Pos2::new(step_x, sliders_y0 + 102.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.35, Pos2::new(step_x, sliders_y0 + 153.0 + 13.0 + 5.0));
+
+    let ts_mod = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(ts_mod.shadow_enabled);
+    assert!((ts_mod.shadow_opacity - 91.0).abs() < 1e-4);
+    assert!((ts_mod.shadow_blur - 16.0).abs() < 1e-4);
+    assert!((ts_mod.shadow_distance - 6.0).abs() < 1e-4);
+    assert!((ts_mod.shadow_angle_deg - (-44.0)).abs() < 1e-4);
+
+    // 4. Clicking `Shadow` header reset `↺` restores exact CapCut defaults (`90 / 15 / 5 / -45`).
+    let reset_pt = Pos2::new(right_x - 34.0 - 8.0 - 10.0, sh_hdr_y + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.45, reset_pt);
+    let ts_rst = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(!ts_rst.shadow_enabled);
+    assert_eq!(ts_rst.shadow_color_rgba, [0, 0, 0, 255]);
+    assert!((ts_rst.shadow_opacity - 90.0).abs() < 1e-4);
+    assert!((ts_rst.shadow_blur - 15.0).abs() < 1e-4);
+    assert!((ts_rst.shadow_distance - 5.0).abs() < 1e-4);
+    assert!((ts_rst.shadow_angle_deg - (-45.0)).abs() < 1e-4);
+
+    // 5. Verify live Player renders the cached optical Gaussian shadow quad cleanly behind text.
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    for (blur, dist, ang) in [(15.0, 5.0, -45.0), (50.0, 0.0, -45.0)] {
+        if let Some(c) = st.selected_text_clip_mut()
+            && let Some(ref mut ts) = c.text_style
+        {
+            ts.shadow_enabled = true;
+            ts.shadow_blur = blur;
+            ts.shadow_distance = dist;
+            ts.shadow_angle_deg = ang;
+        }
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        let shadow_quad_drawn = out.shapes.iter().any(|cs| {
+            if let egui::epaint::Shape::Mesh(m) = &cs.shape {
+                matches!(m.texture_id, egui::TextureId::Managed(_))
+                    && m.vertices.len() == 4
+                    && m.vertices.iter().any(|v| v.pos.x > 100.0)
+            } else {
+                false
+            }
+        });
+        assert!(
+            shadow_quad_drawn,
+            "Player must draw optical Gaussian shadow quad for blur={blur}, dist={dist}"
+        );
+        out.textures_delta.clear();
+    }
+}

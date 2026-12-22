@@ -3872,9 +3872,9 @@ impl Default for CaptionStyle {
             glow_offset_x: 0.0,
             shadow_enabled: false,
             shadow_color_rgba: [0, 0, 0, 255],
-            shadow_opacity: 80.0,
-            shadow_blur: 20.0,
-            shadow_distance: 12.0,
+            shadow_opacity: 90.0,
+            shadow_blur: 15.0,
+            shadow_distance: 5.0,
             shadow_angle_deg: -45.0,
             curve_enabled: false,
             curve_strength: 0.0,
@@ -4010,9 +4010,9 @@ impl CaptionStyle {
     pub fn reset_shadow(&mut self) {
         self.shadow_enabled = false;
         self.shadow_color_rgba = [0, 0, 0, 255];
-        self.shadow_opacity = 80.0;
-        self.shadow_blur = 20.0;
-        self.shadow_distance = 12.0;
+        self.shadow_opacity = 90.0;
+        self.shadow_blur = 15.0;
+        self.shadow_distance = 5.0;
         self.shadow_angle_deg = -45.0;
     }
 
