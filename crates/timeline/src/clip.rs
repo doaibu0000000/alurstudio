@@ -17,13 +17,68 @@ pub const DEFAULT_TARGET_LOUDNESS_LUFS: f32 = -23.0;
 pub const LOUDNESS_GAIN_MIN_DB: f32 = -36.0;
 /// Maximum loudness normalization gain adjustment in dB.
 pub const LOUDNESS_GAIN_MAX_DB: f32 = 24.0;
+/// CapCut 10.0 default `Audio > Basic > Enhance voice` intensity (`SoundEditSettingSubView.qml`
+/// `VocalBeautifyViewModel.getDefaultSoundLevel()` = `75`).
+pub const ENHANCE_VOICE_DEFAULT_INTENSITY: u8 = 75;
+/// CapCut 10.0 `Enhance voice > Intensity` degree steps (`SoundEditSettingSubView.qml:621`:
+/// `degreeTable: [0, 25, 50, 75, 100]`, `stepSize: 25`).
+pub const ENHANCE_VOICE_DEGREE_STEPS: [u8; 5] = [0, 25, 50, 75, 100];
+/// Step increment for `Enhance voice > Intensity` (`SoundEditSettingSubView.qml:620`).
+pub const ENHANCE_VOICE_STEP: u8 = 25;
 
-/// Per-clip CapCut 10.0 `Audio > Basic` & `Normalize loudness` settings (`SoundEditSettingSubView.qml:219-491`):
+/// Snaps a raw `Enhance voice > Intensity` value (`0.0..=100.0`) to CapCut 10.0's exact
+/// `degreeTable` `[0, 25, 50, 75, 100]` (`SoundEditSettingSubView.qml:631-639`).
+#[must_use]
+pub fn snap_enhance_voice_intensity(raw: f32) -> u8 {
+    let clamped = if raw.is_finite() {
+        raw.clamp(0.0, 100.0)
+    } else {
+        f32::from(ENHANCE_VOICE_DEFAULT_INTENSITY)
+    };
+    let step = f32::from(ENHANCE_VOICE_STEP);
+    let count = (clamped / step).floor();
+    let rem = clamped - count * step;
+    let snapped = if rem >= step * 0.5 {
+        (count + 1.0) * step
+    } else {
+        count * step
+    };
+    (snapped.round() as i32).clamp(0, 100) as u8
+}
+
+/// Builds the FFmpeg broadcast studio-voice enhancement `-af` filter graph for `intensity` (`0..=100`):
+/// sub-bass rumble/pop removal, adaptive spectral denoise/de-reverb (`afftdn`), boxy-room cut (`260 Hz`),
+/// vocal presence boost (`3.2 kHz`), air shelf (`8 kHz`), speech leveling (`acompressor`), and brickwall
+/// safety limiter (`alimiter`). Returns `None` at `intensity == 0` (bypass).
+#[must_use]
+pub fn enhance_voice_ffmpeg_filter(intensity: u8) -> Option<String> {
+    let snapped = snap_enhance_voice_intensity(f32::from(intensity));
+    if snapped == 0 {
+        return None;
+    }
+    let s = (f32::from(snapped) / 100.0).clamp(0.0, 1.0);
+    let nr_db = 6.0 + 18.0 * s;
+    let mud_cut_db = -2.5 * s;
+    let presence_db = 3.5 * s;
+    let air_db = 1.5 * s;
+    let comp_ratio = 1.8 + 1.8 * s;
+    let comp_makeup = 1.2 + 2.0 * s;
+    Some(format!(
+        "highpass=f=85,lowpass=f=14500,afftdn=nr={nr_db:.1}:nf=-35:tn=1,\
+equalizer=f=260:t=q:w=1.2:g={mud_cut_db:.2},equalizer=f=3200:t=q:w=1.1:g={presence_db:.2},\
+treble=g={air_db:.2}:f=8000,acompressor=threshold=-20dB:ratio={comp_ratio:.2}:attack=8:release=120:makeup={comp_makeup:.2},\
+alimiter=limit=0.95"
+    ))
+}
+
+/// Per-clip CapCut 10.0 `Audio > Basic`, `Normalize loudness`, and `Enhance voice` settings
+/// (`SoundEditSettingSubView.qml:219-658`):
 /// - `basic_enabled`: `Basic` group checkbox (when `false`, bypasses Volume & Fade edits)
 /// - `fade_in_secs` / `fade_out_secs`: non-keyframeable fade envelope durations (`0.0..=min(10.0, clip_dur)`)
 /// - `volume_keyframes`: per-clip Volume dB keyframes (`QmlKeyframe.KFTypeVolume`)
 /// - `target_loudness_lufs` / `measured_loudness_lufs` / `normalize_gain_db`: EBU R128 `-23 LUFS`
-///   loudness normalization state (applied additively while keeping the `Volume` slider at `0.0dB`).
+///   loudness normalization state (applied additively while keeping the `Volume` slider at `0.0dB`)
+/// - `enhance_voice_intensity`: `Enhance voice > Intensity` degree value (`0/25/50/75/100`, default `75`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioBasicSettings {
     pub basic_enabled: bool,
@@ -33,6 +88,7 @@ pub struct AudioBasicSettings {
     pub target_loudness_lufs: f32,
     pub measured_loudness_lufs: Option<f32>,
     pub normalize_gain_db: f32,
+    pub enhance_voice_intensity: u8,
 }
 
 impl Default for AudioBasicSettings {
@@ -45,6 +101,7 @@ impl Default for AudioBasicSettings {
             target_loudness_lufs: DEFAULT_TARGET_LOUDNESS_LUFS,
             measured_loudness_lufs: None,
             normalize_gain_db: 0.0,
+            enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
         }
     }
 }
@@ -635,6 +692,7 @@ impl ClipExtendedMeta {
                 target_loudness_lufs: self.audio_basic.target_loudness_lufs,
                 measured_loudness_lufs: None,
                 normalize_gain_db: self.audio_basic.normalize_gain_db,
+                enhance_voice_intensity: self.audio_basic.enhance_voice_intensity,
             },
         }
     }
@@ -1079,6 +1137,38 @@ impl TimelineClip {
         mix(&mut h, &trim_in_ms.to_le_bytes());
         mix(&mut h, &trim_out_ms.to_le_bytes());
         h
+    }
+
+    /// Stable FNV-1a cache key for `Audio > Basic > Enhance voice` rendered WAV cache,
+    /// keyed by `(asset_path, trim_in, trim_out, enhance_voice_intensity)`.
+    #[must_use]
+    pub fn enhance_voice_signature(&self, asset_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"enhv_v1");
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        let intensity = snap_enhance_voice_intensity(f32::from(self.meta.audio_basic.enhance_voice_intensity));
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        mix(&mut h, &[intensity]);
+        h
+    }
+
+    /// Returns the active FFmpeg voice enhancement filter string when `quick_tools.enhance_voice`
+    /// is enabled and `enhance_voice_intensity > 0`; otherwise `None`.
+    #[must_use]
+    pub fn active_enhance_voice_filter(&self) -> Option<String> {
+        if !self.quick_tools.enhance_voice {
+            return None;
+        }
+        enhance_voice_ffmpeg_filter(self.meta.audio_basic.enhance_voice_intensity)
     }
 
     /// Effective linear gain for visual Timeline waveform bars at `timeline_secs`, combining
