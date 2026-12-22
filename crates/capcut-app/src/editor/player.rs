@@ -3887,26 +3887,79 @@ fn paint_player_caption_overlay(
                     .round()
                     .clamp(0.0, 255.0) as u8;
                 let plate_col = Color32::from_rgba_unmultiplied(br, bg, bb, bg_alpha);
-                let pad_x = (layout.style.background_padding_w * 0.25 * layout.scale).clamp(2.0, 24.0);
-                let pad_y = (layout.style.background_padding_h * 0.20 * layout.scale).clamp(1.0, 18.0);
-                let bg_rect = layout.draw_rect.expand2(Vec2::new(pad_x, pad_y));
-                let radius = (layout.style.background_radius * 0.35).clamp(0.0, 16.0);
-                if rot_deg.abs() < 1e-4 {
-                    frame_painter.rect_filled(bg_rect, CornerRadius::same(radius.round() as u8), plate_col);
+                let em = layout.desired_font_px.max(12.0);
+                let pad_x = ((layout.style.background_padding_w / 100.0) * em * 1.65).clamp(0.0, em * 2.2);
+                let pad_y = ((layout.style.background_padding_h / 100.0) * em * 1.15).clamp(0.0, em * 1.8);
+                // CapCut `TextFramePanel.qml:191,205`: `50%` = centered (`0.0`), `0%` = `-1.0`, `100%` = `+1.0`.
+                let norm_x = ((layout.style.background_offset_x - 50.0) / 50.0).clamp(-1.0, 1.0);
+                let norm_y = ((layout.style.background_offset_y - 50.0) / 50.0).clamp(-1.0, 1.0);
+                let shift = Vec2::new(norm_x * em * 0.9, norm_y * em * 0.9);
+                let paint_bg_plate = |r: Rect| {
+                    let min_dim = r.width().min(r.height()).max(1.0);
+                    let radius = ((layout.style.background_radius / 100.0) * (min_dim * 0.5))
+                        .clamp(0.0, min_dim * 0.5);
+                    if rot_deg.abs() < 1e-4 {
+                        frame_painter.rect_filled(r, CornerRadius::same(radius.round() as u8), plate_col);
+                    } else {
+                        let ang = rot_deg.to_radians();
+                        let (sa, ca_ang) = ang.sin_cos();
+                        let rot_c = |p: Pos2| {
+                            let d = p - pivot;
+                            Pos2::new(pivot.x + d.x * ca_ang - d.y * sa, pivot.y + d.x * sa + d.y * ca_ang)
+                        };
+                        let corners = vec![
+                            rot_c(r.left_top()),
+                            rot_c(r.right_top()),
+                            rot_c(r.right_bottom()),
+                            rot_c(r.left_bottom()),
+                        ];
+                        frame_painter.add(egui::Shape::convex_polygon(corners, plate_col, Stroke::NONE));
+                    }
+                };
+
+                if layout.style.background_wrap_mode == ::timeline::CaptionBackgroundWrapMode::Wrap
+                    && layout.vertical_columns.is_empty()
+                    && !layout.primary_lines.is_empty()
+                {
+                    let mut line_y = cursor_y;
+                    let n_lines = layout.primary_lines.len();
+                    for (idx, line) in layout.primary_lines.iter().enumerate() {
+                        let is_last = idx + 1 == n_lines;
+                        let revealed = ::timeline::slice_chars_by_fraction(
+                            line,
+                            layout.anim_frame.visible_char_frac,
+                            layout.anim_frame.show_typewriter_cursor && is_last,
+                        );
+                        let gal = layout_caption_line_scaled(
+                            &frame_painter,
+                            &revealed,
+                            &layout.font_id,
+                            layout.font_gpu_scale,
+                            primary_fill,
+                            layout.italic,
+                            layout.char_spacing_px,
+                        );
+                        let gw = (gal.size().x * layout.font_gpu_scale).max(4.0);
+                        let gh = (gal.size().y * layout.font_gpu_scale).max(em * 0.85);
+                        let lx = match layout.style.alignment {
+                            ::timeline::CaptionTextAlignment::Left
+                            | ::timeline::CaptionTextAlignment::VerticalLeft => box_left_x,
+                            ::timeline::CaptionTextAlignment::Right
+                            | ::timeline::CaptionTextAlignment::VerticalRight => box_right_x - gw,
+                            _ => cx - gw * 0.5,
+                        };
+                        let lr = Rect::from_min_size(Pos2::new(lx, line_y), Vec2::new(gw, gh))
+                            .expand2(Vec2::new(pad_x, pad_y))
+                            .translate(shift);
+                        paint_bg_plate(lr);
+                        line_y += if !is_last { layout.line_pitch } else { gh };
+                    }
                 } else {
-                    let ang = rot_deg.to_radians();
-                    let (sa, ca_ang) = ang.sin_cos();
-                    let rot_c = |p: Pos2| {
-                        let d = p - pivot;
-                        Pos2::new(pivot.x + d.x * ca_ang - d.y * sa, pivot.y + d.x * sa + d.y * ca_ang)
-                    };
-                    let corners = vec![
-                        rot_c(bg_rect.left_top()),
-                        rot_c(bg_rect.right_top()),
-                        rot_c(bg_rect.right_bottom()),
-                        rot_c(bg_rect.left_bottom()),
-                    ];
-                    frame_painter.add(egui::Shape::convex_polygon(corners, plate_col, Stroke::NONE));
+                    let bg_rect = layout
+                        .draw_rect
+                        .expand2(Vec2::new(pad_x, pad_y))
+                        .translate(shift);
+                    paint_bg_plate(bg_rect);
                 }
             }
 

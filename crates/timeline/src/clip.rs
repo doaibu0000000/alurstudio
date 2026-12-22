@@ -3696,6 +3696,14 @@ pub const CAPTION_FIXED_WIDTH_MIN_NORM: f32 = 0.08;
 /// Maximum explicit caption wrap width relative to Player canvas width (`leftHandle`/`rightHandle`).
 pub const CAPTION_FIXED_WIDTH_MAX_NORM: f32 = 1.80;
 
+/// CapCut 10.0 `TextFramePanel.qml` `FrameWrappingType` (`Square` uniform plate vs `Wrap` per-line plate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptionBackgroundWrapMode {
+    #[default]
+    Square,
+    Wrap,
+}
+
 /// CapCut 10.0 `Captions > Text > Basic` & `Text > Basic` styling state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptionStyle {
@@ -3753,13 +3761,16 @@ pub struct CaptionStyle {
     pub stroke_enabled: bool,
     pub stroke_color_rgba: [u8; 4],
     pub stroke_thickness: f32,
-    /// `Background` section enable toggle + plate geometry parameters.
+    /// `Background` section enable toggle + plate geometry parameters (`TextFramePanel.qml`).
     pub background_enabled: bool,
+    pub background_wrap_mode: CaptionBackgroundWrapMode,
     pub background_color_rgba: [u8; 4],
     pub background_opacity: f32,
     pub background_radius: f32,
     pub background_padding_w: f32,
     pub background_padding_h: f32,
+    pub background_offset_y: f32,
+    pub background_offset_x: f32,
     /// `Glow` section enable toggle + halo parameters.
     pub glow_enabled: bool,
     pub glow_color_rgba: [u8; 4],
@@ -3833,11 +3844,14 @@ impl Default for CaptionStyle {
             stroke_color_rgba: [0, 0, 0, 255],
             stroke_thickness: 40.0,
             background_enabled: false,
+            background_wrap_mode: CaptionBackgroundWrapMode::Square,
             background_color_rgba: [0, 0, 0, 255],
             background_opacity: 100.0,
-            background_radius: 12.0,
-            background_padding_w: 16.0,
-            background_padding_h: 10.0,
+            background_radius: 0.0,
+            background_padding_w: 14.0,
+            background_padding_h: 14.0,
+            background_offset_y: 50.0,
+            background_offset_x: 50.0,
             glow_enabled: false,
             glow_color_rgba: [255, 255, 255, 255],
             glow_intensity: 50.0,
@@ -3892,11 +3906,14 @@ impl CaptionStyle {
         }
         if let Some((col, op)) = spec.background_rgba {
             self.background_enabled = true;
+            self.background_wrap_mode = CaptionBackgroundWrapMode::Square;
             self.background_color_rgba = col;
             self.background_opacity = op;
             self.background_radius = 12.0;
             self.background_padding_w = 14.0;
             self.background_padding_h = 14.0;
+            self.background_offset_y = 50.0;
+            self.background_offset_x = 50.0;
         }
         if let Some((col, intensity, range)) = spec.glow_rgba {
             self.glow_enabled = true;
@@ -3934,13 +3951,33 @@ impl CaptionStyle {
         self.stroke_thickness = 40.0;
     }
 
+    /// Exact CapCut `TextFramePanel.qml:58-60` `defaultFrameCircleAngle(type)` (`0%` Square, `30%` Wrap).
+    #[must_use]
+    pub const fn default_background_radius(mode: CaptionBackgroundWrapMode) -> f32 {
+        match mode {
+            CaptionBackgroundWrapMode::Square => 0.0,
+            CaptionBackgroundWrapMode::Wrap => 30.0,
+        }
+    }
+
+    /// Switches `Background` wrapping mode and syncs `Rounded rectangle` default (`TextFramePanel.qml:158-160`).
+    pub fn set_background_wrap_mode(&mut self, mode: CaptionBackgroundWrapMode) {
+        if self.background_wrap_mode != mode {
+            self.background_wrap_mode = mode;
+            self.background_radius = Self::default_background_radius(mode);
+        }
+    }
+
     pub fn reset_background(&mut self) {
         self.background_enabled = false;
+        self.background_wrap_mode = CaptionBackgroundWrapMode::Square;
         self.background_color_rgba = [0, 0, 0, 255];
         self.background_opacity = 100.0;
-        self.background_radius = 12.0;
-        self.background_padding_w = 16.0;
-        self.background_padding_h = 10.0;
+        self.background_radius = 0.0;
+        self.background_padding_w = 14.0;
+        self.background_padding_h = 14.0;
+        self.background_offset_y = 50.0;
+        self.background_offset_x = 50.0;
     }
 
     pub fn reset_glow(&mut self) {

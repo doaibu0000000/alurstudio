@@ -2454,6 +2454,70 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if bg_exp {
+                // Exact CapCut `TextFramePanel.qml:230-285` style selector cards (`62×62`, `r=8`, `16px` gap,
+                // `40×40` `text_background_square.svg` / `text_background_wrap.svg`, `1.5px` cyan selected border).
+                let card_sz = 62.0_f32;
+                let card_gap = 16.0_f32;
+                let card_y = y;
+                let uv_card = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                for (ci, (mode, icon_tex, tip)) in [
+                    (
+                        ::timeline::CaptionBackgroundWrapMode::Square,
+                        editor_icons.text_bg_square.id(),
+                        "Uniform rectangle background",
+                    ),
+                    (
+                        ::timeline::CaptionBackgroundWrapMode::Wrap,
+                        editor_icons.text_bg_wrap.id(),
+                        "Line-wrapped background",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let cr = Rect::from_min_size(
+                        Pos2::new((left_x + (ci as f32) * (card_sz + card_gap)).round(), card_y.round()),
+                        Vec2::splat(card_sz),
+                    );
+                    let c_resp = ui
+                        .interact(cr, egui::Id::NULL.with(("ed_cap_bg_style", ci)), Sense::click())
+                        .on_hover_text(tip);
+                    if c_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let selected = cur_style.background_wrap_mode == mode;
+                    let fill_col = if c_resp.hovered() { ctrl_hover } else { ctrl_fill };
+                    let alpha_u8 = if cur_style.background_enabled { 255 } else { 115 };
+                    ui.painter().rect_filled(cr, CornerRadius::same(8), fill_col);
+                    let icon_r = Rect::from_center_size(cr.center().round(), Vec2::splat(40.0));
+                    ui.painter().image(
+                        icon_tex,
+                        icon_r,
+                        uv_card,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8),
+                    );
+                    if selected {
+                        let cyan = rgb(EditorPalette::BRAND_CYAN);
+                        ui.painter().rect_stroke(
+                            cr,
+                            CornerRadius::same(8),
+                            Stroke::new(
+                                1.5,
+                                Color32::from_rgba_unmultiplied(cyan.r(), cyan.g(), cyan.b(), alpha_u8),
+                            ),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if c_resp.clicked() {
+                        cur_style.set_background_wrap_mode(mode);
+                        cur_style.background_enabled = true;
+                        style_changed = true;
+                        font_size_instant_commit = true;
+                        font_size_pause_playback = true;
+                    }
+                }
+                y += 78.0;
+
                 let (bg_anc, bg_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
@@ -2487,21 +2551,36 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 y += 38.0;
-                for (sid, lbl, val, max_v, sfx) in [
-                    ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100, "%"),
-                    ("ed_cap_bg_rad", "Corner radius", cur_style.background_radius.round() as i32, 100, "%"),
-                    ("ed_cap_bg_w", "Width", cur_style.background_padding_w.round() as i32, 100, "%"),
-                    ("ed_cap_bg_h", "Height", cur_style.background_padding_h.round() as i32, 100, "%"),
+                let default_rad = ::timeline::CaptionStyle::default_background_radius(cur_style.background_wrap_mode)
+                    .round() as i32;
+                for (sid, lbl, val, def_v) in [
+                    ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100),
+                    ("ed_cap_bg_rad", "Rounded rectangle", cur_style.background_radius.round() as i32, default_rad),
+                    ("ed_cap_bg_h", "Height", cur_style.background_padding_h.round() as i32, 14),
+                    ("ed_cap_bg_w", "Width", cur_style.background_padding_w.round() as i32, 14),
+                    ("ed_cap_bg_yoff", "Y-offset", cur_style.background_offset_y.round() as i32, 50),
+                    ("ed_cap_bg_xoff", "X-offset", cur_style.background_offset_x.round() as i32, 50),
                 ] {
-                    if let Some(nv) = paint_slider_num_stepper_kf(
-                        ui, left_x, right_x, y, sid, lbl, val, 0, max_v, sfx,
+                    let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 3.0), Vec2::new(140.0, 16.0));
+                    let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((sid, "lbl_dbl")), Sense::click());
+                    let reset_to = if (lbl_resp.double_clicked() || lbl_resp.triple_clicked()) && val != def_v {
+                        Some(def_v)
+                    } else {
+                        None
+                    };
+                    let changed = paint_slider_num_stepper_kf(
+                        ui, left_x, right_x, y, sid, lbl, val, 0, 100, "%",
                         cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
-                    ) {
+                    )
+                    .or(reset_to);
+                    if let Some(nv) = changed {
                         match sid {
                             "ed_cap_bg_op" => cur_style.background_opacity = nv as f32,
                             "ed_cap_bg_rad" => cur_style.background_radius = nv as f32,
+                            "ed_cap_bg_h" => cur_style.background_padding_h = nv as f32,
                             "ed_cap_bg_w" => cur_style.background_padding_w = nv as f32,
-                            _ => cur_style.background_padding_h = nv as f32,
+                            "ed_cap_bg_yoff" => cur_style.background_offset_y = nv as f32,
+                            _ => cur_style.background_offset_x = nv as f32,
                         }
                         cur_style.background_enabled = true;
                         style_changed = true;
