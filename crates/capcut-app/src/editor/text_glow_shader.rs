@@ -633,6 +633,166 @@ pub(super) fn paint_optical_caption_glow(
     painter.image(tex.id(), target_rect, uv, tint);
 }
 
+/// Evaluates CapCut 10.0 `Shadow` optical separable 2D Gaussian blur alpha field (`0..=1`)
+/// matching `TextShadowPanel.qml` (`Bluriness` `0..=100%`, internal smoothing `val * 3 / 100`).
+pub(super) fn evaluate_capcut_shadow_field(
+    src_mask: &[f32],
+    w: usize,
+    h: usize,
+    px_per_screen_pt: f32,
+    desired_font_px: f32,
+    blur_pct: f32,
+) -> Vec<f32> {
+    let blur_norm = (blur_pct / 100.0).clamp(0.0, 1.0);
+    let screen_sigma = (blur_norm * desired_font_px * 0.28).clamp(0.5, 22.0);
+    let buf_sigma = (screen_sigma * px_per_screen_pt).clamp(0.45, 24.0);
+    gaussian_blur_separable_rect(src_mask, w, h, buf_sigma)
+}
+
+/// Paints CapCut 10.0's optical GPU-cached drop shadow (`Color`, `Opacity`, `Bluriness`,
+/// `Distance`, `Angle`) behind foreground text with smooth separable Gaussian blur.
+///
+/// The blurred mask is uploaded as pure white RGB + Gaussian alpha and tinted/shifted on the GPU,
+/// so dragging `Color`, `Opacity`, `Distance`, or `Angle` updates in O(1) without re-blurring.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_optical_caption_shadow(
+    painter: &egui::Painter,
+    frame_rect: Rect,
+    draw_rect: Rect,
+    pivot: Pos2,
+    rot_deg: f32,
+    desired_font_px: f32,
+    lines: &[GlowLineGlyphs],
+    style: &CaptionStyle,
+    opacity_mul: f32,
+) {
+    if !style.shadow_enabled
+        || style.shadow_blur <= 0.5
+        || lines.is_empty()
+        || opacity_mul <= 0.001
+        || style.shadow_opacity <= 0.1
+        || !frame_rect.is_positive()
+    {
+        return;
+    }
+    let ctx = painter.ctx();
+
+    let blur_norm = (style.shadow_blur / 100.0).clamp(0.0, 1.0);
+    let screen_sigma = (blur_norm * desired_font_px * 0.28).clamp(0.5, 22.0);
+    let rot_extra = if rot_deg.abs() > 1e-3 {
+        draw_rect.width().max(draw_rect.height()) * 0.5
+    } else {
+        0.0
+    };
+    let pad = (screen_sigma * 3.0 + 6.0 + rot_extra).clamp(10.0, 120.0);
+    let base_rect = draw_rect.expand(pad);
+    if !base_rect.is_positive() {
+        return;
+    }
+    let max_dim = base_rect.width().max(base_rect.height()).max(1.0);
+    let scale = (320.0 / max_dim).min(1.0);
+    let buf_w = (base_rect.width() * scale).round().clamp(24.0, 320.0) as usize;
+    let buf_h = (base_rect.height() * scale).round().clamp(16.0, 320.0) as usize;
+
+    let mut hasher = DefaultHasher::new();
+    (buf_w, buf_h).hash(&mut hasher);
+    (base_rect.width().round() as i32, base_rect.height().round() as i32).hash(&mut hasher);
+    ((draw_rect.min.x - base_rect.min.x).round() as i32).hash(&mut hasher);
+    ((draw_rect.min.y - base_rect.min.y).round() as i32).hash(&mut hasher);
+    (rot_deg * 10.0).round().to_bits().hash(&mut hasher);
+    (desired_font_px * 10.0).round().to_bits().hash(&mut hasher);
+    (style.shadow_blur.round() as i32).hash(&mut hasher);
+    style.font_family.hash(&mut hasher);
+    style.bold.hash(&mut hasher);
+    style.italic.hash(&mut hasher);
+    (style.char_spacing.round() as i32).hash(&mut hasher);
+    match style.alignment {
+        CaptionTextAlignment::Left => 0u8,
+        CaptionTextAlignment::Center => 1,
+        CaptionTextAlignment::Right => 2,
+        CaptionTextAlignment::VerticalLeft => 3,
+        CaptionTextAlignment::VerticalCenter => 4,
+        CaptionTextAlignment::VerticalRight => 5,
+    }
+    .hash(&mut hasher);
+    for l in lines {
+        l.galley.job.text.hash(&mut hasher);
+        ((l.local_pos.x - base_rect.min.x).round() as i32).hash(&mut hasher);
+        ((l.local_pos.y - base_rect.min.y).round() as i32).hash(&mut hasher);
+    }
+    let key = hasher.finish();
+
+    let cache_id = egui::Id::NULL.with("ed_cap_optical_shadow_tex_cache_v1");
+    let cached_tex: Option<TextureHandle> = ctx.data(|d| {
+        d.get_temp::<GlowTextureCache>(cache_id).and_then(|c| {
+            c.entries
+                .iter()
+                .find(|e| e.key == key && (e.target_rect.size() - base_rect.size()).length() < 1.0)
+                .map(|e| e.tex.clone())
+        })
+    });
+
+    let tex = if let Some(t) = cached_tex {
+        t
+    } else {
+        let src_mask = blit_galleys_to_alpha_mask(ctx, lines, base_rect, pivot, rot_deg, buf_w, buf_h);
+        let px_per_pt = (buf_w as f32) / base_rect.width().max(1.0);
+        let field = evaluate_capcut_shadow_field(
+            &src_mask,
+            buf_w,
+            buf_h,
+            px_per_pt,
+            desired_font_px,
+            style.shadow_blur,
+        );
+        let mut pixels = Vec::with_capacity(buf_w * buf_h);
+        for &a_f in &field {
+            let a_u8 = (a_f * 255.0).round().clamp(0.0, 255.0) as u8;
+            pixels.push(Color32::from_rgba_unmultiplied(255, 255, 255, a_u8));
+        }
+        let img = ColorImage::new([buf_w, buf_h], pixels);
+        let handle = ctx.load_texture(format!("ed_cap_shadow_{key:016x}"), img, TextureOptions::LINEAR);
+        ctx.data_mut(|d| {
+            let mut cache = d.get_temp::<GlowTextureCache>(cache_id).unwrap_or_default();
+            if cache.entries.len() >= MAX_CACHE_ENTRIES {
+                cache.entries.remove(0);
+            }
+            cache.entries.push(CachedGlowEntry {
+                key,
+                tex: handle.clone(),
+                target_rect: base_rect,
+            });
+            d.insert_temp(cache_id, cache);
+        });
+        handle
+    };
+
+    let scale_f = (desired_font_px / 18.0).clamp(0.6, 3.2);
+    let base_off_local = if style.shadow_distance <= 0.05 {
+        egui::Vec2::ZERO
+    } else {
+        let rad = style.shadow_angle_deg.to_radians();
+        let dist = (style.shadow_distance * 0.24 * scale_f).clamp(0.5, 48.0);
+        egui::Vec2::new(rad.cos() * dist, -rad.sin() * dist)
+    };
+    let base_off = if rot_deg.abs() >= 1e-4 {
+        let (s, c) = rot_deg.to_radians().sin_cos();
+        egui::Vec2::new(
+            base_off_local.x * c - base_off_local.y * s,
+            base_off_local.x * s + base_off_local.y * c,
+        )
+    } else {
+        base_off_local
+    };
+    let [sr, sg, sb, sa] = style.shadow_color_rgba;
+    let eff_a = (f32::from(sa) * (style.shadow_opacity / 100.0) * opacity_mul)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let tint = Color32::from_rgba_unmultiplied(sr, sg, sb, eff_a);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    painter.image(tex.id(), base_rect.translate(base_off), uv, tint);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,6 +821,15 @@ mod tests {
         assert!(
             halo_near > halo_mid && halo_mid > halo_far && halo_near < 0.72 && halo_near > 0.12,
             "halo_near={halo_near} halo_mid={halo_mid} halo_far={halo_far}"
+        );
+
+        let shadow = evaluate_capcut_shadow_field(&mask, w, h, 1.0, 28.0, 15.0);
+        let sh_core = shadow[45 * w + 80];
+        let sh_edge = shadow[45 * w + 55];
+        let sh_far = shadow[45 * w + 38];
+        assert!(
+            sh_core > 0.90 && sh_core > sh_edge && sh_edge > sh_far && sh_far < 0.05,
+            "sh_core={sh_core} sh_edge={sh_edge} sh_far={sh_far}"
         );
     }
 }

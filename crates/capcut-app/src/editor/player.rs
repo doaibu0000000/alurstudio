@@ -2459,40 +2459,21 @@ fn paint_centered_caption_line(
     }
 
     if style.shadow_enabled {
-        let [sr, sg, sb, sa] = style.shadow_color_rgba;
-        let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round().clamp(0.0, 255.0) as u8);
-        let scale_f = (desired_px / 18.0).clamp(0.6, 3.2);
-        let base_off = if style.shadow_distance <= 0.05 {
-            Vec2::ZERO
-        } else {
-            let rad = style.shadow_angle_deg.to_radians();
-            let dist = (style.shadow_distance * 0.22 * scale_f).clamp(0.8, 28.0);
-            Vec2::new(rad.cos() * dist, -rad.sin() * dist)
-        };
-        let blur = (style.shadow_blur * 0.08 * scale_f).clamp(0.0, 10.0);
-        if blur > 0.5 {
-            // Multi-ring soft Gaussian-like fuzzy shadow (handles CapCut Preset 04 `blur=50, distance=0`).
-            for (rad_frac, alpha_frac) in [(1.0_f32, 0.20_f32), (0.55, 0.36)] {
-                let pass_a = ((sh_a as f32) * alpha_frac).round().clamp(0.0, 255.0) as u8;
-                let pass_col = Color32::from_rgba_unmultiplied(sr, sg, sb, pass_a);
-                let sg_gal = layout_caption_line_scaled(
-                    painter,
-                    line,
-                    font_id,
-                    gpu_scale,
-                    pass_col,
-                    italic,
-                    char_spacing_px,
-                );
-                let br = blur * rad_frac;
-                for k in 0..12 {
-                    let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
-                    let (sy, cx) = theta.sin_cos();
-                    draw_galley_at(sg_gal.clone(), local_pos + base_off + Vec2::new(cx * br, sy * br));
-                }
-            }
-        }
-        if blur <= 0.5 || base_off.length_sq() > 0.01 {
+        // Blurry drop shadows (`shadow_blur > 0.5`) are rendered smoothly via CapCut's optical
+        // separable Gaussian shadow pass (`paint_optical_caption_shadow`); crisp `Bluriness = 0%`
+        // shadows draw a sharp single-pass offset glyph directly here.
+        if style.shadow_blur <= 0.5 {
+            let [sr, sg, sb, sa] = style.shadow_color_rgba;
+            let sh_a =
+                mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round().clamp(0.0, 255.0) as u8);
+            let scale_f = (desired_px / 18.0).clamp(0.6, 3.2);
+            let base_off = if style.shadow_distance <= 0.05 {
+                Vec2::ZERO
+            } else {
+                let rad = style.shadow_angle_deg.to_radians();
+                let dist = (style.shadow_distance * 0.24 * scale_f).clamp(0.5, 48.0);
+                Vec2::new(rad.cos() * dist, -rad.sin() * dist)
+            };
             let sh_gal = layout_caption_line_scaled(
                 painter,
                 line,
@@ -3936,10 +3917,13 @@ fn paint_player_caption_overlay(
                 }
             }
 
-            // CapCut 10.0 optical GPU-cached Glow pass (`Rays` radial zoom-blur / `Halo` multi-octave
-            // gamma-2.2 Gaussian bloom) rendered behind razor-sharp foreground text (`d5063a96.png`, `52847860.png`).
-            if layout.style.glow_enabled {
-                let mut glow_lines: Vec<super::text_glow_shader::GlowLineGlyphs> = Vec::new();
+            // CapCut 10.0 optical GPU-cached Glow (`Rays` / `Halo`) and separable Gaussian Shadow
+            // passes rendered behind razor-sharp foreground text (`d5063a96.png`, `52847860.png`, `59eac084.png`).
+            let is_curved_text = layout.style.curve_enabled && layout.style.curve_strength.abs() > 0.5;
+            let needs_optical_shadow =
+                layout.style.shadow_enabled && layout.style.shadow_blur > 0.5 && !is_curved_text;
+            if layout.style.glow_enabled || needs_optical_shadow {
+                let mut optical_lines: Vec<super::text_glow_shader::GlowLineGlyphs> = Vec::new();
                 if !layout.vertical_columns.is_empty() {
                     let max_col_h = layout
                         .vertical_col_heights
@@ -3970,8 +3954,8 @@ fn paint_player_caption_overlay(
                                 layout.italic,
                                 0.0,
                             );
-                            let gw = gal.size().x * layout.font_gpu_scale;
-                            glow_lines.push(super::text_glow_shader::GlowLineGlyphs {
+                            let gw = gal.size().x;
+                            optical_lines.push(super::text_glow_shader::GlowLineGlyphs {
                                 galley: gal,
                                 local_pos: Pos2::new((col_cx - gw * 0.5).round(), gy),
                                 gpu_scale: layout.font_gpu_scale,
@@ -4000,7 +3984,7 @@ fn paint_player_caption_overlay(
                                 layout.italic,
                                 layout.char_spacing_px,
                             );
-                            let sz = gal.size() * layout.font_gpu_scale;
+                            let sz = gal.size();
                             let lx = match layout.style.alignment {
                                 ::timeline::CaptionTextAlignment::Left
                                 | ::timeline::CaptionTextAlignment::VerticalLeft => box_left_x.round(),
@@ -4008,7 +3992,7 @@ fn paint_player_caption_overlay(
                                 | ::timeline::CaptionTextAlignment::VerticalRight => (box_right_x - sz.x).round(),
                                 _ => (cx - sz.x * 0.5).round(),
                             };
-                            glow_lines.push(super::text_glow_shader::GlowLineGlyphs {
+                            optical_lines.push(super::text_glow_shader::GlowLineGlyphs {
                                 galley: gal,
                                 local_pos: Pos2::new(lx, gy),
                                 gpu_scale: layout.font_gpu_scale,
@@ -4020,17 +4004,32 @@ fn paint_player_caption_overlay(
                         }
                     }
                 }
-                super::text_glow_shader::paint_optical_caption_glow(
-                    &frame_painter,
-                    frame_rect,
-                    layout.draw_rect,
-                    pivot,
-                    rot_deg,
-                    layout.desired_font_px,
-                    &glow_lines,
-                    &layout.style,
-                    opacity_mul,
-                );
+                if layout.style.glow_enabled {
+                    super::text_glow_shader::paint_optical_caption_glow(
+                        &frame_painter,
+                        frame_rect,
+                        layout.draw_rect,
+                        pivot,
+                        rot_deg,
+                        layout.desired_font_px,
+                        &optical_lines,
+                        &layout.style,
+                        opacity_mul,
+                    );
+                }
+                if needs_optical_shadow {
+                    super::text_glow_shader::paint_optical_caption_shadow(
+                        &frame_painter,
+                        frame_rect,
+                        layout.draw_rect,
+                        pivot,
+                        rot_deg,
+                        layout.desired_font_px,
+                        &optical_lines,
+                        &layout.style,
+                        opacity_mul,
+                    );
+                }
             }
 
             if !layout.vertical_columns.is_empty() {

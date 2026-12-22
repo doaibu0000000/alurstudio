@@ -2852,16 +2852,25 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 y += 38.0;
-                for (sid, lbl, val, min_v, max_v, sfx) in [
-                    ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%"),
-                    ("ed_cap_sh_blur", "Blur", cur_style.shadow_blur.round() as i32, 0, 100, "%"),
-                    ("ed_cap_sh_dist", "Distance", cur_style.shadow_distance.round() as i32, 0, 100, ""),
-                    ("ed_cap_sh_ang", "Angle", cur_style.shadow_angle_deg.round() as i32, -180, 180, "°"),
+                for (sid, lbl, val, min_v, max_v, sfx, def_v, dual_way, kf_enabled) in [
+                    ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%", 90, false, true),
+                    ("ed_cap_sh_blur", "Bluriness", cur_style.shadow_blur.round() as i32, 0, 100, "%", 15, false, true),
+                    ("ed_cap_sh_dist", "Distance", cur_style.shadow_distance.round() as i32, 0, 100, "", 5, false, false),
+                    ("ed_cap_sh_ang", "Angle", cur_style.shadow_angle_deg.round() as i32, -180, 180, "°", -45, true, false),
                 ] {
-                    if let Some(nv) = paint_slider_num_stepper_kf(
-                        ui, left_x, right_x, y, sid, lbl, val, min_v, max_v, sfx,
+                    let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 3.0), Vec2::new(120.0, 16.0));
+                    let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((sid, "lbl_dbl")), Sense::click());
+                    let reset_to = if (lbl_resp.double_clicked() || lbl_resp.triple_clicked()) && val != def_v {
+                        Some(def_v)
+                    } else {
+                        None
+                    };
+                    if let Some(nv) = paint_slider_num_stepper_kf_ex(
+                        ui, left_x, right_x, y, sid, lbl, val, min_v, max_v, sfx, dual_way, kf_enabled,
                         cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
-                    ) {
+                    )
+                    .or(reset_to)
+                    {
                         match sid {
                             "ed_cap_sh_op" => cur_style.shadow_opacity = nv as f32,
                             "ed_cap_sh_blur" => cur_style.shadow_blur = nv as f32,
@@ -4578,11 +4587,57 @@ fn paint_keyframe_cluster_live(
     has_next: bool,
     editor_icons: &EditorIconTextures,
 ) -> KeyframeClusterAction {
+    paint_keyframe_cluster_live_ex(
+        ui,
+        right_x,
+        center_y,
+        id_salt,
+        has_current,
+        has_prev,
+        has_next,
+        true,
+        editor_icons,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_keyframe_cluster_live_ex(
+    ui: &mut egui::Ui,
+    right_x: f32,
+    center_y: f32,
+    id_salt: &str,
+    has_current: bool,
+    has_prev: bool,
+    has_next: bool,
+    enabled: bool,
+    editor_icons: &EditorIconTextures,
+) -> KeyframeClusterAction {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let cy = center_y.round();
     let prev_r = Rect::from_center_size(Pos2::new((right_x - 28.0).round(), cy), Vec2::new(10.0, 16.0));
     let dia_r = Rect::from_center_size(Pos2::new((right_x - 16.0).round(), cy), Vec2::new(14.0, 17.0));
     let next_r = Rect::from_center_size(Pos2::new((right_x - 4.0).round(), cy), Vec2::new(10.0, 16.0));
+
+    let left_icon_r = Rect::from_center_size(prev_r.center(), Vec2::new(6.0, 16.0));
+    let dia_icon_r = Rect::from_center_size(dia_r.center(), Vec2::new(12.0, 17.0));
+    let right_icon_r = Rect::from_center_size(next_r.center(), Vec2::new(6.0, 16.0));
+
+    if !enabled {
+        // Exact CapCut `VEKeyFrame { keyFrameEnabled: false }` (e.g. `Shadow > Distance` & `Angle`):
+        // dimmed non-interactive `< ◇ >` cluster matching `cbf26050.png` & `59eac084.png`.
+        let dim = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 96);
+        ui.painter()
+            .image(editor_icons.kf_left_inactive.id(), left_icon_r, uv, dim);
+        ui.painter()
+            .image(editor_icons.kf_add_unhovered.id(), dia_icon_r, uv, dim);
+        ui.painter()
+            .image(editor_icons.kf_right_inactive.id(), right_icon_r, uv, dim);
+        return KeyframeClusterAction {
+            prev_clicked: false,
+            toggle_clicked: false,
+            next_clicked: false,
+        };
+    }
 
     let prev_resp = ui.interact(prev_r, egui::Id::NULL.with((id_salt, "prev")), Sense::click());
     let dia_resp = ui.interact(dia_r, egui::Id::NULL.with(id_salt), Sense::click());
@@ -4600,7 +4655,6 @@ fn paint_keyframe_cluster_live(
     } else {
         editor_icons.kf_left_inactive.id()
     };
-    let left_icon_r = Rect::from_center_size(prev_r.center(), Vec2::new(6.0, 16.0));
     ui.painter().image(
         left_tex,
         left_icon_r,
@@ -4614,7 +4668,6 @@ fn paint_keyframe_cluster_live(
         (false, true) => editor_icons.kf_add_hovered.id(),
         (false, false) => editor_icons.kf_add_unhovered.id(),
     };
-    let dia_icon_r = Rect::from_center_size(dia_r.center(), Vec2::new(12.0, 17.0));
     ui.painter().image(dia_tex, dia_icon_r, uv, Color32::WHITE);
 
     let right_tex = if has_next {
@@ -4622,7 +4675,6 @@ fn paint_keyframe_cluster_live(
     } else {
         editor_icons.kf_right_inactive.id()
     };
-    let right_icon_r = Rect::from_center_size(next_r.center(), Vec2::new(6.0, 16.0));
     ui.painter().image(
         right_tex,
         right_icon_r,
@@ -5123,6 +5175,51 @@ fn paint_slider_num_stepper_kf(
     ctrl_hover: Color32,
     editor_icons: &EditorIconTextures,
 ) -> Option<i32> {
+    paint_slider_num_stepper_kf_ex(
+        ui,
+        left_x,
+        right_x,
+        y,
+        id_salt,
+        label,
+        value,
+        min,
+        max,
+        suffix,
+        false,
+        true,
+        cleartype_text,
+        lbl_fg,
+        panel_bg,
+        box_dark_bg,
+        ctrl_fill,
+        ctrl_hover,
+        editor_icons,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_slider_num_stepper_kf_ex(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    right_x: f32,
+    y: f32,
+    id_salt: &str,
+    label: &str,
+    value: i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+    dual_way: bool,
+    kf_enabled: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    lbl_fg: Color32,
+    panel_bg: Color32,
+    box_dark_bg: Color32,
+    ctrl_fill: Color32,
+    ctrl_hover: Color32,
+    editor_icons: &EditorIconTextures,
+) -> Option<i32> {
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(left_x, (y + 5.0).round()),
@@ -5167,18 +5264,41 @@ fn paint_slider_num_stepper_kf(
         }
     }
     let cy = slider_r.center().y.round();
-    let norm = (((updated.unwrap_or(value) - min) as f32) / ((max - min).max(1) as f32)).clamp(0.0, 1.0);
+    let cur_v = updated.unwrap_or(value);
+    let norm = (((cur_v - min) as f32) / ((max - min).max(1) as f32)).clamp(0.0, 1.0);
     let tx = (slider_r.min.x + thumb_r + norm * span).round();
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(slider_r.min.x, cy - 1.0), Vec2::new(slider_r.width(), 2.0)),
         CornerRadius::same(1),
         Color32::from_rgb(0x40, 0x40, 0x40),
     );
-    ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(slider_r.min.x, cy - 1.0), Vec2::new((tx - slider_r.min.x).max(0.0), 2.0)),
-        CornerRadius::same(1),
-        Color32::WHITE,
-    );
+    if dual_way && min < 0 && max > 0 {
+        // Exact CapCut `VESpinBoxSlider.SliderType.DualWay` (`TextShadowPanel.qml:370`, `59eac084.png`):
+        // white active fill runs strictly between `0` center and the thumb, with a `1×8` vertical
+        // white tick mark anchored at `0`.
+        let zero_norm = (((0 - min) as f32) / ((max - min).max(1) as f32)).clamp(0.0, 1.0);
+        let zx = (slider_r.min.x + thumb_r + zero_norm * span).round();
+        let fill_x0 = zx.min(tx);
+        let fill_w = (zx.max(tx) - fill_x0).max(0.0);
+        if fill_w > 0.5 {
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(fill_x0, cy - 1.0), Vec2::new(fill_w, 2.0)),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+        }
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(zx - 0.5, cy - 4.0), Vec2::new(1.0, 8.0)),
+            CornerRadius::ZERO,
+            Color32::WHITE,
+        );
+    } else {
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(slider_r.min.x, cy - 1.0), Vec2::new((tx - slider_r.min.x).max(0.0), 2.0)),
+            CornerRadius::same(1),
+            Color32::WHITE,
+        );
+    }
     ui.painter().image(
         editor_icons.player_scale_slider.id(),
         Rect::from_center_size(Pos2::new(tx, cy), Vec2::new(8.0, 12.0)),
@@ -5190,7 +5310,7 @@ fn paint_slider_num_stepper_kf(
         ui,
         box_r,
         id_salt,
-        updated.unwrap_or(value),
+        cur_v,
         min,
         max,
         suffix,
@@ -5202,7 +5322,17 @@ fn paint_slider_num_stepper_kf(
     ) {
         updated = Some(v);
     }
-    let _ = paint_keyframe_cluster_live(ui, right_x, cy, &format!("{id_salt}_kf"), false, false, false, editor_icons);
+    let _ = paint_keyframe_cluster_live_ex(
+        ui,
+        right_x,
+        cy,
+        &format!("{id_salt}_kf"),
+        false,
+        false,
+        false,
+        kf_enabled,
+        editor_icons,
+    );
     updated
 }
 
