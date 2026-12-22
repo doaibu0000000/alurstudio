@@ -2349,16 +2349,22 @@ pub(super) fn show_media_panel(
                         } else {
                             rgb(EditorPalette::TEXT_PRIMARY)
                         };
-                        let weight = CtWeight::Medium;
+                        // Exact CapCut 10.0 `VETreeNewMainCellItem.qml:23` & `VETreeNewSubCellItem.qml:99`:
+                        // both parent & child rows share `LVFont.SubtitleSemibold11` (`11.0px`, crisp uniform weight).
+                        let weight = if selected {
+                            CtWeight::Medium
+                        } else {
+                            CtWeight::Regular
+                        };
                         let max_lbl_w = (child_rect.width() - 14.0).max(24.0);
                         let raw_lbl = child.label();
-                        let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.5, weight, cfg, cbg) <= max_lbl_w {
+                        let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, cfg, cbg) <= max_lbl_w {
                             raw_lbl.to_owned()
                         } else {
                             let mut s = String::new();
                             for ch in raw_lbl.chars() {
                                 let cand = format!("{s}{ch}...");
-                                if cleartype_text.measure_width(ui, &cand, 11.5, weight, cfg, cbg) > max_lbl_w {
+                                if cleartype_text.measure_width(ui, &cand, 11.0, weight, cfg, cbg) > max_lbl_w {
                                     break;
                                 }
                                 s.push(ch);
@@ -2369,7 +2375,7 @@ pub(super) fn show_media_panel(
                             ui,
                             Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
                             &disp_lbl,
-                            11.5,
+                            11.0,
                             weight,
                             cfg,
                             cbg,
@@ -5268,64 +5274,20 @@ pub(super) fn show_media_panel(
             uv,
             now,
         );
-    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Presets {
-        let cy = (inner.center().y - 6.0).round();
-        ui.painter().image(
-            editor_icons.presets_empty_icon.id(),
-            Rect::from_center_size(Pos2::new(inner.center().x.round(), (cy - 22.0).round()), Vec2::splat(32.0)),
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Presets
+    {
+        super::media_yours_presets_ui::show_media_yours_presets_panel(
+            ui,
+            inner,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
             uv,
-            Color32::WHITE,
+            now,
         );
-        let line1 = "Save your frequently used clips as presets for";
-        let line2 = "quick use.";
-        let link = "Learn how";
-        let muted_fg = rgb(EditorPalette::TEXT_MUTED);
-        let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
-        let l1_w = cleartype_text.measure_width(ui, line1, 11.0, CtWeight::Regular, muted_fg, panel_bg);
-        let link_w = cleartype_text.measure_width(ui, link, 11.0, CtWeight::Regular, cyan_fg, panel_bg);
-        let block_w = l1_w.min((inner.width() - 24.0).max(180.0));
-        let start_x = (inner.center().x - block_w * 0.5).round();
-        let y1 = (cy + 14.0).round();
-        let y2 = (y1 + 16.0).round();
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(start_x, y1),
-            line1,
-            11.0,
-            CtWeight::Regular,
-            muted_fg,
-            panel_bg,
-        );
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(start_x, y2),
-            line2,
-            11.0,
-            CtWeight::Regular,
-            muted_fg,
-            panel_bg,
-        );
-        let link_x = (start_x + block_w - link_w).round();
-        let link_rect = Rect::from_min_size(
-            Pos2::new(link_x, (y2 - 8.0).round()),
-            Vec2::new(link_w, 16.0),
-        );
-        let link_resp = ui.interact(link_rect, egui::Id::NULL.with("ed_presets_learn"), Sense::click());
-        if link_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(link_x, y2),
-            link,
-            11.0,
-            CtWeight::Regular,
-            cyan_fg,
-            panel_bg,
-        );
-        if link_resp.clicked() {
-            ui_state.show_toast("Right-click a timeline clip and choose Create preset", now);
-        }
     } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::BrandAssets {
         // Header row: space name on left + refresh & settings icons on right.
         let hdr_y = (inner.min.y + 12.0).round();

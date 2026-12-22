@@ -64,6 +64,7 @@ mod media_import_timeline_ui;
 mod media_library_catalog_win;
 mod media_library_ui;
 mod media_panel;
+mod media_yours_presets_ui;
 mod onnx_rvm;
 mod playback;
 mod player;

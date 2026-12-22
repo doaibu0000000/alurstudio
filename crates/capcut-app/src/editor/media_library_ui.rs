@@ -228,7 +228,7 @@ pub(super) fn show_media_favorites_panel(
         .unwrap_or_default();
 
     let flt_rect = Rect::from_min_size(
-        Pos2::new((inner.max.x - 32.0).round(), (inner.min.y + 4.0).round()),
+        Pos2::new((inner.max.x - 32.0).round(), inner.min.y.round()),
         Vec2::new(32.0, 24.0),
     );
 
@@ -241,30 +241,34 @@ pub(super) fn show_media_favorites_panel(
         .collect();
 
     let grid_rect = Rect::from_min_max(
-        Pos2::new(inner.min.x, (flt_rect.max.y + 10.0).round()),
+        Pos2::new(inner.min.x, (flt_rect.max.y + 8.0).round()),
         inner.max,
     );
 
     if fav_entries.is_empty() {
-        let cy = (inner.center().y + 12.0).round();
-        ui.painter().image(
-            editor_icons.favorites_empty_box.id(),
-            Rect::from_center_size(
-                Pos2::new(inner.center().x.round(), (cy - 22.0).round()),
-                Vec2::new(36.0, 30.0),
-            ),
-            uv,
-            Color32::WHITE,
-        );
-        let muted_fg = rgb(EditorPalette::TEXT_MUTED);
+        // Exact CapCut 10.0 `NewLoadTipPanel.qml:258-389`: `topMargin: 80` below `menuBar` (clamped
+        // cleanly for short panels), `48×48` icon, `4px` gap to `SubtitleRegular11` grey + cyan link.
+        let icon_top = (grid_rect.min.y + 64.0)
+            .min((grid_rect.center().y - 34.0).max(grid_rect.min.y + 16.0))
+            .round();
+        let muted_fg = Color32::from_rgb(0x8E, 0x8E, 0x94);
         let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
-        if ui_state.favorites_filter_commercial && !state.favorite_library_ids.is_empty() {
-            let prefix = "No commercial favorites. ";
+        if ui_state.favorites_filter_commercial {
+            ui.painter().image(
+                editor_icons.media_common_empty.id(),
+                Rect::from_min_size(
+                    Pos2::new((inner.center().x - 22.0).round(), icon_top),
+                    Vec2::splat(44.0),
+                ),
+                uv,
+                Color32::WHITE,
+            );
+            let text_y = (icon_top + 44.0 + 14.0).round();
+            let prefix = "No commercial materials. ";
             let link = "Show all";
             let pw = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, muted_fg, panel_bg);
             let lw = cleartype_text.measure_width(ui, link, 11.0, CtWeight::Regular, cyan_fg, panel_bg);
             let start_x = (inner.center().x - (pw + lw) * 0.5).round();
-            let text_y = (cy + 14.0).round();
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(start_x, text_y),
@@ -295,12 +299,21 @@ pub(super) fn show_media_favorites_panel(
                 ui_state.favorites_filter_commercial = false;
             }
         } else {
+            ui.painter().image(
+                editor_icons.favorites_empty_box.id(),
+                Rect::from_min_size(
+                    Pos2::new((inner.center().x - 20.0).round(), icon_top),
+                    Vec2::new(40.0, 34.0),
+                ),
+                uv,
+                Color32::WHITE,
+            );
+            let text_y = (icon_top + 34.0 + 14.0).round();
             let prefix = "Your favorite items will appear here. ";
             let link = "Go to Library";
             let pw = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, muted_fg, panel_bg);
             let lw = cleartype_text.measure_width(ui, link, 11.0, CtWeight::Regular, cyan_fg, panel_bg);
             let start_x = (inner.center().x - (pw + lw) * 0.5).round();
-            let text_y = (cy + 14.0).round();
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(start_x, text_y),
