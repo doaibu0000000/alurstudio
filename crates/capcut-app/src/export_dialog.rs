@@ -1944,7 +1944,7 @@ pub fn build_timeline_export_snapshot_for_clips(
             MediaAssetKind::Video => !clip.quick_tools.audio_extracted,
             MediaAssetKind::Photo => false,
         };
-        let volume_linear = clip.volume_linear_gain();
+        let volume_linear = clip.effective_waveform_gain_at(clip.start_secs);
         let include_audio = has_clip_audio && !track_silenced && volume_linear > 1e-4;
         if !include_video && !include_audio {
             continue;
@@ -2728,7 +2728,7 @@ pub fn timeline_has_audible_audio(state: &EditorWorkspaceState) -> bool {
         if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
             continue;
         }
-        if clip.volume_linear_gain() <= 1e-4 {
+        if clip.effective_waveform_gain_at(clip.start_secs) <= 1e-4 {
             continue;
         }
         if let Some(asset) = state.media_by_id(clip.media_id) {
@@ -2742,7 +2742,7 @@ pub fn timeline_has_audible_audio(state: &EditorWorkspaceState) -> bool {
         if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
             continue;
         }
-        if clip.volume_linear_gain() <= 1e-4 || clip.quick_tools.audio_extracted {
+        if clip.effective_waveform_gain_at(clip.start_secs) <= 1e-4 || clip.quick_tools.audio_extracted {
             continue;
         }
         if let Some(asset) = state.media_by_id(clip.media_id) {

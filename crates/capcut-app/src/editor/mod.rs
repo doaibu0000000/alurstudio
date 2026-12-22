@@ -1786,21 +1786,33 @@ pub fn show_editor_workspace(
         if is_selected_audio {
             // Standalone CapCut 10.0 `DraftInspectorAudio.qml` (`Basic | Voice changer | Speed`,
             // verified `f_126`, `f_130`, `f_202`) replaces `Details` when an Audio clip is selected.
-            let audio_basic_before = state
-                .selected_timeline_clip()
-                .map(|c| (c.volume_db, c.meta.audio_basic.clone()));
+            let selected_ids_for_insp = state.selected_timeline_clip_ids_effective();
+            let normalize_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied());
+            let audio_basic_before = state.selected_timeline_clip().map(|c| {
+                (
+                    c.volume_db,
+                    c.quick_tools.normalize_loudness,
+                    c.meta.audio_basic.clone(),
+                )
+            });
             crate::inspector_audio::show_audio_inspector_panel(
                 ui,
                 rects.details,
                 state,
                 &mut ui_state.audio_inspector_scroll_y,
+                normalize_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
-            if state
-                .selected_timeline_clip()
-                .map(|c| (c.volume_db, c.meta.audio_basic.clone()))
-                != audio_basic_before
+            if state.selected_timeline_clip().map(|c| {
+                (
+                    c.volume_db,
+                    c.quick_tools.normalize_loudness,
+                    c.meta.audio_basic.clone(),
+                )
+            }) != audio_basic_before
             {
                 sync_track_live_audio(state, ui_state);
             }
@@ -1820,9 +1832,16 @@ pub fn show_editor_workspace(
             let auto_removal_phase = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.auto_removal_progress.get(cid).copied());
-            let audio_basic_before = state
-                .selected_timeline_clip()
-                .map(|c| (c.volume_db, c.meta.audio_basic.clone()));
+            let normalize_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied());
+            let audio_basic_before = state.selected_timeline_clip().map(|c| {
+                (
+                    c.volume_db,
+                    c.quick_tools.normalize_loudness,
+                    c.meta.audio_basic.clone(),
+                )
+            });
             let fb = video_inspector::show_video_inspector_panel(
                 ui,
                 rects.details,
@@ -1833,13 +1852,17 @@ pub fn show_editor_workspace(
                 stabilize_progress_pct,
                 enhance_quality_phase,
                 auto_removal_phase,
+                normalize_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
-            if state
-                .selected_timeline_clip()
-                .map(|c| (c.volume_db, c.meta.audio_basic.clone()))
-                != audio_basic_before
+            if state.selected_timeline_clip().map(|c| {
+                (
+                    c.volume_db,
+                    c.quick_tools.normalize_loudness,
+                    c.meta.audio_basic.clone(),
+                )
+            }) != audio_basic_before
             {
                 sync_track_live_audio(state, ui_state);
             }
