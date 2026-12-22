@@ -738,7 +738,8 @@ fn render_audio_basic_scroll_body(
     let right_x = (scroll_rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
     let div_color = Color32::from_rgb(0x37, 0x37, 0x37);
-    let kf_w = 34.0;
+    // `VEKeyFrame.qml:75` & `PanelSettingsGroup.qml:392`: `width: 32`.
+    let kf_w = 32.0;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         ui.set_clip_rect(scroll_rect);
@@ -915,7 +916,7 @@ fn render_audio_basic_scroll_body(
             if let Some((nv, record_undo)) = fo_change {
                 let _ = state.set_selected_clip_fade_out_secs(nv, record_undo);
             }
-            y += 10.0;
+            y += 8.0;
         }
 
         // 2. `Normalize loudness` (Pro diamond, no caret) + subtitle description.
@@ -2077,27 +2078,35 @@ struct AudioSliderRowLayout {
     kf_rect: Rect,
 }
 
+/// CapCut 10.0 `ParamSettingSliderView.qml` + `VESpinBoxSlider.qml` + `VEKeyFrame.qml` row layout:
+/// - Track spans `left_x .. (val_rect.min.x - 18)` (`spinBoxLeftMargin: 18`, flush with row label).
+/// - Separate dark value box `54×22` + `2px` gap + stepper pill `16×22` (`VESpinBox.width = 72`).
+/// - `4px` `kRightMargin` (`ParamSettingSliderView.qml:56`) before the `32px` `VEKeyFrame` `< ◇ >`.
 fn compute_audio_slider_row_layout(left_x: f32, right_x: f32, sy: f32) -> AudioSliderRowLayout {
-    const KF_W: f32 = 34.0;
+    const KF_W: f32 = 32.0;
+    const GAP_STEP_KF: f32 = 4.0;
     const STEP_W: f32 = 16.0;
-    const GAP_SB_STEP: f32 = 3.0;
+    const GAP_SB_STEP: f32 = 2.0;
     const VAL_W: f32 = 54.0;
     const BOX_H: f32 = 22.0;
+    const SPINBOX_LEFT_MARGIN: f32 = 18.0;
 
     let kf_rect = Rect::from_min_size(
         Pos2::new((right_x - KF_W).round(), (sy - BOX_H * 0.5).round()),
         Vec2::new(KF_W, BOX_H),
     );
     let step_rect = Rect::from_min_size(
-        Pos2::new((kf_rect.min.x - 8.0 - STEP_W).round(), (sy - BOX_H * 0.5).round()),
+        Pos2::new((kf_rect.min.x - GAP_STEP_KF - STEP_W).round(), (sy - BOX_H * 0.5).round()),
         Vec2::new(STEP_W, BOX_H),
     );
     let val_rect = Rect::from_min_size(
         Pos2::new((step_rect.min.x - GAP_SB_STEP - VAL_W).round(), (sy - BOX_H * 0.5).round()),
         Vec2::new(VAL_W, BOX_H),
     );
-    let track_min_x = (left_x + 4.0).round();
-    let track_max_x = (val_rect.min.x - 19.0).max(track_min_x + 30.0).round();
+    let track_min_x = left_x.round();
+    let track_max_x = (val_rect.min.x - SPINBOX_LEFT_MARGIN)
+        .max(track_min_x + 30.0)
+        .round();
     AudioSliderRowLayout {
         track_min_x,
         track_max_x,
@@ -2142,9 +2151,9 @@ fn paint_audio_keyframe_cluster(
     let cx = rect.center().x.round();
     let dim_col = Color32::from_rgb(0x52, 0x52, 0x56);
 
-    let prev_rect = Rect::from_center_size(Pos2::new(cx - 11.5, cy), Vec2::new(11.0, 18.0));
+    let prev_rect = Rect::from_center_size(Pos2::new(cx - 11.5, cy), Vec2::new(9.0, 18.0));
     let mid_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(12.0, 18.0));
-    let next_rect = Rect::from_center_size(Pos2::new(cx + 11.5, cy), Vec2::new(11.0, 18.0));
+    let next_rect = Rect::from_center_size(Pos2::new(cx + 11.5, cy), Vec2::new(9.0, 18.0));
 
     let prev_active = keyframe_enabled && status.has_prev;
     let next_active = keyframe_enabled && status.has_next;
@@ -2316,10 +2325,12 @@ fn paint_audio_basic_slider_row(
         if r.abs() < 0.05 { 0.0 } else { r }
     };
 
-    // --- 1. Interactive Slider (`#404040` `2px` track, `8×12` white capsule thumb, double-click reset) ---
+    // --- 1. Interactive Slider (`#404040` `2px` track, `#FAFAFA` active fill, `8×11` white capsule) ---
+    let knob_min_x = row.track_min_x + 4.0;
+    let knob_max_x = (row.track_max_x - 4.0).max(knob_min_x + 1.0);
     let sl_hit = Rect::from_min_max(
-        Pos2::new(row.track_min_x - 4.0, sy - 9.0),
-        Pos2::new(row.track_max_x + 4.0, sy + 9.0),
+        Pos2::new(row.track_min_x - 2.0, sy - 9.0),
+        Pos2::new(row.track_max_x + 2.0, sy + 9.0),
     )
     .intersect(clip);
     let mut display_val = value.clamp(min_val, max_val);
@@ -2333,8 +2344,7 @@ fn paint_audio_basic_slider_row(
             out_val = Some((default_val, true));
         } else if sr.clicked() || sr.dragged() {
             if let Some(p) = sr.interact_pointer_pos() {
-                let t = ((p.x - row.track_min_x) / (row.track_max_x - row.track_min_x).max(1.0))
-                    .clamp(0.0, 1.0);
+                let t = ((p.x - knob_min_x) / (knob_max_x - knob_min_x).max(1.0)).clamp(0.0, 1.0);
                 let nv = round_tenth((min_val + t * span).clamp(min_val, max_val));
                 display_val = nv;
                 let record_undo = sr.clicked() || sr.drag_started();
@@ -2350,15 +2360,16 @@ fn paint_audio_basic_slider_row(
     ui.painter()
         .rect_filled(track_r, CornerRadius::same(1), Color32::from_rgb(0x40, 0x40, 0x40));
     let frac = ((display_val - min_val) / span).clamp(0.0, 1.0);
-    let kx = (row.track_min_x + frac * (row.track_max_x - row.track_min_x)).round();
+    let kx = (knob_min_x + frac * (knob_max_x - knob_min_x)).round();
+    // `VESpinBoxSlider.qml:86`: `progressColor: LVColor.White0` (`#FAFAFA`, pixel-measured `(250,250,250)`).
     let active_fill = if enabled {
-        Color32::from_rgb(0xD4, 0xD4, 0xDA)
+        Color32::from_rgb(0xFA, 0xFA, 0xFA)
     } else {
         Color32::from_rgb(0x5A, 0x5A, 0x60)
     };
     if dual_way {
         let zero_frac = ((default_val - min_val) / span).clamp(0.0, 1.0);
-        let zero_x = (row.track_min_x + zero_frac * (row.track_max_x - row.track_min_x)).round();
+        let zero_x = (knob_min_x + zero_frac * (knob_max_x - knob_min_x)).round();
         if (kx - zero_x).abs() >= 1.0 {
             ui.painter().rect_filled(
                 Rect::from_min_max(Pos2::new(kx.min(zero_x), sy - 1.0), Pos2::new(kx.max(zero_x), sy + 1.0)),
@@ -2366,7 +2377,7 @@ fn paint_audio_basic_slider_row(
                 active_fill,
             );
         }
-    } else if kx > row.track_min_x + 0.5 {
+    } else if kx > row.track_min_x + 4.5 {
         ui.painter().rect_filled(
             Rect::from_min_max(Pos2::new(row.track_min_x, sy - 1.0), Pos2::new(kx, sy + 1.0)),
             CornerRadius::same(1),
@@ -2379,7 +2390,7 @@ fn paint_audio_basic_slider_row(
         Color32::from_rgb(0x6E, 0x6E, 0x74)
     };
     ui.painter().rect_filled(
-        Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(8.0, 12.0)),
+        Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(8.0, 11.0)),
         CornerRadius::same(3),
         knob_col,
     );
@@ -2732,19 +2743,43 @@ mod tests {
                     egui::Shape::Rect(rs)
                         if rs.fill == Color32::WHITE
                             && (rs.rect.width() - 8.0).abs() <= 0.5
-                            && (rs.rect.height() - 12.0).abs() <= 0.5
+                            && (rs.rect.height() - 11.0).abs() <= 0.5
                 )
             })
             .count();
         assert_eq!(dark_val_boxes, 3, "expected 3 separate 54x22 #1A1A1C spinbox value fields");
         assert_eq!(sep_steppers, 3, "expected 3 separate 16x22 #3B3B3E stepper pills");
-        assert_eq!(white_capsules, 3, "expected 3 crisp 8x12 white vertical capsule slider thumbs");
+        assert_eq!(white_capsules, 3, "expected 3 crisp 8x11 white vertical capsule slider thumbs");
 
-        // Click upper half of Volume stepper pill (`+0.1 dB`) and verify domain update.
+        // Verify exact CapCut QML geometry (`ParamSettingSliderView.qml`, `VESpinBoxSlider.qml`, `VEKeyFrame.qml`).
         let left_x = (panel_rect.min.x + 12.0).round();
         let right_x = (panel_rect.max.x - 12.0).round();
         let vol_sy = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 16.0 + 38.0 + 23.0).round();
         let vol_layout = compute_audio_slider_row_layout(left_x, right_x, vol_sy);
+        assert_eq!(vol_layout.track_min_x, left_x, "track must start flush at left_x");
+        assert_eq!(vol_layout.val_rect.min.x - vol_layout.track_max_x, 18.0, "spinBoxLeftMargin must be 18px");
+        assert_eq!(vol_layout.step_rect.min.x - vol_layout.val_rect.max.x, 2.0, "value-stepper gap must be 2px (54+2+16=72)");
+        assert_eq!(vol_layout.kf_rect.min.x - vol_layout.step_rect.max.x, 4.0, "kRightMargin before VEKeyFrame must be 4px");
+        assert_eq!(vol_layout.kf_rect.width(), 32.0, "VEKeyFrame width must be 32px");
+
+        // Verify pure `#FAFAFA` (`LVColor.White0`) active track fill when Fade in > 0.
+        assert!(st.set_selected_clip_fade_in_secs(7.6, true));
+        let fade_shapes = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.02, vec![]);
+        let active_white_fills = fade_shapes
+            .iter()
+            .filter(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::Shape::Rect(rs)
+                        if rs.fill == Color32::from_rgb(0xFA, 0xFA, 0xFA)
+                            && (rs.rect.height() - 2.0).abs() <= 0.5
+                            && rs.rect.width() > 50.0
+                )
+            })
+            .count();
+        assert_eq!(active_white_fills, 1, "active Fade in slider fill must use CapCut #FAFAFA White0");
+
+        // Click upper half of Volume stepper pill (`+0.1 dB`) and verify domain update.
         let step_up = Pos2::new(vol_layout.step_rect.center().x, vol_layout.step_rect.min.y + 4.0);
         let _ = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.05, vec![egui::Event::PointerMoved(step_up)]);
         let _ = step(
