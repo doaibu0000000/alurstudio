@@ -2460,29 +2460,93 @@ fn paint_centered_caption_line(
 
     if style.glow_enabled {
         let [gr, gg, gb, ga] = style.glow_color_rgba;
-        let intensity_mul = (style.glow_intensity / 40.0).clamp(0.15, 2.2);
-        let max_r = (style.glow_range * 0.11 * (desired_px / 18.0).clamp(0.7, 3.2)).clamp(2.0, 14.0);
-        // Three concentric luminous halo rings (12 samples each) for smooth neon glow without ghosting.
-        for (rad_frac, alpha_base) in [(1.05_f32, 0.13_f32), (0.68, 0.22), (0.36, 0.34)] {
-            let a = mod_alpha(((ga as f32) * alpha_base * intensity_mul).round().clamp(0.0, 220.0) as u8);
-            if a == 0 {
-                continue;
+        let intensity_mul = (style.glow_intensity / 35.0).clamp(0.15, 2.4);
+        let scale_f = (desired_px / 18.0).clamp(0.7, 3.2);
+        let max_r = (style.glow_range * 0.14 * scale_f).clamp(2.0, 22.0);
+        if style.glow_style == ::timeline::CaptionGlowStyle::Rays {
+            // CapCut `TextGlowPanel` style 0 (`Rays`): directional volumetric light-ray burst
+            // driven by `glow_offset_x` / `glow_offset_y` (`-50..=50°`) + luminous core bloom.
+            let dir_x = (style.glow_offset_x / 50.0).clamp(-1.0, 1.0);
+            let dir_y = (style.glow_offset_y / 50.0).clamp(-1.0, 1.0);
+            let ray_reach = (max_r * 1.85).clamp(4.0, 34.0);
+            let has_dir = dir_x.abs() > 0.02 || dir_y.abs() > 0.02;
+            for step in 1..=6 {
+                let frac = (step as f32) / 6.0;
+                let a = mod_alpha(
+                    ((ga as f32) * (0.26 * (1.0 - frac * 0.68)) * intensity_mul)
+                        .round()
+                        .clamp(0.0, 210.0) as u8,
+                );
+                if a == 0 {
+                    continue;
+                }
+                let ray_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
+                let ray_galley = layout_caption_line_scaled(
+                    painter,
+                    line,
+                    font_id,
+                    gpu_scale,
+                    ray_col,
+                    italic,
+                    char_spacing_px,
+                );
+                if has_dir {
+                    let shift = Vec2::new(dir_x * ray_reach * frac, dir_y * ray_reach * frac);
+                    draw_galley_at(ray_galley.clone(), local_pos + shift);
+                    // Subtle opposing counter-flare keeps the ray burst balanced around glyph edges.
+                    draw_galley_at(ray_galley, local_pos - shift * 0.25);
+                } else {
+                    // Neutral `0°/0°`: 8-spoke radial starburst streaks around the glyphs.
+                    let dist = ray_reach * frac * 0.82;
+                    for k in 0..8 {
+                        let theta = (k as f32) * (std::f32::consts::TAU / 8.0) + 0.39;
+                        let (sy, cx_s) = theta.sin_cos();
+                        draw_galley_at(ray_galley.clone(), local_pos + Vec2::new(cx_s * dist, sy * dist));
+                    }
+                }
             }
-            let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
-            let glow_galley = layout_caption_line_scaled(
-                painter,
-                line,
-                font_id,
-                gpu_scale,
-                glow_col,
-                italic,
-                char_spacing_px,
-            );
-            let r = max_r * rad_frac;
-            for k in 0..12 {
-                let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
-                let (sy, cx) = theta.sin_cos();
-                draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(cx * r, sy * r));
+            // Inner luminous core halo.
+            let core_a = mod_alpha(((ga as f32) * 0.30 * intensity_mul).round().clamp(0.0, 220.0) as u8);
+            if core_a > 0 {
+                let core_gal = layout_caption_line_scaled(
+                    painter,
+                    line,
+                    font_id,
+                    gpu_scale,
+                    Color32::from_rgba_unmultiplied(gr, gg, gb, core_a),
+                    italic,
+                    char_spacing_px,
+                );
+                let r = (max_r * 0.35).max(1.5);
+                for k in 0..8 {
+                    let theta = (k as f32) * (std::f32::consts::TAU / 8.0);
+                    let (sy, cx_s) = theta.sin_cos();
+                    draw_galley_at(core_gal.clone(), local_pos + Vec2::new(cx_s * r, sy * r));
+                }
+            }
+        } else {
+            // CapCut `TextGlowPanel` style 1 (`Halo`): three concentric luminous halo rings (12 samples each).
+            for (rad_frac, alpha_base) in [(1.05_f32, 0.13_f32), (0.68, 0.22), (0.36, 0.34)] {
+                let a = mod_alpha(((ga as f32) * alpha_base * intensity_mul).round().clamp(0.0, 220.0) as u8);
+                if a == 0 {
+                    continue;
+                }
+                let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
+                let glow_galley = layout_caption_line_scaled(
+                    painter,
+                    line,
+                    font_id,
+                    gpu_scale,
+                    glow_col,
+                    italic,
+                    char_spacing_px,
+                );
+                let r = max_r * rad_frac;
+                for k in 0..12 {
+                    let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
+                    let (sy, cx) = theta.sin_cos();
+                    draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(cx * r, sy * r));
+                }
             }
         }
     } else if style.shadow_enabled {

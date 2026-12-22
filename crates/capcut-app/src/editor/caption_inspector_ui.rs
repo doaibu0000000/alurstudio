@@ -2589,7 +2589,7 @@ fn show_caption_text_tab(
                 }
             }
 
-            // 14. `[ ] Glow` section (`Color`, `Intensity`, `Range`).
+            // 14. `[ ] Glow` section (`TextGlowPanel.qml`: `Rays`/`Halo` style cards, `Color`, `Intensity`, `Range`, `Y-offset`, `X-offset`).
             let (glow_hdr, mut glow_exp) = begin_collapsible_effect_section(
                 ui,
                 left_x,
@@ -2598,7 +2598,7 @@ fn show_caption_text_tab(
                 "ed_cap_glow",
                 "Glow",
                 cur_style.glow_enabled,
-                false,
+                true,
                 cleartype_text,
                 panel_bg,
                 editor_icons,
@@ -2615,8 +2615,85 @@ fn show_caption_text_tab(
                 glow_exp = !glow_exp;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), glow_exp));
             }
+            if glow_hdr.reset_clicked {
+                cur_style.reset_glow();
+                style_changed = true;
+            }
             y += 38.0;
             if glow_exp {
+                // Exact CapCut `TextGlowPanel.qml:216-282` style selector cards (`62×62`, `r=8`, `16px` gap,
+                // `Rays` card with top-left `14×14` VIP diamond badge + `Halo` soft glow card).
+                let glow_thumbs = super::preset_style_thumbs::glow_style_textures(ui.ctx());
+                let card_sz = 62.0_f32;
+                let card_gap = 16.0_f32;
+                let card_y = y;
+                let uv_card = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                for (ci, (mode, is_vip, tip)) in [
+                    (::timeline::CaptionGlowStyle::Rays, true, "Volumetric light rays glow"),
+                    (::timeline::CaptionGlowStyle::Halo, false, "Soft outer halo glow"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let cr = Rect::from_min_size(
+                        Pos2::new((left_x + (ci as f32) * (card_sz + card_gap)).round(), card_y.round()),
+                        Vec2::splat(card_sz),
+                    );
+                    let c_resp = ui
+                        .interact(cr, egui::Id::NULL.with(("ed_cap_glow_style", ci)), Sense::click())
+                        .on_hover_text(tip);
+                    if c_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let selected = cur_style.glow_style == mode;
+                    let alpha_u8 = if cur_style.glow_enabled { 255 } else { 115 };
+                    ui.painter().image(
+                        glow_thumbs[ci].id(),
+                        cr,
+                        uv_card,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8),
+                    );
+                    if is_vip {
+                        let vip_r = Rect::from_min_size(
+                            Pos2::new(cr.min.x + 4.0, cr.min.y + 4.0),
+                            Vec2::splat(14.0),
+                        );
+                        ui.painter().image(
+                            editor_icons.voiceover_vip_subscribed.id(),
+                            vip_r,
+                            uv_card,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8),
+                        );
+                    }
+                    if selected {
+                        let cyan = rgb(EditorPalette::BRAND_CYAN);
+                        ui.painter().rect_stroke(
+                            cr,
+                            CornerRadius::same(8),
+                            Stroke::new(
+                                1.5,
+                                Color32::from_rgba_unmultiplied(cyan.r(), cyan.g(), cyan.b(), alpha_u8),
+                            ),
+                            StrokeKind::Inside,
+                        );
+                    } else if c_resp.hovered() {
+                        ui.painter().rect_stroke(
+                            cr,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if c_resp.clicked() {
+                        cur_style.glow_style = mode;
+                        cur_style.glow_enabled = true;
+                        style_changed = true;
+                        font_size_instant_commit = true;
+                        font_size_pause_playback = true;
+                    }
+                }
+                y += 78.0;
+
                 let (gl_anc, gl_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
@@ -2650,14 +2727,24 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 y += 38.0;
-                for (sid, lbl, val) in [
-                    ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32),
-                    ("ed_cap_glow_rng", "Range", cur_style.glow_range.round() as i32),
+
+                for (sid, lbl, val, min_v, max_v, sfx, def_v) in [
+                    ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32, 10, 100, "", 30),
+                    ("ed_cap_glow_rng", "Range", cur_style.glow_range.round() as i32, 10, 100, "", 20),
                 ] {
+                    let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 3.0), Vec2::new(120.0, 16.0));
+                    let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((sid, "lbl_dbl")), Sense::click());
+                    let reset_to = if (lbl_resp.double_clicked() || lbl_resp.triple_clicked()) && val != def_v {
+                        Some(def_v)
+                    } else {
+                        None
+                    };
                     if let Some(nv) = paint_slider_num_stepper_kf(
-                        ui, left_x, right_x, y, sid, lbl, val, 0, 100, "%",
+                        ui, left_x, right_x, y, sid, lbl, val, min_v, max_v, sfx,
                         cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
-                    ) {
+                    )
+                    .or(reset_to)
+                    {
                         if sid == "ed_cap_glow_int" {
                             cur_style.glow_intensity = nv as f32;
                         } else {
@@ -2667,6 +2754,36 @@ fn show_caption_text_tab(
                         style_changed = true;
                     }
                     y += 51.0;
+                }
+
+                if cur_style.glow_style == ::timeline::CaptionGlowStyle::Rays {
+                    for (sid, lbl, val) in [
+                        ("ed_cap_glow_yoff", "Y-offset", cur_style.glow_offset_y.round() as i32),
+                        ("ed_cap_glow_xoff", "X-offset", cur_style.glow_offset_x.round() as i32),
+                    ] {
+                        let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 3.0), Vec2::new(120.0, 16.0));
+                        let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((sid, "lbl_dbl")), Sense::click());
+                        let reset_to = if (lbl_resp.double_clicked() || lbl_resp.triple_clicked()) && val != 0 {
+                            Some(0)
+                        } else {
+                            None
+                        };
+                        if let Some(nv) = paint_slider_num_stepper_kf(
+                            ui, left_x, right_x, y, sid, lbl, val, -50, 50, "°",
+                            cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover, editor_icons,
+                        )
+                        .or(reset_to)
+                        {
+                            if sid == "ed_cap_glow_yoff" {
+                                cur_style.glow_offset_y = nv as f32;
+                            } else {
+                                cur_style.glow_offset_x = nv as f32;
+                            }
+                            cur_style.glow_enabled = true;
+                            style_changed = true;
+                        }
+                        y += 51.0;
+                    }
                 }
             }
 

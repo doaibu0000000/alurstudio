@@ -3704,6 +3704,14 @@ pub enum CaptionBackgroundWrapMode {
     Wrap,
 }
 
+/// CapCut 10.0 `TextGlowPanel.qml` `lightStyle` (`Rays` volumetric light rays with X/Y angle vs `Halo` soft bloom).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptionGlowStyle {
+    #[default]
+    Rays,
+    Halo,
+}
+
 /// CapCut 10.0 `Captions > Text > Basic` & `Text > Basic` styling state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptionStyle {
@@ -3771,11 +3779,14 @@ pub struct CaptionStyle {
     pub background_padding_h: f32,
     pub background_offset_y: f32,
     pub background_offset_x: f32,
-    /// `Glow` section enable toggle + halo parameters.
+    /// `Glow` section enable toggle + style & halo/rays parameters (`TextGlowPanel.qml`).
     pub glow_enabled: bool,
+    pub glow_style: CaptionGlowStyle,
     pub glow_color_rgba: [u8; 4],
     pub glow_intensity: f32,
     pub glow_range: f32,
+    pub glow_offset_y: f32,
+    pub glow_offset_x: f32,
     /// `Shadow` section enable toggle + drop-shadow parameters.
     pub shadow_enabled: bool,
     pub shadow_color_rgba: [u8; 4],
@@ -3853,9 +3864,12 @@ impl Default for CaptionStyle {
             background_offset_y: 50.0,
             background_offset_x: 50.0,
             glow_enabled: false,
+            glow_style: CaptionGlowStyle::Rays,
             glow_color_rgba: [255, 255, 255, 255],
-            glow_intensity: 50.0,
-            glow_range: 30.0,
+            glow_intensity: 30.0,
+            glow_range: 20.0,
+            glow_offset_y: 0.0,
+            glow_offset_x: 0.0,
             shadow_enabled: false,
             shadow_color_rgba: [0, 0, 0, 255],
             shadow_opacity: 80.0,
@@ -3917,9 +3931,12 @@ impl CaptionStyle {
         }
         if let Some((col, intensity, range)) = spec.glow_rgba {
             self.glow_enabled = true;
+            self.glow_style = CaptionGlowStyle::Halo;
             self.glow_color_rgba = col;
             self.glow_intensity = intensity;
             self.glow_range = range;
+            self.glow_offset_y = 0.0;
+            self.glow_offset_x = 0.0;
         }
         if let Some((col, op, blur, dist, ang)) = spec.shadow_rgba {
             self.shadow_enabled = true;
@@ -3982,9 +3999,12 @@ impl CaptionStyle {
 
     pub fn reset_glow(&mut self) {
         self.glow_enabled = false;
+        self.glow_style = CaptionGlowStyle::Rays;
         self.glow_color_rgba = [255, 255, 255, 255];
-        self.glow_intensity = 50.0;
-        self.glow_range = 30.0;
+        self.glow_intensity = 30.0;
+        self.glow_range = 20.0;
+        self.glow_offset_y = 0.0;
+        self.glow_offset_x = 0.0;
     }
 
     pub fn reset_shadow(&mut self) {
