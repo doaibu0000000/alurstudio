@@ -57,6 +57,38 @@ pub fn decode_font_preview_image(path: &Path) -> Option<DecodedFontPreview> {
     decode_font_preview_image_scaled(path, 56)
 }
 
+/// Decodes any PNG or WebP file at full native pixel resolution via Windows WIC.
+#[must_use]
+pub fn decode_image_rgba_native(path: &Path) -> Option<DecodedFontPreview> {
+    let (w, h, rgba) = decode_rgba_via_wic(path)?;
+    Some(DecodedFontPreview {
+        width: w as usize,
+        height: h as usize,
+        rgba,
+    })
+}
+
+/// Decodes any PNG or WebP file via Windows WIC and area-downsamples to fit within `max_dim × max_dim`
+/// while preserving exact aspect ratio (used for crisp 2× Retina `Text > Bubble` card thumbnails).
+#[must_use]
+pub fn decode_image_rgba_fitted(path: &Path, max_dim: usize) -> Option<DecodedFontPreview> {
+    let (w, h, rgba) = decode_rgba_via_wic(path)?;
+    let src_w = w as usize;
+    let src_h = h as usize;
+    let limit = max_dim.max(16);
+    if src_w <= limit && src_h <= limit {
+        return Some(DecodedFontPreview {
+            width: src_w,
+            height: src_h,
+            rgba,
+        });
+    }
+    let scale = (limit as f64) / (src_w.max(src_h) as f64);
+    let dst_w = ((src_w as f64) * scale).round().max(1.0) as usize;
+    let dst_h = ((src_h as f64) * scale).round().max(1.0) as usize;
+    Some(resample_rgba_area_premul(src_w, src_h, &rgba, dst_w, dst_h))
+}
+
 /// Separable exact box/area-integration resampler in premultiplied RGBA space.
 /// Eliminates GPU single-tap bilinear decimation artifacts when downscaling CapCut's `321×108`
 /// Retina `fontImage` graphics to `28..56px` physical height while keeping thin serif strokes crisp.

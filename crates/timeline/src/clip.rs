@@ -3734,8 +3734,10 @@ pub struct CaptionStyle {
     pub alignment: CaptionTextAlignment,
     /// Selected index into `TEXT_PRESET_STYLES` (`None` = clear `⊘`).
     pub preset_style_index: Option<usize>,
-    /// Selected index into `TEXT_BUBBLE_PRESETS` (`None` = clear `⊘`).
+    /// Selected index into `TEXT_BUBBLE_PRESETS` or live CapCut Bubble catalog (`None` = clear `⊘`).
     pub bubble_style_index: Option<usize>,
+    /// Optional CapCut Desktop 10.0 `Text > Bubble` resource ID (e.g. `"7446994129516596485"`).
+    pub bubble_asset_id: Option<String>,
     /// Selected index into `TEXT_EFFECT_PRESETS` (`None` = clear `⊘`).
     pub text_effect_index: Option<usize>,
     /// Selected `In` animation ID (`None` = None `⊘`) + entrance duration (`0.1..=5.0s`).
@@ -3835,6 +3837,7 @@ impl Default for CaptionStyle {
             alignment: CaptionTextAlignment::Center,
             preset_style_index: None,
             bubble_style_index: None,
+            bubble_asset_id: None,
             text_effect_index: None,
             in_anim_id: None,
             in_anim_duration_secs: 0.5,
@@ -4020,10 +4023,18 @@ impl CaptionStyle {
     pub fn apply_bubble_style(&mut self, index: Option<usize>) {
         self.bubble_style_index =
             index.and_then(|i| (i < TEXT_BUBBLE_PRESETS.len()).then_some(i));
+        self.bubble_asset_id = None;
+    }
+
+    /// Applies or clears a live CapCut 10.0 `Text > Bubble` catalog entry (`0..241`) with its asset ID.
+    pub fn apply_bubble_asset(&mut self, index: Option<usize>, asset_id: Option<String>) {
+        self.bubble_style_index = index;
+        self.bubble_asset_id = asset_id;
     }
 
     pub fn reset_bubble(&mut self) {
         self.bubble_style_index = None;
+        self.bubble_asset_id = None;
     }
 
     /// Applies or clears a CapCut 10.0 `Text > Effects` preset (`None` resets to plain text).

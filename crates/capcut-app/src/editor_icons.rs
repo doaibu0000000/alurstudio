@@ -308,6 +308,7 @@ pub struct EditorIconTextures {
     pub text_bg_square: TextureHandle,
     pub text_bg_wrap: TextureHandle,
     pub text_curve_icon: TextureHandle,
+    pub filter_funnel_icon: TextureHandle,
     pub kf_left_active: TextureHandle,
     pub kf_left_inactive: TextureHandle,
     pub kf_right_active: TextureHandle,
@@ -665,6 +666,7 @@ impl EditorIconTextures {
             text_bg_square: upload_linear("ed_text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
             text_bg_wrap: upload_linear("ed_text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
             text_curve_icon: upload_linear("ed_text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
+            filter_funnel_icon: upload_linear("ed_filter_funnel_icon", 14.0, 10.0, 14, 10, OPS_FILTER_FUNNEL_ICON),
             kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
             kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
             kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
@@ -3477,6 +3479,31 @@ const OPS_TEXT_CURVE_ICON: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG (`MaterialPanel/resource/Base/filterBtn_expand.svg`, `14×10` funnel + 3 bars):
+// exact `CommercialFilterButton` (`All [funnel]`) glyph in `Text > Bubble` & `Text > Effects` (`74d0de68.png`).
+const FILTER_FUNNEL_COL: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
+const OPS_FILTER_FUNNEL_ICON: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M8.3346 0.348C8.3834 0.282 8.3363 0.18848 8.2542 0.18848H0.19851C0.11638 0.18848 0.06927 0.282 0.11816 0.348L3.17234 4.4714C3.23613 4.5575 3.27056 4.6619 3.27056 4.769V8.5609C3.27056 8.9704 3.52021 9.3385 3.90067 9.4899L4.90818 9.8911C5.0395 9.9433 5.1822 9.8466 5.1822 9.7052V4.769C5.1822 4.6619 5.2166 4.5575 5.2804 4.4714L8.3346 0.348Z",
+        color: FILTER_FUNNEL_COL,
+    },
+    DrawOp::Stroke {
+        path: "M13.4526 3.2207H8.4526",
+        width: 1.25,
+        color: FILTER_FUNNEL_COL,
+    },
+    DrawOp::Stroke {
+        path: "M11.9526 5.9994L8.4526 5.9805",
+        width: 1.25,
+        color: FILTER_FUNNEL_COL,
+    },
+    DrawOp::Stroke {
+        path: "M10.9526 8.7402L8.4526 8.7402",
+        width: 1.25,
+        color: FILTER_FUNNEL_COL,
+    },
+];
+
 // CapCut 10.0 REA SVGs (`GeneralBizUI/resources/keyframe/`):
 // `new_color_table_left_active.svg` / `left_noactive.svg`, `right_active.svg` / `right_noactive.svg` (`6×16`),
 // `addpoint_unhovered.svg`, `addpoint_hovered.svg`, `added_unhovered.svg`, `added_hovered.svg` (`12×17`).
@@ -3899,6 +3926,7 @@ mod tests {
             ("text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
             ("text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
             ("text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
+            ("filter_funnel_icon", 14.0, 10.0, 14, 10, OPS_FILTER_FUNNEL_ICON),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);

@@ -3180,6 +3180,7 @@ fn show_caption_text_tab(
             main_rect,
             sub_bar.max.y,
             state,
+            editor_icons,
             cleartype_text,
             panel_bg,
             is_text,
@@ -3215,16 +3216,17 @@ fn show_caption_text_tab(
         super::panel_footer_corner_radius(true, true),
         footer_bg,
     );
-    let reset_w = 64.0;
+    let reset_w = 70.0;
+    let save_w = 94.0;
     let footer_btn_gap = 8.0;
     let save_x = if show_reset_footer {
-        (right_x - reset_w - footer_btn_gap - 88.0).round()
+        (right_x - reset_w - footer_btn_gap - save_w).round()
     } else {
-        (right_x - 88.0).round()
+        (right_x - save_w).round()
     };
     let save_r = Rect::from_min_size(
-        Pos2::new(save_x, (footer_rect.center().y - 10.0).round()),
-        Vec2::new(88.0, 20.0),
+        Pos2::new(save_x, (footer_rect.center().y - 11.0).round()),
+        Vec2::new(save_w, 22.0),
     );
     let save_resp = ui.interact(save_r, egui::Id::NULL.with("ed_cap_save_preset"), Sense::click());
     let save_bg = if save_resp.hovered() {
@@ -3238,7 +3240,7 @@ fn show_caption_text_tab(
         ui,
         save_r.center().round(),
         "Save as preset",
-        10.5,
+        11.0,
         CtWeight::SemiBold,
         Color32::WHITE,
         save_bg,
@@ -3251,8 +3253,8 @@ fn show_caption_text_tab(
 
     if show_reset_footer {
         let rst_r = Rect::from_min_size(
-            Pos2::new((right_x - reset_w).round(), (footer_rect.center().y - 10.0).round()),
-            Vec2::new(reset_w, 20.0),
+            Pos2::new((right_x - reset_w).round(), (footer_rect.center().y - 11.0).round()),
+            Vec2::new(reset_w, 22.0),
         );
         let rst_resp = ui.interact(rst_r, egui::Id::NULL.with("ed_cap_sub_reset"), Sense::click());
         let rst_bg = if rst_resp.hovered() {
@@ -3266,7 +3268,7 @@ fn show_caption_text_tab(
             ui,
             rst_r.center().round(),
             "Reset",
-            10.5,
+            11.0,
             CtWeight::Regular,
             Color32::from_rgb(0xE8, 0xE8, 0xEE),
             rst_bg,

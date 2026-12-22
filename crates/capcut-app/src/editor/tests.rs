@@ -12151,14 +12151,13 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, bubble_subtab_pt);
     assert_eq!(st.text_inspector_subtab, 1);
 
-    // 1. Click card (0, 1) -> `Diary Note` (index 0) selects cleanly.
-    let left_x = (panel_rect.min.x + 14.0).round();
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
-    let filter_y = (div_y + 10.0).round();
-    let grid_top = filter_y + 22.0 + 12.0;
-    let gap = 10.0;
-    let card_sz = ((right_x - left_x - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+    // 1. Click card (0, 1) -> Bubble index 0 selects cleanly (`BubbleSettingSubView.qml`: `pad_x=12`, `62×62`, `gap=16`).
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let div_y = (body_top + 12.0 + 24.0 + 12.0).round();
+    let filter_y = (div_y + 12.0).round();
+    let grid_top = filter_y + 24.0 + 12.0;
+    let (card_sz, col_gap, _) = super::text_bubble_ui::bubble_grid_metrics((right_x - left_x - 8.0).max(160.0));
 
     click_at(
         &ctx,
@@ -12166,7 +12165,7 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
         &mut ui_st,
         &mut ct,
         1.2,
-        Pos2::new(left_x + card_sz + gap + card_sz * 0.5, grid_top + card_sz * 0.5),
+        Pos2::new(left_x + card_sz + col_gap + card_sz * 0.5, grid_top + card_sz * 0.5),
     );
     assert_eq!(
         st.selected_text_clip()
@@ -12176,8 +12175,8 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
         Some(0)
     );
 
-    // 2. Open `All` filter dropdown (`#2B2B2E`) and select `Commercial`.
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(right_x - 20.0, filter_y + 11.0));
+    // 2. Open `All` filter dropdown (`#2B2B2E`, `128×74`) and select `Commercial`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(right_x - 20.0, filter_y + 12.0));
     let flt_pop = ctx
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_bubble_filter_rect")))
         .unwrap_or(Rect::NOTHING);
@@ -12188,16 +12187,16 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
         &mut ui_st,
         &mut ct,
         1.4,
-        Pos2::new(flt_pop.center().x, flt_pop.min.y + 4.0 + 27.0 + 13.0),
+        Pos2::new(flt_pop.center().x, flt_pop.min.y + 5.0 + 32.0 + 15.0),
     );
-    // In `Commercial` mode there is no Clear (`⊘`) slot at (0, 0); slot 0 is `Diary Note`, slot 3 is `Good Morning Cloud` (idx 3).
+    // In `Commercial` mode there is no Clear (`⊘`) slot at (0, 0); slot 3 selects commercial Bubble index 3 (`Some(3)`).
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         1.5,
-        Pos2::new(left_x + 3.0 * (card_sz + gap) + card_sz * 0.5, grid_top + card_sz * 0.5),
+        Pos2::new(left_x + 3.0 * (card_sz + col_gap) + card_sz * 0.5, grid_top + card_sz * 0.5),
     );
     assert_eq!(
         st.selected_text_clip()
@@ -12207,17 +12206,13 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
         Some(3)
     );
 
-    // 3. Clicking `Reset` in the bottom footer clears `bubble_style_index` back to None!
+    // 3. Clicking `Reset` in the bottom footer clears both `bubble_style_index` and `bubble_asset_id` back to None!
     let footer_center_y = panel_rect.max.y - EditorLayoutMetrics::DETAILS_FOOTER_HEIGHT * 0.5;
-    let reset_btn_pt = Pos2::new(panel_rect.max.x - 12.0 - 32.0, footer_center_y);
+    let reset_btn_pt = Pos2::new(panel_rect.max.x - 12.0 - 35.0, footer_center_y);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, reset_btn_pt);
-    assert_eq!(
-        st.selected_text_clip()
-            .unwrap()
-            .effective_style(&st.caption_style)
-            .bubble_style_index,
-        None
-    );
+    let rst_ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(rst_ts.bubble_style_index, None);
+    assert_eq!(rst_ts.bubble_asset_id, None);
 }
 
 #[test]
@@ -30862,4 +30857,62 @@ fn capcut_10_text_basic_curve_card_72deg_dualway_and_player_arc_box_match_rea() 
         !curved_pills,
         "CapCut hides left/right vertical wrap-width pills while text is curved (`07611d14.png`)"
     );
+}
+
+#[test]
+fn capcut_10_text_bubble_live_241_catalog_62px_grid_and_player_sprite_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBubbleRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Exact `BubbleSettingSubView.qml` grid metrics (`62×62`, `gap=16`) when panel fits 4 columns.
+    assert_eq!(super::text_bubble_ui::bubble_grid_metrics(308.0), (62.0, 16.0, 16.0));
+
+    let live = super::bubble_catalog_win::capcut_bubble_catalog();
+    if live.is_empty() {
+        // Headless CI host without CapCut installed: verify fallback vector presets still render cleanly.
+        assert!(::timeline::TEXT_BUBBLE_PRESETS.len() >= 37);
+        return;
+    }
+
+    // 1. Live CapCut host: all 241 bubbles (`1 Clear + 241 = 242` -> 60 rows of 4 + 2 on last row, `7ca564ae.png`).
+    assert_eq!(live.len(), 241, "CapCut 10.0 Text > Bubble catalog has 241 items");
+    assert_eq!(live[0].effect_id, "7446994129516596485");
+    assert_eq!(live[231].effect_id, "6753162203085410829");
+
+    // 2. Apply both a static PNG bubble (#0 `会话103`) and an animated AutoAtlas news bar (#231 `新闻条_蓝`)
+    //    and verify live Player composites real GPU-textured bubble quads cleanly!
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    for idx in [0usize, 231usize] {
+        let entry = &live[idx];
+        if let Some(c) = st.selected_text_clip_mut() {
+            let ts = c
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            ts.apply_bubble_asset(Some(entry.index), Some(entry.effect_id.clone()));
+        }
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        let bubble_mesh_drawn = out.shapes.iter().any(|cs| {
+            if let egui::epaint::Shape::Mesh(m) = &cs.shape {
+                matches!(m.texture_id, egui::TextureId::Managed(_))
+                    && m.vertices.len() == 4
+                    && m.vertices.iter().any(|v| v.pos.x > 150.0)
+            } else {
+                false
+            }
+        });
+        assert!(
+            bubble_mesh_drawn,
+            "Player must composite real CapCut bubble sprite quad for bubble index {idx} ({})",
+            entry.effect_id
+        );
+        out.textures_delta.clear();
+    }
 }
