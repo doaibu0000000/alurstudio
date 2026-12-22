@@ -3244,6 +3244,7 @@ fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
             show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
         });
         out.textures_delta.clear();
+        out.shapes
     };
 
     let click_at = |pos: Pos2| {
@@ -3265,7 +3266,7 @@ fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
     };
 
     // Initial render so hit areas are registered.
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
     assert_eq!(st.selected_text_nav, TextTreeSelection::AddText);
     assert!(!ui_st.default_text_card_selected);
 
@@ -3277,17 +3278,33 @@ fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
     let actual_layout = compute_default_text_card_layout(actual_content);
 
     // Click card center -> selects `Default text`.
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(actual_layout.card_rect.center()));
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(actual_layout.card_rect.center()));
     assert!(ui_st.default_text_card_selected);
 
     // Click empty background to the right of card -> deselects.
     let empty_pt = Pos2::new(actual_layout.card_rect.max.x + 40.0, actual_layout.card_rect.center().y);
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(empty_pt));
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(empty_pt));
     assert!(!ui_st.default_text_card_selected);
 
-    // Click cyan `+` button -> selects card, inserts real Default text clip on timeline, and emits toast.
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(actual_layout.add_btn_rect.center()));
-    assert!(ui_st.default_text_card_selected);
+    // Click cyan `+` button -> CapCut 10.0 `ImportButton.qml` inserts Default text clip WITHOUT
+    // selecting the card or painting any cyan/hover border around the Default text box.
+    let add_shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(actual_layout.add_btn_rect.center()));
+    assert!(
+        !ui_st.default_text_card_selected,
+        "Directly clicking `+` on Default text must NOT select or outline the card"
+    );
+    let card_has_stroke = add_shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::Rect(rs) => {
+            rs.stroke.width > 0.0
+                && (rs.rect.min - actual_layout.card_rect.min).length() <= 1.5
+                && (rs.rect.max - actual_layout.card_rect.max).length() <= 1.5
+        }
+        _ => false,
+    });
+    assert!(
+        !card_has_stroke,
+        "Default text card must paint ZERO border/outline after directly clicking `+`"
+    );
     assert!(ui_st.status_toast.as_ref().is_some_and(|(m, _)| m.contains("Default text")));
     assert_eq!(st.caption_clips.len(), 1);
     assert!(st.selected_overlay_is_text());
@@ -3299,7 +3316,7 @@ fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
         panel_rect.min.x + 60.0,
         panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0 + 32.0 + 12.0,
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(yours_pt));
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(yours_pt));
     assert!(st.is_text_group_expanded(TextTreeGroup::Yours));
     assert_eq!(
         st.selected_text_nav,
