@@ -11175,12 +11175,28 @@ fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
         .unwrap_or(Rect::NOTHING);
     assert!(color_pop.is_positive(), "Color swatch click must open palette popover");
-    // Swatch 3 (Yellow `#FFE600`) is column 3, row 0 in popup grid (`x0 = min.x + 10, cell = 22, gap = 5`).
-    let yellow_pt = Pos2::new(color_pop.min.x + 10.0 + 3.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0);
+    // CapCut 10.0 `My colors` grid (`x0 = min.x + 12, grid_y = min.y + 259, cell = 18, gap_x = 4, gap_y = 4.5`):
+    // Slot 6 (`col = 6, row = 0`, after `+` + 5 neutrals) is Yellow `#F4C70F`.
+    let yellow_pt = Pos2::new(color_pop.min.x + 12.0 + 6.0 * 22.0 + 9.0, color_pop.min.y + 259.0 + 9.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, yellow_pt);
     assert_eq!(
         st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_rgba,
-        [255, 230, 0, 255]
+        [0xF4, 0xC7, 0x0F, 0xFF]
+    );
+    // Close the stay-open CapCut color picker popup before clicking Character/Line rows beneath it.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.45,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
     );
 
     // Character (`left_x + 68..+140`) & Line (`left_x + 202..+274`) steppers (`+1` each)
@@ -11823,18 +11839,35 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
         .unwrap_or(Rect::NOTHING);
     assert!(color_pop.is_positive(), "Stroke Color swatch click must open palette popover");
-    // Swatch 2 is Red `[242, 29, 45, 255]`.
+    // CapCut 10.0 `My colors` slot 23 (`col = 3, row = 2`) is Red `#EC1D1D`.
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         1.8,
-        Pos2::new(color_pop.min.x + 10.0 + 2.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0),
+        Pos2::new(
+            color_pop.min.x + 12.0 + 3.0 * 22.0 + 9.0,
+            color_pop.min.y + 259.0 + 2.0 * 22.5 + 9.0,
+        ),
     );
     assert_eq!(
         st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_color_rgba,
-        [242, 29, 45, 255]
+        [0xEC, 0x1D, 0x1D, 0xFF]
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.85,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
     );
 
     let scroll_th = ctx
@@ -11845,8 +11878,8 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, th_pt);
     let th_val = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness;
     assert!(
-        (th_val - 21.0).abs() < 1e-4,
-        "stroke_thickness expected 21.0 got {th_val}"
+        (th_val - 41.0).abs() < 1e-4,
+        "stroke_thickness expected 41.0 (CapCut default 40 + 1) got {th_val}"
     );
 }
 
@@ -28662,8 +28695,11 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
         .unwrap_or(Rect::NOTHING);
     assert!(color_pop.is_positive(), "84x22 VEColorComboBox click must open popup");
-    // Swatch 2 (Red `#F21D2D`) is col 2, row 0.
-    let red_pt = Pos2::new(color_pop.min.x + 10.0 + 2.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0);
+    // CapCut 10.0 `My colors` slot 23 (`col = 3, row = 2`) is Red `#EC1D1D`.
+    let red_pt = Pos2::new(
+        color_pop.min.x + 12.0 + 3.0 * 22.0 + 9.0,
+        color_pop.min.y + 259.0 + 2.0 * 22.5 + 9.0,
+    );
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.28, vec![egui::Event::PointerMoved(red_pt)]);
     assert!(
         ui_st.media_click_over_popup,
@@ -28673,7 +28709,23 @@ fn capcut_10_text_basic_controls_color_keyframes_spacing_case_alignment_and_undo
     let kfs = &st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_keyframes;
     assert_eq!(kfs.len(), 2, "Picking color with existing keyframes must auto-upsert keyframe at 2.0s");
     assert_eq!(kfs[0].rgba, [255, 255, 255, 255]);
-    assert_eq!(kfs[1].rgba, [242, 29, 45, 255]);
+    assert_eq!(kfs[1].rgba, [0xEC, 0x1D, 0x1D, 0xFF]);
+
+    // Close the stay-open CapCut color picker popup before clicking `<` / `>`.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.32,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
 
     // Interpolated midpoint at `1.0s` between white & red:
     let mid_col = ::timeline::evaluate_text_color_at(
@@ -29807,4 +29859,199 @@ fn capcut_10_default_text_drag_ghost_cursors_no_static_blue_border_and_timeline_
     assert!(!ui_st.default_text_card_selected, "Static Default text card must remain without cyan border after drop");
     assert_eq!(st.caption_clips.len(), 1);
     assert_eq!(st.caption_clips[0].text, "Default text");
+}
+
+#[test]
+fn capcut_10_stroke_defaults_keyframes_and_full_color_picker_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StrokeColorPickerRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    assert!(
+        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness - 40.0).abs() < 1e-4,
+        "CapCut TextStrokePanel.qml defaultBorderWidth must be 40"
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(820.0, 36.0), Vec2::new(340.0, 560.0));
+    let step = |st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::caption_inspector_ui::show_caption_inspector_panel(
+                ui, panel_rect, st, ui_st, &icons, ct,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click = |st: &mut EditorWorkspaceState,
+                 ui_st: &mut EditorUiState,
+                 ct: &mut ClearTypeTextCache,
+                 t: f64,
+                 pos: Pos2|
+     -> Vec<egui::epaint::ClippedShape> {
+        let _ = step(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // Collapse Transform, expand Stroke, and scroll directly to Stroke (`stroke_hdr` at +620 + 17).
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_stroke_expanded"), true);
+        d.insert_temp(egui::Id::NULL.with(("ed_cap_basic_scroll", true)), 460.0_f32);
+    });
+    let shapes_idle = step(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let ctrl_x = (left_x + 104.0).round();
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let stroke_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_val + 620.0 + 17.0;
+    let stroke_color_y = stroke_hdr_y + 38.0 + 11.0;
+
+    // 0. Stroke `Color` row must paint `< ◇ >` (`VEKeyFrame`) on the right (`a4cd63a0.png`).
+    let has_stroke_color_kf = shapes_idle.iter().any(|cs| {
+        if let egui::epaint::Shape::Mesh(m) = &cs.shape {
+            m.texture_id == icons.kf_add_unhovered.id()
+                && m.vertices.iter().any(|v| {
+                    (v.pos.y - stroke_color_y).abs() < 10.0 && (v.pos.x - (right_x - 16.0)).abs() < 10.0
+                })
+        } else {
+            false
+        }
+    });
+    assert!(has_stroke_color_kf, "Stroke Color row must render right-side < ◇ > keyframe cluster");
+
+    // 1. Click Stroke `Color` combo (`84×22`) -> opens `240×385` CapCut Color Picker popup
+    //    and flips the combo box chevron UP (`text_spin_up`).
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(ctrl_x + 30.0, stroke_color_y));
+    let shapes_open = step(&mut st, &mut ui_st, &mut ct, 0.25, vec![]);
+    let pop = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!((pop.width() - 240.0).abs() < 1.0, "CapCut Color Picker width must be 240px, got {}", pop.width());
+    assert!((pop.height() - 385.0).abs() < 1.0, "CapCut Color Picker height must be 385px, got {}", pop.height());
+    let has_up_chevron_on_combo = shapes_open.iter().any(|cs| {
+        if let egui::epaint::Shape::Mesh(m) = &cs.shape {
+            m.texture_id == icons.text_spin_up.id()
+                && m.vertices.iter().any(|v| (v.pos.y - stroke_color_y).abs() < 8.0 && (v.pos.x - (ctrl_x + 75.0)).abs() < 12.0)
+        } else {
+            false
+        }
+    });
+    assert!(has_up_chevron_on_combo, "Open Color combo box must flip its chevron UP (upPull.svg)");
+
+    // 2. Click SV gradient top-right (`sat≈0.9, val≈0.95`) -> updates Stroke color live & enables Stroke.
+    let sv_pt = Pos2::new(pop.min.x + 12.0 + 195.0, pop.min.y + 12.0 + 10.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.3, sv_pt);
+    let st_after_sv = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(st_after_sv.stroke_enabled, "Picking stroke color must enable Stroke");
+    assert!(st_after_sv.stroke_color_rgba[0] > 200, "SV top-right pick must yield vivid red/pink channel");
+
+    // 3. Click Rainbow Hue capsule at ~33% (green ~120°) -> shifts color into green while popup stays open.
+    let hue_pt = Pos2::new(pop.min.x + 12.0 + 22.0 + 8.0 + 11.0 + 55.0, pop.min.y + 144.0 + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.4, hue_pt);
+    let rgba_hue = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_color_rgba;
+    assert!(rgba_hue[1] > rgba_hue[0] && rgba_hue[1] > rgba_hue[2], "Hue drag to ~120deg must turn stroke green, got {rgba_hue:?}");
+
+    // 4. Open `Hex` mode dropdown -> select `RGB` -> edit R channel to `120` + Enter.
+    let mode_btn = Pos2::new(pop.min.x + 12.0 + 25.0, pop.min.y + 178.0 + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.5, mode_btn);
+    let rgb_opt = Pos2::new(pop.min.x + 12.0 + 30.0, pop.min.y + 204.0 + 4.0 + 36.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.6, rgb_opt);
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.65, vec![]);
+    let r_box = Pos2::new(pop.min.x + 12.0 + 56.0 + 20.0, pop.min.y + 178.0 + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.7, r_box);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        vec![
+            egui::Event::Text("120".to_owned()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.85, vec![]);
+    let rgba_rgb = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_color_rgba;
+    assert_eq!(rgba_rgb[0], 120, "RGB R-channel edit must commit R=120");
+
+    // 5. Click `+` tile (`row 0 col 0`) to save current color into custom palette, then pick swatch Red `#EC1D1D`
+    //    (now shifted right by 1 slot due to saved custom color -> slot 24: `col = 4, row = 2`) & close with Escape.
+    let plus_pt = Pos2::new(pop.min.x + 12.0 + 9.0, pop.min.y + 259.0 + 9.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.9, plus_pt);
+    let red_shifted_pt = Pos2::new(pop.min.x + 12.0 + 4.0 * 22.0 + 9.0, pop.min.y + 259.0 + 2.0 * 22.5 + 9.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 1.0, red_shifted_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_color_rgba,
+        [0xEC, 0x1D, 0x1D, 0xFF]
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<u8>(egui::Id::NULL.with("ed_cap_color_pop_slot"))).unwrap_or(0),
+        0,
+        "Escape must close the CapCut Color Picker popup"
+    );
 }

@@ -3831,7 +3831,7 @@ impl Default for CaptionStyle {
             opacity: 100.0,
             stroke_enabled: false,
             stroke_color_rgba: [0, 0, 0, 255],
-            stroke_thickness: 20.0,
+            stroke_thickness: 40.0,
             background_enabled: false,
             background_color_rgba: [0, 0, 0, 255],
             background_opacity: 100.0,
@@ -3931,7 +3931,7 @@ impl CaptionStyle {
     pub fn reset_stroke(&mut self) {
         self.stroke_enabled = false;
         self.stroke_color_rgba = [0, 0, 0, 255];
-        self.stroke_thickness = 20.0;
+        self.stroke_thickness = 40.0;
     }
 
     pub fn reset_background(&mut self) {
