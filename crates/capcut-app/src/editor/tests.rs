@@ -17489,6 +17489,124 @@ fn capcut_10_audio_import_row_drag_ghost_and_drop_onto_timeline_audio_track() {
 }
 
 #[test]
+fn capcut_10_music_preview_panel_preserves_tree_divider_and_player_header() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioPreviewDivider", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Import);
+    let _ = st.add_imported_media(
+        "C:/tmp/divider_check.wav".to_owned(),
+        "Extracted20261222-2".to_owned(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "20:03:39".to_owned(),
+    );
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let player_rect = Rect::from_min_size(Pos2::new(864.0, 44.0), Vec2::new(396.0, 598.0));
+    let tree_divider_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_x = tree_divider_x + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        (out.shapes, out.platform_output.cursor_icon)
+    };
+
+    assert!(!super::audio_library_ui::is_audio_audition_active(&ctx));
+
+    // Click row to open docked `MusicPreviewPanel`.
+    let row0_pos = Pos2::new(content_min_x + 90.0, content_min_y + 12.0 + 24.0 + 12.0 + 24.0);
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![egui::Event::PointerMoved(row0_pos)]);
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.05,
+        vec![
+            egui::Event::PointerMoved(row0_pos),
+            egui::Event::PointerButton {
+                pos: row0_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.10,
+        vec![
+            egui::Event::PointerMoved(row0_pos),
+            egui::Event::PointerButton {
+                pos: row0_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        super::audio_library_ui::is_audio_audition_active(&ctx),
+        "audition must activate Player 'Previewing — Audio' header"
+    );
+
+    // Hover close `X` button on `MusicPreviewPanel` and verify `CursorIcon::Default` + unbroken divider.
+    let close_x = Pos2::new(panel_rect.max.x - 24.0, panel_rect.max.y - 28.0);
+    let (shapes, cursor) = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![egui::Event::PointerMoved(close_x)],
+    );
+    assert_eq!(
+        cursor,
+        CursorIcon::Default,
+        "CapCut MusicPreviewPanel close X button keeps default arrow cursor"
+    );
+    let mut bar_min_x: Option<f32> = None;
+    for cs in &shapes {
+        if let egui::Shape::Rect(rs) = &cs.shape {
+            if rs.fill == Color32::from_rgb(0x30, 0x30, 0x30) && (rs.rect.height() - 56.0).abs() <= 1.0 {
+                bar_min_x = Some(rs.rect.min.x);
+            }
+        }
+    }
+    let bar_x = bar_min_x.expect("MusicPreviewPanel #303030 body must be rendered");
+    assert!(
+        bar_x >= tree_divider_x + 1.0 - 0.01,
+        "MusicPreviewPanel left edge ({bar_x}) must stay >= tree_divider_x + 1 ({})",
+        tree_divider_x + 1.0
+    );
+}
+
+#[test]
 fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);

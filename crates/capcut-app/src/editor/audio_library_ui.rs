@@ -407,6 +407,13 @@ fn stop_audition_if_id(ctx: &egui::Context, target_id: &str) {
     }
 }
 
+/// Returns `true` while any local/extracted or catalog audio track is loaded in `MusicPreviewPanel`
+/// (drives CapCut 10.0's `"Previewing — Audio"` Player header, `f_022.png`).
+pub(super) fn is_audio_audition_active(ctx: &egui::Context) -> bool {
+    let arc = audio_audition_runtime(ctx);
+    arc.lock().is_ok_and(|rt| rt.active_track_id.is_some())
+}
+
 fn poll_audio_track_audition(ctx: &egui::Context) -> AudioAuditionSnapshot {
     let arc = audio_audition_runtime(ctx);
     let Ok(mut rt) = arc.lock() else {
@@ -966,12 +973,15 @@ fn paint_music_preview_bar(
     audition: &AudioAuditionSnapshot,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    // `NewSoundInspector.qml:702-703`: `anchors { left: leftPanel.right; leftMargin: 1 }` so the
+    // `1px #070709` vertical divider between the left Audio tree and right content stays unbroken.
+    let left_x = (bar_rect.min.x + 1.0).min(bar_rect.max.x);
     let divider_y = bar_rect.min.y;
     ui.painter().line_segment(
-        [Pos2::new(bar_rect.min.x, divider_y), Pos2::new(bar_rect.max.x, divider_y)],
+        [Pos2::new(left_x, divider_y), Pos2::new(bar_rect.max.x, divider_y)],
         Stroke::new(1.0, Color32::from_rgb(0x34, 0x33, 0x37)),
     );
-    let body = Rect::from_min_max(Pos2::new(bar_rect.min.x, divider_y + 1.0), bar_rect.max);
+    let body = Rect::from_min_max(Pos2::new(left_x, divider_y + 1.0), bar_rect.max);
     let bar_bg = Color32::from_rgb(0x30, 0x30, 0x30);
     let cyan = Color32::from_rgb(0x00, 0xC1, 0xCD);
     ui.painter().rect_filled(
@@ -986,6 +996,7 @@ fn paint_music_preview_bar(
     );
 
     // Left `40×40` thumbnail + centered Play/Pause toggle (`MusicPreviewPanel.qml` lines 52-123).
+    // CapCut keeps `Qt.ArrowCursor` (`CursorIcon::Default`) over the preview thumbnail and close button.
     let thumb_r = Rect::from_min_size(
         Pos2::new((body.min.x + 12.0).round(), (body.center().y - 20.0).round()),
         Vec2::splat(40.0),
@@ -998,9 +1009,6 @@ fn paint_music_preview_bar(
         egui::Id::NULL.with("ed_aud_preview_play_pause"),
         Sense::click(),
     );
-    if play_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
     if play_resp.clicked() {
         pause_or_resume_audition(ui.ctx());
     }
@@ -1015,9 +1023,6 @@ fn paint_music_preview_bar(
         egui::Id::NULL.with("ed_aud_preview_stop_btn"),
         Sense::click(),
     );
-    if stop_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
     let stop_bg = if stop_resp.hovered() {
         Color32::from_rgb(0x60, 0x60, 0x66)
     } else {

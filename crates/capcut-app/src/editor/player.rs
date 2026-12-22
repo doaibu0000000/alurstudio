@@ -1050,8 +1050,12 @@ pub(super) fn show_player_panel(
     }
     let text_card_previewing =
         selected_asset.is_none() && ui_state.default_text_card_hovered && !ui_state.dragging_default_text;
+    let audio_audition_previewing = selected_asset.is_none()
+        && !text_card_previewing
+        && super::audio_library_ui::is_audio_audition_active(ui.ctx());
     let show_task_center = selected_asset.is_none()
         && !text_card_previewing
+        && !audio_audition_previewing
         && (!tc_tasks.is_empty() || ui_state.task_center_last_finished.is_some());
     if !show_task_center {
         ui_state.task_center_popup_open = false;
@@ -1074,6 +1078,8 @@ pub(super) fn show_player_panel(
     } else {
         let header_title: &str = if text_card_previewing {
             "Previewing — Text"
+        } else if audio_audition_previewing {
+            "Previewing — Audio"
         } else {
             selected_asset
                 .as_ref()
