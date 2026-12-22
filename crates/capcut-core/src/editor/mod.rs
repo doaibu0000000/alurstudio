@@ -41,10 +41,29 @@ mod tests {
     #[test]
     fn audio_tab_tree_groups_children_and_badges_match_capcut_10() {
         assert_eq!(AudioTreeGroup::ALL.len(), 6);
+        assert_eq!(
+            AudioTreeGroup::VISIBLE,
+            [
+                AudioTreeGroup::Import,
+                AudioTreeGroup::Yours,
+                AudioTreeGroup::Music,
+                AudioTreeGroup::SoundEffects,
+                AudioTreeGroup::Copyright,
+            ]
+        );
         assert_eq!(AudioTreeGroup::Generate.badge_text(), Some("Seed Audio"));
         assert!(!AudioTreeGroup::Import.has_children());
         assert!(!AudioTreeGroup::Copyright.has_children());
-        assert_eq!(AudioTreeGroup::Yours.children().len(), 2);
+        assert_eq!(AudioTreeGroup::Yours.children(), &[AudioTreeChild::Favorites]);
+        assert!(
+            AudioTreeSelection::GroupChild(AudioTreeGroup::Generate, AudioTreeChild::AudioGenerator)
+                .is_hidden_in_audio_tree()
+        );
+        assert!(
+            AudioTreeSelection::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::BrandMusic)
+                .is_hidden_in_audio_tree()
+        );
+        assert!(!AudioTreeSelection::default().is_hidden_in_audio_tree());
         assert_eq!(AudioTreeGroup::Music.children().len(), 26);
         assert_eq!(AudioTreeGroup::SoundEffects.children().len(), 16);
         assert_eq!(
@@ -58,8 +77,27 @@ mod tests {
     fn stickers_tab_tree_groups_and_children_match_capcut_10() {
         assert_eq!(StickerTreeGroup::ALL.len(), 4);
         assert!(!StickerTreeGroup::Shapes.has_children());
-        assert_eq!(StickerTreeGroup::Yours.children().len(), 2);
-        assert_eq!(StickerTreeGroup::Stickers.children().len(), 35);
+        assert_eq!(StickerTreeGroup::Yours.children(), &[StickerTreeChild::Favorites]);
+        assert_eq!(StickerTreeGroup::Stickers.children().len(), 34);
+        assert_eq!(
+            StickerTreeGroup::Stickers.children()[0],
+            StickerTreeChild::StickersTrending
+        );
+        assert!(!StickerTreeGroup::Stickers
+            .children()
+            .contains(&StickerTreeChild::StickersAiGenerated));
+        assert!(
+            StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers)
+                .is_hidden_in_sticker_tree()
+        );
+        assert!(
+            StickerTreeSelection::GroupChild(
+                StickerTreeGroup::Stickers,
+                StickerTreeChild::StickersAiGenerated
+            )
+            .is_hidden_in_sticker_tree()
+        );
+        assert!(!StickerTreeSelection::default().is_hidden_in_sticker_tree());
         assert_eq!(StickerTreeGroup::Giphy.children().len(), 2);
         assert_eq!(
             StickerTreeSelection::default(),
