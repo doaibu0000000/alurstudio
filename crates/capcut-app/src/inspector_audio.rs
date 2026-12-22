@@ -9,7 +9,9 @@ use capcut_core::editor::{AudioInspectorTab, EditorLayoutMetrics, EditorPalette}
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{AUDIO_FADE_MAX_SECS, EditorWorkspaceState, VOLUME_DB_MAX, VOLUME_DB_MIN};
+use timeline::{
+    AUDIO_FADE_MAX_SECS, AudioVolumeKfStatus, EditorWorkspaceState, VOLUME_DB_MAX, VOLUME_DB_MIN,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -769,7 +771,25 @@ fn render_audio_basic_scroll_body(
         paint_caret(ui.painter(), Pos2::new((lbl_x + lbl_w + 7.0).round(), hdr_cy), basic_exp, Color32::from_rgb(0x9A, 0x9A, 0xA2));
 
         let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (hdr_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-        paint_keyframe_cluster(ui.painter(), kfr);
+        match paint_audio_keyframe_cluster(
+            ui,
+            "ed_audio_basic_kf_hdr",
+            kfr,
+            scroll_rect,
+            basic_on && snap.has_clip,
+            snap.kf,
+        ) {
+            AudioKfClick::None => {}
+            AudioKfClick::Prev => {
+                let _ = state.jump_selected_clip_volume_keyframe(false);
+            }
+            AudioKfClick::Toggle => {
+                let _ = state.toggle_selected_clip_volume_keyframe();
+            }
+            AudioKfClick::Next => {
+                let _ = state.jump_selected_clip_volume_keyframe(true);
+            }
+        }
         // `PanelSettingsGroup.qml:385`: `rightBtns.spacing = 8` (`18×18` reset icon `8px` left of `< ◇ >`).
         let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 8.0 - 18.0).round(), (hdr_cy - 9.0).round()), Vec2::splat(18.0));
         let r_hit = rr.intersect(scroll_rect);
@@ -811,8 +831,8 @@ fn render_audio_basic_scroll_body(
         if basic_exp {
             let snap_now = state.selected_clip_audio_basic_snapshot();
             let max_fade = snap_now.max_fade_secs.clamp(0.1, AUDIO_FADE_MAX_SECS);
-            // 1. `Volume` (`-60..+20 dB`, `0.0dB` DualWay origin at 75%, double-click resets to 0.0).
-            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+            // 1. `Volume` (`-60..+20 dB`, `0.0dB` DualWay origin at 75%, interactive `KFTypeVolume` `< ◇ >`).
+            let (vol_change, vol_kf_click) = paint_audio_basic_slider_row(
                 ui,
                 "ed_audio_vol",
                 "Volume",
@@ -823,17 +843,32 @@ fn render_audio_basic_scroll_body(
                 true,
                 "dB",
                 basic_on,
+                true,
+                snap_now.kf,
                 left_x,
                 right_x,
                 &mut y,
                 scroll_rect,
                 panel_bg,
                 cleartype_text,
-            ) {
+            );
+            if let Some((nv, record_undo)) = vol_change {
                 let _ = state.set_selected_clip_volume_db(nv, record_undo);
             }
-            // 2. `Fade in` (`0..min(10s, clip_dur)`, Normal fill from left, double-click resets to 0.0).
-            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+            match vol_kf_click {
+                AudioKfClick::None => {}
+                AudioKfClick::Prev => {
+                    let _ = state.jump_selected_clip_volume_keyframe(false);
+                }
+                AudioKfClick::Toggle => {
+                    let _ = state.toggle_selected_clip_volume_keyframe();
+                }
+                AudioKfClick::Next => {
+                    let _ = state.jump_selected_clip_volume_keyframe(true);
+                }
+            }
+            // 2. `Fade in` (`0..min(10s, clip_dur)`, `keyFrameEnabled: false` per `SoundEditSettingSubView.qml:373`).
+            let (fi_change, _) = paint_audio_basic_slider_row(
                 ui,
                 "ed_audio_fade_in",
                 "Fade in",
@@ -844,17 +879,20 @@ fn render_audio_basic_scroll_body(
                 false,
                 "s",
                 basic_on,
+                false,
+                AudioVolumeKfStatus::default(),
                 left_x,
                 right_x,
                 &mut y,
                 scroll_rect,
                 panel_bg,
                 cleartype_text,
-            ) {
+            );
+            if let Some((nv, record_undo)) = fi_change {
                 let _ = state.set_selected_clip_fade_in_secs(nv, record_undo);
             }
-            // 3. `Fade out` (`0..min(10s, clip_dur)`, Normal fill from left, double-click resets to 0.0).
-            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+            // 3. `Fade out` (`0..min(10s, clip_dur)`, `keyFrameEnabled: false` per `SoundEditSettingSubView.qml:415`).
+            let (fo_change, _) = paint_audio_basic_slider_row(
                 ui,
                 "ed_audio_fade_out",
                 "Fade out",
@@ -865,13 +903,16 @@ fn render_audio_basic_scroll_body(
                 false,
                 "s",
                 basic_on,
+                false,
+                AudioVolumeKfStatus::default(),
                 left_x,
                 right_x,
                 &mut y,
                 scroll_rect,
                 panel_bg,
                 cleartype_text,
-            ) {
+            );
+            if let Some((nv, record_undo)) = fo_change {
                 let _ = state.set_selected_clip_fade_out_secs(nv, record_undo);
             }
             y += 10.0;
@@ -2076,11 +2117,151 @@ fn format_audio_spinbox_value(val: f32, min_val: f32, unit: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioKfClick {
+    None,
+    Prev,
+    Toggle,
+    Next,
+}
+
+/// Interactive CapCut 10.0 `VEKeyFrame` `< ◇ >` cluster (`SoundEditSettingSubView.qml` + `cd3e5c9c.png`):
+/// - When `keyframe_enabled == true` (`Basic` header & `Volume` row): bright `#A2A2A8` outline diamond
+///   (solid `#00C1CD` cyan fill when playhead sits on a Volume keyframe) and clickable `<`/`>` jump chevrons.
+/// - When `keyframe_enabled == false` (`Fade in` & `Fade out` rows): uniformly dim `#525256`, non-interactive.
+fn paint_audio_keyframe_cluster(
+    ui: &mut egui::Ui,
+    id_key: &str,
+    rect: Rect,
+    clip: Rect,
+    keyframe_enabled: bool,
+    status: AudioVolumeKfStatus,
+) -> AudioKfClick {
+    let mut click = AudioKfClick::None;
+    let cy = rect.center().y.round();
+    let cx = rect.center().x.round();
+    let dim_col = Color32::from_rgb(0x52, 0x52, 0x56);
+
+    let prev_rect = Rect::from_center_size(Pos2::new(cx - 11.5, cy), Vec2::new(11.0, 18.0));
+    let mid_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(12.0, 18.0));
+    let next_rect = Rect::from_center_size(Pos2::new(cx + 11.5, cy), Vec2::new(11.0, 18.0));
+
+    let prev_active = keyframe_enabled && status.has_prev;
+    let next_active = keyframe_enabled && status.has_next;
+
+    let mut prev_hovered = false;
+    if prev_active {
+        let hit = prev_rect.intersect(clip);
+        if hit.is_positive() {
+            let r = ui
+                .interact(hit, egui::Id::NULL.with((id_key, "prev")), Sense::click())
+                .on_hover_text("Previous keyframe");
+            if r.hovered() {
+                prev_hovered = true;
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                click = AudioKfClick::Prev;
+            }
+        }
+    }
+
+    let mut mid_hovered = false;
+    if keyframe_enabled {
+        let hit = mid_rect.intersect(clip);
+        if hit.is_positive() {
+            let tip = if status.at_playhead {
+                "Delete keyframe"
+            } else {
+                "Add keyframe"
+            };
+            let r = ui
+                .interact(hit, egui::Id::NULL.with((id_key, "mid")), Sense::click())
+                .on_hover_text(tip);
+            if r.hovered() {
+                mid_hovered = true;
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                click = AudioKfClick::Toggle;
+            }
+        }
+    }
+
+    let mut next_hovered = false;
+    if next_active {
+        let hit = next_rect.intersect(clip);
+        if hit.is_positive() {
+            let r = ui
+                .interact(hit, egui::Id::NULL.with((id_key, "next")), Sense::click())
+                .on_hover_text("Next keyframe");
+            if r.hovered() {
+                next_hovered = true;
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                click = AudioKfClick::Next;
+            }
+        }
+    }
+
+    let prev_col = if prev_hovered {
+        Color32::WHITE
+    } else if prev_active {
+        Color32::from_rgb(0xC8, 0xC8, 0xCE)
+    } else {
+        dim_col
+    };
+    let next_col = if next_hovered {
+        Color32::WHITE
+    } else if next_active {
+        Color32::from_rgb(0xC8, 0xC8, 0xCE)
+    } else {
+        dim_col
+    };
+
+    let pst = Stroke::new(1.15, prev_col);
+    ui.painter().line_segment([Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)], pst);
+    ui.painter().line_segment([Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)], pst);
+
+    let nst = Stroke::new(1.15, next_col);
+    ui.painter().line_segment([Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)], nst);
+    ui.painter().line_segment([Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)], nst);
+
+    let d = 3.9;
+    let pts = [
+        Pos2::new(cx, cy - d),
+        Pos2::new(cx + d, cy),
+        Pos2::new(cx, cy + d),
+        Pos2::new(cx - d, cy),
+    ];
+    if keyframe_enabled && status.at_playhead {
+        ui.painter().add(egui::Shape::convex_polygon(
+            pts.to_vec(),
+            rgb(EditorPalette::BRAND_CYAN),
+            Stroke::NONE,
+        ));
+    } else {
+        let d_col = if !keyframe_enabled {
+            dim_col
+        } else if mid_hovered {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xA2, 0xA2, 0xA8)
+        };
+        let ds = Stroke::new(1.25, d_col);
+        for i in 0..4 {
+            ui.painter().line_segment([pts[i], pts[(i + 1) % 4]], ds);
+        }
+    }
+
+    click
+}
+
 /// CapCut 10.0 `ParamSettingSliderView` + `VESpinBoxSlider` (`SoundEditSettingSubView.qml:307-439`,
 /// `cd3e5c9c.png` 1:1): `2px #404040` track, `8×12` `#FFFFFF` capsule thumb, double-click reset to
 /// `default_val`, separate `#1A1A1C` `54×22` editable/draggable value box + `3px` gap + `#3B3B3E`
-/// `16×22` stepper pill with crisp white `^`/`v` chevrons.
-/// Returns `Some((new_value, record_undo))` when modified by user interaction.
+/// `16×22` stepper pill with crisp white `^`/`v` chevrons, and per-row `< ◇ >` keyframe cluster.
 #[allow(clippy::too_many_arguments)]
 fn paint_audio_basic_slider_row(
     ui: &mut egui::Ui,
@@ -2093,13 +2274,15 @@ fn paint_audio_basic_slider_row(
     dual_way: bool,
     unit: &str,
     enabled: bool,
+    keyframe_enabled: bool,
+    kf_status: AudioVolumeKfStatus,
     left_x: f32,
     right_x: f32,
     y: &mut f32,
     clip: Rect,
     panel_bg: Color32,
     cleartype_text: &mut ClearTypeTextCache,
-) -> Option<(f32, bool)> {
+) -> (Option<(f32, bool)>, AudioKfClick) {
     let label_fg = if enabled {
         Color32::from_rgb(0xDC, 0xDC, 0xE2)
     } else {
@@ -2117,7 +2300,14 @@ fn paint_audio_basic_slider_row(
 
     let sy = (*y + 23.0).round();
     let row = compute_audio_slider_row_layout(left_x, right_x, sy);
-    paint_keyframe_cluster(ui.painter(), row.kf_rect);
+    let kf_click = paint_audio_keyframe_cluster(
+        ui,
+        id_key,
+        row.kf_rect,
+        clip,
+        enabled && keyframe_enabled,
+        kf_status,
+    );
 
     let mut out_val: Option<(f32, bool)> = None;
     let span = (max_val - min_val).max(0.001);
@@ -2390,7 +2580,7 @@ fn paint_audio_basic_slider_row(
     ui.painter().line_segment([Pos2::new(scx, scy + 4.8), Pos2::new(scx + 2.6, scy + 2.2)], cst);
 
     *y += 43.0;
-    out_val
+    (out_val, kf_click)
 }
 
 fn paint_caret(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
@@ -2593,5 +2783,184 @@ mod tests {
             (st.selected_clip_audio_basic_snapshot().volume_db - 0.1).abs() < 0.02,
             "clicking Volume stepper up must increment by +0.1dB"
         );
+    }
+
+    #[test]
+    fn capcut_10_audio_basic_volume_keyframes_interactive_and_fade_keyframes_disabled() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("AudioBasicKf", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/kf_sample.wav".to_owned(),
+            "Extracted20261222-2".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            40.0,
+            0,
+            0,
+            0.0,
+            "20:44:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::audio_track_index(0),
+            0.0,
+            false,
+            "20:44:01".to_owned(),
+        );
+        let mut scroll_y = 0.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 380.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+        let step = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    scroll_y: &mut f32,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, &icons, ct);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let right_x = (panel_rect.max.x - 12.0).round();
+        let vol_sy = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 16.0 + 38.0 + 23.0).round();
+        let fi_sy = vol_sy + 43.0;
+        let vol_row = compute_audio_slider_row_layout(left_x, right_x, vol_sy);
+        let fi_row = compute_audio_slider_row_layout(left_x, right_x, fi_sy);
+
+        // 1. Clicking Fade in's disabled `< ◇ >` diamond must do nothing (`keyFrameEnabled: false`).
+        let fi_mid = fi_row.kf_rect.center();
+        let _ = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.0, vec![egui::Event::PointerMoved(fi_mid)]);
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(fi_mid),
+                egui::Event::PointerButton {
+                    pos: fi_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(fi_mid),
+                egui::Event::PointerButton {
+                    pos: fi_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!st.selected_clip_audio_basic_snapshot().kf.has_any);
+
+        // 2. Clicking Volume's `◇` adds a keyframe at playhead 0.0s and paints cyan diamonds on BOTH Basic header and Volume row.
+        let vol_mid = vol_row.kf_rect.center();
+        let _ = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.15, vec![egui::Event::PointerMoved(vol_mid)]);
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.20,
+            vec![
+                egui::Event::PointerMoved(vol_mid),
+                egui::Event::PointerButton {
+                    pos: vol_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.25,
+            vec![
+                egui::Event::PointerMoved(vol_mid),
+                egui::Event::PointerButton {
+                    pos: vol_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(st.selected_clip_audio_basic_snapshot().kf.at_playhead);
+        let active_shapes = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.30, vec![]);
+        let cyan_diamonds = active_shapes
+            .iter()
+            .filter(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::Shape::Path(ps)
+                        if ps.fill == rgb(EditorPalette::BRAND_CYAN) && ps.points.len() == 4
+                )
+            })
+            .count();
+        assert_eq!(cyan_diamonds, 2, "both Basic header and Volume row diamonds must turn cyan at keyframe");
+
+        // 3. Seek to 5.0s, add 2nd keyframe (+6dB), click `<` on Volume row -> playhead jumps back to 0.0s!
+        st.timeline_playhead_secs = 5.0;
+        assert!(st.set_selected_clip_volume_db(6.0, true));
+        let prev_pt = Pos2::new(vol_row.kf_rect.center().x - 11.5, vol_row.kf_rect.center().y);
+        let _ = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.35, vec![egui::Event::PointerMoved(prev_pt)]);
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.40,
+            vec![
+                egui::Event::PointerMoved(prev_pt),
+                egui::Event::PointerButton {
+                    pos: prev_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.45,
+            vec![
+                egui::Event::PointerMoved(prev_pt),
+                egui::Event::PointerButton {
+                    pos: prev_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-4, "clicking '<' must jump playhead to previous Volume keyframe");
     }
 }
