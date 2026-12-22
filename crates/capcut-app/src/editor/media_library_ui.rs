@@ -1331,8 +1331,8 @@ fn paint_library_grid_scrollbar(
     ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), col);
 }
 
-fn paint_small_dark_tooltip(
-    ui: &egui::Ui,
+pub(super) fn paint_small_dark_tooltip(
+    ui: &mut egui::Ui,
     anchor: Pos2,
     text: &str,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1346,14 +1346,14 @@ fn paint_small_dark_tooltip(
         .clamp(screen.min.x + 4.0, (screen.max.x - tip_w - 4.0).max(screen.min.x + 4.0))
         .round();
     let tip_y = anchor.y.min(screen.max.y - 24.0).round();
-    egui::Area::new(egui::Id::NULL.with("ed_media_lib_tip"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(Pos2::new(tip_x, tip_y))
-        .interactable(false)
-        .show(ui.ctx(), |ui| {
-            let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
+    let tip_rect = Rect::from_min_size(Pos2::new(tip_x, tip_y), Vec2::new(tip_w.round(), 20.0));
+    let tip_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("ed_media_lib_tip"));
+    ui.scope_builder(
+        egui::UiBuilder::new().layer_id(tip_layer).max_rect(tip_rect),
+        |ui| {
+            ui.set_clip_rect(tip_rect);
             ui.painter().rect(
-                tr,
+                tip_rect,
                 CornerRadius::same(4),
                 tip_bg,
                 Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
@@ -1361,12 +1361,13 @@ fn paint_small_dark_tooltip(
             );
             cleartype_text.paint_center_w(
                 ui,
-                tr.center(),
+                tip_rect.center(),
                 text,
                 10.0,
                 CtWeight::Regular,
                 Color32::WHITE,
                 tip_bg,
             );
-        });
+        },
+    );
 }
