@@ -58,6 +58,7 @@ mod text_effects_catalog_win;
 mod font_catalog;
 mod font_preview_wic;
 mod font_sync_win;
+mod enhance_voice_worker;
 mod loudness_normalize_worker;
 mod thumb_canvas;
 mod media_context_menu;
@@ -899,6 +900,16 @@ pub struct EditorUiState {
     pub normalize_loudness_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
     pub normalize_loudness_tx: Option<mpsc::Sender<loudness_normalize_worker::LoudnessAsyncEvent>>,
     pub normalize_loudness_rx: Option<mpsc::Receiver<loudness_normalize_worker::LoudnessAsyncEvent>>,
+    /// Live CapCut 10.0 `Audio > Basic > Enhance voice` processing progress (`0.0..=99.9%`).
+    pub enhance_voice_progress: HashMap<u64, f32>,
+    /// Cached enhanced 48 kHz PCM WAV path keyed by `clip.enhance_voice_signature(&asset.path)`.
+    pub enhance_voice_cache: HashMap<u64, std::path::PathBuf>,
+    /// Cached waveform peaks extracted from each enhanced voice WAV, keyed by `enhance_voice_signature`.
+    pub enhance_voice_waveforms: HashMap<u64, Vec<f32>>,
+    /// Active `(sig, cancel_flag)` Enhance voice FFmpeg workers per `clip_id`.
+    pub enhance_voice_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    pub enhance_voice_tx: Option<mpsc::Sender<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
+    pub enhance_voice_rx: Option<mpsc::Receiver<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
     /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
     pub timeline_clip_rmbg_sigs: HashMap<u64, Option<u64>>,
     /// Snapshot of `state.current_remove_bg_stroke_style()` synced every frame for cache lookups.
@@ -1682,6 +1693,8 @@ pub fn show_editor_workspace(
     poll_media_imports_and_playback(ui, state, ui_state);
     poll_media_context_async(ui, state, ui_state);
     loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
+    let now_secs = ui.input(|i| i.time);
+    enhance_voice_worker::sync_and_poll_enhance_voice(ui.ctx(), state, ui_state, now_secs);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
