@@ -30055,3 +30055,195 @@ fn capcut_10_stroke_defaults_keyframes_and_full_color_picker_match_rea() {
         "Escape must close the CapCut Color Picker popup"
     );
 }
+
+#[test]
+fn capcut_10_text_basic_background_styles_sliders_and_player_wrap_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBgRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(c) = st.selected_text_clip_mut() {
+        c.text = "ABCDE LONG LINE\nAB".to_owned();
+    }
+
+    // 1. Exact CapCut `TextFramePanel.qml` defaults.
+    let def_ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(def_ts.background_wrap_mode, ::timeline::CaptionBackgroundWrapMode::Square);
+    assert_eq!(def_ts.background_color_rgba, [0, 0, 0, 255]);
+    assert!((def_ts.background_opacity - 100.0).abs() < 1e-4);
+    assert!((def_ts.background_radius - 0.0).abs() < 1e-4);
+    assert!((def_ts.background_padding_h - 14.0).abs() < 1e-4);
+    assert!((def_ts.background_padding_w - 14.0).abs() < 1e-4);
+    assert!((def_ts.background_offset_y - 50.0).abs() < 1e-4);
+    assert!((def_ts.background_offset_x - 50.0).abs() < 1e-4);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(820.0, 36.0), Vec2::new(340.0, 680.0));
+    let step = |st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::caption_inspector_ui::show_caption_inspector_panel(
+                ui, panel_rect, st, ui_st, &icons, ct,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click = |st: &mut EditorWorkspaceState,
+                 ui_st: &mut EditorUiState,
+                 ct: &mut ClearTypeTextCache,
+                 t: f64,
+                 pos: Pos2|
+     -> Vec<egui::epaint::ClippedShape> {
+        let _ = step(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // Collapse Transform/Blend/Stroke, expand Background, and scroll so all Background controls are visible.
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_blend_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_stroke_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), true);
+        d.insert_temp(egui::Id::NULL.with(("ed_cap_basic_scroll", true)), 600.0_f32);
+    });
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    // End of collapsed Stroke = 624.0; Background header sits at +17.0.
+    let bg_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_val + 624.0 + 17.0;
+    let cards_y = bg_hdr_y + 38.0;
+    let color_y = cards_y + 78.0;
+    let sliders_y0 = color_y + 38.0;
+
+    // 2. Click `Wrap` card (Card 1 at `left_x + 62 + 16`) -> switches to Wrap, enables Background, sets Rounded rectangle = 30%.
+    let wrap_card_pt = Pos2::new(left_x + 62.0 + 16.0 + 31.0, cards_y + 31.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.2, wrap_card_pt);
+    let ts_wrap = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(ts_wrap.background_enabled);
+    assert_eq!(ts_wrap.background_wrap_mode, ::timeline::CaptionBackgroundWrapMode::Wrap);
+    assert!(
+        (ts_wrap.background_radius - 30.0).abs() < 1e-4,
+        "Wrap mode must default Rounded rectangle to 30% (TextFramePanel.qml:59), got {}",
+        ts_wrap.background_radius
+    );
+
+    // 3. Click `+` steppers for all 6 sliders in exact CapCut order:
+    //    0: Opacity (already 100 -> test `-` -> 99), 1: Rounded rectangle (30 -> 31),
+    //    2: Height (14 -> 15), 3: Width (14 -> 15), 4: Y-offset (50 -> 51), 5: X-offset (50 -> 51).
+    let step_x = right_x - 38.0 - 8.0;
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.30, Pos2::new(step_x, sliders_y0 + 13.0 + 17.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.35, Pos2::new(step_x, sliders_y0 + 51.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.40, Pos2::new(step_x, sliders_y0 + 102.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(step_x, sliders_y0 + 153.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.50, Pos2::new(step_x, sliders_y0 + 204.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.55, Pos2::new(step_x, sliders_y0 + 255.0 + 13.0 + 5.0));
+
+    let ts_sliders = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!((ts_sliders.background_opacity - 99.0).abs() < 1e-4, "Opacity expected 99 got {}", ts_sliders.background_opacity);
+    assert!((ts_sliders.background_radius - 31.0).abs() < 1e-4, "Rounded rectangle expected 31 got {}", ts_sliders.background_radius);
+    assert!((ts_sliders.background_padding_h - 15.0).abs() < 1e-4, "Height expected 15 got {}", ts_sliders.background_padding_h);
+    assert!((ts_sliders.background_padding_w - 15.0).abs() < 1e-4, "Width expected 15 got {}", ts_sliders.background_padding_w);
+    assert!((ts_sliders.background_offset_y - 51.0).abs() < 1e-4, "Y-offset expected 51 got {}", ts_sliders.background_offset_y);
+    assert!((ts_sliders.background_offset_x - 51.0).abs() < 1e-4, "X-offset expected 51 got {}", ts_sliders.background_offset_x);
+
+    // 4. Verify live Player renders 2 distinct per-line background plates with different widths in `Wrap` mode,
+    //    and shifts their coordinates when `X-offset` / `Y-offset` change!
+    if let Some(c) = st.selected_text_clip_mut()
+        && let Some(ref mut ts) = c.text_style
+    {
+        ts.background_color_rgba = [0x12, 0x34, 0x56, 0xFF];
+        ts.background_opacity = 100.0;
+        ts.background_offset_x = 50.0;
+        ts.background_offset_y = 50.0;
+    }
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let render_plates = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| -> Vec<Rect> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        let target_col = Color32::from_rgb(0x12, 0x34, 0x56);
+        out.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(rs) if rs.fill == target_col => Some(rs.rect),
+                _ => None,
+            })
+            .collect()
+    };
+    let wrap_plates = render_plates(&mut st, &mut ui_st, &mut ct);
+    assert_eq!(wrap_plates.len(), 2, "Wrap mode must paint 2 individual line plates for 2-line text");
+    assert!(
+        wrap_plates[0].width() > wrap_plates[1].width() + 20.0,
+        "Line 0 ('ABCDE LONG LINE') wrap plate must be wider than Line 1 ('AB'): {wrap_plates:?}"
+    );
+
+    if let Some(c) = st.selected_text_clip_mut()
+        && let Some(ref mut ts) = c.text_style
+    {
+        ts.background_offset_x = 90.0;
+        ts.background_offset_y = 85.0;
+    }
+    let shifted_plates = render_plates(&mut st, &mut ui_st, &mut ct);
+    assert!(shifted_plates[0].min.x > wrap_plates[0].min.x + 5.0, "X-offset > 50% must shift plate right");
+    assert!(shifted_plates[0].min.y > wrap_plates[0].min.y + 5.0, "Y-offset > 50% must shift plate down");
+
+    // Switching back to `Square` produces a single uniform plate and resets `Rounded rectangle` to `0%`.
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.62, vec![]);
+    let sq_card_pt = Pos2::new(left_x + 31.0, cards_y + 31.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.65, sq_card_pt);
+    let ts_sq = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(ts_sq.background_wrap_mode, ::timeline::CaptionBackgroundWrapMode::Square);
+    assert!((ts_sq.background_radius - 0.0).abs() < 1e-4);
+    let sq_plates = render_plates(&mut st, &mut ui_st, &mut ct);
+    assert_eq!(sq_plates.len(), 1, "Square mode must paint 1 uniform background plate");
+}

@@ -305,6 +305,8 @@ pub struct EditorIconTextures {
     pub preset_style_none: TextureHandle,
     pub preset_style_unfold: TextureHandle,
     pub preset_style_fold: TextureHandle,
+    pub text_bg_square: TextureHandle,
+    pub text_bg_wrap: TextureHandle,
     pub kf_left_active: TextureHandle,
     pub kf_left_inactive: TextureHandle,
     pub kf_right_active: TextureHandle,
@@ -659,6 +661,8 @@ impl EditorIconTextures {
             preset_style_none: upload_linear("ed_preset_style_none", 25.0, 25.0, 24, 24, OPS_PRESET_STYLE_NONE),
             preset_style_unfold: upload_linear("ed_preset_style_unfold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_UNFOLD),
             preset_style_fold: upload_linear("ed_preset_style_fold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD),
+            text_bg_square: upload_linear("ed_text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
+            text_bg_wrap: upload_linear("ed_text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
             kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
             kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
             kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
@@ -3418,6 +3422,34 @@ const OPS_TEXT_ALIGN_VBOTTOM_DEF: &[DrawOp] = &[
     DrawOp::Stroke { path: "M1.75 4L1.75 13", width: 1.3, color: ALIGN_DEF_COL },
 ];
 
+// CapCut 10.0 REA SVGs (`FunctionPanel/resources/Text/Align/`):
+// `text_background_square.svg` & `text_background_wrap.svg` (`40×40`).
+const TEXT_BG_PLATE_FILL: Color32 = rgba(0xFA, 0xFA, 0xFA, 0x1F);
+const TEXT_BG_GLYPH_FILL: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA);
+const TEXT_BG_ABC_AB_PATH: &str = "M11.003 10.146L8 18H9.375L10.09 16.031H13.379L14.094 18H15.469L12.466 10.146H11.003ZM10.475 14.975L11.718 11.532H11.762L12.994 14.975H10.475ZM16.2358 10.146V18H19.8438C20.6798 18 21.3398 17.846 21.8018 17.538C22.3408 17.164 22.6158 16.581 22.6158 15.789C22.6158 15.261 22.4838 14.832 22.2308 14.524C21.9668 14.205 21.5818 13.996 21.0648 13.897C21.4608 13.743 21.7578 13.534 21.9668 13.248C22.1758 12.94 22.2858 12.566 22.2858 12.126C22.2858 11.532 22.0768 11.059 21.6698 10.707C21.2298 10.333 20.6138 10.146 19.8328 10.146H16.2358ZM17.5228 11.202H19.5138C20.0418 11.202 20.4158 11.29 20.6578 11.466C20.8778 11.631 20.9988 11.906 20.9988 12.28C20.9988 12.687 20.8778 12.984 20.6578 13.171C20.4268 13.347 20.0418 13.446 19.4918 13.446H17.5228V11.202ZM17.5228 14.502H19.6898C20.2618 14.502 20.6798 14.601 20.9438 14.799C21.1968 14.997 21.3288 15.316 21.3288 15.767C21.3288 16.207 21.1528 16.515 20.8008 16.713C20.5258 16.867 20.1408 16.944 19.6568 16.944H17.5228V14.502ZM27.2405 9.992C25.9865 9.992 25.0295 10.399 24.3695 11.235C23.7865 11.961 23.5005 12.918 23.5005 14.084C23.5005 15.272 23.7755 16.218 24.3365 16.922C24.9745 17.736 25.9535 18.154 27.2625 18.154C28.1095 18.154 28.8355 17.912 29.4405 17.428C30.0895 16.911 30.4965 16.196 30.6725 15.272H29.4185C29.2645 15.866 29.0005 16.317 28.6265 16.614C28.2745 16.878 27.8125 17.021 27.2515 17.021C26.3935 17.021 25.7555 16.746 25.3485 16.218C24.9745 15.723 24.7875 15.008 24.7875 14.084C24.7875 13.182 24.9745 12.478 25.3595 11.972C25.7775 11.4 26.3935 11.125 27.2185 11.125C27.7685 11.125 28.2195 11.235 28.5715 11.477C28.9345 11.719 29.1765 12.093 29.3085 12.61H30.5625C30.4415 11.818 30.1005 11.18 29.5285 10.718C28.9345 10.234 28.1645 9.992 27.2405 9.992ZM11.003 22.146L8 30H9.375L10.09 28.031H13.379L14.094 30H15.469L12.466 22.146H11.003ZM10.475 26.975L11.718 23.532H11.762L12.994 26.975H10.475ZM16.2358 22.146V30H19.8438C20.6798 30 21.3398 29.846 21.8018 29.538C22.3408 29.164 22.6158 28.581 22.6158 27.789C22.6158 27.261 22.4838 26.832 22.2308 26.524C21.9668 26.205 21.5818 25.996 21.0648 25.897C21.4608 25.743 21.7578 25.534 21.9668 25.248C22.1758 24.94 22.2858 24.566 22.2858 24.126C22.2858 23.532 22.0768 23.059 21.6698 22.707C21.2298 22.333 20.6138 22.146 19.8328 22.146H16.2358ZM17.5228 23.202H19.5138C20.0418 23.202 20.4158 23.29 20.6578 23.466C20.8778 23.631 20.9988 23.906 20.9988 24.28C20.9988 24.687 20.8778 24.984 20.6578 25.171C20.4268 25.347 20.0418 25.446 19.4918 25.446H17.5228V23.202ZM17.5228 26.502H19.6898C20.2618 26.502 20.6798 26.601 20.9438 26.799C21.1968 26.997 21.3288 27.316 21.3288 27.767C21.3288 28.207 21.1528 28.515 20.8008 28.713C20.5258 28.867 20.1408 28.944 19.6568 28.944H17.5228V26.502Z";
+
+const OPS_TEXT_BG_SQUARE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4 10C4 7.79086 5.79086 6 8 6H32C34.2091 6 36 7.79086 36 10V30C36 32.2091 34.2091 34 32 34H8C5.79086 34 4 32.2091 4 30V10Z",
+        color: TEXT_BG_PLATE_FILL,
+    },
+    DrawOp::FillEvenOdd {
+        path: TEXT_BG_ABC_AB_PATH,
+        color: TEXT_BG_GLYPH_FILL,
+    },
+];
+
+const OPS_TEXT_BG_WRAP: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4 10C4 7.79086 5.79086 6 8 6H32.0007C34.21 6 36.0009 7.79102 36.0007 10.0003L36.0003 17.0003C36.0001 19.2093 34.2093 21 32.0003 21H31C28.7909 21 27 22.7909 27 25V30C27 32.2091 25.2091 34 23 34H8C5.79086 34 4 32.2091 4 30V10Z",
+        color: TEXT_BG_PLATE_FILL,
+    },
+    DrawOp::FillEvenOdd {
+        path: TEXT_BG_ABC_AB_PATH,
+        color: TEXT_BG_GLYPH_FILL,
+    },
+];
+
 // CapCut 10.0 REA SVGs (`GeneralBizUI/resources/keyframe/`):
 // `new_color_table_left_active.svg` / `left_noactive.svg`, `right_active.svg` / `right_noactive.svg` (`6×16`),
 // `addpoint_unhovered.svg`, `addpoint_hovered.svg`, `added_unhovered.svg`, `added_hovered.svg` (`12×17`).
@@ -3837,6 +3869,8 @@ mod tests {
             ("kf_add_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_HOVERED),
             ("kf_added_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_UNHOVERED),
             ("kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
+            ("text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
+            ("text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
