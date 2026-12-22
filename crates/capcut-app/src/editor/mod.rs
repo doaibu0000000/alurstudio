@@ -60,6 +60,7 @@ mod font_sync_win;
 mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
+mod media_import_timeline_ui;
 mod media_panel;
 mod onnx_rvm;
 mod playback;

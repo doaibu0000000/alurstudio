@@ -104,6 +104,60 @@ pub fn open_media_file_dialog_async(
     });
 }
 
+/// Opens the native Windows `"Select a timeline resource"` file picker for XML, FCPXML, and AAF
+/// files (`SubDraftGridView2.qml` `timelineMode: true`) on a background thread.
+pub fn open_timeline_file_dialog_async(tx: mpsc::Sender<Vec<PathBuf>>, ctx: egui::Context) {
+    if OPEN_DIALOG_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let owner_hwnd = current_active_hwnd();
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let paths = pick_files_win32_with_filter(
+            owner_hwnd,
+            "Select a timeline resource\0",
+            "Timeline files (*.xml;*.fcpxml;*.aaf)\0*.xml;*.fcpxml;*.aaf\0All files (*.*)\0*.*\0\0",
+        );
+        #[cfg(not(target_os = "windows"))]
+        let paths: Vec<PathBuf> = Vec::new();
+        OPEN_DIALOG_ACTIVE.store(false, Ordering::SeqCst);
+
+        if !paths.is_empty() {
+            let _ = tx.send(paths);
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// Opens a native Windows file picker for importing external subproject / compound clip files
+/// (`LocalDraftSelectDialog` browse fallback) on a background thread.
+pub fn open_subproject_file_dialog_async(tx: mpsc::Sender<Vec<PathBuf>>, ctx: egui::Context) {
+    if OPEN_DIALOG_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let owner_hwnd = current_active_hwnd();
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let paths = pick_files_win32_with_filter(
+            owner_hwnd,
+            "Select a subproject\0",
+            "Project & compound files (*.alur;*.json;*.mp4;*.mov;*.mkv;*.webm)\0*.alur;*.json;*.mp4;*.mov;*.mkv;*.webm\0All files (*.*)\0*.*\0\0",
+        );
+        #[cfg(not(target_os = "windows"))]
+        let paths: Vec<PathBuf> = Vec::new();
+        OPEN_DIALOG_ACTIVE.store(false, Ordering::SeqCst);
+
+        if !paths.is_empty() {
+            let _ = tx.send(paths);
+            ctx.request_repaint();
+        }
+    });
+}
+
 /// Streams dropped/pre-selected file paths into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel),
 /// skipping decode work for paths already listed in `existing_path_keys`.
 pub fn load_media_paths_async(
@@ -328,6 +382,19 @@ fn current_active_hwnd() -> isize {
 
 #[cfg(target_os = "windows")]
 fn pick_media_files_win32(owner_hwnd: isize) -> Vec<PathBuf> {
+    pick_files_win32_with_filter(
+        owner_hwnd,
+        "Select a media resource\0",
+        "Media files (*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a)\0*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a\0All files (*.*)\0*.*\0\0",
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn pick_files_win32_with_filter(
+    owner_hwnd: isize,
+    title_nul: &str,
+    filter_double_nul: &str,
+) -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -369,10 +436,8 @@ fn pick_media_files_win32(owner_hwnd: isize) -> Vec<PathBuf> {
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
-    let filter: Vec<u16> = "Media files (*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a)\0*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a\0All files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Select a media resource\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter_double_nul.encode_utf16().collect();
+    let title: Vec<u16> = title_nul.encode_utf16().collect();
     let mut file_buf = vec![0u16; 32_768];
 
     let mut ofn = OpenFileNameW {
