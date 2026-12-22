@@ -2155,6 +2155,7 @@ pub(super) struct TimelineClipPassOut {
     pub(super) any_edge_hovered: bool,
     pub(super) trim_delta: Option<(u64, bool, f64, bool, bool)>,
     pub(super) volume_update: Option<(u64, f32, bool, bool)>,
+    pub(super) fade_update: Option<(u64, bool, f32, bool, bool)>,
     pub(super) volume_tooltip: Option<(Pos2, String)>,
     pub(super) started_body_drag: Option<TimelineClipDragState>,
     pub(super) selected_borders: Vec<(Rect, Rect)>,

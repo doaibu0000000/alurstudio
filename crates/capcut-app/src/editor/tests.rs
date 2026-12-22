@@ -33103,25 +33103,40 @@ fn capcut_10_timeline_audio_fade_ramps_volume_kf_diamonds_and_live_gains() {
     out.textures_delta.clear();
 
     let brand_cyan = rgb(EditorPalette::BRAND_CYAN);
+    let fade_shade_col = Color32::from_rgba_unmultiplied(0, 0, 0, 204);
     let mut cyan_diamonds = 0usize;
     let mut white_diamonds = 0usize;
-    let mut fade_triangles = 0usize;
+    let mut fade_shade_quads = 0usize;
+    let mut white_diag_lines = 0usize;
     for cs in &out.shapes {
-        if let egui::Shape::Path(path) = &cs.shape {
-            if path.closed && path.points.len() == 4 {
+        match &cs.shape {
+            egui::Shape::Path(path) if path.closed && path.points.len() == 4 => {
                 if path.fill == brand_cyan {
                     cyan_diamonds += 1;
                 } else if path.fill == Color32::WHITE {
                     white_diamonds += 1;
                 }
-            } else if path.closed && path.points.len() == 3 && path.fill == Color32::from_rgba_unmultiplied(0, 0, 0, 92) {
-                fade_triangles += 1;
             }
+            egui::Shape::Mesh(mesh) => {
+                let matching_verts = mesh.vertices.iter().filter(|v| v.color == fade_shade_col).count();
+                fade_shade_quads += matching_verts / 4;
+            }
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+                    && (points[0].y - points[1].y).abs() > 2.0 =>
+            {
+                white_diag_lines += 1;
+            }
+            _ => {}
         }
     }
     assert!(
-        fade_triangles >= 2,
-        "Timeline must render both Fade-in and Fade-out ramp triangles, got {fade_triangles}"
+        fade_shade_quads >= 16,
+        "Timeline must render smooth curved OutQuad 80%-black fade shade meshes for both Fade-in and Fade-out, got {fade_shade_quads} quads"
+    );
+    assert_eq!(
+        white_diag_lines, 0,
+        "CapCut 10.0 SoundWaveRenderer must NOT draw straight white diagonal fade lines"
     );
     assert!(
         cyan_diamonds >= 1 && white_diamonds >= 1,

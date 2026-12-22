@@ -3698,7 +3698,8 @@ fn update_player_caption_edit_interaction(
         || ui_state.dragging_timeline_caption.is_some()
         || ui_state.trimming_clip.is_some()
         || ui_state.trimming_caption.is_some()
-        || ui_state.dragging_volume_clip_id.is_some();
+        || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.dragging_fade_clip.is_some();
     if blocked {
         return (false, None);
     }
@@ -6536,6 +6537,7 @@ pub(super) fn update_player_edit_control_interaction(
         || ui_state.trimming_clip.is_some()
         || ui_state.trimming_caption.is_some()
         || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.dragging_fade_clip.is_some()
         || ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
     if blocked {
         return None;
