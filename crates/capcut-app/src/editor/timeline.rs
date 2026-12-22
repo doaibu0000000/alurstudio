@@ -1467,6 +1467,7 @@ pub(super) fn show_timeline_panel(
         || ui_state.trimming_clip.is_some()
         || ui_state.trimming_caption.is_some()
         || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.dragging_fade_clip.is_some()
         || ui_state.dragging_timeline_clip.is_some()
         || ui_state.dragging_timeline_caption.is_some()
         || ui_state.timeline_marquee.is_some()
@@ -2227,7 +2228,8 @@ pub(super) fn show_timeline_clips_pass(
         }
 
         // Interactive horizontal audio volume line (`MainTimeLineSegmentVideo.qml` `SegmentKeyFrameAudioLine`
-        // L1587-1693 + `VECreator.dll` `0x182a0b460`/`0x182a0b530` log dB curve + `0x182a0889a` `SizeVerCursor`).
+        // L1587-1693 + `VECreator.dll` `0x182a0b460`/`0x182a0b530` log dB curve + `0x182a0889a` `SizeVerCursor`),
+        // plus draggable Fade-in / Fade-out circular anchors (`MainTimeLineSegmentAudio.qml` L952-1165).
         let mut live_clip = clip.clone();
         let wave_rect = Rect::from_min_max(
             Pos2::new(
@@ -2236,11 +2238,107 @@ pub(super) fn show_timeline_clips_pass(
             ),
             clip_rect.max,
         );
+        let mut fade_hovered_or_dragged = false;
+        let is_dragging_fade_in = ui_state.dragging_fade_clip == Some((clip.id, true));
+        let is_dragging_fade_out = ui_state.dragging_fade_clip == Some((clip.id, false));
+        let is_dragging_fade_this = is_dragging_fade_in || is_dragging_fade_out;
+        if normal_clip_edit
+            && has_audio_strip
+            && live_clip.meta.audio_basic.basic_enabled
+            && !track_locked
+            && !marquee_in_progress
+            && ui_state.trimming_clip.is_none()
+            && ui_state.dragging_volume_clip_id.is_none()
+            && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
+            && clip_rect.width() >= 24.0
+        {
+            let anchor_y = compute_fade_anchor_y_for_clip(clip_rect, is_audio_only);
+            let max_fade = live_clip.max_fade_duration_secs();
+            let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
+            let fin_px = live_clip.meta.audio_basic.fade_in_secs.clamp(0.0, max_fade) * safe_pps;
+            let fout_px = live_clip.meta.audio_basic.fade_out_secs.clamp(0.0, max_fade) * safe_pps;
+            let left_ax = (clip_rect.min.x + fin_px).clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
+            let right_ax = (clip_rect.max.x - fout_px).clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
+
+            for (is_fade_in, ax, dragging_this) in [
+                (true, left_ax, is_dragging_fade_in),
+                (false, right_ax, is_dragging_fade_out),
+            ] {
+                if is_dragging_fade_this && !dragging_this {
+                    continue;
+                }
+                let raw_hit = if is_fade_in && fin_px < 4.0 {
+                    Rect::from_min_max(
+                        Pos2::new(clip_rect.min.x + 4.5, anchor_y - 6.0),
+                        Pos2::new(clip_rect.min.x + 13.5, anchor_y + 6.0),
+                    )
+                } else if !is_fade_in && fout_px < 4.0 {
+                    Rect::from_min_max(
+                        Pos2::new(clip_rect.max.x - 13.5, anchor_y - 6.0),
+                        Pos2::new(clip_rect.max.x - 4.5, anchor_y + 6.0),
+                    )
+                } else {
+                    Rect::from_center_size(Pos2::new(ax, anchor_y), Vec2::splat(13.0))
+                };
+                let hit = raw_hit.intersect(clip_bounds);
+                let interact_rect = if dragging_this && !hit.is_positive() {
+                    vis
+                } else {
+                    hit
+                };
+                if interact_rect.is_positive() {
+                    let fresp = ui.interact(
+                        interact_rect,
+                        egui::Id::NULL.with(("ed_tl_clip_fade", clip.id, is_fade_in)),
+                        Sense::click_and_drag(),
+                    );
+                    let fade_pressed = fresp.is_pointer_button_down_on() || fresp.dragged();
+                    if !edge_hovered && (fresp.hovered() || fade_pressed || dragging_this) {
+                        fade_hovered_or_dragged = true;
+                        out.over_any_clip = true;
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    }
+                    if fade_pressed {
+                        let started = !dragging_this;
+                        if let Some(p) = fresp.interact_pointer_pos().or(pointer) {
+                            let raw_secs = if is_fade_in {
+                                (p.x - clip_rect.min.x) / safe_pps
+                            } else {
+                                (clip_rect.max.x - p.x) / safe_pps
+                            };
+                            let rounded = ((raw_secs.clamp(0.0, max_fade)) * 10.0).round() / 10.0;
+                            let new_secs = if rounded < 0.05 { 0.0 } else { rounded };
+                            if is_fade_in {
+                                live_clip.meta.audio_basic.fade_in_secs = new_secs;
+                            } else {
+                                live_clip.meta.audio_basic.fade_out_secs = new_secs;
+                            }
+                            out.fade_update = Some((clip.id, is_fade_in, new_secs, started, false));
+                            let tip_anchor = Pos2::new(
+                                p.x.clamp(vis.min.x, vis.max.x),
+                                anchor_y,
+                            );
+                            out.volume_tooltip = Some((tip_anchor, format!("{new_secs:.1}s")));
+                        }
+                    } else if dragging_this || fresp.drag_stopped() {
+                        let cur_secs = if is_fade_in {
+                            live_clip.meta.audio_basic.fade_in_secs
+                        } else {
+                            live_clip.meta.audio_basic.fade_out_secs
+                        };
+                        out.fade_update = Some((clip.id, is_fade_in, cur_secs, false, true));
+                    }
+                }
+            }
+        }
+
         let mut vol_hovered_or_dragged = false;
         if normal_clip_edit
             && has_audio_strip
             && !track_locked
             && !marquee_in_progress
+            && !fade_hovered_or_dragged
+            && ui_state.dragging_fade_clip.is_none()
             && ui_state.trimming_clip.is_none()
             && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
             && wave_rect.height() >= 4.0
@@ -2309,8 +2407,10 @@ pub(super) fn show_timeline_clips_pass(
                 && !marquee_in_progress
                 && !edge_hovered
                 && !vol_hovered_or_dragged
+                && !fade_hovered_or_dragged
                 && ui_state.trimming_clip.is_none()
                 && ui_state.dragging_volume_clip_id.is_none()
+                && ui_state.dragging_fade_clip.is_none()
                 && ui_state.dragging_timeline_clip.is_none()
                 && ui_state.directional_group_drag.is_none()
                 && drag_media.is_none()
@@ -2356,11 +2456,15 @@ pub(super) fn show_timeline_clips_pass(
         let selected = is_currently_selected
             || out
                 .volume_update
-                .is_some_and(|(id, _, _, stopped)| id == clip.id && !stopped);
+                .is_some_and(|(id, _, _, stopped)| id == clip.id && !stopped)
+            || out
+                .fade_update
+                .is_some_and(|(id, _, _, _, stopped)| id == clip.id && !stopped);
         let clip_hovered = !marquee_in_progress
             && (pointer_in_clip
                 || edge_hovered
                 || vol_hovered_or_dragged
+                || fade_hovered_or_dragged
                 || ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id)
                 || ui_state
                     .dragging_timeline_clip
@@ -2382,22 +2486,21 @@ pub(super) fn show_timeline_clips_pass(
                 cleartype_text,
             );
             // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L124-127, L3014-3142;
-            // `MainTimeLineSegmentAudio.qml` L958: `clip_top + 21px` for Audio, `clip_bot - 16px` for Video),
-            // shifted inward by active `fade_in_secs` / `fade_out_secs` when `Audio > Basic` is enabled.
-            if clip_hovered && has_audio_strip && !track_locked && clip_rect.width() >= 24.0 {
+            // `MainTimeLineSegmentAudio.qml` L958-990: `clip_top + 21px` for Audio, `clip_bot - 16px` for Video),
+            // positioned at `fadeInDuration * px_per_sec` / `width - fadeOutDuration * px_per_sec` when `Basic` is checked.
+            if clip_hovered
+                && has_audio_strip
+                && live_clip.meta.audio_basic.basic_enabled
+                && !track_locked
+                && clip_rect.width() >= 24.0
+            {
                 let anchor_y = compute_fade_anchor_y_for_clip(clip_rect, is_audio_only);
-                let (fin_px, fout_px) = if live_clip.meta.audio_basic.basic_enabled {
-                    let max_fade = live_clip.max_fade_duration_secs();
-                    (
-                        live_clip.meta.audio_basic.fade_in_secs.clamp(0.0, max_fade) * px_per_sec,
-                        live_clip.meta.audio_basic.fade_out_secs.clamp(0.0, max_fade) * px_per_sec,
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-                let left_ax = (clip_rect.min.x + 5.0 + fin_px)
+                let max_fade = live_clip.max_fade_duration_secs();
+                let fin_px = live_clip.meta.audio_basic.fade_in_secs.clamp(0.0, max_fade) * px_per_sec;
+                let fout_px = live_clip.meta.audio_basic.fade_out_secs.clamp(0.0, max_fade) * px_per_sec;
+                let left_ax = (clip_rect.min.x + fin_px)
                     .clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
-                let right_ax = (clip_rect.max.x - 5.0 - fout_px)
+                let right_ax = (clip_rect.max.x - fout_px)
                     .clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
                 for ax in [left_ax, right_ax] {
                     let center = Pos2::new(ax.round(), anchor_y);
@@ -2805,6 +2908,7 @@ pub(super) fn show_main_track_content(
         || ui_state.trimming_clip.is_some()
         || ui_state.trimming_caption.is_some()
         || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.dragging_fade_clip.is_some()
         || ui_state.dragging_timeline_clip.is_some()
         || ui_state.playhead_scrubbing
         || drag_media.is_some()
@@ -3988,6 +4092,7 @@ pub(super) fn show_main_track_content(
         mut any_edge_hovered,
         trim_delta,
         volume_update,
+        fade_update,
         volume_tooltip,
         started_body_drag,
         selected_borders,
@@ -4145,9 +4250,34 @@ pub(super) fn show_main_track_content(
             && ui_state.timeline_marquee.is_none()
             && trim_delta.is_none()
             && volume_update.is_none()
+            && fade_update.is_none()
         {
             ui_state.dragging_timeline_clip = Some(body_drag);
         }
+    }
+
+    if let Some((cid, is_fade_in, new_secs, started, stopped)) = fade_update {
+        if started {
+            state.timeline_undo_stack.push(state.timeline_clips.clone());
+            state.timeline_redo_stack.clear();
+            state.select_single_timeline_clip(cid);
+            ui_state.dragging_fade_clip = Some((cid, is_fade_in));
+        }
+        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == cid) {
+            let max_fade = c.max_fade_duration_secs();
+            let clamped = new_secs.clamp(0.0, max_fade);
+            if is_fade_in {
+                c.meta.audio_basic.fade_in_secs = clamped;
+            } else {
+                c.meta.audio_basic.fade_out_secs = clamped;
+            }
+        }
+        sync_track_live_audio(state, ui_state);
+        if stopped {
+            ui_state.dragging_fade_clip = None;
+        }
+    } else if ui_state.dragging_fade_clip.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+        ui_state.dragging_fade_clip = None;
     }
 
     if let Some((cid, new_db, started, stopped)) = volume_update {
@@ -4354,6 +4484,7 @@ pub(super) fn show_main_track_content(
             && ui_state.trimming_clip.is_none()
             && ui_state.trimming_caption.is_none()
             && ui_state.dragging_volume_clip_id.is_none()
+            && ui_state.dragging_fade_clip.is_none()
             && ui_state.dragging_timeline_clip.is_none()
             && ui_state.dragging_timeline_caption.is_none()
         {
@@ -4433,6 +4564,7 @@ pub(super) fn show_main_track_content(
             && ui_state.trimming_clip.is_none()
             && ui_state.trimming_caption.is_none()
             && ui_state.dragging_volume_clip_id.is_none()
+            && ui_state.dragging_fade_clip.is_none()
             && ui_state.dragging_timeline_clip.is_none()
             && ui_state.dragging_timeline_caption.is_none()
         {
@@ -5854,10 +5986,12 @@ pub(super) fn paint_timeline_clip(
         if vis_wave.is_positive() {
             let wpainter = ui.painter().with_clip_rect(vis_wave);
             let ab = &clip.meta.audio_basic;
-            let dynamic_gain = ab.basic_enabled
-                && (ab.fade_in_secs > 1e-4
-                    || ab.fade_out_secs > 1e-4
-                    || !ab.volume_keyframes.is_empty());
+            // CapCut 10.0 `SoundWaveRenderer` draws un-faded waveform bars (modulated only by
+            // `Volume` / `KFTypeVolume` + `Basic` enable state), then overlays the curved black
+            // `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top so the dimmed original
+            // waveform silhouette remains faintly visible behind the curve (`VECreator.dll`
+            // `0x181ed7f0e` / `0x181ed8069`).
+            let dynamic_vol_kf = ab.basic_enabled && !ab.volume_keyframes.is_empty();
             let constant_gain = if ab.basic_enabled {
                 clip.volume_linear_gain()
             } else {
@@ -5910,9 +6044,14 @@ pub(super) fn paint_timeline_clip(
                             raw_peak = p;
                         }
                     }
-                    let bar_gain = if dynamic_gain {
+                    let bar_gain = if dynamic_vol_kf {
                         let bar_tl_secs = clip.start_secs + f64::from((dx + 0.5) / safe_pps);
-                        clip.effective_audio_gain_at(bar_tl_secs)
+                        let db = clip.effective_volume_db_at(bar_tl_secs);
+                        if db <= VOLUME_DB_MIN + 1e-3 {
+                            0.0
+                        } else {
+                            10.0_f32.powf(db / 20.0)
+                        }
                     } else {
                         constant_gain
                     };
@@ -5951,53 +6090,68 @@ pub(super) fn paint_timeline_clip(
                 }
             }
             if asset.kind != MediaAssetKind::Photo {
-                // Fade-in / Fade-out visual ramp overlay (`AudioFadeView`): subtle dark veil + white ramp line.
+                // CapCut 10.0 `SoundWaveRenderer` (`VECreator.dll` `0x181ed7f0e` / `0x181ed8069`):
+                // smooth `QEasingCurve::OutQuad` (`1 - (1 - t)^2`, clamped at `0.95` -> `t_end ≈ 0.7764`)
+                // pure black `rgba(0, 0, 0, 204)` (`80%` black, `30%` when track muted) shade mesh
+                // rendered strictly ABOVE the curve with ZERO white diagonal border stroke.
                 if ab.basic_enabled {
                     let max_fade = clip.max_fade_duration_secs();
                     let fin_w = (ab.fade_in_secs.clamp(0.0, max_fade) * px_per_sec)
                         .clamp(0.0, wave.width());
                     let fout_w = (ab.fade_out_secs.clamp(0.0, max_fade) * px_per_sec)
                         .clamp(0.0, wave.width());
-                    let fade_shade = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 92);
-                    let fade_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 195));
-                    if fin_w >= 1.5 {
-                        wpainter.add(egui::Shape::convex_polygon(
-                            vec![
-                                Pos2::new(wave.min.x, wave.min.y),
-                                Pos2::new(wave.min.x + fin_w, wave.min.y),
-                                Pos2::new(wave.min.x, wave.max.y),
-                            ],
-                            fade_shade,
-                            Stroke::NONE,
-                        ));
-                        wpainter.line_segment(
-                            [
-                                Pos2::new(wave.min.x, wave.max.y),
-                                Pos2::new(wave.min.x + fin_w, wave.min.y),
-                            ],
-                            fade_stroke,
-                        );
+                    let shade_alpha = if track_muted { 61 } else { 204 };
+                    let shade_col = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, shade_alpha);
+                    // `1.0 - sqrt(1.0 - 0.95)` = progress where `OutQuad(t)` reaches `0.95` clamp.
+                    const OUT_QUAD_CLAMP: f32 = 0.95;
+                    const T_END: f32 = 0.776_393_2;
+                    let curve_y = |t: f32| -> f32 {
+                        let tc = t.clamp(0.0, 1.0);
+                        let out_quad = 1.0 - (1.0 - tc) * (1.0 - tc);
+                        let norm = (out_quad / OUT_QUAD_CLAMP).clamp(0.0, 1.0);
+                        wave.max.y - wave.height() * norm
+                    };
+                    let mut fade_mesh = egui::Mesh::default();
+                    let push_strip_quad = |mesh: &mut egui::Mesh,
+                                           x0: f32,
+                                           y0_bot: f32,
+                                           x1: f32,
+                                           y1_bot: f32| {
+                        let base = mesh.vertices.len() as u32;
+                        let uv0 = egui::epaint::WHITE_UV;
+                        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x0, wave.min.y), uv: uv0, color: shade_col });
+                        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x1, wave.min.y), uv: uv0, color: shade_col });
+                        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x1, y1_bot), uv: uv0, color: shade_col });
+                        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x0, y0_bot), uv: uv0, color: shade_col });
+                        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                    };
+                    if fin_w >= 1.0 {
+                        let steps = ((fin_w * T_END).ceil() as usize).clamp(8, 40);
+                        for i in 0..steps {
+                            let t0 = (i as f32 / steps as f32) * T_END;
+                            let t1 = ((i + 1) as f32 / steps as f32) * T_END;
+                            let x0 = wave.min.x + t0 * fin_w;
+                            let x1 = wave.min.x + t1 * fin_w;
+                            push_strip_quad(&mut fade_mesh, x0, curve_y(t0), x1, curve_y(t1));
+                        }
                     }
-                    if fout_w >= 1.5 {
-                        wpainter.add(egui::Shape::convex_polygon(
-                            vec![
-                                Pos2::new(wave.max.x - fout_w, wave.min.y),
-                                Pos2::new(wave.max.x, wave.min.y),
-                                Pos2::new(wave.max.x, wave.max.y),
-                            ],
-                            fade_shade,
-                            Stroke::NONE,
-                        ));
-                        wpainter.line_segment(
-                            [
-                                Pos2::new(wave.max.x - fout_w, wave.min.y),
-                                Pos2::new(wave.max.x, wave.max.y),
-                            ],
-                            fade_stroke,
-                        );
+                    if fout_w >= 1.0 {
+                        let steps = ((fout_w * T_END).ceil() as usize).clamp(8, 40);
+                        for i in 0..steps {
+                            let t0 = (i as f32 / steps as f32) * T_END;
+                            let t1 = ((i + 1) as f32 / steps as f32) * T_END;
+                            // Mirror horizontally from right edge inward (`x_left < x_right`).
+                            let x_right = wave.max.x - t0 * fout_w;
+                            let x_left = wave.max.x - t1 * fout_w;
+                            push_strip_quad(&mut fade_mesh, x_left, curve_y(t1), x_right, curve_y(t0));
+                        }
+                    }
+                    if !fade_mesh.is_empty() {
+                        wpainter.add(egui::Shape::mesh(fade_mesh));
                     }
                 }
                 // `SegmentKeyFrameAudioLine`: 1px white horizontal line (`opacity: 0.3` idle, `1.0` hover/drag),
+                // painted ON TOP of the fade shade (verified in CapCut screenshot RGB `(78, 83, 89)`).
                 // switching to a piecewise polyline whenever `>= 2` Volume keyframes are active.
                 let line_alpha = if vol_line_active { 255 } else { 77 };
                 let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);

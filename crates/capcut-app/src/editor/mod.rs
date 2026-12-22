@@ -771,6 +771,8 @@ pub struct EditorUiState {
     pub playhead_adsorbed: bool,
     /// Active Timeline clip whose horizontal audio volume line (`SegmentKeyFrameAudioLine`) is being dragged.
     pub dragging_volume_clip_id: Option<u64>,
+    /// Active Timeline clip whose Fade-in (`true`) or Fade-out (`false`) circular anchor is being dragged.
+    pub dragging_fade_clip: Option<(u64, bool)>,
     /// Active intra-timeline clip body drag (horizontal slide + vertical track switch / overlay insert).
     dragging_timeline_clip: Option<TimelineClipDragState>,
     /// Active intra-timeline 2D caption clip drag (horizontal slide + stacked caption track switch/insert).
