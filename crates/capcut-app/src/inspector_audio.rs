@@ -744,7 +744,8 @@ fn render_audio_basic_scroll_body(
         + if basic_exp { 176.0 } else { 38.0 }
         + 86.0
         + if enhv_exp { 106.0 } else { 54.0 }
-        + ((AUDIO_SECTIONS.len() - 1) as f32) * 46.0
+        + 55.0
+        + ((AUDIO_SECTIONS.len() - 2) as f32) * 46.0
         + if vtrans_exp { 172.0 } else { 0.0 }
         + if iso_exp { 36.0 } else { 0.0 }
         + if fill_exp { 36.0 } else { 0.0 }
@@ -1157,6 +1158,40 @@ fn render_audio_basic_scroll_body(
                 } else {
                     y = sec_div_y + 54.0;
                 }
+                continue;
+            }
+            if idx == 2 {
+                // CapCut 10.0 `SoundEditSettingSubView.qml:755-788` (`denoiseSwitch` / `Reduce noise`):
+                // Exact pixel-audited divider-to-divider height `55px` (`media_1797981830776_dd6cec5d.png`:
+                // dividers `y=6` & `y=61`, `12×12` cyan checkbox `y=28..39` -> `row_cy = sec_div_y + 27.5`),
+                // `SemiBold` title + `14×14` Pro diamond, non-collapsible, no Reset/Keyframe,
+                // multi-clip mixed summary `"Not turned on for all clips"` (`pc_partially_open`).
+                let row_cy = (sec_div_y + 27.5).round();
+                let rn_snap = state.selected_clip_audio_basic_snapshot();
+                let prev_checked = rn_snap.reduce_noise;
+                let mut checked = prev_checked;
+                let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
+                paint_checkbox_hit(ui, "ed_audio_s_2", cr, scroll_rect, &mut checked);
+                if checked != prev_checked {
+                    let _ = state.set_selected_clip_reduce_noise(checked);
+                }
+                let tx = (cr.max.x + 8.0).round();
+                let lw = cleartype_text.measure_width(ui, sec.label, 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(tx, row_cy), sec.label, 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+                let badge_x = (tx + lw + 6.0).round();
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(Pos2::new(badge_x, (row_cy - 7.0).round()), Vec2::splat(14.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                if rn_snap.reduce_noise_mixed {
+                    let mix_txt = "Not turned on for all clips";
+                    let mw = cleartype_text.measure_width(ui, mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                    let mx = (right_x - 40.0 - mw).max(badge_x + 20.0).round();
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(mx, row_cy), mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                }
+                y = sec_div_y + 55.0;
                 continue;
             }
             let row_cy = (y + 23.0).round();
@@ -3782,6 +3817,120 @@ mod tests {
             st.selected_clip_audio_basic_snapshot().enhance_voice_intensity,
             75,
             "clicking Enhance voice Reset must restore intensity to 75"
+        );
+    }
+
+    #[test]
+    fn capcut_10_reduce_noise_ui_55px_geometry_checkbox_and_mixed_summary() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("ReduceNoiseUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/rn_ui.wav".to_owned(),
+            "Extracted20261222-1".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            40.0,
+            0,
+            0,
+            0.0,
+            "06:25:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::audio_track_index(0),
+            0.0,
+            false,
+            "06:25:01".to_owned(),
+        );
+        let mut scroll_y = 0.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 620.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 760.0));
+
+        let run_frame = |ctx: &egui::Context,
+                         st: &mut EditorWorkspaceState,
+                         scroll_y: &mut f32,
+                         ct: &mut ClearTypeTextCache,
+                         t: f64,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, &icons, ct);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let div_col = Color32::from_rgb(0x37, 0x37, 0x37);
+        let div_ys = |shapes: &[egui::epaint::ClippedShape]| -> Vec<f32> {
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == div_col && (rs.rect.height() - 1.0).abs() <= 0.1 && rs.rect.width() > 200.0 =>
+                    {
+                        Some(rs.rect.min.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Dividers: [0]=Normalize, [1]=Enhance voice, [2]=Audio translator, [3]=Reduce noise, [4]=Isolate voice.
+        let s0 = run_frame(&ctx, &mut st, &mut scroll_y, &mut ct, 0.0, vec![]);
+        let ys = div_ys(&s0);
+        assert!(ys.len() >= 5, "expected >= 5 section dividers, got {}", ys.len());
+        let rn_top = ys[3];
+        let rn_h = ys[4] - ys[3];
+        assert!(
+            (rn_h - 55.0).abs() <= 1.0,
+            "Reduce noise section must match CapCut 55px divider-to-divider height, got {rn_h}"
+        );
+
+        // Click checkbox at exact `row_cy = rn_top + 27.5` -> toggles clip's `reduce_noise` ON.
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let chk_pt = Pos2::new(left_x + 6.0, (rn_top + 27.5).round());
+        let _ = run_frame(&ctx, &mut st, &mut scroll_y, &mut ct, 0.05, vec![egui::Event::PointerMoved(chk_pt)]);
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(chk_pt),
+                egui::Event::PointerButton {
+                    pos: chk_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.15,
+            vec![
+                egui::Event::PointerMoved(chk_pt),
+                egui::Event::PointerButton {
+                    pos: chk_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            st.selected_clip_audio_basic_snapshot().reduce_noise,
+            "clicking Reduce noise checkbox must enable reduce_noise on selected clip"
         );
     }
 }

@@ -1822,6 +1822,7 @@ pub fn show_editor_workspace(
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
+                    c.quick_tools.reduce_noise,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1840,14 +1841,19 @@ pub fn show_editor_workspace(
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
+                    c.quick_tools.reduce_noise,
                     c.meta.audio_basic.clone(),
                 )
             });
             if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
-                let enh_changed = audio_basic_before.as_ref().map(|b| (b.2, b.3.enhance_voice_intensity))
-                    != audio_basic_after.as_ref().map(|a| (a.2, a.3.enhance_voice_intensity));
-                if enh_changed && state.is_playing && ui_state.timeline_playback.is_some() {
+                let dsp_changed = audio_basic_before
+                    .as_ref()
+                    .map(|b| (b.2, b.3, b.4.enhance_voice_intensity))
+                    != audio_basic_after
+                        .as_ref()
+                        .map(|a| (a.2, a.3, a.4.enhance_voice_intensity));
+                if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
             }
@@ -1878,6 +1884,7 @@ pub fn show_editor_workspace(
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
+                    c.quick_tools.reduce_noise,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1901,14 +1908,19 @@ pub fn show_editor_workspace(
                     c.volume_db,
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
+                    c.quick_tools.reduce_noise,
                     c.meta.audio_basic.clone(),
                 )
             });
             if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
-                let enh_changed = audio_basic_before.as_ref().map(|b| (b.2, b.3.enhance_voice_intensity))
-                    != audio_basic_after.as_ref().map(|a| (a.2, a.3.enhance_voice_intensity));
-                if enh_changed && state.is_playing && ui_state.timeline_playback.is_some() {
+                let dsp_changed = audio_basic_before
+                    .as_ref()
+                    .map(|b| (b.2, b.3, b.4.enhance_voice_intensity))
+                    != audio_basic_after
+                        .as_ref()
+                        .map(|a| (a.2, a.3, a.4.enhance_voice_intensity));
+                if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
             }

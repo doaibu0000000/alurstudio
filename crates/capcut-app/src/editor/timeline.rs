@@ -620,9 +620,12 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::ReduceNoise => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.reduce_noise = !q.reduce_noise;
-                });
+                let next = !state.selected_clip_audio_basic_snapshot().reduce_noise;
+                if state.set_selected_clip_reduce_noise(next) {
+                    if state.is_playing && ui_state.timeline_playback.is_some() {
+                        super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
+                }
             }
             TimelineLeftItem::VocalIsolation => {
                 let _ = state.mutate_selected_clip_quick_tools(true, |q| {
@@ -6037,16 +6040,27 @@ pub(super) fn paint_timeline_clip(
             // then overlays the curved black `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top.
             let dynamic_vol_kf = ab.basic_enabled && !ab.volume_keyframes.is_empty();
             let constant_gain = clip.effective_waveform_gain_at(clip.start_secs);
-            let enhanced_peaks = if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
-                let sig = clip.enhance_voice_signature(&asset.path);
+            let processed_peaks = if clip.quick_tools.reduce_noise {
+                let rn_sig = clip.reduce_noise_signature(&asset.path);
                 ui_state
-                    .enhance_voice_waveforms
-                    .get(&sig)
+                    .reduce_noise_waveforms
+                    .get(&rn_sig)
                     .filter(|p| !p.is_empty())
             } else {
                 None
-            };
-            let peaks_source = enhanced_peaks
+            }
+            .or_else(|| {
+                if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
+                    let sig = clip.enhance_voice_signature(&asset.path);
+                    ui_state
+                        .enhance_voice_waveforms
+                        .get(&sig)
+                        .filter(|p| !p.is_empty())
+                } else {
+                    None
+                }
+            });
+            let peaks_source = processed_peaks
                 .map(|p| (p, true))
                 .or_else(|| {
                     ui_state

@@ -2135,7 +2135,27 @@ pub fn build_timeline_export_snapshot_for_clips(
         let bfx = &clip.meta.basic_fx;
         let mut inline_af_filters: Vec<String> = Vec::new();
         let mut enhanced_audio_path: Option<PathBuf> = None;
-        if let Some(enh_af) = clip.active_enhance_voice_filter() {
+        if clip.quick_tools.reduce_noise {
+            let rn_sig = clip.reduce_noise_signature(&asset.path);
+            let cached_rn = crate::editor::reduce_noise_worker::reduce_noise_cache_path(rn_sig);
+            if std::fs::metadata(&cached_rn).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                enhanced_audio_path = Some(cached_rn);
+            } else {
+                if let Some(enh_af) = clip.active_enhance_voice_filter() {
+                    let enh_sig = clip.enhance_voice_signature(&asset.path);
+                    let cached_enh =
+                        crate::editor::enhance_voice_worker::enhance_voice_cache_path(enh_sig);
+                    if std::fs::metadata(&cached_enh).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                        enhanced_audio_path = Some(cached_enh);
+                    } else {
+                        inline_af_filters.push(enh_af);
+                    }
+                }
+                if let Some(rn_af) = clip.active_reduce_noise_filter() {
+                    inline_af_filters.push(rn_af.to_owned());
+                }
+            }
+        } else if let Some(enh_af) = clip.active_enhance_voice_filter() {
             let sig = clip.enhance_voice_signature(&asset.path);
             let cached_wav = crate::editor::enhance_voice_worker::enhance_voice_cache_path(sig);
             if std::fs::metadata(&cached_wav).is_ok_and(|m| m.is_file() && m.len() > 44) {
