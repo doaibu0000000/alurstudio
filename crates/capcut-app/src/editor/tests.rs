@@ -12005,7 +12005,7 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 6.0, curve_hdr_y + 11.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_enabled);
 
-    // Increase Curve `Strength` (`0%` -> `1%`) right under the newly auto-expanded `Curve` header!
+    // Increase Curve `Strength` (`72°` -> `73°`) below the newly auto-expanded `Curve` `62×62` card (`+84.0`)!
     step(
         &ctx,
         &mut st,
@@ -12016,7 +12016,7 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -140.0),
+                delta: Vec2::new(0.0, -240.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -12036,10 +12036,10 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
         &mut ui_st,
         &mut ct,
         1.5,
-        Pos2::new(right_x - 38.0 - 8.0, curve_hdr_2 + 38.0 + 13.0 + 5.0),
+        Pos2::new(right_x - 38.0 - 8.0, curve_hdr_2 + 38.0 + 84.0 + 13.0 + 5.0),
     );
     assert!(
-        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_strength - 1.0).abs()
+        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_strength - 73.0).abs()
             < 1e-4
     );
 
@@ -30621,4 +30621,245 @@ fn capcut_10_text_basic_shadow_defaults_dualway_angle_and_optical_render_match_r
         );
         out.textures_delta.clear();
     }
+}
+
+#[test]
+fn capcut_10_text_basic_curve_card_72deg_dualway_and_player_arc_box_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextCurveRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // 1. Exact CapCut `TextCurvePanel.qml:39` default (`curve_enabled = false`, `curve_strength = 72°`).
+    let def_ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(!def_ts.curve_enabled);
+    assert!((def_ts.curve_strength - 72.0).abs() < 1e-4);
+
+    // 2. Verify curved arc bounding box expands vertically vs straight text (`a3a8b1d6.png`, `07611d14.png`).
+    let straight_arc =
+        super::player::compute_curved_caption_arc_metrics(&[Vec2::new(190.0, 34.0)], 38.0, 72.0);
+    assert!(
+        straight_arc.content_h > 52.0 && straight_arc.content_h < 78.0,
+        "72-deg arc height should cleanly arch above 34px line height: got {}",
+        straight_arc.content_h
+    );
+    let full_ring =
+        super::player::compute_curved_caption_arc_metrics(&[Vec2::new(190.0, 34.0)], 38.0, 360.0);
+    assert!(
+        (full_ring.content_w - full_ring.content_h).abs() < 3.0,
+        "360-deg full ring must be circular: w={} h={}",
+        full_ring.content_w,
+        full_ring.content_h
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(820.0, 36.0), Vec2::new(340.0, 680.0));
+    let step = |st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::caption_inspector_ui::show_caption_inspector_panel(
+                ui, panel_rect, st, ui_st, &icons, ct,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click = |st: &mut EditorWorkspaceState,
+                 ui_st: &mut EditorUiState,
+                 ct: &mut ClearTypeTextCache,
+                 t: f64,
+                 pos: Pos2|
+     -> Vec<egui::epaint::ClippedShape> {
+        let _ = step(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // Collapse Transform/Blend/Stroke/Background/Glow/Shadow, enable & expand Curve, scroll to Curve.
+    if let Some(c) = st.selected_text_clip_mut()
+        && let Some(ref mut ts) = c.text_style
+    {
+        ts.curve_enabled = true;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_blend_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_stroke_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_shadow_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_curve_expanded"), true);
+        d.insert_temp(egui::Id::NULL.with(("ed_cap_basic_scroll", true)), 900.0_f32);
+    });
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.05, vec![]);
+    let shapes = step(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    // End of collapsed Shadow = 734.0 + 55.0 = 789.0; Curve header sits at +17.0.
+    let cv_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_val + 789.0 + 17.0;
+    let card_y = cv_hdr_y + 38.0 + 8.0;
+    let str_y = cv_hdr_y + 38.0 + 84.0;
+    let str_cy = (str_y + 13.0 + 11.0).round();
+
+    // 3. Verify `62×62` `CurveStyleCellItem` card + `DualWay` `72°` center tick & rightward fill (`07611d14.png`).
+    let has_curve_card = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            (rs.rect.width() - 62.0).abs() < 0.5
+                && (rs.rect.height() - 62.0).abs() < 0.5
+                && (rs.rect.min.x - left_x).abs() < 1.5
+                && (rs.rect.min.y - card_y).abs() < 1.5
+        } else {
+            false
+        }
+    });
+    assert!(has_curve_card, "Curve section must render 62x62 cyan-bordered A B C D E card");
+
+    let has_dualway_tick = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            rs.fill == Color32::WHITE
+                && (rs.rect.width() - 1.0).abs() < 0.2
+                && (rs.rect.height() - 8.0).abs() < 0.2
+                && (rs.rect.center().y - str_cy).abs() < 1.5
+        } else {
+            false
+        }
+    });
+    assert!(has_dualway_tick, "Curve Strength DualWay slider must render 1x8 white 0° center tick");
+
+    let has_dualway_right_fill = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            rs.fill == Color32::WHITE
+                && (rs.rect.height() - 2.0).abs() < 0.2
+                && (rs.rect.center().y - str_cy).abs() < 1.5
+                && rs.rect.min.x > left_x + 40.0
+        } else {
+            false
+        }
+    });
+    assert!(
+        has_dualway_right_fill,
+        "Curve Strength (72°) white active fill must extend from 0° center rightward to thumb"
+    );
+
+    // 4. Step `Strength` (`72° -> 73°`), then click `Curve` header reset `↺` -> restores `72°`!
+    let step_x = right_x - 38.0 - 8.0;
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.20, Pos2::new(step_x, str_y + 13.0 + 5.0));
+    assert!(
+        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_strength - 73.0).abs()
+            < 1e-4
+    );
+    let reset_pt = Pos2::new(right_x - 34.0 - 8.0 - 10.0, cv_hdr_y + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.30, reset_pt);
+    let ts_rst = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(!ts_rst.curve_enabled);
+    assert!((ts_rst.curve_strength - 72.0).abs() < 1e-4);
+
+    // 5. Compare live Player selection box straight vs curved (`72°`): curved box expands vertically,
+    //    draws rotated per-glyph `TextShape`s, and hides side wrap-width pill handles (`07611d14.png`).
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let measure_box_h = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| -> (f32, usize, bool) {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+        });
+        let box_h = out
+            .shapes
+            .iter()
+            .find_map(|cs| {
+                if let egui::epaint::Shape::Rect(rs) = &cs.shape
+                    && rs.fill == Color32::TRANSPARENT
+                    && rs.stroke.color == super::player::PLAYER_EDIT_BORDER_COLOR
+                    && rs.rect.width() > 60.0
+                {
+                    Some(rs.rect.height())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0);
+        let rotated_glyphs = out
+            .shapes
+            .iter()
+            .filter(|cs| matches!(&cs.shape, egui::epaint::Shape::Text(ts) if ts.angle.abs() > 0.05))
+            .count();
+        let has_side_pill = out.shapes.iter().any(|cs| {
+            if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+                rs.fill == super::player::PLAYER_EDIT_HANDLE_COLOR
+                    && (rs.rect.width() - 4.0).abs() < 0.6
+                    && (rs.rect.height() - 12.0).abs() < 0.6
+            } else {
+                false
+            }
+        });
+        out.textures_delta.clear();
+        (box_h, rotated_glyphs, has_side_pill)
+    };
+
+    let (straight_h, straight_rot, straight_pills) = measure_box_h(&mut st, &mut ui_st, &mut ct);
+    assert!(straight_h > 18.0 && straight_rot == 0 && straight_pills);
+
+    if let Some(c) = st.selected_text_clip_mut()
+        && let Some(ref mut ts) = c.text_style
+    {
+        ts.curve_enabled = true;
+    }
+    let (curved_h, curved_rot, curved_pills) = measure_box_h(&mut st, &mut ui_st, &mut ct);
+    assert!(
+        curved_h > straight_h * 1.30,
+        "72° curved text box must expand vertically: straight_h={straight_h} curved_h={curved_h}"
+    );
+    assert!(
+        curved_rot >= 8,
+        "Default text curved at 72° must render angled per-glyph TextShapes: got {curved_rot}"
+    );
+    assert!(
+        !curved_pills,
+        "CapCut hides left/right vertical wrap-width pills while text is curved (`07611d14.png`)"
+    );
 }

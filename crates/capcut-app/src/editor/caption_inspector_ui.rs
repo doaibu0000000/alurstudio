@@ -2884,7 +2884,7 @@ fn show_caption_text_tab(
                 }
             }
 
-            // 16. `[ ] Curve` section (`Strength` `-100..=100%`).
+            // 16. `[ ] Curve` section (`TextCurvePanel.qml`: `62×62` `text_curve.svg` card + `Strength` `-360..=360°` DualWay, default `72°`).
             let (cv_hdr, mut cv_exp) = begin_collapsible_effect_section(
                 ui,
                 left_x,
@@ -2916,8 +2916,63 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if cv_exp {
+                // Exact CapCut `TextCurvePanel.qml:108-153` `CurveStyleCellItem` (`62×62`, `r=8`,
+                // `#3B3B3B`, `1.5px` cyan selected border, `text_curve.svg` arched `A B C D E`).
+                let card_sz = 62.0_f32;
+                let cr = Rect::from_min_size(
+                    Pos2::new(left_x.round(), (y + 8.0).round()),
+                    Vec2::splat(card_sz),
+                );
+                let c_resp = ui
+                    .interact(cr, egui::Id::NULL.with("ed_cap_curve_style_card"), Sense::click())
+                    .on_hover_text("Circular text curve");
+                if c_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let alpha_u8 = if cur_style.curve_enabled { 255 } else { 96 };
+                let fill_col = if c_resp.hovered() && cur_style.curve_enabled {
+                    ctrl_hover
+                } else {
+                    ctrl_fill
+                };
+                ui.painter().rect_filled(
+                    cr,
+                    CornerRadius::same(8),
+                    Color32::from_rgba_unmultiplied(fill_col.r(), fill_col.g(), fill_col.b(), alpha_u8),
+                );
+                ui.painter().image(
+                    editor_icons.text_curve_icon.id(),
+                    cr,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8),
+                );
+                let cyan = rgb(EditorPalette::BRAND_CYAN);
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(
+                        1.5,
+                        Color32::from_rgba_unmultiplied(cyan.r(), cyan.g(), cyan.b(), alpha_u8),
+                    ),
+                    StrokeKind::Inside,
+                );
+                if c_resp.clicked() && !cur_style.curve_enabled {
+                    cur_style.curve_enabled = true;
+                    style_changed = true;
+                    font_size_instant_commit = true;
+                    font_size_pause_playback = true;
+                }
+                y += 84.0;
+
                 let cv_val = cur_style.curve_strength.round() as i32;
-                if let Some(nv) = paint_slider_num_stepper_kf(
+                let lbl_r = Rect::from_min_size(Pos2::new(left_x, y - 3.0), Vec2::new(120.0, 16.0));
+                let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with(("ed_cap_cv_str", "lbl_dbl")), Sense::click());
+                let reset_to = if (lbl_resp.double_clicked() || lbl_resp.triple_clicked()) && cv_val != 72 {
+                    Some(72)
+                } else {
+                    None
+                };
+                if let Some(nv) = paint_slider_num_stepper_kf_ex(
                     ui,
                     left_x,
                     right_x,
@@ -2925,9 +2980,11 @@ fn show_caption_text_tab(
                     "ed_cap_cv_str",
                     "Strength",
                     cv_val,
-                    -100,
-                    100,
-                    "%",
+                    -360,
+                    360,
+                    "°",
+                    true,
+                    true,
                     cleartype_text,
                     lbl_fg,
                     panel_bg,
@@ -2935,7 +2992,9 @@ fn show_caption_text_tab(
                     ctrl_fill,
                     ctrl_hover,
                     editor_icons,
-                ) {
+                )
+                .or(reset_to)
+                {
                     cur_style.curve_strength = nv as f32;
                     cur_style.curve_enabled = true;
                     style_changed = true;
