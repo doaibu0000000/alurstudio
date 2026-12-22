@@ -278,6 +278,17 @@ impl TextTreeGroup {
         Self::GenerateAiFont,
     ];
 
+    /// Top-level groups currently shown in the `Text` left navigation tree
+    /// (`Generate AI font` is hidden per user preference).
+    pub const VISIBLE: [Self; 6] = [
+        Self::AddText,
+        Self::Yours,
+        Self::TextEffects,
+        Self::TextTemplate,
+        Self::AutoCaptions,
+        Self::LocalCaptions,
+    ];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -307,8 +318,6 @@ impl TextTreeGroup {
             | Self::GenerateAiFont => &[],
             Self::Yours => &[
                 TextTreeChild::Favorites,
-                TextTreeChild::MyPresets,
-                TextTreeChild::AiFonts,
             ],
             Self::TextEffects => &[
                 TextTreeChild::EffectsTrending,
@@ -414,6 +423,22 @@ impl TextTreeSelection {
             Self::LocalCaptions => TextTreeGroup::LocalCaptions,
             Self::GenerateAiFont => TextTreeGroup::GenerateAiFont,
         }
+    }
+
+    /// Returns `true` for legacy/hidden `Text` sidebar nodes removed from the active tree
+    /// (`Yours > Presets`, `Yours > Brand presets`, `Yours > AI fonts`, and `Generate AI font`).
+    #[must_use]
+    pub const fn is_hidden_in_text_tree(self) -> bool {
+        matches!(
+            self,
+            Self::GenerateAiFont
+                | Self::GroupChild(
+                    TextTreeGroup::Yours,
+                    TextTreeChild::MyPresets
+                        | TextTreeChild::BrandPresets
+                        | TextTreeChild::AiFonts
+                )
+        )
     }
 
     /// Human-readable heading for non-`Add text` empty/category panels.

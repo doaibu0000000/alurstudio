@@ -10671,6 +10671,13 @@ fn capcut_10_text_my_presets_renders_saved_preset_and_applies_or_adds_to_track()
     st.selected_text_nav = TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets);
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 300.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -10681,8 +10688,19 @@ fn capcut_10_text_my_presets_renders_saved_preset_and_applies_or_adds_to_track()
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            text_yours_ui::show_text_yours_presets_panel(
+                ui,
+                content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -16440,6 +16458,13 @@ fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
     st.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -16450,8 +16475,19 @@ fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            text_yours_ui::show_text_yours_presets_panel(
+                ui,
+                content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -16533,6 +16569,13 @@ fn capcut_10_text_yours_brand_kit_no_access_modal_work() {
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -16543,8 +16586,19 @@ fn capcut_10_text_yours_brand_kit_no_access_modal_work() {
         raw.screen_rect = Some(screen);
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            text_yours_ui::show_text_yours_presets_panel(
+                ui,
+                content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -16626,6 +16680,13 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
     st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -16636,8 +16697,31 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            if st.selected_text_nav == TextTreeSelection::GenerateAiFont {
+                captions_panel_ui::render_generate_ai_font_panel(
+                    ui,
+                    content_rect,
+                    st,
+                    ui_st,
+                    ct,
+                    rgb(EditorPalette::PANEL_BG),
+                    t,
+                );
+            } else {
+                text_yours_ui::show_text_yours_ai_fonts_panel(
+                    ui,
+                    content_rect,
+                    st,
+                    ui_st,
+                    &icons,
+                    ct,
+                    rgb(EditorPalette::PANEL_BG),
+                    uv,
+                    t,
+                );
+            }
         });
         out.textures_delta.clear();
     };
@@ -16712,7 +16796,8 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
     assert_eq!(st.saved_ai_fonts[0].effect_id.as_deref(), Some("trend_neon_chrome"));
 
     // 3. Switch to `Yours > AI fonts` -> `+` adds clip with AI font style, then trash icon deletes back to empty.
-    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
+    st.selected_text_nav =
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
     let body_top = (content_min_y + 32.0).round();
     let card0_min = Pos2::new(left_x + 1.0, body_top + 4.0);
@@ -18443,34 +18528,17 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
         Some(2)
     );
 
-    // 3. Click `Presets` in sidebar -> open Brand Kit `No access` modal -> close with `OK`, then click `brand_text_2`.
-    st.load_sample_brand_text_presets();
+    // 3. Verify `Presets`, `AI fonts`, and `Generate AI font` are removed from the `Text` sidebar:
+    //    row `tree_top + 96` (right beneath `Yours > Favorites`) is now `Text effects` (toggling
+    //    it closed, then open again to select `Text effects > Trending`).
+    assert!(st.is_text_group_expanded(TextTreeGroup::TextEffects));
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(tree_x, tree_top + 96.0 + 12.0));
-    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new((panel_rect.max.x - 12.0).round() - 12.0, (content_min_y + 12.0).round() + 12.0));
-    let mrect = Rect::from_center_size(screen.center(), Vec2::new(300.0, 192.0));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(mrect.center().x, mrect.max.y - 35.0));
-    let bp2_pos = Pos2::new((content_min_x + 13.0).round() + 86.0 + 12.0 + 36.0, (content_min_y + 12.0 + 28.0).round() + 36.0);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, bp2_pos);
-    assert!((st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size - 16.0).abs() < 1e-5);
-
-    // 4. Generate AI font (`Gold metallic`), switch to `Yours > AI fonts`, refresh, and add new clip via `+`.
-    st.click_text_group(TextTreeGroup::GenerateAiFont);
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, vec![]);
-    let inner_w = (panel_rect.width() - EditorLayoutMetrics::MEDIA_TREE_WIDTH - 28.0).max(160.0);
-    let gen_left_x = (content_min_x + 14.0).round();
-    let box_y = (content_min_y + 16.0 + 26.0).round();
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.75, Pos2::new(gen_left_x + 40.0, box_y + 24.0));
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, vec![egui::Event::Text("Gold metallic".to_owned())]);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.85, Pos2::new(gen_left_x + inner_w - 46.0, box_y + 98.0 + 14.0));
-
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, Pos2::new(tree_x, tree_top + 128.0 + 12.0));
-    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts));
-    let ai_top = (content_min_y + 32.0).round();
-    let ai_add = Pos2::new(left_x + 1.0 + 86.0 - 13.0, ai_top + 4.0 + 86.0 - 13.0);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, ai_add);
-    assert_eq!(st.caption_clips.len(), 2);
-    assert_eq!(st.selected_text_clip().unwrap().text, "Gold metallic");
+    assert!(!st.is_text_group_expanded(TextTreeGroup::TextEffects));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(tree_x, tree_top + 96.0 + 12.0));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending)
+    );
 }
 
 #[test]
@@ -24815,7 +24883,6 @@ fn capcut_10_text_left_tree_subcell_transparent_idle_and_scroll_parity() {
     let tree_x = panel_rect.min.x + 56.0;
     let tree_top = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0).round();
     let fav_row_y = tree_top + 64.0 + 12.0;
-    let presets_row_y = tree_top + 96.0 + 12.0;
 
     // 1. Idle frame with `Yours > Favorites` selected: sub-cell must have transparent idle bg (no `#353538` pill).
     let idle_shapes = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(Pos2::new(400.0, 200.0))]);
@@ -24833,18 +24900,18 @@ fn capcut_10_text_left_tree_subcell_transparent_idle_and_scroll_parity() {
         "selected sub-cell `Favorites` must keep transparent idle background matching VETreeNewSubCellItem.qml"
     );
 
-    // 2. Hovering `Presets` sub-cell displays the subtle `#353538` hover pill.
+    // 2. Hovering `Favorites` sub-cell displays the subtle `#353538` hover pill (`Presets` & `AI fonts` removed).
     let hover_shapes = run_frame(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.2,
-        vec![egui::Event::PointerMoved(Pos2::new(tree_x, presets_row_y))],
+        vec![egui::Event::PointerMoved(Pos2::new(tree_x, fav_row_y))],
     );
     assert!(
-        has_subcell_hover_pill(&hover_shapes, presets_row_y),
-        "hovered sub-cell `Presets` must show #353538 hover pill"
+        has_subcell_hover_pill(&hover_shapes, fav_row_y),
+        "hovered sub-cell `Favorites` must show #353538 hover pill"
     );
 
     // 3. Expanding `Text effects` overflows compact 260px panel -> slim `#4C4C52` scrollbar thumb renders.
@@ -25339,6 +25406,13 @@ fn capcut_10_text_yours_presets_empty_multi_space_and_rename_delete_parity() {
 
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -25349,8 +25423,19 @@ fn capcut_10_text_yours_presets_empty_multi_space_and_rename_delete_parity() {
         raw.screen_rect = Some(screen);
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            text_yours_ui::show_text_yours_presets_panel(
+                ui,
+                content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
         out.shapes
@@ -25520,6 +25605,13 @@ fn capcut_10_text_yours_ai_fonts_empty_and_context_menu_delete_parity() {
     st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -25530,8 +25622,19 @@ fn capcut_10_text_yours_ai_fonts_empty_and_context_menu_delete_parity() {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            text_yours_ui::show_text_yours_ai_fonts_panel(
+                ui,
+                content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
         out.shapes
@@ -31051,6 +31154,38 @@ fn media_sidebar_hides_generate_spaces_dreamina_and_brand_assets_and_normalizes_
             st.selected_tree_child,
             MediaTreeChild::Media,
             "hidden Media selection {hidden:?} must normalize back to Media"
+        );
+    }
+}
+
+#[test]
+fn text_sidebar_hides_generate_ai_font_presets_and_ai_fonts_and_normalizes_selection() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextCleanSidebar", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(470.0, 420.0));
+    for hidden in [
+        TextTreeSelection::GenerateAiFont,
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets),
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::BrandPresets),
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts),
+    ] {
+        st.selected_text_nav = hidden;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(panel_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            st.selected_text_nav,
+            TextTreeSelection::AddText,
+            "hidden Text selection {hidden:?} must normalize back to AddText"
         );
     }
 }
