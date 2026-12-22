@@ -17293,21 +17293,42 @@ fn capcut_10_audio_import_extract_card_ffmpeg_extraction_audition_bar_and_delete
     let active_shapes = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
     let mut found_selected_row_fill = false;
     let mut found_selected_row_border = false;
+    let mut found_preview_bar_bg = false;
+    let mut found_playhandle_cyan_center = false;
     for cs in &active_shapes {
-        if let egui::Shape::Rect(rs) = &cs.shape {
-            if rs.fill == Color32::from_rgb(0x3B, 0x3B, 0x3B) && (rs.rect.height() - 48.0).abs() <= 1.0 {
-                found_selected_row_fill = true;
+        match &cs.shape {
+            egui::Shape::Rect(rs) => {
+                if rs.fill == Color32::from_rgb(0x3B, 0x3B, 0x3B)
+                    && (rs.rect.height() - 48.0).abs() <= 1.0
+                {
+                    found_selected_row_fill = true;
+                }
+                if rs.stroke.color == Color32::from_rgb(0x00, 0xC1, 0xCD)
+                    && (rs.stroke.width - 2.0).abs() <= 0.1
+                    && (rs.rect.height() - 48.0).abs() <= 1.0
+                {
+                    found_selected_row_border = true;
+                }
+                if rs.fill == Color32::from_rgb(0x30, 0x30, 0x30)
+                    && (rs.rect.height() - 56.0).abs() <= 1.0
+                {
+                    found_preview_bar_bg = true;
+                }
             }
-            if rs.stroke.color == Color32::from_rgb(0x00, 0xC1, 0xCD)
-                && (rs.stroke.width - 2.0).abs() <= 0.1
-                && (rs.rect.height() - 48.0).abs() <= 1.0
-            {
-                found_selected_row_border = true;
+            egui::Shape::Circle(c) => {
+                if c.fill == Color32::from_rgb(0x00, 0xC1, 0xCD)
+                    && (c.radius - 2.3).abs() <= 0.2
+                {
+                    found_playhandle_cyan_center = true;
+                }
             }
+            _ => {}
         }
     }
     assert!(found_selected_row_fill, "expected CapCut #3B3B3B 48px active audio row");
     assert!(found_selected_row_border, "expected CapCut 2px #00C1CD active row selection border");
+    assert!(found_preview_bar_bg, "expected CapCut #303030 56px MusicPreviewPanel bar");
+    assert!(found_playhandle_cyan_center, "expected CapCut playhandle.svg cyan-center slider thumb");
     let playing = ctx.data(|d| {
         d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
             super::audio_library_ui::audio_library_ui_state_id(),
