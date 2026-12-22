@@ -61,6 +61,8 @@ mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
 mod media_import_timeline_ui;
+mod media_library_catalog_win;
+mod media_library_ui;
 mod media_panel;
 mod onnx_rvm;
 mod playback;
@@ -664,6 +666,9 @@ pub struct EditorUiState {
     /// when `len() > 1`, `DragEffect.qml` shows the `20×20` `#00C1CD` count badge and Timeline
     /// renders side-by-side ghost bars + drop placeholders).
     pub dragging_media_ids: Vec<u64>,
+    /// Landscape drag card snapshot metadata when dragging a stock item from `Media > Library`
+    /// or `Media > Yours > Favorites` (`OnlineMediaInfoView.qml`).
+    pub dragging_library_card: Option<media_library_ui::LibraryDragVisual>,
     /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
     pub dragging_default_text: bool,
     /// Active drag payload from `Text > Yours` (`Favorites`, `Presets`, `AI fonts`) onto the Timeline.
@@ -1916,10 +1921,12 @@ pub fn show_editor_workspace(
         if cancel {
             ui_state.dragging_media_id = None;
             ui_state.dragging_media_ids.clear();
+            ui_state.dragging_library_card = None;
             ui_state.pending_timeline_drop = None;
         } else if released {
             ui_state.dragging_media_id = None;
             ui_state.dragging_media_ids.clear();
+            ui_state.dragging_library_card = None;
             let drop_target = ui_state.pending_timeline_drop.take();
             if over_timeline {
                 let batch: Vec<(u64, f32, f32)> = drag_ids

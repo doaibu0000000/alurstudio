@@ -184,7 +184,7 @@ impl MediaTreeGroup {
 }
 
 /// Selectable leaf nodes inside the Media left navigation tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MediaTreeChild {
     #[default]
     Media,

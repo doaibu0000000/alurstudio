@@ -31232,3 +31232,204 @@ fn capcut_10_import_tree_timeline_fcpxml_and_subprojects_modals_match_rea() {
         .expect("Use subprojects guide dialog must render cleanly");
     assert!(guide_rect.width() >= 360.0 && guide_rect.height() >= 280.0);
 }
+
+#[test]
+fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_to_timeline_match_rea() {
+    use super::media_library_catalog_win::{capcut_library_catalog, CAPCUT_LIBRARY_CATEGORIES};
+    use super::media_library_ui::{
+        compute_library_grid_metrics, media_library_ui_state_id, MediaLibraryUiState,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("MediaLibraryREA", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(444.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            update_media_drag_state(ui, st, ui_st);
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Expand `Media > Library` and verify every single one of the 9 CapCut Library categories renders cleanly.
+    if !st.is_group_expanded(MediaTreeGroup::Library) {
+        st.toggle_group(MediaTreeGroup::Library);
+    }
+    let catalog = capcut_library_catalog();
+    assert_eq!(CAPCUT_LIBRARY_CATEGORIES.len(), 9);
+    for (idx, &(cat, _)) in CAPCUT_LIBRARY_CATEGORIES.iter().enumerate() {
+        assert!(!catalog.entries_for(cat).is_empty(), "Library category {cat:?} must have items");
+        st.selected_tree_child = cat;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5 + (idx as f64) * 0.05, vec![]);
+    }
+
+    // 2. Open `Media > Library > Trending` and verify first plain stock card loads cleanly.
+    st.selected_tree_child = MediaTreeChild::Trending;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let first_entry = &catalog.entries_for(MediaTreeChild::Trending)[0];
+    assert!(!first_entry.title.is_empty());
+    assert!(first_entry.duration_secs > 0.0);
+    let expected_dur = first_entry.duration_secs;
+
+    // 3. Compute exact card #0 geometry inside `inner` and click `[☆]` to Favorite (`e8c9c696.png`).
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((panel_rect.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + tree_w, body_top),
+        panel_rect.max,
+    );
+    let inner = Rect::from_min_max(
+        Pos2::new(content_rect.min.x + 13.0, content_rect.min.y + 12.0),
+        Pos2::new(content_rect.max.x - 12.0, content_rect.max.y - 12.0),
+    );
+    let top_y = (inner.min.y + 4.0).round();
+    let flt_rect = Rect::from_min_size(Pos2::new((inner.max.x - 32.0).round(), top_y), Vec2::new(32.0, 26.0));
+    let heading_y = (top_y + 26.0 + 16.0).round();
+    let grid_min_y = (heading_y + 16.0).round();
+    let (_cols, card_w, card_h, _col_gap, _row_gap) = compute_library_grid_metrics(inner.width());
+    let card0 = Rect::from_min_size(Pos2::new(inner.min.x.round(), grid_min_y), Vec2::new(card_w, card_h));
+    let add_btn = Rect::from_min_size(
+        Pos2::new((card0.max.x - 5.0 - 22.0).round(), (card0.max.y - 5.0 - 22.0).round()),
+        Vec2::splat(22.0),
+    );
+    let star_btn = Rect::from_min_size(
+        Pos2::new((add_btn.min.x - 6.0 - 22.0).round(), add_btn.min.y),
+        Vec2::splat(22.0),
+    );
+
+    // Click `[funnel v]` -> opens `All / Commercial` dropdown (`938e5276.png`), then click `Commercial` and back to `All`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, flt_rect.center());
+    let lst_open = ctx
+        .data(|d| d.get_temp::<MediaLibraryUiState>(media_library_ui_state_id()))
+        .unwrap();
+    assert!(lst_open.filter_popup_open, "Clicking Library funnel button must open All/Commercial popup");
+    let pop_pos = Pos2::new((flt_rect.max.x - 122.0).round(), (flt_rect.max.y + 6.0).round());
+    let comm_row_center = Pos2::new(pop_pos.x + 60.0, pop_pos.y + 8.0 + 29.0 + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, comm_row_center);
+    let lst_comm = ctx
+        .data(|d| d.get_temp::<MediaLibraryUiState>(media_library_ui_state_id()))
+        .unwrap();
+    assert!(lst_comm.commercial_only, "Clicking Commercial must enable commercial_only filter");
+    assert!(!lst_comm.filter_popup_open, "Selecting Commercial must close filter popup");
+
+    // Click `[☆]` on first visible Commercial card -> favorites it and syncs to `Media > Yours > Favorites` (`1041220b.png`).
+    let first_comm_entry = catalog
+        .entries_for(MediaTreeChild::Trending)
+        .iter()
+        .find(|e| e.commercial_free)
+        .expect("Trending must contain at least one Commercial-eligible item");
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, star_btn.center());
+    assert!(
+        st.is_library_item_favorite(&first_comm_entry.effect_id),
+        "Clicking Library card star button must add item to favorite_library_ids"
+    );
+
+    // Switch to `Media > Yours > Favorites` and verify favorited card renders without empty-state fallback.
+    st.selected_tree_child = MediaTreeChild::Favorites;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, vec![]);
+    assert!(st.is_library_item_favorite(&first_comm_entry.effect_id));
+
+    // Switch back to `Media > Library > Trending` and click cyan `[+]` on card #0 (`dbd520b1.jpg`).
+    st.selected_tree_child = MediaTreeChild::Trending;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, vec![]);
+    assert!(st.timeline_clips.is_empty());
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, add_btn.center());
+    assert_eq!(st.timeline_clips.len(), 1, "Clicking Library [+] must add clip directly to Timeline");
+    assert!((st.timeline_clips[0].duration_secs() - first_comm_entry.duration_secs).abs() < 0.05);
+    assert!(expected_dur > 0.0);
+    assert_eq!(
+        st.selected_tree_child,
+        MediaTreeChild::Trending,
+        "Adding a Library item to Timeline must keep Media > Library > Trending open"
+    );
+    let added_media_id = st.timeline_clips[0].media_id;
+    assert!(
+        ui_st.media_textures.contains_key(&added_media_id),
+        "Added Library item must immediately have a GPU texture uploaded for Player & Timeline"
+    );
+
+    // 4. Press & drag card #0 body (`32c7b9e3.png`) -> starts landscape Library drag preview cleanly.
+    let drag_start = card0.center();
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.7,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(ui_st.media_drag_candidate.is_some());
+    assert!(ui_st.dragging_library_card.is_some());
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.8,
+        vec![egui::Event::PointerMoved(drag_start + Vec2::new(20.0, 24.0))],
+    );
+    assert_eq!(ui_st.dragging_media_id, Some(added_media_id));
+}
