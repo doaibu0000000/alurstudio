@@ -979,11 +979,18 @@ mod tests {
         );
 
         // `Commercial` filter keeps commercial-free presets + System + Windows system fonts,
-        // and hides non-commercial presets such as `Trapeze`.
+        // and hides non-commercial presets (e.g. `Trapeze` in built-in catalog or any non-commercial synced preset).
+        let non_comm_name = picker
+            .catalog
+            .iter()
+            .find(|e| e.is_preset && !e.commercial_free)
+            .map(|e| e.name.clone())
+            .expect("expected at least one non-commercial preset in catalog");
         picker.commercial_only = true;
         let comm = picker.filtered_presets();
+        assert!(comm.iter().all(|e| e.commercial_free));
         assert!(comm.iter().any(|e| e.name == "Italianno"));
-        assert!(!comm.iter().any(|e| e.name.eq_ignore_ascii_case("Trapeze")));
+        assert!(!comm.iter().any(|e| e.name.eq_ignore_ascii_case(&non_comm_name)));
 
         // Search filters case-insensitively across catalog.
         picker.commercial_only = false;
@@ -1016,14 +1023,14 @@ mod tests {
         assert!(!picker.is_favorite("System"));
         assert!(picker.filtered_favorite_indices().is_empty());
         picker.toggle_favorite("Italianno");
-        picker.toggle_favorite("Trapeze");
-        assert!(picker.is_favorite("Italianno") && picker.is_favorite("Trapeze"));
+        picker.toggle_favorite(&non_comm_name);
+        assert!(picker.is_favorite("Italianno") && picker.is_favorite(&non_comm_name));
         let fav_names: Vec<&str> = picker
             .filtered_favorite_indices()
             .into_iter()
             .map(|i| picker.catalog[i].name.as_str())
             .collect();
-        assert_eq!(fav_names, vec!["Trapeze", "Italianno"]);
+        assert_eq!(fav_names, vec![non_comm_name.as_str(), "Italianno"]);
         picker.commercial_only = true;
         let comm_fav_names: Vec<&str> = picker
             .filtered_favorite_indices()
@@ -1032,7 +1039,7 @@ mod tests {
             .collect();
         assert_eq!(comm_fav_names, vec!["Italianno"]);
         picker.commercial_only = false;
-        picker.toggle_favorite("Trapeze");
+        picker.toggle_favorite(&non_comm_name);
         picker.toggle_favorite("Italianno");
         assert!(picker.filtered_favorite_indices().is_empty());
     }

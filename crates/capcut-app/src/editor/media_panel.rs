@@ -5933,6 +5933,61 @@ pub(super) fn show_text_left_tree(
     });
 }
 
+/// Exact CapCut 10.0 `CommonItemView.qml` (`Drag.hotSpot = (width/2, height)`) floating `86×86`
+/// drag preview rect for `Text > Add text > Default text` while outside the Timeline drop zone
+/// (`media_1797901335517_42446ebf.png`: `86×86` `#3B3B3B` card, `2px` `#00C1CD` cyan rounded
+/// border, centered white label, red `⊘` cursor positioned near bottom-center inside the card).
+#[must_use]
+pub(super) fn compute_default_text_drag_preview_rect(pointer: Pos2) -> Rect {
+    Rect::from_min_size(
+        Pos2::new((pointer.x - 43.0).round(), (pointer.y - 76.0).round()),
+        Vec2::splat(86.0),
+    )
+}
+
+/// Paints CapCut 10.0's floating `86×86` cyan-bordered drag snapshot (`grabToImage`) when dragging
+/// `"Default text"` (or a Text panel item) outside the Timeline drop zone.
+pub(super) fn paint_default_text_drag_preview(
+    ui: &mut egui::Ui,
+    pointer: Pos2,
+    label: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let rect = compute_default_text_drag_preview_rect(pointer);
+    let area_rect = rect.expand(4.0);
+    let drag_layer = egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::NULL.with("ed_default_text_drag_preview"),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),
+        |ui| {
+            ui.set_clip_rect(area_rect);
+            let fill = Color32::from_rgba_unmultiplied(0x3B, 0x3B, 0x3B, 238);
+            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN)),
+                StrokeKind::Inside,
+            );
+            let inner_clip = rect.shrink(5.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner_clip), |ui| {
+                ui.set_clip_rect(inner_clip);
+                cleartype_text.paint_center_w(
+                    ui,
+                    rect.center().round(),
+                    label,
+                    12.0,
+                    CtWeight::Regular,
+                    Color32::WHITE,
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                );
+            });
+        },
+    );
+}
+
 /// Exact CapCut 10.0 `Add text` -> `Default text` card geometry (`LVCommonCollectionPanel.qml`
 /// `itemWidth: 86, itemHeight: 86, leftMargin: 12, topMargin: 8 + headerExtraMargin(4)` +
 /// `ImportButton.qml` `18×18`, `rightMargin: 4, bottomMargin: 4`).
@@ -6005,17 +6060,20 @@ pub(super) fn show_text_panel_content(
                     ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_txt_default_add"), Sense::hover())
                 };
 
-                let add_hovered = add_resp.hovered();
-                let card_hovered = card_resp.hovered() || add_hovered;
-                ui_state.default_text_card_hovered = card_hovered && !ui_state.dragging_default_text;
-                if card_hovered {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-
-                if card_resp.drag_started() && !add_hovered {
-                    ui_state.default_text_card_selected = true;
+                if card_resp.drag_started() && !add_resp.hovered() {
+                    // CapCut 10.0 `LVCollectionItemView.qml` + `TextCreateInfoView2.qml`:
+                    // dragging lifts the cyan-bordered snapshot off the grid and leaves ZERO cyan
+                    // outline on the static card in `Text > Add text` (both during drag and on drop).
+                    ui_state.default_text_card_selected = false;
                     ui_state.dragging_default_text = true;
                     ctx_menu_pos = None;
+                }
+
+                let add_hovered = add_resp.hovered() && !ui_state.dragging_default_text;
+                let card_hovered = (card_resp.hovered() || add_hovered) && !ui_state.dragging_default_text;
+                ui_state.default_text_card_hovered = card_hovered;
+                if card_hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if card_resp.secondary_clicked() {
                     ui_state.default_text_card_selected = true;
@@ -6052,29 +6110,24 @@ pub(super) fn show_text_panel_content(
                 let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
                 ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
 
-                if ui_state.default_text_card_selected {
-                    // `CommonItemView.qml` L30-31: `borderColor: LVColor.Brand_Primary_Default`, `borderWidth: 1.5`.
-                    ui.painter().rect_stroke(
-                        card_rect,
-                        CornerRadius::same(8),
-                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                        StrokeKind::Inside,
-                    );
-                } else if card_hovered {
-                    // Subtle hover edge (`Alpha8W_White_008` lifted slightly on pointer hover).
-                    ui.painter().rect_stroke(
-                        card_rect,
-                        CornerRadius::same(8),
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
-                        StrokeKind::Inside,
-                    );
-                } else {
-                    ui.painter().rect_stroke(
-                        card_rect,
-                        CornerRadius::same(8),
-                        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-                        StrokeKind::Inside,
-                    );
+                if !ui_state.dragging_default_text {
+                    if ui_state.default_text_card_selected {
+                        // `CommonItemView.qml` L30-31: `borderColor: LVColor.Brand_Primary_Default`, `borderWidth: 1.5`.
+                        ui.painter().rect_stroke(
+                            card_rect,
+                            CornerRadius::same(8),
+                            Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                            StrokeKind::Inside,
+                        );
+                    } else if card_hovered {
+                        // Subtle hover edge (`Alpha8W_White_008` lifted slightly on pointer hover).
+                        ui.painter().rect_stroke(
+                            card_rect,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                            StrokeKind::Inside,
+                        );
+                    }
                 }
 
                 // Centered `"Default text"` label (`TextCreateInfoView2.qml` L33-45: `LVFont.SubtitleRegular12`, `white`).

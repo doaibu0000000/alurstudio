@@ -953,14 +953,28 @@ pub(super) fn show_timeline_panel(
 
     // --- 3B. Track-Header Divider, Empty Dropzone, Playhead Cursor & Bottom Scrollbar (`MainTimeLine.qml`) ---
     let dragging_media = ui_state.dragging_media_id;
+    let dragging_text_label: Option<String> = if ui_state.dragging_default_text {
+        Some("Default text".to_owned())
+    } else {
+        ui_state
+            .dragging_text_item
+            .as_ref()
+            .map(|p| p.label().to_owned())
+    };
     let tl_pointer = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
     let canvas_area = Rect::from_min_max(Pos2::new(rect.min.x, tb_rect.max.y), rect.max);
     let dragging_over_timeline =
         dragging_media.is_some() && tl_pointer.is_some_and(|p| canvas_area.contains(p));
-    let has_track_content =
-        !state.timeline_clips.is_empty() || !state.caption_clips.is_empty() || dragging_over_timeline;
-    let show_ruler =
-        !state.timeline_clips.is_empty() || !state.caption_clips.is_empty() || dragging_media.is_some();
+    let dragging_text_over_timeline =
+        dragging_text_label.is_some() && tl_pointer.is_some_and(|p| canvas_area.contains(p));
+    let dragging_any_over_timeline = dragging_over_timeline || dragging_text_over_timeline;
+    let has_track_content = !state.timeline_clips.is_empty()
+        || !state.caption_clips.is_empty()
+        || dragging_any_over_timeline;
+    let show_ruler = !state.timeline_clips.is_empty()
+        || !state.caption_clips.is_empty()
+        || dragging_media.is_some()
+        || dragging_text_label.is_some();
     let tl_canvas = compute_timeline_canvas_layout_ex(
         rect,
         tb_rect,
@@ -996,33 +1010,42 @@ pub(super) fn show_timeline_panel(
     // CapCut 10.0 `VECreator.dll` `0x1811ddd10` (`kWidthRatioForEmptyProject = 0.33`, verified
     // `f_030`, `f_073`, `f_122`, `f_195`): while dragging media over an empty Timeline, preview
     // the exact auto-zoom scale (`~33%` of scrollable canvas width) on ruler, ghost, and placeholder.
-    if !state.has_any_timeline_content() && dragging_over_timeline {
-        if let Some(lead_id) = dragging_media {
-            let ids: &[u64] = if ui_state.dragging_media_ids.is_empty() {
-                std::slice::from_ref(&lead_id)
-            } else {
-                ui_state.dragging_media_ids.as_slice()
-            };
-            let drag_total_dur: f64 = ids
-                .iter()
-                .filter_map(|&id| {
-                    let asset = state.media_by_id(id)?;
-                    let (in_r, out_r) = ui_state
-                        .media_trim_ranges
-                        .get(&id)
-                        .copied()
-                        .unwrap_or((0.0, 1.0));
-                    Some((f64::from(out_r - in_r) * asset.duration_secs).max(0.1))
-                })
-                .sum();
-            if drag_total_dur > 0.01 {
-                let preview_zoom = TimelineToolState::compute_empty_project_zoom_level(
-                    drag_total_dur,
-                    viewport_w,
-                    time_left_margin,
-                );
-                px_per_sec = timeline_px_per_sec(preview_zoom);
+    if !state.has_any_timeline_content() && dragging_any_over_timeline {
+        if dragging_over_timeline {
+            if let Some(lead_id) = dragging_media {
+                let ids: &[u64] = if ui_state.dragging_media_ids.is_empty() {
+                    std::slice::from_ref(&lead_id)
+                } else {
+                    ui_state.dragging_media_ids.as_slice()
+                };
+                let drag_total_dur: f64 = ids
+                    .iter()
+                    .filter_map(|&id| {
+                        let asset = state.media_by_id(id)?;
+                        let (in_r, out_r) = ui_state
+                            .media_trim_ranges
+                            .get(&id)
+                            .copied()
+                            .unwrap_or((0.0, 1.0));
+                        Some((f64::from(out_r - in_r) * asset.duration_secs).max(0.1))
+                    })
+                    .sum();
+                if drag_total_dur > 0.01 {
+                    let preview_zoom = TimelineToolState::compute_empty_project_zoom_level(
+                        drag_total_dur,
+                        viewport_w,
+                        time_left_margin,
+                    );
+                    px_per_sec = timeline_px_per_sec(preview_zoom);
+                }
             }
+        } else if dragging_text_over_timeline {
+            let preview_zoom = TimelineToolState::compute_empty_project_zoom_level(
+                ::timeline::DEFAULT_TEXT_DURATION_SECS,
+                viewport_w,
+                time_left_margin,
+            );
+            px_per_sec = timeline_px_per_sec(preview_zoom);
         }
     }
 
@@ -1353,6 +1376,11 @@ pub(super) fn show_timeline_panel(
             editor_icons,
             cleartype_text,
             dragging_media.filter(|_| dragging_over_timeline),
+            if dragging_text_over_timeline {
+                dragging_text_label.as_deref()
+            } else {
+                None
+            },
             tl_pointer,
             fold_hovered,
         )
@@ -1416,7 +1444,8 @@ pub(super) fn show_timeline_panel(
         || ui_state.dragging_timeline_caption.is_some()
         || ui_state.timeline_marquee.is_some()
         || ui_state.directional_group_drag.as_ref().is_some_and(|d| d.active)
-        || dragging_media.is_some();
+        || dragging_media.is_some()
+        || dragging_text_label.is_some();
 
     let was_scrubbing = ui_state.playhead_scrubbing;
     let step = resolve_playhead_scrub_step(
@@ -2444,6 +2473,7 @@ pub(super) fn show_main_track_content(
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     drag_media: Option<u64>,
+    drag_text_label: Option<&str>,
     pointer: Option<Pos2>,
     fold_hovered: bool,
 ) -> (bool, Option<(Pos2, &'static str)>, Option<(f32, f32)>) {
@@ -2510,6 +2540,7 @@ pub(super) fn show_main_track_content(
         || ui_state.dragging_volume_clip_id.is_some()
         || ui_state.playhead_scrubbing
         || drag_media.is_some()
+        || drag_text_label.is_some()
     {
         ui_state.directional_group_drag = None;
     } else if let Some(mut gdrag) = ui_state.directional_group_drag.take() {
@@ -2803,6 +2834,7 @@ pub(super) fn show_main_track_content(
     let mut header_tip: Option<(Pos2, &'static str)> = None;
     let mut header_icon_interacted = false;
     ui_state.pending_timeline_drop = None;
+    ui_state.pending_text_drop_secs = None;
 
     // Process active CapCut `MainTimeLine.qml` L604-768 marquee box drag BEFORE rendering lanes/clips
     // so live selection borders (`SelectBoxDrawItem`) and Player bounding box update with 0-frame lag.
@@ -2813,6 +2845,7 @@ pub(super) fn show_main_track_content(
         || ui_state.dragging_timeline_caption.is_some()
         || ui_state.playhead_scrubbing
         || drag_media.is_some()
+        || drag_text_label.is_some()
     {
         ui_state.timeline_marquee = None;
     } else if let Some(mut marquee) = ui_state.timeline_marquee.take() {
@@ -3228,7 +3261,7 @@ pub(super) fn show_main_track_content(
     }
 
     // --- Z-Pass 3: Main track (`track_index == 0`) lane, 5-icon header, `Cover`, and main clips ---
-    if has_clips || drag_media.is_some() {
+    if has_clips || drag_media.is_some() || drag_text_label.is_some() {
         let main_highlighted = if dragging_clip_active {
             drag_highlight_track == Some(0)
         } else {
@@ -3241,7 +3274,9 @@ pub(super) fn show_main_track_content(
             (false, false) => Color32::from_rgb(0x28, 0x28, 0x28),
         };
         let main_canvas_lane = compute_track_lane_canvas_rect(origin_x, layout.lane, canvas_clip);
-        if main_canvas_lane.is_positive() && (state.has_main_track_clips() || drag_media.is_some()) {
+        if main_canvas_lane.is_positive()
+            && (state.has_main_track_clips() || drag_media.is_some() || drag_text_label.is_some())
+        {
             ui.painter()
                 .rect_filled(main_canvas_lane, CornerRadius::ZERO, main_lane_bg);
             if main_highlighted {
@@ -5139,6 +5174,127 @@ pub(super) fn show_main_track_content(
                 }
             });
         }
+    }
+
+    // Live Text / Default text drop preview on Timeline (`media_1797901388601_fecb22e6.png`):
+    // - Full-width `1.5px` `#004D52` cyan track-insertion line (plus `3px` soft glow) above Main/Overlay track.
+    // - Live `20px` tall `r=4` terracotta `#9C4937` bar (`3.0s` wide) with `#A65C4B` `"Default text"`
+    //   label pill tracking cursor X (clamped `>= 00:00`, snapped to `00:00` / playhead / clip edges).
+    if let (Some(text_label), Some(p)) = (drag_text_label, pointer) {
+        let video_top_y = stack
+            .overlays
+            .last()
+            .map_or(stack.main.lane.min.y, |o| o.lane.min.y);
+        let insert_line_y = (video_top_y - 2.0)
+            .clamp(canvas_clip.min.y + 28.0, canvas_clip.max.y - 4.0)
+            .round();
+        let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
+        let raw_secs = f64::from((p.x - origin_x) / safe_pps).max(0.0);
+        let mut drop_secs = raw_secs;
+        let mut snap_line_x: Option<f32> = None;
+        if state.timeline.auto_snapping {
+            let snap_tol_secs = f64::from(8.0 / safe_pps);
+            let mut candidates: Vec<f64> = vec![0.0, state.timeline_playhead_secs];
+            for c in &state.timeline_clips {
+                candidates.push(c.start_secs);
+                candidates.push(c.end_secs());
+            }
+            for cap in &state.caption_clips {
+                candidates.push(cap.start_secs);
+                candidates.push(cap.end_secs);
+            }
+            let mut best_dist = snap_tol_secs;
+            for cand in candidates {
+                let d = (raw_secs - cand).abs();
+                if d <= best_dist {
+                    best_dist = d;
+                    drop_secs = cand.max(0.0);
+                    snap_line_x = Some((origin_x + (drop_secs as f32) * px_per_sec).round());
+                }
+            }
+        }
+        ui_state.pending_text_drop_secs = Some(drop_secs);
+
+        let bar_x = (origin_x + (drop_secs as f32) * px_per_sec)
+            .round()
+            .max(origin_x.round());
+        let bar_w = (::timeline::DEFAULT_TEXT_DURATION_SECS as f32 * px_per_sec)
+            .round()
+            .max(24.0);
+        let bar_h = 20.0_f32;
+        let max_bar_y = (insert_line_y - bar_h - 4.0).max(canvas_clip.min.y + 4.0);
+        let bar_y = (p.y - 13.0).clamp(canvas_clip.min.y + 4.0, max_bar_y).round();
+        let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_y), Vec2::new(bar_w, bar_h));
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
+            ui.set_clip_rect(canvas_clip);
+            let soft = Color32::from_rgba_unmultiplied(0x00, 0x4D, 0x52, 90);
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(canvas_clip.min.x, insert_line_y - 1.0),
+                    Vec2::new(canvas_clip.width(), 3.0),
+                ),
+                CornerRadius::ZERO,
+                soft,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(canvas_clip.min.x, insert_line_y),
+                    Vec2::new(canvas_clip.width(), 1.5),
+                ),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x00, 0x4D, 0x52),
+            );
+            if let Some(sx) = snap_line_x {
+                if sx >= canvas_clip.min.x && sx <= canvas_clip.max.x && drop_secs > 1e-4 {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(sx, canvas_clip.min.y),
+                            Vec2::new(1.5, canvas_clip.height()),
+                        ),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(0x00, 0x4D, 0x52),
+                    );
+                }
+            }
+            let bar_fill = Color32::from_rgb(0x9C, 0x49, 0x37);
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(4), bar_fill);
+            let max_pill_w = (bar_rect.width() - 8.0).max(0.0);
+            if max_pill_w >= 8.0 {
+                let pill_bg = Color32::from_rgb(0xA6, 0x5C, 0x4B);
+                let pill_fg = Color32::from_rgb(0xE5, 0xE5, 0xE5);
+                let tw = cleartype_text.measure_width(
+                    ui,
+                    text_label,
+                    10.0,
+                    CtWeight::Regular,
+                    pill_fg,
+                    pill_bg,
+                );
+                let pill_r = Rect::from_min_size(
+                    Pos2::new((bar_rect.min.x + 4.0).round(), (bar_rect.min.y + 3.0).round()),
+                    Vec2::new((tw + 6.0).round().min(max_pill_w).max(8.0), 14.0),
+                );
+                ui.painter()
+                    .rect_filled(pill_r, CornerRadius::same(2), pill_bg);
+                let pill_clip = pill_r.intersect(canvas_clip);
+                if pill_clip.is_positive() {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(pill_clip), |ui| {
+                        ui.set_clip_rect(pill_clip);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(pill_r.min.x + 3.0, pill_r.center().y.round()),
+                            text_label,
+                            10.0,
+                            CtWeight::Regular,
+                            pill_fg,
+                            pill_bg,
+                        );
+                    });
+                }
+            }
+        });
     }
 
     // Right-edge draggable vertical scrollbar matching CapCut 10.0 `MainTimeLine.qml:445` +

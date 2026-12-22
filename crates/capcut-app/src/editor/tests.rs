@@ -29545,3 +29545,197 @@ fn capcut_10_text_only_timeline_plays_pauses_shuttles_and_restarts_from_end() {
         st.timeline_playhead_secs
     );
 }
+
+#[test]
+fn capcut_10_default_text_drag_ghost_cursors_no_static_blue_border_and_timeline_preview_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("DefaultTextDragParity", "C:/Drafts");
+    st.active_media_tab = MediaMainTab::Text;
+    st.selected_text_nav = TextTreeSelection::AddText;
+    let mut ui_st = EditorUiState::default();
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let rects = compute_panel_rects(screen, st);
+            show_media_panel(ui, rects.media, st, ui_st, &icons, ct);
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, ct);
+            // Mirror the top-level Default text drag controller in `editor/mod.rs`.
+            if ui_st.dragging_default_text {
+                let timeline_drop = Rect::from_min_max(
+                    Pos2::new(
+                        rects.timeline.min.x,
+                        rects.timeline.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+                    ),
+                    rects.timeline.max,
+                );
+                let (pointer, released) =
+                    ui.input(|i| (i.pointer.latest_pos(), !i.pointer.any_down()));
+                let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
+                if released {
+                    ui_st.dragging_default_text = false;
+                    ui_st.default_text_card_selected = false;
+                    let drop_secs = ui_st.pending_text_drop_secs.take().unwrap_or(0.0);
+                    if over_timeline {
+                        let _ = st.add_default_text_clip(
+                            drop_secs,
+                            ::timeline::DEFAULT_TEXT_DURATION_SECS,
+                        );
+                    }
+                } else if over_timeline {
+                    ui.ctx().set_cursor_image(Some(icons.cursor_drag_copy.clone()));
+                } else {
+                    ui.ctx().set_cursor_image(Some(icons.cursor_drag_forbidden.clone()));
+                    if let Some(p) = pointer {
+                        paint_default_text_drag_preview(ui, p, "Default text", ct);
+                    }
+                }
+            }
+        });
+        let shapes = out.shapes.clone();
+        out.textures_delta.clear();
+        shapes
+    };
+
+    // Frame 0: warm up layout rects.
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let rects = compute_panel_rects(screen, &st);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let card = compute_default_text_card_layout(content_rect);
+    let card_center = card.card_rect.center();
+
+    // 1. Press and drag `"Default text"` card inside the Text panel (ABOVE Timeline).
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![
+            egui::Event::PointerMoved(card_center),
+            egui::Event::PointerButton {
+                pos: card_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let drag_above_pt = Pos2::new(card_center.x + 56.0, card_center.y + 70.0);
+    let shapes_above = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        vec![egui::Event::PointerMoved(drag_above_pt)],
+    );
+    assert!(ui_st.dragging_default_text, "Dragging card must activate dragging_default_text");
+    assert!(
+        !ui_st.default_text_card_selected,
+        "Static Default text card must NOT keep a cyan selection border while dragging"
+    );
+    // Verify floating 86×86 cyan-bordered ghost card is painted at `drag_above_pt`, while static
+    // card (`card.card_rect`) has ZERO cyan stroke!
+    let expected_ghost = compute_default_text_drag_preview_rect(drag_above_pt);
+    assert_eq!(expected_ghost.size(), Vec2::splat(86.0));
+    let mut has_ghost_cyan = false;
+    let mut static_has_cyan = false;
+    for cs in &shapes_above {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            let is_cyan = rs.stroke.width >= 1.0
+                && rs.stroke.color == rgb(EditorPalette::BRAND_CYAN);
+            if is_cyan {
+                if (rs.rect.min - expected_ghost.min).length() < 2.0
+                    && (rs.rect.size() - Vec2::splat(86.0)).length() < 2.0
+                {
+                    has_ghost_cyan = true;
+                }
+                if (rs.rect.min - card.card_rect.min).length() < 2.0 {
+                    static_has_cyan = true;
+                }
+            }
+        }
+    }
+    assert!(has_ghost_cyan, "Floating 86x86 ghost card must have cyan border above Timeline");
+    assert!(!static_has_cyan, "Static Default text card must NOT have cyan border while dragging");
+    assert!(
+        ui_st.pending_text_drop_secs.is_none(),
+        "Timeline drop preview must stay inactive while dragging above Timeline"
+    );
+
+    // 2. Drag DOWN into the Timeline drop zone -> ghost card disappears, live terracotta preview bar
+    //    + horizontal `#004D52` cyan track-insertion line appear, and static card STILL has no blue border!
+    let drag_tl_pt = Pos2::new(rects.timeline.min.x + 260.0, rects.timeline.min.y + 92.0);
+    let shapes_tl = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        vec![egui::Event::PointerMoved(drag_tl_pt)],
+    );
+    assert!(ui_st.dragging_default_text);
+    assert!(
+        ui_st.pending_text_drop_secs.is_some(),
+        "Dragging over Timeline must compute live snapped drop time"
+    );
+    let mut has_cyan_insert_line = false;
+    let mut has_terracotta_preview_bar = false;
+    let mut any_cyan_card_border = false;
+    for cs in &shapes_tl {
+        if let egui::epaint::Shape::Rect(rs) = &cs.shape {
+            if rs.fill == Color32::from_rgb(0x00, 0x4D, 0x52) && rs.rect.width() > 200.0 && rs.rect.height() <= 2.0 {
+                has_cyan_insert_line = true;
+            }
+            if rs.fill == Color32::from_rgb(0x9C, 0x49, 0x37) && (rs.rect.height() - 20.0).abs() < 1.0 && rs.rect.width() > 60.0 {
+                has_terracotta_preview_bar = true;
+            }
+            if rs.stroke.width >= 1.0 && rs.stroke.color == rgb(EditorPalette::BRAND_CYAN) {
+                any_cyan_card_border = true;
+            }
+        }
+    }
+    assert!(has_cyan_insert_line, "Timeline must paint full-width #004D52 cyan insertion line while dragging text");
+    assert!(has_terracotta_preview_bar, "Timeline must paint live 20px #9C4937 terracotta Default text preview bar");
+    assert!(!any_cyan_card_border, "Neither static card nor floating ghost may paint cyan border while over Timeline");
+
+    // 3. Release over Timeline -> inserts clip cleanly at previewed drop_secs and leaves zero blue border on static card!
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        vec![
+            egui::Event::PointerMoved(drag_tl_pt),
+            egui::Event::PointerButton {
+                pos: drag_tl_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(!ui_st.dragging_default_text);
+    assert!(!ui_st.default_text_card_selected, "Static Default text card must remain without cyan border after drop");
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].text, "Default text");
+}

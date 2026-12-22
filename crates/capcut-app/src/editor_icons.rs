@@ -321,6 +321,7 @@ pub struct EditorIconTextures {
     pub cursor_multi_cut_right: egui::CustomCursorImage,
     pub cursor_movable_horizontal: egui::CustomCursorImage,
     pub cursor_drag_copy: egui::CustomCursorImage,
+    pub cursor_drag_forbidden: egui::CustomCursorImage,
     pub cursor_split_cut: egui::CustomCursorImage,
     pub cursor_select_leftward: egui::CustomCursorImage,
     pub cursor_select_rightward: egui::CustomCursorImage,
@@ -682,6 +683,19 @@ impl EditorIconTextures {
             // native Windows `IDC_ARROW` + crisp `9×9` white-filled black-bordered `[+]` copy badge
             // (because `winit` maps `CursorIcon::Copy` to plain `IDC_ARROW` on Windows).
             cursor_drag_copy: build_drag_copy_cursor(ppp),
+            // CapCut 10.0 / Windows OLE `DROPEFFECT_NONE` (`media_1797901335517_42446ebf.png`):
+            // crisp `14×14` circular red forbidden `⊘` icon on white disk, hotspot centered.
+            cursor_drag_forbidden: build_custom_cursor(
+                16.0,
+                16.0,
+                16,
+                16,
+                8.0,
+                8.0,
+                ppp,
+                false,
+                OPS_CURSOR_DRAG_FORBIDDEN,
+            ),
             // CapCut 10.0 REA (`VECreator.dll` `0x182a080f8..0x182a082f1`):
             // - Split (`Cutting`): `cut.svg`, `QSize(21, 21)`, hotspot `(0, 8)`.
             // - Select leftward (`ForwardSelect`): `forwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(4, 8)`.
@@ -3465,6 +3479,28 @@ const OPS_KF_ADDED_HOVERED: &[DrawOp] = &[
     },
 ];
 
+/// CapCut 10.0 / Windows OLE `DROPEFFECT_NONE` red forbidden `⊘` drag cursor (`16×16`,
+/// `14×14` red `#C81E1E` ring & 45° diagonal slash over solid white circular interior).
+const OPS_CURSOR_DRAG_FORBIDDEN: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 8.0,
+        cy: 8.0,
+        rx: 6.5,
+        ry: 6.5,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M8 2C11.3137 2 14 4.68629 14 8C14 11.3137 11.3137 14 8 14C4.68629 14 2 11.3137 2 8C2 4.68629 4.68629 2 8 2Z",
+        width: 2.0,
+        color: rgba(0xC8, 0x1E, 0x1E, 0xFF),
+    },
+    DrawOp::Stroke {
+        path: "M3.8 3.8L12.2 12.2",
+        width: 2.1,
+        color: rgba(0xC8, 0x1E, 0x1E, 0xFF),
+    },
+];
+
 /// CapCut 10.0 `FunctionPanel/resources/Text/Template/ic_no_n.svg` (`25×25` viewBox, rendered at `24×24`,
 /// `#AEAEB2` `1.5px` stroke circle + 45° diagonal slash).
 const OPS_PRESET_STYLE_NONE: &[DrawOp] = &[
@@ -3925,6 +3961,16 @@ mod tests {
         assert!(top_rim.a() > 160 && top_rim.r() >= 0xA0 && top_rim.r() <= 0xD2);
         // Outside the cursor must remain fully transparent.
         assert_eq!(scale_cur.pixels()[0].a(), 0);
+
+        // CapCut 10.0 / Windows OLE `DROPEFFECT_NONE` red forbidden `⊘` drag cursor:
+        let forbid_cur = build_custom_cursor(16.0, 16.0, 16, 16, 8.0, 8.0, 1.0, false, OPS_CURSOR_DRAG_FORBIDDEN);
+        assert_eq!(forbid_cur.size, [16, 16]);
+        assert_eq!(forbid_cur.hotspot, [8, 8]);
+        let fc_mid = (8 * 16 + 8) * 4;
+        assert!(forbid_cur.rgba[fc_mid] > 160 && forbid_cur.rgba[fc_mid + 1] < 60 && forbid_cur.rgba[fc_mid + 3] > 200);
+        let fc_white = (5 * 16 + 10) * 4;
+        assert!(forbid_cur.rgba[fc_white] > 230 && forbid_cur.rgba[fc_white + 1] > 230 && forbid_cur.rgba[fc_white + 2] > 230);
+        assert_eq!(&forbid_cur.rgba[0..4], &[0, 0, 0, 0]);
 
         // CapCut 10.0 `TextPresetPanel.qml` icons (`ic_no_n.svg`, `defaultStyleUnfold.svg`, `defaultStyleFold.svg`):
         let ps_none = rasterize_linear_rect(25.0, 25.0, 24, 24, OPS_PRESET_STYLE_NONE);

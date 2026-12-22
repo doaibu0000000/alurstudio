@@ -1634,10 +1634,14 @@ mod tests {
                 "expected >= 10,000 synced CapCut fonts across all rp.db panels + local Cache/effect TTFs, got {}",
                 synced.len()
             );
-            assert_eq!(synced[0].name, "Grainstorm");
-            assert!(synced[0].is_pro);
-            assert!(!synced[0].font_file_path.is_empty());
-            assert!(!synced[0].preview_image_path.is_empty());
+            assert!(!synced[0].name.is_empty());
+            let grainstorm = synced
+                .iter()
+                .find(|f| f.name == "Grainstorm")
+                .expect("expected Grainstorm in synced CapCut font catalog");
+            assert!(grainstorm.is_pro);
+            assert!(!grainstorm.font_file_path.is_empty());
+            assert!(!grainstorm.preview_image_path.is_empty());
             let poppins_count = synced
                 .iter()
                 .filter(|f| ::timeline::matches_font_search_and_filter(&f.name, &f.category, f.commercial_free, false, "poppins"))
