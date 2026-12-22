@@ -922,9 +922,11 @@ pub(super) fn ensure_library_asset_in_workspace(
     );
 
     if let Some(img) = initial_image {
-        ui_state
-            .media_photo_images
-            .insert(media_id, Arc::new(img.clone()));
+        if effective_kind == MediaAssetKind::Photo {
+            ui_state
+                .media_photo_images
+                .insert(media_id, Arc::new(img.clone()));
+        }
         let tex = ctx.load_texture(
             format!("ed_media_thumb_{media_id}"),
             img,

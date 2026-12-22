@@ -31897,6 +31897,35 @@ fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_
         vec![egui::Event::PointerMoved(drag_start + Vec2::new(20.0, 24.0))],
     );
     assert_eq!(ui_st.dragging_media_id, Some(added_media_id));
+
+    // 5. Switch to `Christmas&New Year`, clear drag, and verify clicking `[+]` on video #0 inserts
+    //    a genuine `MediaAssetKind::Video` clip (not downgraded to a static `Photo`).
+    ui_st.dragging_media_id = None;
+    ui_st.dragging_library_card = None;
+    ctx.data_mut(|d| {
+        if let Some(mut lst) = d.get_temp::<MediaLibraryUiState>(media_library_ui_state_id()) {
+            lst.commercial_only = false;
+            d.insert_temp(media_library_ui_state_id(), lst);
+        }
+    });
+    st.selected_tree_child = MediaTreeChild::ChristmasNewYear;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, vec![]);
+    let clip_count_before = st.timeline_clips.len();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, add_btn.center());
+    assert_eq!(st.timeline_clips.len(), clip_count_before + 1);
+    let inserted_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.media_id != added_media_id)
+        .expect("Newly inserted Library video clip must be present on Timeline");
+    let vid_asset = st
+        .media_by_id(inserted_clip.media_id)
+        .expect("Library video asset must exist");
+    assert_eq!(
+        vid_asset.kind,
+        MediaAssetKind::Video,
+        "Playable Library video must import as MediaAssetKind::Video, never Photo"
+    );
 }
 
 #[test]
