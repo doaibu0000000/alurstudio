@@ -38,6 +38,10 @@ pub struct AudioBasicInspectorSnapshot {
     pub normalize_gain_db: f32,
     pub enhance_voice: bool,
     pub enhance_voice_intensity: u8,
+    pub reduce_noise: bool,
+    /// `true` when multiple clips are selected and `reduce_noise` differs across them
+    /// (`SoundEditSettingSubView.qml:768` `isMix` -> `"Not turned on for all clips"`).
+    pub reduce_noise_mixed: bool,
 }
 
 impl Default for AudioBasicInspectorSnapshot {
@@ -56,6 +60,8 @@ impl Default for AudioBasicInspectorSnapshot {
             normalize_gain_db: 0.0,
             enhance_voice: false,
             enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
+            reduce_noise: false,
+            reduce_noise_mixed: false,
         }
     }
 }
@@ -111,6 +117,19 @@ impl EditorWorkspaceState {
             clip.volume_db,
         )
         .clamp(VOLUME_DB_MIN, VOLUME_DB_MAX);
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let mut rn_any_on = false;
+        let mut rn_any_off = false;
+        for cid in &sel_ids {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.quick_tools.reduce_noise {
+                    rn_any_on = true;
+                } else {
+                    rn_any_off = true;
+                }
+            }
+        }
+        let reduce_noise_mixed = sel_ids.len() > 1 && rn_any_on && rn_any_off;
         AudioBasicInspectorSnapshot {
             has_clip: true,
             basic_enabled: ab.basic_enabled,
@@ -127,6 +146,12 @@ impl EditorWorkspaceState {
             enhance_voice_intensity: snap_enhance_voice_intensity(f32::from(
                 ab.enhance_voice_intensity,
             )),
+            reduce_noise: if reduce_noise_mixed {
+                false
+            } else {
+                clip.quick_tools.reduce_noise
+            },
+            reduce_noise_mixed,
         }
     }
 
@@ -450,6 +475,41 @@ impl EditorWorkspaceState {
     pub fn reset_selected_clip_enhance_voice(&mut self) -> bool {
         self.set_selected_clip_enhance_voice_intensity(ENHANCE_VOICE_DEFAULT_INTENSITY, true)
     }
+
+    /// Toggles `Audio > Basic > Reduce noise` (`SoundEditSettingSubView.qml:773`:
+    /// `baseViewModel.onDenoiseSwitchClick(enabled)`) on all selected unlocked clips in a single
+    /// undoable edit.
+    pub fn set_selected_clip_reduce_noise(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index) && c.quick_tools.reduce_noise != enabled {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.quick_tools.reduce_noise = enabled;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -648,5 +708,60 @@ mod tests {
         assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 75);
         assert!(st.undo_timeline());
         assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 0);
+    }
+
+    #[test]
+    fn capcut_10_reduce_noise_toggle_multi_clip_mixed_signature_and_undo() {
+        let mut st = make_audio_workspace(20.0);
+        let mid = st.imported_media[0].id;
+        let c1 = st.timeline_clips[0].id;
+        let c2 = st
+            .add_media_to_timeline_on_track(
+                mid,
+                22.0,
+                1.0,
+                crate::track::audio_track_index(0),
+                0.0,
+                false,
+                "20:41:00".to_owned(),
+            )
+            .expect("second audio clip");
+        st.selected_timeline_clip_id = Some(c1);
+        st.selected_timeline_clip_ids.clear();
+
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.reduce_noise);
+        assert!(!snap0.reduce_noise_mixed);
+        assert!(st.selected_timeline_clip().unwrap().active_reduce_noise_filter().is_none());
+
+        // Enable on clip 1 -> activates filter and changes signature when stacked with Enhance voice.
+        assert!(st.set_selected_clip_reduce_noise(true));
+        let snap1 = st.selected_clip_audio_basic_snapshot();
+        assert!(snap1.reduce_noise);
+        assert!(!snap1.reduce_noise_mixed);
+        assert!(st.selected_timeline_clip().unwrap().active_reduce_noise_filter().is_some());
+        let sig_plain = st.selected_timeline_clip().unwrap().reduce_noise_signature("C:/tmp/test.wav");
+
+        assert!(st.set_selected_clip_enhance_voice(true));
+        let sig_stacked = st.selected_timeline_clip().unwrap().reduce_noise_signature("C:/tmp/test.wav");
+        assert_ne!(sig_plain, sig_stacked, "stacking Enhance voice must invalidate Reduce noise signature");
+
+        // Multi-select clip 1 (ON) + clip 2 (OFF) -> `reduce_noise_mixed == true` ("Not turned on for all clips").
+        st.selected_timeline_clip_ids = vec![c1, c2];
+        let snap_mix = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_mix.reduce_noise_mixed);
+        assert!(!snap_mix.reduce_noise);
+
+        // Clicking checkbox turns ON Reduce noise for ALL selected clips atomically; Undo restores mixed state.
+        assert!(st.set_selected_clip_reduce_noise(true));
+        let snap_all_on = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_all_on.reduce_noise);
+        assert!(!snap_all_on.reduce_noise_mixed);
+        assert!(st.undo_timeline());
+        assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.reduce_noise);
+        assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.reduce_noise);
+        st.selected_timeline_clip_id = Some(c1);
+        st.selected_timeline_clip_ids = vec![c1, c2];
+        assert!(st.selected_clip_audio_basic_snapshot().reduce_noise_mixed);
     }
 }
