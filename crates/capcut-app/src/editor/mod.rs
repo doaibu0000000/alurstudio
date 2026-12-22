@@ -61,6 +61,7 @@ mod font_sync_win;
 pub(crate) mod enhance_voice_worker;
 mod loudness_normalize_worker;
 mod onnx_enhance_voice;
+pub(crate) mod reduce_noise_worker;
 mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
@@ -911,6 +912,14 @@ pub struct EditorUiState {
     pub enhance_voice_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
     pub enhance_voice_tx: Option<mpsc::Sender<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
     pub enhance_voice_rx: Option<mpsc::Receiver<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
+    /// Cached denoised 48 kHz PCM WAV path keyed by `clip.reduce_noise_signature(&asset.path)`.
+    pub reduce_noise_cache: HashMap<u64, std::path::PathBuf>,
+    /// Cached waveform peaks extracted from each `Reduce noise` WAV, keyed by `reduce_noise_signature`.
+    pub reduce_noise_waveforms: HashMap<u64, Vec<f32>>,
+    /// Active `(sig, cancel_flag)` Reduce noise workers per `clip_id`.
+    pub reduce_noise_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    pub reduce_noise_tx: Option<mpsc::Sender<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
+    pub reduce_noise_rx: Option<mpsc::Receiver<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
     /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
     pub timeline_clip_rmbg_sigs: HashMap<u64, Option<u64>>,
     /// Snapshot of `state.current_remove_bg_stroke_style()` synced every frame for cache lookups.
@@ -1696,6 +1705,7 @@ pub fn show_editor_workspace(
     loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
     let now_secs = ui.input(|i| i.time);
     enhance_voice_worker::sync_and_poll_enhance_voice(ui.ctx(), state, ui_state, now_secs);
+    reduce_noise_worker::sync_and_poll_reduce_noise(ui.ctx(), state, ui_state);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);

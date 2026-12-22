@@ -138,6 +138,15 @@ fn download_model_if_missing(
     Err(last_err)
 }
 
+/// Ensures `onnxruntime.dll` and `gtcrn_simple.onnx` (`535 KB`) are ready locally without
+/// requiring the larger `Kim_Vocal_2.onnx` download (used by real-time `Audio > Basic > Reduce noise`).
+pub(crate) fn ensure_gtcrn_model_ready(cancel: &AtomicBool) -> Result<(PathBuf, PathBuf), String> {
+    let dll = ensure_ort_dll_ready(cancel, |_| {})?;
+    let gtcrn = gtcrn_model_path();
+    download_model_if_missing(&[GTCRN_SIMPLE_ONNX_URL], &gtcrn, 200_000, cancel)?;
+    Ok((dll, gtcrn))
+}
+
 /// Ensures `onnxruntime.dll`, `Kim_Vocal_2.onnx`, and `gtcrn_simple.onnx` are ready locally.
 pub(crate) fn ensure_enhance_voice_models_ready<F>(
     cancel: &AtomicBool,
@@ -790,18 +799,18 @@ where
 //          with 7.2 kHz–17.6 kHz Speech-Gated Studio Air Preservation
 // ---------------------------------------------------------------------------
 
-fn denoise_dereverb_gtcrn<F>(
+fn denoise_dereverb_gtcrn_with_gates<F>(
     dll_path: &Path,
     model_path: &Path,
     vocal_44k: &[f32],
     cancel: &AtomicBool,
     mut on_progress: F,
-) -> Result<Vec<f32>, String>
+) -> Result<(Vec<f32>, Vec<f32>), String>
 where
     F: FnMut(f32),
 {
     if vocal_44k.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let in_16k = resample_mono(vocal_44k, MDX_SR, GTCRN_SR, None);
     let n16 = in_16k.len();
@@ -924,6 +933,7 @@ where
 
     let hop_44k = ((GTCRN_HOP as f64) * f64::from(MDX_SR) / f64::from(GTCRN_SR)).max(1.0);
     let mut full_band = Vec::with_capacity(vocal_44k.len());
+    let mut sample_gates = Vec::with_capacity(vocal_44k.len());
     for i in 0..vocal_44k.len() {
         let f_pos = (i as f64) / hop_44k;
         let idx0 = (f_pos.floor() as usize).min(smooth_vad.len().saturating_sub(1));
@@ -931,12 +941,87 @@ where
         let frac = (f_pos - f_pos.floor()) as f32;
         let gate = smooth_vad.get(idx0).copied().unwrap_or(1.0) * (1.0 - frac)
             + smooth_vad.get(idx1).copied().unwrap_or(1.0) * frac;
+        sample_gates.push(gate);
         // 2nd-order Butterworth `LP(fc)` and `HP(fc)` are 180° out of phase at `fc = 5.2 kHz`;
         // subtracting `high_band` forms an exact flat-sum Linkwitz-Riley 2nd-order all-pass crossover!
         let low_mix = low_enh[i] * 0.80 + low_raw[i] * (0.20 * gate);
         full_band.push(low_mix - high_band[i] * gate);
     }
-    Ok(full_band)
+    Ok((full_band, sample_gates))
+}
+
+fn denoise_dereverb_gtcrn<F>(
+    dll_path: &Path,
+    model_path: &Path,
+    vocal_44k: &[f32],
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<Vec<f32>, String>
+where
+    F: FnMut(f32),
+{
+    denoise_dereverb_gtcrn_with_gates(dll_path, model_path, vocal_44k, cancel, on_progress)
+        .map(|(audio, _)| audio)
+}
+
+/// Real-time local neural `Audio > Basic > Reduce noise` (`SoundEditSettingSubView.qml:755` /
+/// `CCAudioNoiseFilter`): runs `gtcrn_simple.onnx` on stereo Mid with Linkwitz-Riley `5.2 kHz`
+/// air preservation, gates stereo Side using the neural speech-presence envelope (preserving
+/// stereo width and `0.0 dB` natural loudness without removing music or boosting vocal volume),
+/// strips sub-55 Hz electrical hum, and writes a 48 kHz stereo PCM WAV to `output_wav`.
+pub(crate) fn render_neural_reduce_noise_with_cancel(
+    source_path: &Path,
+    trim_in_secs: f64,
+    duration_secs: f64,
+    output_wav: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    if std::fs::metadata(output_wav).is_ok_and(|m| m.is_file() && m.len() > 44) {
+        return Ok(output_wav.to_path_buf());
+    }
+    let (dll, gtcrn_model) = ensure_gtcrn_model_ready(cancel)?;
+    let (orig_l, orig_r) =
+        decode_audio_f32_stereo(source_path, trim_in_secs, duration_secs, MDX_SR)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    let n = orig_l.len().min(orig_r.len());
+    if n == 0 {
+        return Err("empty audio clip".to_owned());
+    }
+    let mut mid = Vec::with_capacity(n);
+    let mut side = Vec::with_capacity(n);
+    for i in 0..n {
+        mid.push(0.5 * (orig_l[i] + orig_r[i]));
+        side.push(0.5 * (orig_l[i] - orig_r[i]));
+    }
+    let (clean_mid_raw, gates) =
+        denoise_dereverb_gtcrn_with_gates(&dll, &gtcrn_model, &mid, cancel, |_| {})?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    // Gentle 55 Hz hum/rumble high-pass on Mid & speech-gated Side (preserves natural timbre & stereo).
+    let hp_hum = Biquad::highpass(f64::from(MDX_SR), 55.0, 0.7071);
+    let clean_mid = hp_hum.apply(&clean_mid_raw);
+    let gated_side_raw: Vec<f32> = side
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| s * gates.get(i).copied().unwrap_or(1.0))
+        .collect();
+    let clean_side = hp_hum.apply(&gated_side_raw);
+
+    let mut out_l = Vec::with_capacity(n);
+    let mut out_r = Vec::with_capacity(n);
+    for i in 0..n {
+        out_l.push(soft_limit_sample(clean_mid[i] + clean_side[i]));
+        out_r.push(soft_limit_sample(clean_mid[i] - clean_side[i]));
+    }
+    let raw_tmp = output_wav.with_extension("rn44.wav");
+    write_pcm16_wav_stereo(&raw_tmp, MDX_SR, &out_l, &out_r)?;
+    let res = resample_wav_to_48k_stereo(&raw_tmp, output_wav);
+    let _ = std::fs::remove_file(&raw_tmp);
+    res?;
+    Ok(output_wav.to_path_buf())
 }
 
 // ---------------------------------------------------------------------------
