@@ -374,9 +374,20 @@ pub(super) fn poll_audio_extract_runtime(
         match res.output {
             Ok(asset) => {
                 let ts = media_import::local_time_hms();
+                let final_name = if asset.extracted_from_video {
+                    if let Some(existing_id) = state.find_imported_media_by_path(&asset.audio_path) {
+                        state
+                            .media_by_id(existing_id)
+                            .map_or_else(|| next_extracted_audio_name(state, &local_date_yyyymmdd()), |m| m.file_name.clone())
+                    } else {
+                        next_extracted_audio_name(state, &local_date_yyyymmdd())
+                    }
+                } else {
+                    asset.display_name.clone()
+                };
                 let (id, is_new) = state.upsert_imported_media(
                     asset.audio_path,
-                    asset.display_name.clone(),
+                    final_name.clone(),
                     MediaAssetKind::Audio,
                     asset.duration_secs,
                     0,
@@ -398,7 +409,7 @@ pub(super) fn poll_audio_extract_runtime(
                 } else {
                     "Audio already imported"
                 };
-                ui_state.show_toast(format!("{verb} \"{}\"", asset.display_name), now);
+                ui_state.show_toast(format!("{verb} \"{final_name}\""), now);
             }
             Err(err) => {
                 ui_state.show_toast(err, now);
@@ -409,4 +420,102 @@ pub(super) fn poll_audio_extract_runtime(
     arc.lock()
         .map(|rt| rt.pending.clone())
         .unwrap_or_default()
+}
+
+/// Returns the local calendar date formatted as CapCut `yyyyMMdd` (`local_audio_info_grid_view_model.cpp`).
+#[must_use]
+pub(super) fn local_date_yyyymmdd() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            year: 2026,
+            month: 1,
+            day_of_week: 0,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        // SAFETY: `st` is a valid stack-allocated `SYSTEMTIME` struct passed by mutable pointer.
+        unsafe { GetLocalTime(&mut st) };
+        return format!("{:04}{:02}{:02}", st.year, st.month, st.day);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "20260101".to_owned()
+    }
+}
+
+/// Computes the next CapCut 10.0 extracted audio display name (`%1%2-%3` with `pc_extract_audio` =
+/// `"Extracted"` and `yyyyMMdd` from `VECreator.dll` `0xcc8cc00`), e.g. `Extracted20261222-1`.
+#[must_use]
+pub(super) fn next_extracted_audio_name(state: &EditorWorkspaceState, yyyymmdd: &str) -> String {
+    let prefix = format!("Extracted{yyyymmdd}-");
+    let mut seq = 1usize;
+    loop {
+        let cand = format!("{prefix}{seq}");
+        if !state
+            .imported_media
+            .iter()
+            .any(|m| m.file_name.eq_ignore_ascii_case(&cand))
+        {
+            return cand;
+        }
+        seq += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capcut_10_extracted_audio_naming_matches_yyyymmdd_sequence() {
+        let today = local_date_yyyymmdd();
+        assert_eq!(today.len(), 8);
+        assert!(today.bytes().all(|b| b.is_ascii_digit()));
+
+        let mut st = EditorWorkspaceState::new_project("ExtractNaming", "C:/Drafts");
+        assert_eq!(next_extracted_audio_name(&st, "20261222"), "Extracted20261222-1");
+
+        st.add_imported_media(
+            "C:/tmp/a.wav".to_owned(),
+            "Extracted20261222-1".to_owned(),
+            MediaAssetKind::Audio,
+            40.0,
+            0,
+            0,
+            0.0,
+            "19:40:00".to_owned(),
+        );
+        assert_eq!(next_extracted_audio_name(&st, "20261222"), "Extracted20261222-2");
+
+        st.add_imported_media(
+            "C:/tmp/b.wav".to_owned(),
+            "Extracted20261222-2".to_owned(),
+            MediaAssetKind::Audio,
+            12.0,
+            0,
+            0,
+            0.0,
+            "19:41:00".to_owned(),
+        );
+        assert_eq!(next_extracted_audio_name(&st, "20261222"), "Extracted20261222-3");
+    }
 }
