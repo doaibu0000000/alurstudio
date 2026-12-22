@@ -4,7 +4,10 @@
 
 use capcut_core::editor::ScalarKeyframe;
 
-use crate::clip::{AUDIO_FADE_MAX_SECS, VOLUME_DB_MAX, VOLUME_DB_MIN};
+use crate::clip::{
+    AUDIO_FADE_MAX_SECS, DEFAULT_TARGET_LOUDNESS_LUFS, LOUDNESS_GAIN_MAX_DB, LOUDNESS_GAIN_MIN_DB,
+    VOLUME_DB_MAX, VOLUME_DB_MIN,
+};
 use crate::workspace::EditorWorkspaceState;
 
 const AUDIO_KF_EPS: f64 = 0.04;
@@ -29,6 +32,9 @@ pub struct AudioBasicInspectorSnapshot {
     pub max_fade_secs: f32,
     pub kf: AudioVolumeKfStatus,
     pub normalize_loudness: bool,
+    pub target_loudness_lufs: f32,
+    pub measured_loudness_lufs: Option<f32>,
+    pub normalize_gain_db: f32,
 }
 
 impl Default for AudioBasicInspectorSnapshot {
@@ -42,6 +48,9 @@ impl Default for AudioBasicInspectorSnapshot {
             max_fade_secs: AUDIO_FADE_MAX_SECS,
             kf: AudioVolumeKfStatus::default(),
             normalize_loudness: false,
+            target_loudness_lufs: DEFAULT_TARGET_LOUDNESS_LUFS,
+            measured_loudness_lufs: None,
+            normalize_gain_db: 0.0,
         }
     }
 }
@@ -106,6 +115,9 @@ impl EditorWorkspaceState {
             max_fade_secs: max_fade,
             kf: compute_volume_kf_status(&ab.volume_keyframes, local),
             normalize_loudness: clip.quick_tools.normalize_loudness,
+            target_loudness_lufs: ab.target_loudness_lufs,
+            measured_loudness_lufs: ab.measured_loudness_lufs,
+            normalize_gain_db: ab.normalize_gain_db,
         }
     }
 
@@ -282,6 +294,67 @@ impl EditorWorkspaceState {
         clip.meta.audio_basic.volume_keyframes.clear();
         true
     }
+
+    /// Toggles `Normalize loudness` (`LoudnessViewModel.trigger()`, target `-23 LUFS`) on all
+    /// selected unlocked clips in a single undoable edit, immediately reapplying any cached
+    /// `measured_loudness_lufs` gain offset when toggled back on.
+    pub fn set_selected_clip_normalize_loudness(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.quick_tools.normalize_loudness != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.quick_tools.normalize_loudness = enabled;
+                if enabled {
+                    if let Some(measured) = c.meta.audio_basic.measured_loudness_lufs {
+                        let target = c.meta.audio_basic.target_loudness_lufs;
+                        c.meta.audio_basic.normalize_gain_db =
+                            (target - measured).clamp(LOUDNESS_GAIN_MIN_DB, LOUDNESS_GAIN_MAX_DB);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Stores the asynchronous EBU R128 integrated loudness measurement (`measured_lufs`) for
+    /// `clip_id` and updates `normalize_gain_db = (target_loudness_lufs - measured_lufs)` without
+    /// pushing a duplicate Undo entry.
+    pub fn apply_clip_loudness_measurement(&mut self, clip_id: u64, measured_lufs: f32) -> bool {
+        let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id) else {
+            return false;
+        };
+        if !measured_lufs.is_finite() {
+            return false;
+        }
+        let target = c.meta.audio_basic.target_loudness_lufs;
+        let gain_db = (target - measured_lufs).clamp(LOUDNESS_GAIN_MIN_DB, LOUDNESS_GAIN_MAX_DB);
+        c.meta.audio_basic.measured_loudness_lufs = Some(measured_lufs);
+        c.meta.audio_basic.normalize_gain_db = gain_db;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -383,5 +456,50 @@ mod tests {
         assert!((st.selected_clip_audio_basic_snapshot().max_fade_secs - 3.5).abs() < 1e-4);
         assert!(st.set_selected_clip_fade_in_secs(8.0, true));
         assert!((st.selected_clip_audio_basic_snapshot().fade_in_secs - 3.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn capcut_10_normalize_loudness_minus_23_lufs_gain_waveform_and_undo() {
+        let mut st = make_audio_workspace(40.0);
+        let cid = st.selected_timeline_clip().unwrap().id;
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.normalize_loudness);
+        assert_eq!(snap0.target_loudness_lufs, -23.0);
+        assert_eq!(snap0.measured_loudness_lufs, None);
+
+        // Enable `Normalize loudness` and apply measured integrated loudness `-9.0 LUFS`
+        // -> exact CapCut `-23 LUFS` normalization delta = `-14.0 dB` while `Volume` stays `0.0dB`.
+        assert!(st.set_selected_clip_normalize_loudness(true));
+        assert!(st.apply_clip_loudness_measurement(cid, -9.0));
+        let snap1 = st.selected_clip_audio_basic_snapshot();
+        assert!(snap1.normalize_loudness);
+        assert_eq!(snap1.volume_db, 0.0);
+        assert_eq!(snap1.measured_loudness_lufs, Some(-9.0));
+        assert!((snap1.normalize_gain_db - (-14.0)).abs() < 1e-4);
+
+        let clip = st.selected_timeline_clip().unwrap();
+        let expected_linear = 10.0_f32.powf(-14.0 / 20.0);
+        assert!((clip.effective_waveform_gain_at(10.0) - expected_linear).abs() < 1e-4);
+        assert!((clip.effective_audio_gain_at(10.0) - expected_linear).abs() < 1e-4);
+
+        // Combining Volume = +6.0dB with -14.0dB loudness normalization yields -8.0dB net gain.
+        assert!(st.set_selected_clip_volume_db(6.0, true));
+        let clip_vol = st.selected_timeline_clip().unwrap();
+        let expected_combo = 10.0_f32.powf(-8.0 / 20.0);
+        assert!((clip_vol.effective_waveform_gain_at(10.0) - expected_combo).abs() < 1e-3);
+
+        // Unchecking `Basic` resets Volume to 0dB but keeps `Normalize loudness` active independently!
+        assert!(st.set_selected_clip_audio_basic_enabled(false));
+        let clip_basic_off = st.selected_timeline_clip().unwrap();
+        assert!((clip_basic_off.effective_waveform_gain_at(10.0) - expected_linear).abs() < 1e-4);
+        assert!(st.set_selected_clip_audio_basic_enabled(true));
+
+        // Unchecking `Normalize loudness` bypasses the -14dB offset immediately; Undo restores it!
+        assert!(st.set_selected_clip_normalize_loudness(false));
+        let clip_norm_off = st.selected_timeline_clip().unwrap();
+        assert_eq!(clip_norm_off.effective_normalize_gain_db(), 0.0);
+        assert!(st.undo_timeline());
+        assert!(st.selected_clip_audio_basic_snapshot().normalize_loudness);
+        assert!((st.selected_timeline_clip().unwrap().effective_normalize_gain_db() - (-14.0)).abs() < 1e-4);
     }
 }

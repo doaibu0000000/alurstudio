@@ -10,17 +10,29 @@ pub const VOLUME_DB_MIN: f32 = -60.0;
 pub const VOLUME_DB_MAX: f32 = 20.0;
 /// Maximum Timeline clip audio fade-in / fade-out duration in seconds (`SoundEditSettingSubView.qml:364,406`).
 pub const AUDIO_FADE_MAX_SECS: f32 = 10.0;
+/// CapCut 10.0 default EBU R128 / ITU-R BS.1770 loudness normalization target (`VECreator.dll` `0xb13bd28`:
+/// `"Default (-23 LUFS)"`, `"Normalized loudness to -23 LUFS"`).
+pub const DEFAULT_TARGET_LOUDNESS_LUFS: f32 = -23.0;
+/// Minimum loudness normalization gain adjustment in dB.
+pub const LOUDNESS_GAIN_MIN_DB: f32 = -36.0;
+/// Maximum loudness normalization gain adjustment in dB.
+pub const LOUDNESS_GAIN_MAX_DB: f32 = 24.0;
 
-/// Per-clip CapCut 10.0 `Audio > Basic` settings (`SoundEditSettingSubView.qml:219-441`):
+/// Per-clip CapCut 10.0 `Audio > Basic` & `Normalize loudness` settings (`SoundEditSettingSubView.qml:219-491`):
 /// - `basic_enabled`: `Basic` group checkbox (when `false`, bypasses Volume & Fade edits)
 /// - `fade_in_secs` / `fade_out_secs`: non-keyframeable fade envelope durations (`0.0..=min(10.0, clip_dur)`)
-/// - `volume_keyframes`: per-clip Volume dB keyframes (`QmlKeyframe.KFTypeVolume`).
+/// - `volume_keyframes`: per-clip Volume dB keyframes (`QmlKeyframe.KFTypeVolume`)
+/// - `target_loudness_lufs` / `measured_loudness_lufs` / `normalize_gain_db`: EBU R128 `-23 LUFS`
+///   loudness normalization state (applied additively while keeping the `Volume` slider at `0.0dB`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioBasicSettings {
     pub basic_enabled: bool,
     pub fade_in_secs: f32,
     pub fade_out_secs: f32,
     pub volume_keyframes: Vec<ScalarKeyframe>,
+    pub target_loudness_lufs: f32,
+    pub measured_loudness_lufs: Option<f32>,
+    pub normalize_gain_db: f32,
 }
 
 impl Default for AudioBasicSettings {
@@ -30,6 +42,9 @@ impl Default for AudioBasicSettings {
             fade_in_secs: 0.0,
             fade_out_secs: 0.0,
             volume_keyframes: Vec::new(),
+            target_loudness_lufs: DEFAULT_TARGET_LOUDNESS_LUFS,
+            measured_loudness_lufs: None,
+            normalize_gain_db: 0.0,
         }
     }
 }
@@ -617,6 +632,9 @@ impl ClipExtendedMeta {
                 fade_in_secs: 0.0,
                 fade_out_secs: self.audio_basic.fade_out_secs,
                 volume_keyframes: Vec::new(),
+                target_loudness_lufs: self.audio_basic.target_loudness_lufs,
+                measured_loudness_lufs: None,
+                normalize_gain_db: self.audio_basic.normalize_gain_db,
             },
         }
     }
@@ -1031,17 +1049,56 @@ impl TimelineClip {
         (gain_in * gain_out).clamp(0.0, 1.0)
     }
 
+    /// Effective additive gain offset in dB from CapCut 10.0 `Normalize loudness` (`-23 LUFS`),
+    /// returning `0.0dB` whenever `quick_tools.normalize_loudness` is unchecked.
+    #[must_use]
+    pub fn effective_normalize_gain_db(&self) -> f32 {
+        if self.quick_tools.normalize_loudness {
+            self.meta
+                .audio_basic
+                .normalize_gain_db
+                .clamp(LOUDNESS_GAIN_MIN_DB, LOUDNESS_GAIN_MAX_DB)
+        } else {
+            0.0
+        }
+    }
+
+    /// Stable FNV-1a cache key for EBU R128 loudness analysis of `(asset_path, trim_in, trim_out)`.
+    #[must_use]
+    pub fn loudness_analysis_signature(&self, asset_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        h
+    }
+
+    /// Effective linear gain for visual Timeline waveform bars at `timeline_secs`, combining
+    /// `Basic` Volume/keyframes and `Normalize loudness` `-23 LUFS` offset (WITHOUT fade
+    /// attenuation so CapCut's curved black `OutQuad` fade shade shows the dimmed silhouette).
+    #[must_use]
+    pub fn effective_waveform_gain_at(&self, timeline_secs: f64) -> f32 {
+        let vol_db = self.effective_volume_db_at(timeline_secs);
+        if vol_db <= VOLUME_DB_MIN + 1e-3 {
+            return 0.0;
+        }
+        let total_db = vol_db + self.effective_normalize_gain_db();
+        10.0_f32.powf(total_db / 20.0)
+    }
+
     /// Effective linear audio amplitude gain at `timeline_secs`, combining `Basic` bypass,
-    /// Volume keyframes (dB -> linear), and Fade in / Fade out envelopes.
+    /// Volume keyframes (dB -> linear), `Normalize loudness` (`-23 LUFS`), and Fade envelopes.
     #[must_use]
     pub fn effective_audio_gain_at(&self, timeline_secs: f64) -> f32 {
-        let db = self.effective_volume_db_at(timeline_secs);
-        let base = if db <= VOLUME_DB_MIN + 1e-3 {
-            0.0
-        } else {
-            10.0_f32.powf(db / 20.0)
-        };
-        base * self.fade_envelope_at(timeline_secs)
+        self.effective_waveform_gain_at(timeline_secs) * self.fade_envelope_at(timeline_secs)
     }
 }
 
