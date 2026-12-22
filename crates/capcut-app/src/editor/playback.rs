@@ -212,7 +212,7 @@ pub(super) fn poll_media_imports_and_playback(
         }
     }
 
-    // Also support dragging media files straight onto the Editor window (non-blocking realtime ingest).
+    // Also support dragging media or timeline files (XML/FCPXML/AAF) straight onto the Editor window.
     let dropped_paths: Vec<std::path::PathBuf> = ui.input(|i| {
         i.raw
             .dropped_files
@@ -221,9 +221,30 @@ pub(super) fn poll_media_imports_and_playback(
             .collect()
     });
     if !dropped_paths.is_empty() {
-        let tx = ui_state.media_import_sender();
-        let existing_keys = state.imported_media_path_keys();
-        media_import::load_media_paths_async(dropped_paths, existing_keys, tx, ui.ctx().clone());
+        let mut timeline_paths = Vec::new();
+        let mut media_paths = Vec::new();
+        for p in dropped_paths {
+            if super::media_import_timeline_ui::is_external_timeline_path(&p) {
+                timeline_paths.push(p);
+            } else {
+                media_paths.push(p);
+            }
+        }
+        if !timeline_paths.is_empty() {
+            let now = ui.ctx().input(|i| i.time);
+            super::media_import_timeline_ui::ingest_dropped_timeline_paths(
+                ui.ctx(),
+                &timeline_paths,
+                state,
+                ui_state,
+                now,
+            );
+        }
+        if !media_paths.is_empty() {
+            let tx = ui_state.media_import_sender();
+            let existing_keys = state.imported_media_path_keys();
+            media_import::load_media_paths_async(media_paths, existing_keys, tx, ui.ctx().clone());
+        }
     }
 
     // Dynamic live shortcut dispatch reading `ui_state.shortcuts_state` (CapCut `EditorShortCut.qml`

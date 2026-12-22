@@ -2147,7 +2147,7 @@ pub(super) fn show_media_panel(
                 tree_row_count += g.children().len();
             }
         }
-        let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
+        let tree_content_h = 12.0 + (tree_row_count as f32) * 32.0;
         let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2160,7 +2160,8 @@ pub(super) fn show_media_panel(
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
             ui.set_clip_rect(tree_rect);
-            let mut y = (tree_rect.min.y + 15.0 - ui_state.media_tree_scroll_y).round();
+            // Exact CapCut 10.0 `NewVETree.qml:48-49` (`treeViewTopMargin: 12`, `itemSpacing: 8`).
+            let mut y = (tree_rect.min.y + 12.0 - ui_state.media_tree_scroll_y).round();
             let row_x = (tree_rect.min.x + 8.0).round();
             let row_w = (tree_rect.width() - 16.0).max(40.0);
 
@@ -2251,16 +2252,12 @@ pub(super) fn show_media_panel(
                         if cresp.clicked() {
                             state.selected_tree_child = child;
                         }
-                        let cbg = if selected {
-                            let c = if cresp.hovered() {
-                                Color32::from_rgb(0x45, 0x45, 0x48)
-                            } else {
-                                rgb(EditorPalette::TREE_ACTIVE_BG)
-                            };
-                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                            c
-                        } else if cresp.hovered() {
-                            let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
+                        // Exact CapCut 10.0 `VETreeNewSubCellItem.qml:90-100`:
+                        // Idle background is ALWAYS transparent (`LVColor.Clear`) even when selected;
+                        // subtle `#343437` (`Black5_Btn_Level2`) highlight appears ONLY on hover.
+                        // Text uses `LVFont.SubtitleSemibold11`, cyan when selected, crisp `Text_Primary` otherwise.
+                        let cbg = if cresp.hovered() {
+                            let c = Color32::from_rgb(0x34, 0x34, 0x37);
                             ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                             c
                         } else {
@@ -2269,18 +2266,18 @@ pub(super) fn show_media_panel(
                         let cfg = if selected {
                             rgb(EditorPalette::BRAND_CYAN)
                         } else {
-                            rgb(EditorPalette::TEXT_SECONDARY)
+                            rgb(EditorPalette::TEXT_PRIMARY)
                         };
-                        let weight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                        let weight = CtWeight::Medium;
                         let max_lbl_w = (child_rect.width() - 14.0).max(24.0);
                         let raw_lbl = child.label();
-                        let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, cfg, cbg) <= max_lbl_w {
+                        let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.5, weight, cfg, cbg) <= max_lbl_w {
                             raw_lbl.to_owned()
                         } else {
                             let mut s = String::new();
                             for ch in raw_lbl.chars() {
                                 let cand = format!("{s}{ch}...");
-                                if cleartype_text.measure_width(ui, &cand, 11.0, weight, cfg, cbg) > max_lbl_w {
+                                if cleartype_text.measure_width(ui, &cand, 11.5, weight, cfg, cbg) > max_lbl_w {
                                     break;
                                 }
                                 s.push(ch);
@@ -2291,7 +2288,7 @@ pub(super) fn show_media_panel(
                             ui,
                             Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
                             &disp_lbl,
-                            11.0,
+                            11.5,
                             weight,
                             cfg,
                             cbg,
@@ -5125,104 +5122,17 @@ pub(super) fn show_media_panel(
     } else if state.active_media_tab == MediaMainTab::Media
         && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)
     {
-        let is_subprojects = state.selected_tree_child == MediaTreeChild::Subprojects;
-        let import_rect = compute_empty_media_import_layout(inner).import_rect;
-        let imp_resp = ui.interact(
-            import_rect,
-            egui::Id::NULL.with(("ed_import_cat_box", is_subprojects)),
-            Sense::click(),
-        );
-        let imp_bg = if imp_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            rgb(EditorPalette::IMPORT_BOX_HOVER)
-        } else {
-            rgb(EditorPalette::IMPORT_BOX_BG)
-        };
-        ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
-
-        let imp_label = "Import";
-        let imp_tw = cleartype_text.measure_width(
+        super::media_import_timeline_ui::show_timeline_or_subprojects_panel(
             ui,
-            imp_label,
-            13.0,
-            CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
-            imp_bg,
-        );
-        let row_w = 18.0 + 8.0 + imp_tw;
-        let row_cy = (import_rect.center().y - 10.0).round();
-        let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
-        ui.painter()
-            .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
-        ui.painter().image(
-            editor_icons.import_plus.id(),
-            Rect::from_center_size(circle_center, Vec2::splat(16.0)),
+            inner,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
             uv,
-            Color32::WHITE,
+            now,
         );
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new((circle_center.x + 9.0 + 8.0).round(), row_cy),
-            imp_label,
-            13.0,
-            CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
-            imp_bg,
-        );
-        let sub_y = (row_cy + 22.0).round();
-        if is_subprojects {
-            let prefix = "Import subprojects (compound clips). ";
-            let link = "Learn more";
-            let muted_fg = rgb(EditorPalette::TEXT_MUTED);
-            let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
-            let pw = cleartype_text.measure_width(ui, prefix, 10.5, CtWeight::Regular, muted_fg, imp_bg);
-            let lw = cleartype_text.measure_width(ui, link, 10.5, CtWeight::Regular, cyan_fg, imp_bg);
-            let start_x = (import_rect.center().x - (pw + lw) * 0.5).round();
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(start_x, sub_y),
-                prefix,
-                10.5,
-                CtWeight::Regular,
-                muted_fg,
-                imp_bg,
-            );
-            let link_rect = Rect::from_min_size(
-                Pos2::new((start_x + pw).round(), (sub_y - 8.0).round()),
-                Vec2::new(lw, 16.0),
-            );
-            let link_resp = ui.interact(link_rect, egui::Id::NULL.with("ed_subproj_learn"), Sense::click());
-            if link_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new((start_x + pw).round(), sub_y),
-                link,
-                10.5,
-                CtWeight::Regular,
-                cyan_fg,
-                imp_bg,
-            );
-            if link_resp.clicked() {
-                ui_state.show_toast("Subprojects let you nest reusable compound clips", now);
-            } else if imp_resp.clicked() {
-                ui_state.show_toast("Subproject importer ready — select a draft to import", now);
-            }
-        } else {
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(import_rect.center().x.round(), sub_y),
-                "Drag and drop XML, FCPXML, AAF files here",
-                10.5,
-                CtWeight::Regular,
-                rgb(EditorPalette::TEXT_MUTED),
-                imp_bg,
-            );
-            if imp_resp.clicked() {
-                ui_state.show_toast("Timeline importer ready — drag XML, FCPXML, or AAF files", now);
-            }
-        }
     } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Favorites {
         // Top-right filter dropdown button (`[funnel + bars] v`).
         let flt_rect = Rect::from_min_size(

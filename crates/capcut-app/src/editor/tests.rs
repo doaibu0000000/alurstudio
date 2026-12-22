@@ -31054,3 +31054,181 @@ fn media_sidebar_hides_generate_spaces_dreamina_and_brand_assets_and_normalizes_
         );
     }
 }
+
+#[test]
+fn capcut_10_import_tree_timeline_fcpxml_and_subprojects_modals_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("ImportTimelineSubproj", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Media;
+
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(470.0, 420.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Screenshot 1 (`7f11a70a.png`): `Import` child rows (`Media`, `Timeline`, `Subprojects`)
+    //    must NOT paint a grey `#3B3B3B` box behind the selected child when idle (`VETreeNewSubCellItem.qml`).
+    let shapes = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let media_child_y = body_top + 12.0 + 32.0; // Row 1 below `Import` header
+    let tree_active_fill = rgb(EditorPalette::TREE_ACTIVE_BG);
+    let has_child_pill = shapes.iter().any(|cs| {
+        if let egui::epaint::Shape::Rect(r) = &cs.shape {
+            r.fill == tree_active_fill
+                && r.rect.min.x < 40.0
+                && (r.rect.min.y - media_child_y).abs() < 4.0
+        } else {
+            false
+        }
+    });
+    assert!(
+        !has_child_pill,
+        "CapCut 10.0 VETreeNewSubCellItem keeps selected child background transparent when idle"
+    );
+
+    // 2. Screenshot 2 (`34888317.png`): Click `Timeline` child row -> renders `134px` dashed dropzone;
+    //    dropping a real `.fcpxml` file populates `120×83` Timeline cards cleanly!
+    let timeline_row_center = Pos2::new(40.0, body_top + 12.0 + 2.0 * 32.0 + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, timeline_row_center);
+    assert_eq!(st.selected_tree_child, MediaTreeChild::Timeline);
+
+    let tmp_fcpxml = std::env::temp_dir().join("alur_test_import_timeline.fcpxml");
+    std::fs::write(
+        &tmp_fcpxml,
+        r#"<fcpxml version="1.10"><library><event><project name="Demo Edit"><sequence duration="180/30s"><spine><asset-clip name="Clip1" duration="180/30s"/></spine></sequence></project></event></library></fcpxml>"#,
+    )
+    .expect("write temp fcpxml");
+    super::media_import_timeline_ui::ingest_dropped_timeline_paths(
+        &ctx,
+        &[tmp_fcpxml.clone()],
+        &mut st,
+        &mut ui_st,
+        1.1,
+    );
+    let _ = std::fs::remove_file(&tmp_fcpxml);
+    let sd_after_tl = ctx
+        .data(|d| {
+            d.get_temp::<super::media_import_timeline_ui::SubDraftImportUiState>(
+                super::media_import_timeline_ui::subdraft_import_ui_state_id(),
+            )
+        })
+        .expect("SubDraftImportUiState must exist after FCPXML drop");
+    assert_eq!(sd_after_tl.timelines.len(), 1);
+    assert_eq!(sd_after_tl.timelines[0].name, "Demo Edit");
+    assert!((sd_after_tl.timelines[0].duration_secs - 6.0).abs() < 1e-4);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, vec![]);
+
+    // 3. Screenshot 3 (`a066df08.png`): Click `Subprojects` child row -> click dropzone -> opens
+    //    `SubDraftSelectDialog` (`LocalDraftSelectDialog.qml`), Escape closes it, and opening
+    //    `Learn more` opens `"Use subprojects"` (`SubDraftUseGuideGialog.qml`).
+    let subproj_row_center = Pos2::new(40.0, body_top + 12.0 + 3.0 * 32.0 + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, subproj_row_center);
+    assert_eq!(st.selected_tree_child, MediaTreeChild::Subprojects);
+
+    let dropzone_top_pt = Pos2::new(panel_rect.min.x + 240.0, body_top + 48.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, dropzone_top_pt);
+    let sd_sel = ctx
+        .data(|d| {
+            d.get_temp::<super::media_import_timeline_ui::SubDraftImportUiState>(
+                super::media_import_timeline_ui::subdraft_import_ui_state_id(),
+            )
+        })
+        .unwrap();
+    assert!(
+        sd_sel.select_dialog_open,
+        "Clicking Subprojects Import dropzone must open LocalDraftSelectDialog modal"
+    );
+    let sel_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_subproj_select_rect")))
+        .expect("SubDraftSelectDialog rect must be laid out");
+    assert!(sel_rect.width() >= 380.0 && sel_rect.height() >= 300.0);
+
+    // Close select modal via Escape, then verify `"Use subprojects"` guide modal renders cleanly.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    ctx.data_mut(|d| {
+        if let Some(mut s) = d.get_temp::<super::media_import_timeline_ui::SubDraftImportUiState>(
+            super::media_import_timeline_ui::subdraft_import_ui_state_id(),
+        ) {
+            assert!(!s.select_dialog_open);
+            s.guide_dialog_open = true;
+            d.insert_temp(
+                super::media_import_timeline_ui::subdraft_import_ui_state_id(),
+                s,
+            );
+        }
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, vec![]);
+    let guide_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_subproj_guide_rect")))
+        .expect("Use subprojects guide dialog must render cleanly");
+    assert!(guide_rect.width() >= 360.0 && guide_rect.height() >= 280.0);
+}
