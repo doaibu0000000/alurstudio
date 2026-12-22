@@ -5,7 +5,8 @@
 use capcut_core::editor::ScalarKeyframe;
 
 use crate::clip::{
-    snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, DEFAULT_TARGET_LOUDNESS_LUFS,
+    snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, AUDIO_TRANSLATOR_SOURCE_LANGUAGES,
+    AUDIO_TRANSLATOR_TARGET_LANGUAGES, DEFAULT_TARGET_LOUDNESS_LUFS,
     ENHANCE_VOICE_DEFAULT_INTENSITY, LOUDNESS_GAIN_MAX_DB, LOUDNESS_GAIN_MIN_DB, VOLUME_DB_MAX,
     VOLUME_DB_MIN,
 };
@@ -42,6 +43,15 @@ pub struct AudioBasicInspectorSnapshot {
     /// `true` when multiple clips are selected and `reduce_noise` differs across them
     /// (`SoundEditSettingSubView.qml:768` `isMix` -> `"Not turned on for all clips"`).
     pub reduce_noise_mixed: bool,
+    /// `Audio > Basic > Audio translator` / `Video translator` (`AITranslateGroup.qml`).
+    pub audio_translator_enabled: bool,
+    pub audio_translator_mixed: bool,
+    pub audio_translator_source_idx: usize,
+    pub audio_translator_target_idx: Option<usize>,
+    pub audio_translator_lip_sync: bool,
+    pub audio_translator_applied_target_idx: Option<usize>,
+    pub audio_translator_estimated_credits: u32,
+    pub audio_translator_allow_apply: bool,
 }
 
 impl Default for AudioBasicInspectorSnapshot {
@@ -62,6 +72,14 @@ impl Default for AudioBasicInspectorSnapshot {
             enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
             reduce_noise: false,
             reduce_noise_mixed: false,
+            audio_translator_enabled: false,
+            audio_translator_mixed: false,
+            audio_translator_source_idx: 0,
+            audio_translator_target_idx: None,
+            audio_translator_lip_sync: true,
+            audio_translator_applied_target_idx: None,
+            audio_translator_estimated_credits: 1,
+            audio_translator_allow_apply: false,
         }
     }
 }
@@ -120,6 +138,10 @@ impl EditorWorkspaceState {
         let sel_ids = self.selected_timeline_clip_ids_effective();
         let mut rn_any_on = false;
         let mut rn_any_off = false;
+        let mut at_any_on = false;
+        let mut at_any_off = false;
+        let mut at_credits_sum: u32 = 0;
+        let mut at_any_allow_apply = false;
         for cid in &sel_ids {
             if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
                 if c.quick_tools.reduce_noise {
@@ -127,9 +149,19 @@ impl EditorWorkspaceState {
                 } else {
                     rn_any_off = true;
                 }
+                if c.meta.audio_basic.audio_translator_enabled {
+                    at_any_on = true;
+                } else {
+                    at_any_off = true;
+                }
+                at_credits_sum = at_credits_sum.saturating_add(c.audio_translator_estimated_credits());
+                if c.audio_translator_allow_apply() {
+                    at_any_allow_apply = true;
+                }
             }
         }
         let reduce_noise_mixed = sel_ids.len() > 1 && rn_any_on && rn_any_off;
+        let audio_translator_mixed = sel_ids.len() > 1 && at_any_on && at_any_off;
         AudioBasicInspectorSnapshot {
             has_clip: true,
             basic_enabled: ab.basic_enabled,
@@ -152,6 +184,24 @@ impl EditorWorkspaceState {
                 clip.quick_tools.reduce_noise
             },
             reduce_noise_mixed,
+            audio_translator_enabled: if audio_translator_mixed {
+                false
+            } else {
+                ab.audio_translator_enabled
+            },
+            audio_translator_mixed,
+            audio_translator_source_idx: ab
+                .audio_translator_source_idx
+                .min(AUDIO_TRANSLATOR_SOURCE_LANGUAGES.len() - 1),
+            audio_translator_target_idx: ab
+                .audio_translator_target_idx
+                .filter(|&i| i < AUDIO_TRANSLATOR_TARGET_LANGUAGES.len()),
+            audio_translator_lip_sync: ab.audio_translator_lip_sync,
+            audio_translator_applied_target_idx: ab
+                .audio_translator_applied_target_idx
+                .filter(|&i| i < AUDIO_TRANSLATOR_TARGET_LANGUAGES.len()),
+            audio_translator_estimated_credits: at_credits_sum.max(1),
+            audio_translator_allow_apply: !audio_translator_mixed && at_any_allow_apply,
         }
     }
 
@@ -510,6 +560,215 @@ impl EditorWorkspaceState {
         }
         true
     }
+
+    /// Toggles `Audio > Basic > Audio translator` / `Video translator` (`AITranslateGroup.qml:44`)
+    /// across all selected unlocked clips in one atomic undoable step.
+    pub fn set_selected_clip_audio_translator_enabled(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.audio_translator_enabled != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.audio_translator_enabled = enabled;
+            }
+        }
+        true
+    }
+
+    /// Sets the `Audio translator` source language index (`0` = `"Detect source language"`).
+    pub fn set_selected_clip_audio_translator_source(&mut self, source_idx: usize) -> bool {
+        let clamped = source_idx.min(AUDIO_TRANSLATOR_SOURCE_LANGUAGES.len() - 1);
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.audio_translator_source_idx != clamped
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.audio_translator_source_idx = clamped;
+            }
+        }
+        true
+    }
+
+    /// Sets the `Audio translator` target language index (`None` = `"Select target language"`).
+    pub fn set_selected_clip_audio_translator_target(&mut self, target_idx: Option<usize>) -> bool {
+        let clamped = target_idx.filter(|&i| i < AUDIO_TRANSLATOR_TARGET_LANGUAGES.len());
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.audio_translator_target_idx != clamped
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.audio_translator_target_idx = clamped;
+            }
+        }
+        true
+    }
+
+    /// Toggles `Video translator > Lip sync` (`AITranslateGroup.qml:310`) on selected clips.
+    pub fn set_selected_clip_audio_translator_lip_sync(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.audio_translator_lip_sync != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.audio_translator_lip_sync = enabled;
+            }
+        }
+        true
+    }
+
+    /// Marks `clip_id` as having completed `Audio translator` for `(source_idx, target_idx)`
+    /// once its dubbed WAV finishes synthesizing (non-undoable async completion commit).
+    pub fn commit_clip_audio_translator_applied(
+        &mut self,
+        clip_id: u64,
+        source_idx: usize,
+        target_idx: usize,
+    ) -> bool {
+        let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id) else {
+            return false;
+        };
+        if target_idx >= AUDIO_TRANSLATOR_TARGET_LANGUAGES.len() {
+            return false;
+        }
+        c.meta.audio_basic.audio_translator_applied_source_idx =
+            Some(source_idx.min(AUDIO_TRANSLATOR_SOURCE_LANGUAGES.len() - 1));
+        c.meta.audio_basic.audio_translator_applied_target_idx = Some(target_idx);
+        true
+    }
+
+    /// Resets `Audio translator` / `Video translator` (`AITranslateGroup.qml:52` `reset()`):
+    /// resets source to `"Detect source language"`, clears target language & applied badge, and
+    /// restores `lip_sync = true` in one atomic undoable edit.
+    pub fn reset_selected_clip_audio_translator(&mut self) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let ab = &c.meta.audio_basic;
+                if !self.is_track_locked(c.track_index)
+                    && (ab.audio_translator_source_idx != 0
+                        || ab.audio_translator_target_idx.is_some()
+                        || !ab.audio_translator_lip_sync
+                        || ab.audio_translator_applied_source_idx.is_some()
+                        || ab.audio_translator_applied_target_idx.is_some())
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.audio_translator_source_idx = 0;
+                c.meta.audio_basic.audio_translator_target_idx = None;
+                c.meta.audio_basic.audio_translator_lip_sync = true;
+                c.meta.audio_basic.audio_translator_applied_source_idx = None;
+                c.meta.audio_basic.audio_translator_applied_target_idx = None;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -763,5 +1022,83 @@ mod tests {
         st.selected_timeline_clip_id = Some(c1);
         st.selected_timeline_clip_ids = vec![c1, c2];
         assert!(st.selected_clip_audio_basic_snapshot().reduce_noise_mixed);
+    }
+
+    #[test]
+    fn capcut_10_audio_translator_credits_languages_apply_reset_and_undo() {
+        use crate::clip::{
+            audio_translator_credits_for_duration, audio_translator_source_spec,
+            audio_translator_target_spec,
+        };
+
+        // Exact CapCut 10.0 `f_084.png`/`f_090.png` credit calculation: 46.7s -> 93 credits!
+        assert_eq!(audio_translator_credits_for_duration(46.7), 93);
+        assert_eq!(audio_translator_credits_for_duration(0.2), 1);
+        assert_eq!(audio_translator_source_spec(0).name, "Detect source language");
+        assert_eq!(audio_translator_source_spec(0).code, "auto");
+        assert_eq!(audio_translator_target_spec(0).unwrap().name, "Arabic");
+        assert_eq!(audio_translator_target_spec(0).unwrap().code, "ar");
+        assert_eq!(audio_translator_target_spec(7).unwrap().name, "English");
+
+        let mut st = make_audio_workspace(46.7);
+        let cid = st.timeline_clips[0].id;
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.audio_translator_enabled);
+        assert_eq!(snap0.audio_translator_source_idx, 0);
+        assert_eq!(snap0.audio_translator_target_idx, None);
+        assert_eq!(snap0.audio_translator_estimated_credits, 93);
+        assert!(!snap0.audio_translator_allow_apply);
+        assert!(st.selected_timeline_clip().unwrap().audio_translator_signature("C:/a.mp4").is_none());
+
+        // Check `Audio translator` without choosing target language -> Apply still disabled.
+        assert!(st.set_selected_clip_audio_translator_enabled(true));
+        let snap1 = st.selected_clip_audio_basic_snapshot();
+        assert!(snap1.audio_translator_enabled);
+        assert!(!snap1.audio_translator_allow_apply);
+
+        // Select target `"Arabic"` (index 0) -> Apply activates!
+        assert!(st.set_selected_clip_audio_translator_target(Some(0)));
+        let snap2 = st.selected_clip_audio_basic_snapshot();
+        assert_eq!(snap2.audio_translator_target_idx, Some(0));
+        assert!(snap2.audio_translator_allow_apply);
+        let pending_sig = st
+            .selected_timeline_clip()
+            .unwrap()
+            .audio_translator_pending_signature("C:/a.mp4")
+            .expect("pending signature");
+
+        // Commit applied -> Apply disables, Timeline pill label = "Arabic", signature matches!
+        assert!(st.commit_clip_audio_translator_applied(cid, 0, 0));
+        let snap3 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap3.audio_translator_allow_apply);
+        assert_eq!(snap3.audio_translator_applied_target_idx, Some(0));
+        let clip_applied = st.selected_timeline_clip().unwrap();
+        assert_eq!(clip_applied.audio_translator_applied_target_label(), Some("Arabic"));
+        assert_eq!(clip_applied.audio_translator_signature("C:/a.mp4"), Some(pending_sig));
+
+        // Changing target language to `"English"` (index 7) re-enables Apply and changes pending sig.
+        assert!(st.set_selected_clip_audio_translator_target(Some(7)));
+        assert!(st.selected_clip_audio_basic_snapshot().audio_translator_allow_apply);
+        assert_ne!(
+            st.selected_timeline_clip()
+                .unwrap()
+                .audio_translator_pending_signature("C:/a.mp4"),
+            Some(pending_sig)
+        );
+
+        // Unchecking bypasses dubbed signature & Timeline pill immediately.
+        assert!(st.set_selected_clip_audio_translator_enabled(false));
+        assert!(st.selected_timeline_clip().unwrap().audio_translator_signature("C:/a.mp4").is_none());
+        assert_eq!(st.selected_timeline_clip().unwrap().audio_translator_applied_target_label(), None);
+
+        // Re-check and Reset -> clears target & applied state; Undo restores them!
+        assert!(st.set_selected_clip_audio_translator_enabled(true));
+        assert!(st.reset_selected_clip_audio_translator());
+        let snap_rst = st.selected_clip_audio_basic_snapshot();
+        assert_eq!(snap_rst.audio_translator_source_idx, 0);
+        assert_eq!(snap_rst.audio_translator_target_idx, None);
+        assert_eq!(snap_rst.audio_translator_applied_target_idx, None);
+        assert!(st.undo_timeline());
+        assert_eq!(st.selected_clip_audio_basic_snapshot().audio_translator_target_idx, Some(7));
     }
 }

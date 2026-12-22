@@ -51,6 +51,185 @@ pub fn snap_enhance_voice_intensity(raw: f32) -> u8 {
 /// neural `gtcrn_simple.onnx` denoiser is unavailable offline.
 pub const REDUCE_NOISE_FFMPEG_FALLBACK_AF: &str = "highpass=f=55,afftdn=nr=18:nf=-38:tn=1";
 
+/// One CapCut 10.0 `Audio translator` / `Video translator` language entry (`AITranslateGroup.qml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioTranslatorLangSpec {
+    /// Exact CapCut 10.0 UI label (e.g. `"Detect source language"`, `"Arabic"`, `"Indonesian"`).
+    pub name: &'static str,
+    /// Whisper / translation ISO language code (`"auto"`, `"ar"`, `"id"`, `"zh-CN"`, etc.).
+    pub code: &'static str,
+    /// Multilingual neural TTS language code (`"ar"`, `"id"`, `"zh-CN"`, `"tl"`, etc.).
+    pub tts_code: &'static str,
+}
+
+/// CapCut 10.0 `Audio translator` / `Video translator` source languages (`AITranslateGroup.qml`
+/// `sourceLanguageList`, verified against `f_075.png`: `"Detect source language"` + 98 languages).
+pub const AUDIO_TRANSLATOR_SOURCE_LANGUAGES: &[AudioTranslatorLangSpec] = &[
+    AudioTranslatorLangSpec { name: "Detect source language", code: "auto", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Afrikaans", code: "af", tts_code: "af" },
+    AudioTranslatorLangSpec { name: "Amharic", code: "am", tts_code: "am" },
+    AudioTranslatorLangSpec { name: "Arabic", code: "ar", tts_code: "ar" },
+    AudioTranslatorLangSpec { name: "Armenian", code: "hy", tts_code: "hy" },
+    AudioTranslatorLangSpec { name: "Assamese", code: "as", tts_code: "bn" },
+    AudioTranslatorLangSpec { name: "Asturian", code: "es", tts_code: "es" },
+    AudioTranslatorLangSpec { name: "Azerbaijani", code: "az", tts_code: "tr" },
+    AudioTranslatorLangSpec { name: "Belarusian", code: "be", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Bengali", code: "bn", tts_code: "bn" },
+    AudioTranslatorLangSpec { name: "Bosnian", code: "bs", tts_code: "bs" },
+    AudioTranslatorLangSpec { name: "Bulgarian", code: "bg", tts_code: "bg" },
+    AudioTranslatorLangSpec { name: "Burmese", code: "my", tts_code: "my" },
+    AudioTranslatorLangSpec { name: "Cantonese", code: "yue", tts_code: "zh-TW" },
+    AudioTranslatorLangSpec { name: "Catalan", code: "ca", tts_code: "ca" },
+    AudioTranslatorLangSpec { name: "Cebuano", code: "ceb", tts_code: "tl" },
+    AudioTranslatorLangSpec { name: "Chinese", code: "zh", tts_code: "zh-CN" },
+    AudioTranslatorLangSpec { name: "Chichewa", code: "ny", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Croatian", code: "hr", tts_code: "hr" },
+    AudioTranslatorLangSpec { name: "Czech", code: "cs", tts_code: "cs" },
+    AudioTranslatorLangSpec { name: "Danish", code: "da", tts_code: "da" },
+    AudioTranslatorLangSpec { name: "Dutch", code: "nl", tts_code: "nl" },
+    AudioTranslatorLangSpec { name: "English", code: "en", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Estonian", code: "et", tts_code: "et" },
+    AudioTranslatorLangSpec { name: "Finnish", code: "fi", tts_code: "fi" },
+    AudioTranslatorLangSpec { name: "Filipino", code: "tl", tts_code: "tl" },
+    AudioTranslatorLangSpec { name: "Fulah", code: "ff", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "French", code: "fr", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "Ganda", code: "lg", tts_code: "sw" },
+    AudioTranslatorLangSpec { name: "German", code: "de", tts_code: "de" },
+    AudioTranslatorLangSpec { name: "Georgian", code: "ka", tts_code: "ka" },
+    AudioTranslatorLangSpec { name: "Greek", code: "el", tts_code: "el" },
+    AudioTranslatorLangSpec { name: "Galician", code: "gl", tts_code: "es" },
+    AudioTranslatorLangSpec { name: "Gujarati", code: "gu", tts_code: "gu" },
+    AudioTranslatorLangSpec { name: "Hausa", code: "ha", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Hebrew", code: "iw", tts_code: "iw" },
+    AudioTranslatorLangSpec { name: "Hindi", code: "hi", tts_code: "hi" },
+    AudioTranslatorLangSpec { name: "Hungarian", code: "hu", tts_code: "hu" },
+    AudioTranslatorLangSpec { name: "Icelandic", code: "is", tts_code: "is" },
+    AudioTranslatorLangSpec { name: "Indonesian", code: "id", tts_code: "id" },
+    AudioTranslatorLangSpec { name: "Igbo", code: "ig", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Irish", code: "ga", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Italian", code: "it", tts_code: "it" },
+    AudioTranslatorLangSpec { name: "Japanese", code: "ja", tts_code: "ja" },
+    AudioTranslatorLangSpec { name: "Javanese", code: "jw", tts_code: "jw" },
+    AudioTranslatorLangSpec { name: "Kabuverdianu", code: "pt", tts_code: "pt" },
+    AudioTranslatorLangSpec { name: "Kannada", code: "kn", tts_code: "kn" },
+    AudioTranslatorLangSpec { name: "Kazakh", code: "kk", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Khmer", code: "km", tts_code: "km" },
+    AudioTranslatorLangSpec { name: "Korean", code: "ko", tts_code: "ko" },
+    AudioTranslatorLangSpec { name: "Kurdish", code: "ku", tts_code: "tr" },
+    AudioTranslatorLangSpec { name: "Kyrgyz", code: "ky", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Luxembourgish", code: "lb", tts_code: "de" },
+    AudioTranslatorLangSpec { name: "Lao", code: "lo", tts_code: "th" },
+    AudioTranslatorLangSpec { name: "Lingala", code: "ln", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "Lithuanian", code: "lt", tts_code: "lt" },
+    AudioTranslatorLangSpec { name: "Luo", code: "sw", tts_code: "sw" },
+    AudioTranslatorLangSpec { name: "Latvian", code: "lv", tts_code: "lv" },
+    AudioTranslatorLangSpec { name: "Macedonian", code: "mk", tts_code: "mk" },
+    AudioTranslatorLangSpec { name: "Malayalam", code: "ml", tts_code: "ml" },
+    AudioTranslatorLangSpec { name: "Mongolian", code: "mn", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Māori", code: "mi", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Marathi", code: "mr", tts_code: "mr" },
+    AudioTranslatorLangSpec { name: "Malay", code: "ms", tts_code: "ms" },
+    AudioTranslatorLangSpec { name: "Maltese", code: "mt", tts_code: "it" },
+    AudioTranslatorLangSpec { name: "Nepali", code: "ne", tts_code: "ne" },
+    AudioTranslatorLangSpec { name: "Norwegian", code: "no", tts_code: "no" },
+    AudioTranslatorLangSpec { name: "Northern Sotho", code: "nso", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Occitan", code: "oc", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "Odia", code: "or", tts_code: "hi" },
+    AudioTranslatorLangSpec { name: "Punjabi", code: "pa", tts_code: "pa" },
+    AudioTranslatorLangSpec { name: "Persian", code: "fa", tts_code: "ar" },
+    AudioTranslatorLangSpec { name: "Polish", code: "pl", tts_code: "pl" },
+    AudioTranslatorLangSpec { name: "Pashto", code: "ps", tts_code: "ur" },
+    AudioTranslatorLangSpec { name: "Portuguese (Brazil)", code: "pt", tts_code: "pt" },
+    AudioTranslatorLangSpec { name: "Romanian", code: "ro", tts_code: "ro" },
+    AudioTranslatorLangSpec { name: "Russian", code: "ru", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Sindhi", code: "sd", tts_code: "ur" },
+    AudioTranslatorLangSpec { name: "Shona", code: "sn", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Somali", code: "so", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Serbian", code: "sr", tts_code: "sr" },
+    AudioTranslatorLangSpec { name: "Slovak", code: "sk", tts_code: "sk" },
+    AudioTranslatorLangSpec { name: "Slovenian", code: "sl", tts_code: "sl" },
+    AudioTranslatorLangSpec { name: "Swahili", code: "sw", tts_code: "sw" },
+    AudioTranslatorLangSpec { name: "Swedish", code: "sv", tts_code: "sv" },
+    AudioTranslatorLangSpec { name: "Tamil", code: "ta", tts_code: "ta" },
+    AudioTranslatorLangSpec { name: "Tajik", code: "tg", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Telugu", code: "te", tts_code: "te" },
+    AudioTranslatorLangSpec { name: "Thai", code: "th", tts_code: "th" },
+    AudioTranslatorLangSpec { name: "Turkish", code: "tr", tts_code: "tr" },
+    AudioTranslatorLangSpec { name: "Ukrainian", code: "uk", tts_code: "uk" },
+    AudioTranslatorLangSpec { name: "Umbundu", code: "pt", tts_code: "pt" },
+    AudioTranslatorLangSpec { name: "Urdu", code: "ur", tts_code: "ur" },
+    AudioTranslatorLangSpec { name: "Uzbek", code: "uz", tts_code: "tr" },
+    AudioTranslatorLangSpec { name: "Vietnamese", code: "vi", tts_code: "vi" },
+    AudioTranslatorLangSpec { name: "Welsh", code: "cy", tts_code: "cy" },
+    AudioTranslatorLangSpec { name: "Wolof", code: "wo", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "Xhosa", code: "xh", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Zulu", code: "zu", tts_code: "en" },
+];
+
+/// CapCut 10.0 `Audio translator` / `Video translator` target languages (`AITranslateGroup.qml`
+/// `targetLanguageList`, exact alphabetical order verified from `f_080.png`:
+/// `Arabic, Bulgarian, Chinese, Croatian, Czech, Danish, Dutch, English, Finnish, Filipino, ...`).
+pub const AUDIO_TRANSLATOR_TARGET_LANGUAGES: &[AudioTranslatorLangSpec] = &[
+    AudioTranslatorLangSpec { name: "Arabic", code: "ar", tts_code: "ar" },
+    AudioTranslatorLangSpec { name: "Bulgarian", code: "bg", tts_code: "bg" },
+    AudioTranslatorLangSpec { name: "Chinese", code: "zh-CN", tts_code: "zh-CN" },
+    AudioTranslatorLangSpec { name: "Croatian", code: "hr", tts_code: "hr" },
+    AudioTranslatorLangSpec { name: "Czech", code: "cs", tts_code: "cs" },
+    AudioTranslatorLangSpec { name: "Danish", code: "da", tts_code: "da" },
+    AudioTranslatorLangSpec { name: "Dutch", code: "nl", tts_code: "nl" },
+    AudioTranslatorLangSpec { name: "English", code: "en", tts_code: "en" },
+    AudioTranslatorLangSpec { name: "Finnish", code: "fi", tts_code: "fi" },
+    AudioTranslatorLangSpec { name: "Filipino", code: "tl", tts_code: "tl" },
+    AudioTranslatorLangSpec { name: "French", code: "fr", tts_code: "fr" },
+    AudioTranslatorLangSpec { name: "German", code: "de", tts_code: "de" },
+    AudioTranslatorLangSpec { name: "Greek", code: "el", tts_code: "el" },
+    AudioTranslatorLangSpec { name: "Hindi", code: "hi", tts_code: "hi" },
+    AudioTranslatorLangSpec { name: "Hungarian", code: "hu", tts_code: "hu" },
+    AudioTranslatorLangSpec { name: "Indonesian", code: "id", tts_code: "id" },
+    AudioTranslatorLangSpec { name: "Italian", code: "it", tts_code: "it" },
+    AudioTranslatorLangSpec { name: "Japanese", code: "ja", tts_code: "ja" },
+    AudioTranslatorLangSpec { name: "Korean", code: "ko", tts_code: "ko" },
+    AudioTranslatorLangSpec { name: "Malay", code: "ms", tts_code: "ms" },
+    AudioTranslatorLangSpec { name: "Norwegian", code: "no", tts_code: "no" },
+    AudioTranslatorLangSpec { name: "Polish", code: "pl", tts_code: "pl" },
+    AudioTranslatorLangSpec { name: "Portuguese (Brazil)", code: "pt", tts_code: "pt" },
+    AudioTranslatorLangSpec { name: "Romanian", code: "ro", tts_code: "ro" },
+    AudioTranslatorLangSpec { name: "Russian", code: "ru", tts_code: "ru" },
+    AudioTranslatorLangSpec { name: "Slovak", code: "sk", tts_code: "sk" },
+    AudioTranslatorLangSpec { name: "Spanish", code: "es", tts_code: "es" },
+    AudioTranslatorLangSpec { name: "Swedish", code: "sv", tts_code: "sv" },
+    AudioTranslatorLangSpec { name: "Tamil", code: "ta", tts_code: "ta" },
+    AudioTranslatorLangSpec { name: "Thai", code: "th", tts_code: "th" },
+    AudioTranslatorLangSpec { name: "Turkish", code: "tr", tts_code: "tr" },
+    AudioTranslatorLangSpec { name: "Ukrainian", code: "uk", tts_code: "uk" },
+    AudioTranslatorLangSpec { name: "Vietnamese", code: "vi", tts_code: "vi" },
+];
+
+/// Resolves a source language entry by index (clamped safely to `0 = Detect source language`).
+#[must_use]
+pub fn audio_translator_source_spec(idx: usize) -> AudioTranslatorLangSpec {
+    AUDIO_TRANSLATOR_SOURCE_LANGUAGES
+        .get(idx)
+        .copied()
+        .unwrap_or(AUDIO_TRANSLATOR_SOURCE_LANGUAGES[0])
+}
+
+/// Resolves a target language entry by index.
+#[must_use]
+pub fn audio_translator_target_spec(idx: usize) -> Option<AudioTranslatorLangSpec> {
+    AUDIO_TRANSLATOR_TARGET_LANGUAGES.get(idx).copied()
+}
+
+/// Computes CapCut 10.0 `Audio translator` estimated credits for a clip duration
+/// (`round(duration_secs * 2.0).max(1)`: verified `46.7s -> 93` credits in `f_084.png`/`f_090.png`).
+#[must_use]
+pub fn audio_translator_credits_for_duration(duration_secs: f64) -> u32 {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return 1;
+    }
+    (duration_secs * 2.0).round().max(1.0) as u32
+}
+
 /// Builds the offline FFmpeg studio-voice enhancement `-af` fallback filter graph for `intensity`
 /// (`0..=100`, used only when neural `Kim_Vocal_2 + GTCRN` ONNX models are unavailable offline).
 /// Calibrated to CapCut 10.0's measured studio vocal EQ/compression profile; returns `None` at `0`.
@@ -77,14 +256,17 @@ alimiter=limit=0.96:attack=3:release=50"
     ))
 }
 
-/// Per-clip CapCut 10.0 `Audio > Basic`, `Normalize loudness`, and `Enhance voice` settings
-/// (`SoundEditSettingSubView.qml:219-658`):
+/// Per-clip CapCut 10.0 `Audio > Basic`, `Normalize loudness`, `Enhance voice`, and
+/// `Audio translator` / `Video translator` settings (`SoundEditSettingSubView.qml:219-658`,
+/// `AITranslateGroup.qml`):
 /// - `basic_enabled`: `Basic` group checkbox (when `false`, bypasses Volume & Fade edits)
 /// - `fade_in_secs` / `fade_out_secs`: non-keyframeable fade envelope durations (`0.0..=min(10.0, clip_dur)`)
 /// - `volume_keyframes`: per-clip Volume dB keyframes (`QmlKeyframe.KFTypeVolume`)
 /// - `target_loudness_lufs` / `measured_loudness_lufs` / `normalize_gain_db`: EBU R128 `-23 LUFS`
 ///   loudness normalization state (applied additively while keeping the `Volume` slider at `0.0dB`)
-/// - `enhance_voice_intensity`: `Enhance voice > Intensity` degree value (`0/25/50/75/100`, default `75`).
+/// - `enhance_voice_intensity`: `Enhance voice > Intensity` degree value (`0/25/50/75/100`, default `75`)
+/// - `audio_translator_*`: per-clip `Audio translator` / `Video translator` state (`enabled`,
+///   `source_idx`, `target_idx`, `lip_sync`, and applied source/target language indices).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioBasicSettings {
     pub basic_enabled: bool,
@@ -95,6 +277,12 @@ pub struct AudioBasicSettings {
     pub measured_loudness_lufs: Option<f32>,
     pub normalize_gain_db: f32,
     pub enhance_voice_intensity: u8,
+    pub audio_translator_enabled: bool,
+    pub audio_translator_source_idx: usize,
+    pub audio_translator_target_idx: Option<usize>,
+    pub audio_translator_lip_sync: bool,
+    pub audio_translator_applied_source_idx: Option<usize>,
+    pub audio_translator_applied_target_idx: Option<usize>,
 }
 
 impl Default for AudioBasicSettings {
@@ -108,6 +296,12 @@ impl Default for AudioBasicSettings {
             measured_loudness_lufs: None,
             normalize_gain_db: 0.0,
             enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
+            audio_translator_enabled: false,
+            audio_translator_source_idx: 0,
+            audio_translator_target_idx: None,
+            audio_translator_lip_sync: true,
+            audio_translator_applied_source_idx: None,
+            audio_translator_applied_target_idx: None,
         }
     }
 }
@@ -699,6 +893,12 @@ impl ClipExtendedMeta {
                 measured_loudness_lufs: None,
                 normalize_gain_db: self.audio_basic.normalize_gain_db,
                 enhance_voice_intensity: self.audio_basic.enhance_voice_intensity,
+                audio_translator_enabled: self.audio_basic.audio_translator_enabled,
+                audio_translator_source_idx: self.audio_basic.audio_translator_source_idx,
+                audio_translator_target_idx: self.audio_basic.audio_translator_target_idx,
+                audio_translator_lip_sync: self.audio_basic.audio_translator_lip_sync,
+                audio_translator_applied_source_idx: None,
+                audio_translator_applied_target_idx: None,
             },
         }
     }
@@ -1234,6 +1434,92 @@ impl TimelineClip {
         } else {
             None
         }
+    }
+
+    /// CapCut 10.0 `Audio translator` estimated credits for this clip (`round(dur * 2).max(1)`).
+    #[must_use]
+    pub fn audio_translator_estimated_credits(&self) -> u32 {
+        audio_translator_credits_for_duration(self.duration_secs())
+    }
+
+    /// Returns `true` when `Audio translator` is checked, a target language is chosen, and
+    /// either translation has not been applied yet or source/target settings changed since apply.
+    #[must_use]
+    pub fn audio_translator_allow_apply(&self) -> bool {
+        let ab = &self.meta.audio_basic;
+        if !ab.audio_translator_enabled {
+            return false;
+        }
+        let Some(tgt_idx) = ab.audio_translator_target_idx else {
+            return false;
+        };
+        if audio_translator_target_spec(tgt_idx).is_none() {
+            return false;
+        }
+        ab.audio_translator_applied_target_idx != Some(tgt_idx)
+            || ab.audio_translator_applied_source_idx != Some(ab.audio_translator_source_idx)
+    }
+
+    /// Active applied target language label for the Timeline header badge (`"Arabic"` in
+    /// `f_115.png` / `VECreator.dll` `0x9478c5e`), returning `None` when unchecked or unapplied.
+    #[must_use]
+    pub fn audio_translator_applied_target_label(&self) -> Option<&'static str> {
+        let ab = &self.meta.audio_basic;
+        if !ab.audio_translator_enabled {
+            return None;
+        }
+        let idx = ab.audio_translator_applied_target_idx?;
+        audio_translator_target_spec(idx).map(|s| s.name)
+    }
+
+    fn compute_audio_translator_sig(
+        &self,
+        asset_path: &str,
+        source_idx: usize,
+        target_idx: usize,
+    ) -> Option<u64> {
+        let tgt = audio_translator_target_spec(target_idx)?;
+        let src = audio_translator_source_spec(source_idx);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"atrans_v1");
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        mix(&mut h, src.code.as_bytes());
+        mix(&mut h, b"->");
+        mix(&mut h, tgt.code.as_bytes());
+        Some(h)
+    }
+
+    /// Stable FNV-1a cache key for the clip's APPLIED `Audio translator` dubbed WAV, returning
+    /// `None` whenever `Audio translator` is unchecked or not yet applied.
+    #[must_use]
+    pub fn audio_translator_signature(&self, asset_path: &str) -> Option<u64> {
+        let ab = &self.meta.audio_basic;
+        if !ab.audio_translator_enabled {
+            return None;
+        }
+        let tgt_idx = ab.audio_translator_applied_target_idx?;
+        let src_idx = ab
+            .audio_translator_applied_source_idx
+            .unwrap_or(ab.audio_translator_source_idx);
+        self.compute_audio_translator_sig(asset_path, src_idx, tgt_idx)
+    }
+
+    /// Stable FNV-1a cache key for the clip's currently selected (pending-apply) language pair.
+    #[must_use]
+    pub fn audio_translator_pending_signature(&self, asset_path: &str) -> Option<u64> {
+        let ab = &self.meta.audio_basic;
+        let tgt_idx = ab.audio_translator_target_idx?;
+        self.compute_audio_translator_sig(asset_path, ab.audio_translator_source_idx, tgt_idx)
     }
 
     /// Effective linear gain for visual Timeline waveform bars at `timeline_secs`, combining
