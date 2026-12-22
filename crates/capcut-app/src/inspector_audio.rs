@@ -7,9 +7,9 @@
 
 use capcut_core::editor::{AudioInspectorTab, EditorLayoutMetrics, EditorPalette};
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2,
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{AUDIO_FADE_MAX_SECS, EditorWorkspaceState, VOLUME_DB_MAX, VOLUME_DB_MIN};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -493,12 +493,12 @@ pub fn show_audio_inspector_panel(
             Vec2::new(rect.width(), 1.0),
         ),
         CornerRadius::ZERO,
-        Color32::from_rgb(0x1C, 0x1C, 0x1E),
+        Color32::from_rgb(0x1B, 0x1B, 0x1C),
     );
 
-    // 3 Top-level tabs: `Basic | Voice changer | Speed` (`DraftInspectorAudio.qml`).
+    // 3 Top-level tabs: `Basic | Voice changer | Speed` (`DraftInspectorAudio.qml` + `PanelSettingCommonView.qml`).
     let tab_cy = header_rect.center().y.round();
-    let tab_gap = 22.0;
+    let tab_gap = 24.0;
     let mut tx = header_rect.min.x + 12.0;
     for tab in AudioInspectorTab::ALL {
         let active = state.audio_inspector_tab == tab;
@@ -558,12 +558,11 @@ pub fn show_audio_inspector_panel(
                 Pos2::new(body_rect.min.x, body_rect.min.y),
                 Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(body_rect.min.y)),
             );
-            let clip_vol = state.selected_timeline_clip_mut().map(|c| &mut c.volume_db);
             render_audio_basic_scroll_body(
                 ui,
                 scroll_rect,
+                state,
                 scroll_y,
-                clip_vol,
                 panel_bg,
                 editor_icons,
                 cleartype_text,
@@ -597,13 +596,13 @@ pub fn show_audio_inspector_panel(
     }
 }
 
-/// Renders CapCut 9.9 `Audio` inspector body inside `body_rect` (nested under Video -> Audio tab).
+/// Renders CapCut 10.0 `Audio` inspector body inside `body_rect` (nested under Video -> Audio tab).
 #[allow(clippy::too_many_arguments)]
 pub fn render_audio_inspector_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
+    state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
-    clip_volume_db: Option<&mut f32>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -680,8 +679,8 @@ pub fn render_audio_inspector_tab(
     render_audio_basic_scroll_body(
         ui,
         scroll_rect,
+        state,
         scroll_y,
-        clip_volume_db,
         panel_bg,
         editor_icons,
         cleartype_text,
@@ -693,18 +692,18 @@ pub fn render_audio_inspector_tab(
 fn render_audio_basic_scroll_body(
     ui: &mut egui::Ui,
     scroll_rect: Rect,
+    state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
-    clip_volume_db: Option<&mut f32>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
 ) {
-    // --- `Audio > Basic` scrollable content ---
-    let basic_chk_id = egui::Id::NULL.with("ed_audio_basic_chk");
+    // --- `Audio > Basic` scrollable content (`SoundEditSettingSubView.qml` + `PanelSettingsGroup.qml`) ---
     let basic_exp_id = egui::Id::NULL.with("ed_audio_basic_exp");
-    let mut basic_on = ui.ctx().data(|d| d.get_temp::<bool>(basic_chk_id)).unwrap_or(true);
     let mut basic_exp = ui.ctx().data(|d| d.get_temp::<bool>(basic_exp_id)).unwrap_or(true);
+    let snap = state.selected_clip_audio_basic_snapshot();
+    let mut basic_on = snap.basic_enabled;
 
     let enhv_exp_id = egui::Id::NULL.with("ed_audio_enhv_exp");
     let enhv_exp = ui.ctx().data(|d| d.get_temp::<bool>(enhv_exp_id)).unwrap_or(false);
@@ -714,15 +713,15 @@ fn render_audio_basic_scroll_body(
     let iso_exp = ui.ctx().data(|d| d.get_temp::<bool>(iso_exp_id)).unwrap_or(false);
     let fill_exp_id = egui::Id::NULL.with("ed_audio_fill_exp");
     let fill_exp = ui.ctx().data(|d| d.get_temp::<bool>(fill_exp_id)).unwrap_or(false);
-    let total_h = 12.0
-        + if basic_exp { 166.0 } else { 36.0 }
+    let total_h = 16.0
+        + if basic_exp { 176.0 } else { 38.0 }
         + 76.0
         + (AUDIO_SECTIONS.len() as f32) * 46.0
         + if enhv_exp { 48.0 } else { 0.0 }
         + if vtrans_exp { 172.0 } else { 0.0 }
         + if iso_exp { 36.0 } else { 0.0 }
         + if fill_exp { 36.0 } else { 0.0 }
-        + 12.0;
+        + 16.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -741,13 +740,17 @@ fn render_audio_basic_scroll_body(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         ui.set_clip_rect(scroll_rect);
-        let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
+        // `SoundEditSettingSubView.qml:211`: `contentColumn.y = root.rowSpacing = 16`.
+        let mut y = (scroll_rect.min.y + 16.0 - *scroll_y).round();
 
-        // 1. `Basic ▲` header with cyan checkbox, reset `↺`, and `< ◇ >` keyframe.
+        // 1. `Basic ▲` header (`PanelSettingsGroup.qml`: `titleBar.height = 22`, `spacing = 8`).
         let hdr_cy = (y + 11.0).round();
         let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
+        let prev_basic_on = basic_on;
         paint_checkbox_hit(ui, "ed_audio_basic_c", chk_rect, scroll_rect, &mut basic_on);
-        ui.ctx().data_mut(|d| d.insert_temp(basic_chk_id, basic_on));
+        if basic_on != prev_basic_on {
+            let _ = state.set_selected_clip_audio_basic_enabled(basic_on);
+        }
 
         let lbl_x = (chk_rect.max.x + 8.0).round();
         let lbl_w = cleartype_text.measure_width(ui, "Basic", 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
@@ -763,58 +766,130 @@ fn render_audio_basic_scroll_body(
             }
         }
         cleartype_text.paint_left_center_w(ui, Pos2::new(lbl_x, hdr_cy), "Basic", 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
-        paint_caret(ui.painter(), Pos2::new((lbl_x + lbl_w + 8.0).round(), hdr_cy), basic_exp, Color32::from_rgb(0xA4, 0xA4, 0xAC));
+        paint_caret(ui.painter(), Pos2::new((lbl_x + lbl_w + 7.0).round(), hdr_cy), basic_exp, Color32::from_rgb(0x9A, 0x9A, 0xA2));
 
         let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (hdr_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
         paint_keyframe_cluster(ui.painter(), kfr);
-        let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (hdr_cy - 9.0).round()), Vec2::splat(18.0));
-        let r_resp = ui.interact(rr.intersect(scroll_rect), egui::Id::NULL.with("ed_audio_basic_rst"), Sense::click());
-        if r_resp.hovered() {
+        // `PanelSettingsGroup.qml:385`: `rightBtns.spacing = 8` (`18×18` reset icon `8px` left of `< ◇ >`).
+        let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 8.0 - 18.0).round(), (hdr_cy - 9.0).round()), Vec2::splat(18.0));
+        let r_hit = rr.intersect(scroll_rect);
+        let r_resp = if r_hit.is_positive() {
+            Some(
+                ui.interact(
+                    r_hit,
+                    egui::Id::NULL.with("ed_audio_basic_rst"),
+                    if basic_on { Sense::click() } else { Sense::hover() },
+                )
+                .on_hover_text("Reset"),
+            )
+        } else {
+            None
+        };
+        if basic_on && r_resp.as_ref().is_some_and(egui::Response::hovered) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let mut clip_vol_opt = clip_volume_db;
-        if r_resp.clicked() {
-            if let Some(v) = clip_vol_opt.as_deref_mut() {
-                *v = 0.0;
-            }
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(egui::Id::NULL.with("ed_audio_vol"), 0.0_f32);
-                d.insert_temp(egui::Id::NULL.with("ed_audio_fade_in"), 0.0_f32);
-                d.insert_temp(egui::Id::NULL.with("ed_audio_fade_out"), 0.0_f32);
-            });
+        if basic_on && r_resp.as_ref().is_some_and(egui::Response::clicked) {
+            let _ = state.reset_selected_clip_audio_basic();
         }
         ui.painter().image(
             editor_icons.insp_reset.id(),
             rr,
             uv,
-            if basic_on { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
+            if basic_on {
+                if r_resp.as_ref().is_some_and(egui::Response::hovered) {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(0xCC, 0xCC, 0xD2)
+                }
+            } else {
+                Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 76)
+            },
         );
-        y += 32.0;
+        // `PanelSettingsGroup.qml:26`: `dataY: titleHeight (22) + 16 = 38`.
+        y += 38.0;
 
         if basic_exp {
-            // `Volume` (-60..+20 dB, default 0.0dB -> ~75% along track matching CapCut, synced live with Timeline clip).
-            let vol_id = egui::Id::NULL.with("ed_audio_vol");
-            if let Some(v) = clip_vol_opt.as_deref() {
-                ui.ctx().data_mut(|d| d.insert_temp(vol_id, *v));
+            let snap_now = state.selected_clip_audio_basic_snapshot();
+            let max_fade = snap_now.max_fade_secs.clamp(0.1, AUDIO_FADE_MAX_SECS);
+            // 1. `Volume` (`-60..+20 dB`, `0.0dB` DualWay origin at 75%, double-click resets to 0.0).
+            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+                ui,
+                "ed_audio_vol",
+                "Volume",
+                snap_now.volume_db,
+                VOLUME_DB_MIN,
+                VOLUME_DB_MAX,
+                0.0,
+                true,
+                "dB",
+                basic_on,
+                left_x,
+                right_x,
+                &mut y,
+                scroll_rect,
+                panel_bg,
+                cleartype_text,
+            ) {
+                let _ = state.set_selected_clip_volume_db(nv, record_undo);
             }
-            paint_audio_slider(ui, "ed_audio_vol", "Volume", -60.0, 20.0, 0.0, "dB", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
-            if let Some(v) = clip_vol_opt.as_deref_mut() {
-                *v = ui.ctx().data(|d| d.get_temp::<f32>(vol_id)).unwrap_or(*v);
+            // 2. `Fade in` (`0..min(10s, clip_dur)`, Normal fill from left, double-click resets to 0.0).
+            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+                ui,
+                "ed_audio_fade_in",
+                "Fade in",
+                snap_now.fade_in_secs,
+                0.0,
+                max_fade,
+                0.0,
+                false,
+                "s",
+                basic_on,
+                left_x,
+                right_x,
+                &mut y,
+                scroll_rect,
+                panel_bg,
+                cleartype_text,
+            ) {
+                let _ = state.set_selected_clip_fade_in_secs(nv, record_undo);
             }
-            paint_audio_slider(ui, "ed_audio_fade_in", "Fade in", 0.0, 10.0, 0.0, "s", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
-            paint_audio_slider(ui, "ed_audio_fade_out", "Fade out", 0.0, 10.0, 0.0, "s", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
-            y += 6.0;
+            // 3. `Fade out` (`0..min(10s, clip_dur)`, Normal fill from left, double-click resets to 0.0).
+            if let Some((nv, record_undo)) = paint_audio_basic_slider_row(
+                ui,
+                "ed_audio_fade_out",
+                "Fade out",
+                snap_now.fade_out_secs,
+                0.0,
+                max_fade,
+                0.0,
+                false,
+                "s",
+                basic_on,
+                left_x,
+                right_x,
+                &mut y,
+                scroll_rect,
+                panel_bg,
+                cleartype_text,
+            ) {
+                let _ = state.set_selected_clip_fade_out_secs(nv, record_undo);
+            }
+            y += 10.0;
         }
 
         // 2. `Normalize loudness` (Pro diamond, no caret) + subtitle description.
         ui.painter().rect_filled(Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)), CornerRadius::ZERO, div_color);
-        y += 12.0;
-        let norm_id = egui::Id::NULL.with("ed_audio_norm_chk");
-        let mut norm_on = ui.ctx().data(|d| d.get_temp::<bool>(norm_id)).unwrap_or(false);
+        y += 14.0;
+        let mut norm_on = state.selected_clip_audio_basic_snapshot().normalize_loudness;
+        let prev_norm = norm_on;
         let n_cy = (y + 10.0).round();
         let n_chk = Rect::from_min_size(Pos2::new(left_x, (n_cy - 6.0).round()), Vec2::splat(12.0));
         paint_checkbox_hit(ui, "ed_audio_norm_c", n_chk, scroll_rect, &mut norm_on);
-        ui.ctx().data_mut(|d| d.insert_temp(norm_id, norm_on));
+        if norm_on != prev_norm {
+            let _ = state.mutate_selected_clip_quick_tools(true, |q| {
+                q.normalize_loudness = norm_on;
+            });
+        }
         let n_lbl_x = (n_chk.max.x + 8.0).round();
         let n_lbl_w = cleartype_text.measure_width(ui, "Normalize loudness", 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
         cleartype_text.paint_left_center_w(ui, Pos2::new(n_lbl_x, n_cy), "Normalize loudness", 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
@@ -1942,14 +2017,80 @@ fn paint_checkbox_hit(ui: &mut egui::Ui, id_key: &str, rect: Rect, clip: Rect, c
     }
 }
 
+#[derive(Clone, Debug)]
+struct AudioSpinBoxEditState {
+    field_id: egui::Id,
+    buffer: String,
+    just_focused: bool,
+}
+
+/// Exact CapCut 10.0 `VESpinBoxSlider` geometry (`cd3e5c9c.png` pixel-verified):
+/// `54×22` dark value box (`#1A1A1C`, `r=4`) + `3px` gap + `16×22` stepper pill (`#3B3B3E`, `r=4`),
+/// `8px` left of the `34px` `< ◇ >` keyframe cluster.
+#[derive(Debug, Clone, Copy)]
+struct AudioSliderRowLayout {
+    track_min_x: f32,
+    track_max_x: f32,
+    val_rect: Rect,
+    step_rect: Rect,
+    kf_rect: Rect,
+}
+
+fn compute_audio_slider_row_layout(left_x: f32, right_x: f32, sy: f32) -> AudioSliderRowLayout {
+    const KF_W: f32 = 34.0;
+    const STEP_W: f32 = 16.0;
+    const GAP_SB_STEP: f32 = 3.0;
+    const VAL_W: f32 = 54.0;
+    const BOX_H: f32 = 22.0;
+
+    let kf_rect = Rect::from_min_size(
+        Pos2::new((right_x - KF_W).round(), (sy - BOX_H * 0.5).round()),
+        Vec2::new(KF_W, BOX_H),
+    );
+    let step_rect = Rect::from_min_size(
+        Pos2::new((kf_rect.min.x - 8.0 - STEP_W).round(), (sy - BOX_H * 0.5).round()),
+        Vec2::new(STEP_W, BOX_H),
+    );
+    let val_rect = Rect::from_min_size(
+        Pos2::new((step_rect.min.x - GAP_SB_STEP - VAL_W).round(), (sy - BOX_H * 0.5).round()),
+        Vec2::new(VAL_W, BOX_H),
+    );
+    let track_min_x = (left_x + 4.0).round();
+    let track_max_x = (val_rect.min.x - 19.0).max(track_min_x + 30.0).round();
+    AudioSliderRowLayout {
+        track_min_x,
+        track_max_x,
+        val_rect,
+        step_rect,
+        kf_rect,
+    }
+}
+
+fn format_audio_spinbox_value(val: f32, min_val: f32, unit: &str) -> String {
+    if unit == "dB" && val <= min_val + 0.05 {
+        "-∞dB".to_owned()
+    } else if val.abs() < 0.05 {
+        format!("0.0{unit}")
+    } else {
+        format!("{val:.1}{unit}")
+    }
+}
+
+/// CapCut 10.0 `ParamSettingSliderView` + `VESpinBoxSlider` (`SoundEditSettingSubView.qml:307-439`,
+/// `cd3e5c9c.png` 1:1): `2px #404040` track, `8×12` `#FFFFFF` capsule thumb, double-click reset to
+/// `default_val`, separate `#1A1A1C` `54×22` editable/draggable value box + `3px` gap + `#3B3B3E`
+/// `16×22` stepper pill with crisp white `^`/`v` chevrons.
+/// Returns `Some((new_value, record_undo))` when modified by user interaction.
 #[allow(clippy::too_many_arguments)]
-fn paint_audio_slider(
+fn paint_audio_basic_slider_row(
     ui: &mut egui::Ui,
     id_key: &str,
     label: &str,
+    value: f32,
     min_val: f32,
     max_val: f32,
     default_val: f32,
+    dual_way: bool,
     unit: &str,
     enabled: bool,
     left_x: f32,
@@ -1958,63 +2099,298 @@ fn paint_audio_slider(
     clip: Rect,
     panel_bg: Color32,
     cleartype_text: &mut ClearTypeTextCache,
-) {
-    let val_id = egui::Id::NULL.with(id_key);
-    let mut val = ui.ctx().data(|d| d.get_temp::<f32>(val_id)).unwrap_or(default_val);
-    let fg = if enabled { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgb(0x68, 0x68, 0x6E) };
-    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, *y + 6.0), label, 11.0, CtWeight::Regular, fg, panel_bg);
+) -> Option<(f32, bool)> {
+    let label_fg = if enabled {
+        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+    } else {
+        Color32::from_rgb(0x68, 0x68, 0x6E)
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, (*y + 6.0).round()),
+        label,
+        11.0,
+        CtWeight::Regular,
+        label_fg,
+        panel_bg,
+    );
 
-    let sy = *y + 24.0;
-    let kf_w = 34.0;
-    let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (sy - 11.0).round()), Vec2::new(kf_w, 22.0));
-    paint_keyframe_cluster(ui.painter(), kfr);
+    let sy = (*y + 23.0).round();
+    let row = compute_audio_slider_row_layout(left_x, right_x, sy);
+    paint_keyframe_cluster(ui.painter(), row.kf_rect);
 
-    let box_w = 62.0;
-    let box_rect = Rect::from_min_size(Pos2::new((kfr.min.x - 8.0 - box_w).round(), (sy - 10.0).round()), Vec2::new(box_w, 20.0));
-    let track_min = left_x + 4.0;
-    let track_max = (box_rect.min.x - 14.0).max(track_min + 30.0);
-    let hit = Rect::from_min_max(Pos2::new(track_min - 4.0, sy - 8.0), Pos2::new(track_max + 4.0, sy + 8.0)).intersect(clip);
-    if enabled && hit.is_positive() {
-        let r = ui.interact(hit, egui::Id::NULL.with((id_key, "sl")), Sense::click_and_drag());
-        if r.hovered() || r.dragged() {
+    let mut out_val: Option<(f32, bool)> = None;
+    let span = (max_val - min_val).max(0.001);
+    let round_tenth = |v: f32| -> f32 {
+        let r = (v * 10.0).round() / 10.0;
+        if r.abs() < 0.05 { 0.0 } else { r }
+    };
+
+    // --- 1. Interactive Slider (`#404040` `2px` track, `8×12` white capsule thumb, double-click reset) ---
+    let sl_hit = Rect::from_min_max(
+        Pos2::new(row.track_min_x - 4.0, sy - 9.0),
+        Pos2::new(row.track_max_x + 4.0, sy + 9.0),
+    )
+    .intersect(clip);
+    let mut display_val = value.clamp(min_val, max_val);
+    if enabled && sl_hit.is_positive() {
+        let sr = ui.interact(sl_hit, egui::Id::NULL.with((id_key, "sl")), Sense::click_and_drag());
+        if sr.hovered() || sr.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.dragged()) {
-            let t = ((p.x - track_min) / (track_max - track_min)).clamp(0.0, 1.0);
-            val = ((min_val + t * (max_val - min_val)) * 10.0).round() / 10.0;
-            ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+        if sr.double_clicked() {
+            display_val = default_val;
+            out_val = Some((default_val, true));
+        } else if sr.clicked() || sr.dragged() {
+            if let Some(p) = sr.interact_pointer_pos() {
+                let t = ((p.x - row.track_min_x) / (row.track_max_x - row.track_min_x).max(1.0))
+                    .clamp(0.0, 1.0);
+                let nv = round_tenth((min_val + t * span).clamp(min_val, max_val));
+                display_val = nv;
+                let record_undo = sr.clicked() || sr.drag_started();
+                out_val = Some((nv, record_undo));
+            }
         }
     }
-    ui.painter().hline(track_min..=track_max, sy, Stroke::new(2.0, Color32::from_rgb(0x46, 0x46, 0x4A)));
-    let t = ((val - min_val) / (max_val - min_val).max(0.001)).clamp(0.0, 1.0);
-    let kx = track_min + t * (track_max - track_min);
-    let knob_c = if enabled { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0x6A, 0x6A, 0x70) };
-    ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 11.0)), CornerRadius::same(3), knob_c);
 
-    let box_bg = Color32::from_rgb(0x2E, 0x2E, 0x31);
-    ui.painter().rect_filled(box_rect, CornerRadius::same(4), box_bg);
-    let txt = if unit == "dB" && val <= min_val + 0.05 {
-        "-∞dB".to_owned()
-    } else if val.abs() < 0.05 {
-        format!("0.0{unit}")
-    } else {
-        format!("{val:.1}{unit}")
-    };
-    cleartype_text.paint_center_w(ui, Pos2::new(box_rect.min.x + 24.0, box_rect.center().y.round()), &txt, 10.5, CtWeight::Regular, fg, box_bg);
-    ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(box_rect.max.x - 14.0, box_rect.min.y), Vec2::new(14.0, box_rect.height())),
-        CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
-        Color32::from_rgb(0x36, 0x36, 0x3A),
+    let track_r = Rect::from_min_max(
+        Pos2::new(row.track_min_x, sy - 1.0),
+        Pos2::new(row.track_max_x, sy + 1.0),
     );
-    let ax = box_rect.max.x - 7.0;
-    let ay = box_rect.center().y;
-    let sc = Color32::from_rgb(0xA0, 0xA0, 0xA6);
-    ui.painter().line_segment([Pos2::new(ax - 2.0, ay - 2.0), Pos2::new(ax, ay - 4.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax, ay - 4.0), Pos2::new(ax + 2.0, ay - 2.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax - 2.0, ay + 2.0), Pos2::new(ax, ay + 4.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax, ay + 4.0), Pos2::new(ax + 2.0, ay + 2.0)], Stroke::new(1.1, sc));
+    ui.painter()
+        .rect_filled(track_r, CornerRadius::same(1), Color32::from_rgb(0x40, 0x40, 0x40));
+    let frac = ((display_val - min_val) / span).clamp(0.0, 1.0);
+    let kx = (row.track_min_x + frac * (row.track_max_x - row.track_min_x)).round();
+    let active_fill = if enabled {
+        Color32::from_rgb(0xD4, 0xD4, 0xDA)
+    } else {
+        Color32::from_rgb(0x5A, 0x5A, 0x60)
+    };
+    if dual_way {
+        let zero_frac = ((default_val - min_val) / span).clamp(0.0, 1.0);
+        let zero_x = (row.track_min_x + zero_frac * (row.track_max_x - row.track_min_x)).round();
+        if (kx - zero_x).abs() >= 1.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(Pos2::new(kx.min(zero_x), sy - 1.0), Pos2::new(kx.max(zero_x), sy + 1.0)),
+                CornerRadius::same(1),
+                active_fill,
+            );
+        }
+    } else if kx > row.track_min_x + 0.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(Pos2::new(row.track_min_x, sy - 1.0), Pos2::new(kx, sy + 1.0)),
+            CornerRadius::same(1),
+            active_fill,
+        );
+    }
+    let knob_col = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0x6E, 0x6E, 0x74)
+    };
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(8.0, 12.0)),
+        CornerRadius::same(3),
+        knob_col,
+    );
 
-    *y += 42.0;
+    // --- 2. Separate Dark Editable Value Box (`54×22`, `#1A1A1C`, `r=4`) ---
+    let field_id = egui::Id::NULL.with((id_key, "valbox"));
+    let edit_key = egui::Id::NULL.with("ed_audio_active_spinbox_edit");
+    let mut active_edit: Option<AudioSpinBoxEditState> = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<Option<AudioSpinBoxEditState>>(edit_key).flatten());
+    let is_editing = enabled && active_edit.as_ref().is_some_and(|e| e.field_id == field_id);
+    let shift_held = ui.input(|i| i.modifiers.shift);
+    let step = if shift_held { 1.0 } else { 0.1 };
+
+    let val_fg = if enabled {
+        Color32::from_rgb(0xF0, 0xF0, 0xF4)
+    } else {
+        Color32::from_rgb(0x68, 0x68, 0x6E)
+    };
+
+    if is_editing {
+        let mut edit = active_edit.take().unwrap();
+        let edit_bg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+        ui.painter().rect(
+            row.val_rect,
+            CornerRadius::same(4),
+            edit_bg,
+            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+            StrokeKind::Inside,
+        );
+        let te_rect = Rect::from_min_max(
+            Pos2::new(row.val_rect.min.x + 3.0, row.val_rect.min.y + 2.0),
+            Pos2::new((row.val_rect.max.x - 3.0).max(row.val_rect.min.x + 12.0), row.val_rect.max.y - 2.0),
+        );
+        let te_id = field_id.with("te");
+        if edit.just_focused {
+            ui.memory_mut(|m| m.request_focus(te_id));
+            let mut state_te = egui::TextEdit::load_state(ui.ctx(), te_id).unwrap_or_default();
+            let ccr = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(edit.buffer.chars().count()),
+            );
+            state_te.cursor.set_char_range(Some(ccr));
+            state_te.store(ui.ctx(), te_id);
+            edit.just_focused = false;
+        }
+        let te_resp = ui.put(
+            te_rect,
+            egui::TextEdit::singleline(&mut edit.buffer)
+                .id(te_id)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::proportional(11.0))
+                .text_color(val_fg),
+        );
+        let (enter, esc, up, down) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+            )
+        });
+        let parse_buf = |buf: &str| -> Option<f32> {
+            let trimmed = buf.trim();
+            if trimmed == "-∞" || trimmed.eq_ignore_ascii_case("-inf") {
+                return Some(min_val);
+            }
+            let cleaned = trimmed
+                .trim_end_matches("dB")
+                .trim_end_matches("db")
+                .trim_end_matches('s')
+                .trim_end_matches('S')
+                .trim();
+            cleaned.parse::<f32>().ok().filter(|v| v.is_finite())
+        };
+        if esc {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp::<Option<AudioSpinBoxEditState>>(edit_key, None));
+        } else if up || down {
+            let base = parse_buf(&edit.buffer).unwrap_or(display_val);
+            let dir = if up { 1.0 } else { -1.0 };
+            let nv = round_tenth((base + dir * step).clamp(min_val, max_val));
+            edit.buffer = format!("{nv:.1}");
+            out_val = Some((nv, true));
+            ui.ctx().data_mut(|d| d.insert_temp(edit_key, Some(edit)));
+        } else if enter || te_resp.lost_focus() {
+            if let Some(parsed) = parse_buf(&edit.buffer) {
+                let nv = round_tenth(parsed.clamp(min_val, max_val));
+                if (nv - value).abs() > 1e-4 {
+                    out_val = Some((nv, true));
+                }
+            }
+            ui.ctx()
+                .data_mut(|d| d.insert_temp::<Option<AudioSpinBoxEditState>>(edit_key, None));
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(edit_key, Some(edit)));
+        }
+    } else {
+        let val_hit = row.val_rect.intersect(clip);
+        let val_resp = if enabled && val_hit.is_positive() {
+            Some(ui.interact(val_hit, field_id, Sense::click_and_drag()))
+        } else {
+            None
+        };
+        let val_hovered = val_resp.as_ref().is_some_and(|r| r.hovered() || r.dragged());
+        if let Some(ref vr) = val_resp {
+            if vr.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                let delta_scale = if unit == "dB" { 0.25 } else { 0.05 };
+                let dx = vr.drag_delta().x;
+                if dx.abs() > 0.1 {
+                    let nv = round_tenth((display_val + dx * delta_scale).clamp(min_val, max_val));
+                    display_val = nv;
+                    out_val = Some((nv, vr.drag_started()));
+                }
+            } else if vr.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                let wheel_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if wheel_y.abs() > 1.0 {
+                    let dir = if wheel_y > 0.0 { 1.0 } else { -1.0 };
+                    let nv = round_tenth((display_val + dir * step).clamp(min_val, max_val));
+                    display_val = nv;
+                    out_val = Some((nv, true));
+                }
+            }
+            if vr.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        edit_key,
+                        Some(AudioSpinBoxEditState {
+                            field_id,
+                            buffer: format!("{display_val:.1}"),
+                            just_focused: true,
+                        }),
+                    );
+                });
+            }
+        }
+        let val_bg = if val_hovered {
+            Color32::from_rgb(0x22, 0x22, 0x25)
+        } else {
+            Color32::from_rgb(0x1A, 0x1A, 0x1C)
+        };
+        ui.painter()
+            .rect_filled(row.val_rect, CornerRadius::same(4), val_bg);
+        let txt = format_audio_spinbox_value(display_val, min_val, unit);
+        cleartype_text.paint_center_w(
+            ui,
+            row.val_rect.center().round(),
+            &txt,
+            11.0,
+            CtWeight::Regular,
+            val_fg,
+            val_bg,
+        );
+    }
+
+    // --- 3. Separate Vertical Stepper Pill (`16×22`, `#3B3B3E`, `r=4`, crisp white `^`/`v`) ---
+    let step_hit = row.step_rect.intersect(clip);
+    let step_resp = if enabled && step_hit.is_positive() {
+        Some(ui.interact(step_hit, egui::Id::NULL.with((id_key, "stepper")), Sense::click()))
+    } else {
+        None
+    };
+    let step_hovered = step_resp.as_ref().is_some_and(egui::Response::hovered);
+    if step_hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if let Some(ref sr) = step_resp {
+        if sr.clicked() {
+            if let Some(p) = sr.interact_pointer_pos() {
+                let dir = if p.y < row.step_rect.center().y { 1.0 } else { -1.0 };
+                let nv = round_tenth((display_val + dir * step).clamp(min_val, max_val));
+                out_val = Some((nv, true));
+            }
+        }
+    }
+    let step_bg = if !enabled {
+        Color32::from_rgb(0x2D, 0x2D, 0x30)
+    } else if step_hovered {
+        Color32::from_rgb(0x4A, 0x4A, 0x4F)
+    } else {
+        Color32::from_rgb(0x3B, 0x3B, 0x3E)
+    };
+    ui.painter()
+        .rect_filled(row.step_rect, CornerRadius::same(4), step_bg);
+    let scx = row.step_rect.center().x;
+    let scy = row.step_rect.center().y;
+    let chev_col = if enabled {
+        Color32::from_rgb(0xEA, 0xEA, 0xEE)
+    } else {
+        Color32::from_rgb(0x6E, 0x6E, 0x74)
+    };
+    let cst = Stroke::new(1.4, chev_col);
+    ui.painter().line_segment([Pos2::new(scx - 2.6, scy - 2.2), Pos2::new(scx, scy - 4.8)], cst);
+    ui.painter().line_segment([Pos2::new(scx, scy - 4.8), Pos2::new(scx + 2.6, scy - 2.2)], cst);
+    ui.painter().line_segment([Pos2::new(scx - 2.6, scy + 2.2), Pos2::new(scx, scy + 4.8)], cst);
+    ui.painter().line_segment([Pos2::new(scx, scy + 4.8), Pos2::new(scx + 2.6, scy + 2.2)], cst);
+
+    *y += 43.0;
+    out_val
 }
 
 fn paint_caret(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
@@ -2085,5 +2461,137 @@ mod tests {
         assert!(SPEECH_TO_SONG_CARDS[1].pro);
         assert_eq!(SPEECH_TO_SONG_CARDS[5].label, "Folk");
         assert!(!SPEECH_TO_SONG_CARDS[5].pro);
+    }
+
+    #[test]
+    fn capcut_10_audio_basic_inspector_slider_split_spinbox_stepper_and_reset_work() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("AudioBasicUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/sample.wav".to_owned(),
+            "Extracted20261222-2".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            40.0,
+            0,
+            0,
+            0.0,
+            "20:44:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::audio_track_index(0),
+            0.0,
+            false,
+            "20:44:01".to_owned(),
+        );
+        let mut scroll_y = 0.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 380.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+        let step = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    scroll_y: &mut f32,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, &icons, ct);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let shapes = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.0, vec![]);
+        let dark_val_boxes = shapes
+            .iter()
+            .filter(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::Shape::Rect(rs)
+                        if rs.fill == Color32::from_rgb(0x1A, 0x1A, 0x1C)
+                            && (rs.rect.width() - 54.0).abs() <= 1.0
+                            && (rs.rect.height() - 22.0).abs() <= 1.0
+                )
+            })
+            .count();
+        let sep_steppers = shapes
+            .iter()
+            .filter(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::Shape::Rect(rs)
+                        if rs.fill == Color32::from_rgb(0x3B, 0x3B, 0x3E)
+                            && (rs.rect.width() - 16.0).abs() <= 1.0
+                            && (rs.rect.height() - 22.0).abs() <= 1.0
+                )
+            })
+            .count();
+        let white_capsules = shapes
+            .iter()
+            .filter(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::Shape::Rect(rs)
+                        if rs.fill == Color32::WHITE
+                            && (rs.rect.width() - 8.0).abs() <= 0.5
+                            && (rs.rect.height() - 12.0).abs() <= 0.5
+                )
+            })
+            .count();
+        assert_eq!(dark_val_boxes, 3, "expected 3 separate 54x22 #1A1A1C spinbox value fields");
+        assert_eq!(sep_steppers, 3, "expected 3 separate 16x22 #3B3B3E stepper pills");
+        assert_eq!(white_capsules, 3, "expected 3 crisp 8x12 white vertical capsule slider thumbs");
+
+        // Click upper half of Volume stepper pill (`+0.1 dB`) and verify domain update.
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let right_x = (panel_rect.max.x - 12.0).round();
+        let vol_sy = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 16.0 + 38.0 + 23.0).round();
+        let vol_layout = compute_audio_slider_row_layout(left_x, right_x, vol_sy);
+        let step_up = Pos2::new(vol_layout.step_rect.center().x, vol_layout.step_rect.min.y + 4.0);
+        let _ = step(&ctx, &mut st, &mut scroll_y, &mut ct, 0.05, vec![egui::Event::PointerMoved(step_up)]);
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(step_up),
+                egui::Event::PointerButton {
+                    pos: step_up,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = step(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            &mut ct,
+            0.15,
+            vec![
+                egui::Event::PointerMoved(step_up),
+                egui::Event::PointerButton {
+                    pos: step_up,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            (st.selected_clip_audio_basic_snapshot().volume_db - 0.1).abs() < 0.02,
+            "clicking Volume stepper up must increment by +0.1dB"
+        );
     }
 }

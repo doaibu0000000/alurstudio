@@ -245,12 +245,11 @@ pub fn show_video_inspector_panel(
     }
 
     if state.video_inspector_tab == VideoInspectorTab::Audio {
-        let clip_vol = state.selected_timeline_clip_mut().map(|c| &mut c.volume_db);
         crate::inspector_audio::render_audio_inspector_tab(
             ui,
             body_rect,
+            state,
             scroll_y,
-            clip_vol,
             panel_bg,
             editor_icons,
             cleartype_text,
