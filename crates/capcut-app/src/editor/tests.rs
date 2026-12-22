@@ -17363,6 +17363,132 @@ fn capcut_10_audio_import_extract_card_ffmpeg_extraction_audition_bar_and_delete
 }
 
 #[test]
+fn capcut_10_audio_import_row_drag_ghost_and_drop_onto_timeline_audio_track() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioDragDrop", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Import);
+
+    let audio_id = st.add_imported_media(
+        "C:/tmp/extracted_demo.wav".to_owned(),
+        "Extracted20261222-2".to_owned(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "19:45:00".to_owned(),
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::media_panel::update_media_drag_state(ui, st, ui_st);
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            if let Some(drag_id) = ui_st.dragging_media_id {
+                if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                    super::media_panel::paint_media_drag_preview(
+                        ui,
+                        p,
+                        drag_id,
+                        &ui_st.dragging_media_ids,
+                        st,
+                        ui_st,
+                        &icons,
+                        ct,
+                    );
+                }
+            }
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    let row0_pos = Pos2::new(content_min_x + 110.0, content_min_y + 12.0 + 24.0 + 12.0 + 24.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![egui::Event::PointerMoved(row0_pos)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.05,
+        vec![
+            egui::Event::PointerMoved(row0_pos),
+            egui::Event::PointerButton {
+                pos: row0_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(ui_st.media_drag_candidate.is_some());
+    assert!(ui_st.dragging_audio_row.is_some());
+
+    // Drag >6px to activate floating `48px` cyan-bordered CapCut audio row drag ghost.
+    let drag_pos = Pos2::new(row0_pos.x + 40.0, row0_pos.y + 42.0);
+    let drag_shapes = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.10,
+        vec![egui::Event::PointerMoved(drag_pos)],
+    );
+    assert_eq!(ui_st.dragging_media_id, Some(audio_id));
+    let mut found_ghost_border = false;
+    let mut found_ghost_cyan_add = false;
+    for cs in &drag_shapes {
+        match &cs.shape {
+            egui::Shape::Rect(rs) => {
+                if rs.stroke.color == Color32::from_rgb(0x00, 0xC1, 0xCD)
+                    && (rs.stroke.width - 2.0).abs() <= 0.1
+                    && (rs.rect.height() - 48.0).abs() <= 1.0
+                {
+                    found_ghost_border = true;
+                }
+            }
+            egui::Shape::Circle(c) => {
+                if c.fill == Color32::from_rgb(0x00, 0xC1, 0xCD) && (c.radius - 9.0).abs() <= 0.5 {
+                    found_ghost_cyan_add = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(found_ghost_border, "expected floating 48px audio row drag ghost with 2px #00C1CD border");
+    assert!(found_ghost_cyan_add, "expected cyan #00C1CD + circle inside audio row drag ghost");
+
+    // Simulate Timeline drop onto dedicated Audio track (matching `mod.rs` drop handler).
+    let added = st.add_media_batch_to_timeline_on_track(
+        &[(audio_id, 0.0, 1.0)],
+        ::timeline::audio_track_index(0),
+        0.0,
+        true,
+        "19:45:01".to_owned(),
+    );
+    assert_eq!(added.len(), 1);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(::timeline::is_audio_track_index(st.timeline_clips[0].track_index));
+}
+
+#[test]
 fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);

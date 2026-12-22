@@ -671,6 +671,9 @@ pub struct EditorUiState {
     /// Landscape drag card snapshot metadata when dragging a stock item from `Media > Library`
     /// or `Media > Yours > Favorites` (`OnlineMediaInfoView.qml`).
     pub dragging_library_card: Option<media_library_ui::LibraryDragVisual>,
+    /// Floating `48px` row snapshot metadata while dragging an extracted/imported audio row out
+    /// of `Audio > Import` (`MusicBaseNewItem.qml`).
+    pub dragging_audio_row: Option<audio_library_ui::AudioRowDragVisual>,
     /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
     pub dragging_default_text: bool,
     /// Active drag payload from `Text > Yours` (`Favorites`, `Presets`, `AI fonts`) onto the Timeline.
@@ -1924,11 +1927,13 @@ pub fn show_editor_workspace(
             ui_state.dragging_media_id = None;
             ui_state.dragging_media_ids.clear();
             ui_state.dragging_library_card = None;
+            ui_state.dragging_audio_row = None;
             ui_state.pending_timeline_drop = None;
         } else if released {
             ui_state.dragging_media_id = None;
             ui_state.dragging_media_ids.clear();
             ui_state.dragging_library_card = None;
+            ui_state.dragging_audio_row = None;
             let drop_target = ui_state.pending_timeline_drop.take();
             if over_timeline {
                 let batch: Vec<(u64, f32, f32)> = drag_ids
@@ -1991,10 +1996,27 @@ pub fn show_editor_workspace(
                         ui_state.timeline_scroll_y = 0.0;
                     }
                     ui_state.reset_player_cache();
+                    let mut dropped_audio = false;
                     for &(id, _, _) in &batch {
                         if let Some(asset) = state.media_by_id(id) {
-                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                            if asset.kind == MediaAssetKind::Audio {
+                                dropped_audio = true;
+                                if !ui_state.media_waveforms.contains_key(&id) {
+                                    let peaks =
+                                        audio::extract_audio_waveform_peaks(std::path::Path::new(
+                                            &asset.path,
+                                        ));
+                                    if !peaks.is_empty() {
+                                        ui_state.media_waveforms.insert(id, peaks);
+                                    }
+                                }
+                            } else {
+                                ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                            }
                         }
+                    }
+                    if dropped_audio {
+                        sync_track_live_audio(state, ui_state);
                     }
                 }
             }

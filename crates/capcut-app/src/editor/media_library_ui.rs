@@ -734,6 +734,7 @@ fn show_library_card_grid(
             is_vip: entry.is_vip,
             is_fav,
         });
+        ui_state.dragging_audio_row = None;
     }
 
     if let Some((anchor, label)) = pending_tooltip {
