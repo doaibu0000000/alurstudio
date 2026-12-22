@@ -17826,6 +17826,140 @@ fn capcut_10_audio_drag_nodrop_outside_timeline_drag_copy_inside_and_ghost_ancho
 }
 
 #[test]
+fn capcut_10_audio_drag_empty_timeline_ruler_gating_and_post_drop_toolbar_headers() {
+    // 1. Empty-Timeline ruler gating (`82aa00d5.png` vs `65c99dba.png`):
+    //    Audio row drag keeps empty dropzone (NO ruler) outside Timeline, reveals ruler inside Timeline.
+    assert!(!super::timeline::should_show_timeline_ruler(false, false, true, true, false, false));
+    assert!(super::timeline::should_show_timeline_ruler(false, false, true, true, true, false));
+    assert!(super::timeline::should_show_timeline_ruler(true, false, false, false, false, false));
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioDropParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let audio_id = st.add_imported_media(
+        "C:/tmp/drop_parity.wav".to_owned(),
+        "Extracted20261222-2".to_owned(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "20:03:39".to_owned(),
+    );
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
+    let step_tl = |ctx: &egui::Context,
+                   st: &mut EditorWorkspaceState,
+                   ui_st: &mut EditorUiState,
+                   ct: &mut ClearTypeTextCache,
+                   t: f64,
+                   pos: Pos2| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // Start dragging Audio row while pointer is still over Panel 1 (`82aa00d5.png`).
+    ui_st.dragging_media_id = Some(audio_id);
+    ui_st.dragging_media_ids = vec![audio_id];
+    ui_st.dragging_audio_row = Some(super::audio_library_ui::AudioRowDragVisual {
+        width: 340.0,
+        title: "Extracted20261222-2".to_owned(),
+        duration_label: "00:40".to_owned(),
+    });
+    let shapes_outside = step_tl(&ctx, &mut st, &mut ui_st, &mut ct, 0.05, Pos2::new(260.0, 200.0));
+    let has_empty_dropzone = shapes_outside.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x2A, 0x2A, 0x2A) && (rs.rect.height() - 70.0).abs() <= 1.0
+        )
+    });
+    let has_audio_ghost_outside = shapes_outside.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgba_unmultiplied(0x0E, 0x30, 0x58, 242)
+        )
+    });
+    assert!(has_empty_dropzone, "empty Timeline dropzone must remain visible while dragging Audio outside Timeline");
+    assert!(!has_audio_ghost_outside, "Timeline Audio ghost must not paint while pointer is outside Timeline");
+
+    // Enter Timeline (`65c99dba.png`): `#0E3058` Audio clip ghost appears with bottom-left near cursor tip (`p.y - 40`).
+    let drag_in_tl = Pos2::new(260.0, 520.0);
+    let shapes_inside = step_tl(&ctx, &mut st, &mut ui_st, &mut ct, 0.10, drag_in_tl);
+    let ghost_rect = shapes_inside.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Rect(rs) if rs.fill == Color32::from_rgba_unmultiplied(0x0E, 0x30, 0x58, 242) => {
+            Some(rs.rect)
+        }
+        _ => None,
+    });
+    let ghost_r = ghost_rect.expect("dragging Audio row into Timeline must paint #0E3058 Audio clip ghost");
+    assert!((ghost_r.min.y - (drag_in_tl.y - 40.0)).abs() <= 1.0);
+    assert!((ghost_r.height() - 50.0).abs() <= 1.0);
+
+    // 2. Post-drop state (`23b1ca5d.png`): Audio clip lands on dedicated Audio track, is selected,
+    //    switches left toolbar to 12 Audio items with `<` switch pill + Undo/Split/DeleteLeft/DeleteRight/Delete/Marker enabled,
+    //    and renders Main Track `#2D2D2D` placeholder + Audio Track header below it.
+    ui_st.dragging_media_id = None;
+    ui_st.dragging_media_ids.clear();
+    ui_st.dragging_audio_row = None;
+    let added = st.add_media_batch_to_timeline_on_track(
+        &[(audio_id, 0.0, 1.0)],
+        ::timeline::audio_track_index(0),
+        0.0,
+        true,
+        "20:03:43".to_owned(),
+    );
+    assert_eq!(added.len(), 1);
+    assert!(!st.timeline_undo_stack.is_empty());
+    assert!(st.timeline_redo_stack.is_empty());
+    assert_eq!(st.selected_timeline_clip_kind(), Some(MediaAssetKind::Audio));
+    assert_eq!(st.audio_inspector_tab, capcut_core::editor::AudioInspectorTab::Basic);
+
+    let tb_rect = Rect::from_min_size(tl_rect.min, Vec2::new(tl_rect.width(), 32.0));
+    let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
+    let audio_items = build_timeline_left_items(st.selected_timeline_clip_kind());
+    assert_eq!(audio_items.len(), 12);
+    let left_tb = compute_timeline_left_toolbar_layout(tb_rect, right_tb.voiceover.min.x, &audio_items, 0.0);
+    assert!(left_tb.switch_btn.is_some(), "< switch pill must appear for 12 Audio toolbar items at 848px");
+    assert!(left_tb.item_rects[6].max.x <= left_tb.viewport.max.x, "Undo..Marker must all fit cleanly");
+
+    let shapes_after = step_tl(&ctx, &mut st, &mut ui_st, &mut ct, 0.15, Pos2::new(300.0, 420.0));
+    let has_main_placeholder = shapes_after.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs) if rs.fill == Color32::from_rgb(0x2D, 0x2D, 0x2D)
+        )
+    });
+    let has_audio_header_band = shapes_after.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs) if rs.fill == Color32::from_rgb(0x29, 0x29, 0x29)
+        )
+    });
+    assert!(has_main_placeholder, "Main Track #2D2D2D filmstrip placeholder must render when only Audio exists");
+    assert!(has_audio_header_band, "Audio Track header band must render below Main Track header");
+}
+
+#[test]
 fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);

@@ -1,5 +1,28 @@
 use super::*;
 
+/// Resolves whether the Timeline ruler strip should be rendered.
+/// CapCut 10.0 (`82aa00d5.png` vs `65c99dba.png`): dragging an `Audio > Import` row outside an
+/// empty Timeline keeps the dashed `"Drag material here and start to create"` empty dropzone with
+/// NO ruler until the pointer actually enters the Timeline canvas.
+#[must_use]
+pub(super) fn should_show_timeline_ruler(
+    has_clips: bool,
+    has_captions: bool,
+    dragging_media: bool,
+    dragging_audio_row: bool,
+    dragging_over_timeline: bool,
+    dragging_text: bool,
+) -> bool {
+    if has_clips || has_captions || dragging_text {
+        return true;
+    }
+    if dragging_audio_row {
+        dragging_over_timeline
+    } else {
+        dragging_media
+    }
+}
+
 /// Panel 3: Bottom-Left+Center Timeline (`MainTimeLine.qml` + `MainTimeLineToolBar.qml`).
 pub(super) fn show_timeline_panel(
     ui: &mut egui::Ui,
@@ -971,10 +994,14 @@ pub(super) fn show_timeline_panel(
     let has_track_content = !state.timeline_clips.is_empty()
         || !state.caption_clips.is_empty()
         || dragging_any_over_timeline;
-    let show_ruler = !state.timeline_clips.is_empty()
-        || !state.caption_clips.is_empty()
-        || dragging_media.is_some()
-        || dragging_text_label.is_some();
+    let show_ruler = should_show_timeline_ruler(
+        !state.timeline_clips.is_empty(),
+        !state.caption_clips.is_empty(),
+        dragging_media.is_some(),
+        ui_state.dragging_audio_row.is_some(),
+        dragging_over_timeline,
+        dragging_text_label.is_some(),
+    );
     let tl_canvas = compute_timeline_canvas_layout_ex(
         rect,
         tb_rect,
@@ -5048,7 +5075,13 @@ pub(super) fn show_main_track_content(
                 }
                 _ => (p.x - 2.0).round(),
             };
-            let ghost_y = (p.y - 36.0).round();
+            // CapCut 10.0 `65c99dba.png`: for Audio clip drag over Timeline, anchor the `50px`
+            // `#0E3058` ghost so `cursor_drag_copy`'s arrow tip sits right at the bottom-left corner.
+            let ghost_y = if primary_is_audio {
+                (p.y - 40.0).round()
+            } else {
+                (p.y - 36.0).round()
+            };
             let ghost_rects = compute_multi_drag_segment_rects(
                 ghost_x,
                 ghost_y,
