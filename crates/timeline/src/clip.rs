@@ -46,6 +46,11 @@ pub fn snap_enhance_voice_intensity(raw: f32) -> u8 {
     (snapped.round() as i32).clamp(0, 100) as u8
 }
 
+/// Neutral-loudness (`0.0 dB` gain delta) stereo-preserving FFmpeg broadband noise reduction
+/// fallback for `Audio > Basic > Reduce noise` (`CCAudioNoiseFilter`), used only when the local
+/// neural `gtcrn_simple.onnx` denoiser is unavailable offline.
+pub const REDUCE_NOISE_FFMPEG_FALLBACK_AF: &str = "highpass=f=55,afftdn=nr=18:nf=-38:tn=1";
+
 /// Builds the offline FFmpeg studio-voice enhancement `-af` fallback filter graph for `intensity`
 /// (`0..=100`, used only when neural `Kim_Vocal_2 + GTCRN` ONNX models are unavailable offline).
 /// Calibrated to CapCut 10.0's measured studio vocal EQ/compression profile; returns `None` at `0`.
@@ -1191,6 +1196,44 @@ impl TimelineClip {
             return None;
         }
         enhance_voice_ffmpeg_filter(self.meta.audio_basic.enhance_voice_intensity)
+    }
+
+    /// Stable FNV-1a cache key for `Audio > Basic > Reduce noise` rendered WAV cache,
+    /// keyed by `(asset_path, trim_in, trim_out, enhance_voice_stack_state)` so stacking
+    /// `Reduce noise` with `Enhance voice` automatically invalidates and stays in sync.
+    #[must_use]
+    pub fn reduce_noise_signature(&self, asset_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"rnoise_v1");
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        let enh_active = self.quick_tools.enhance_voice && self.active_enhance_voice_filter().is_some();
+        let enh_int = if enh_active {
+            snap_enhance_voice_intensity(f32::from(self.meta.audio_basic.enhance_voice_intensity))
+        } else {
+            0
+        };
+        mix(&mut h, &[u8::from(enh_active), enh_int]);
+        h
+    }
+
+    /// Returns the offline FFmpeg fallback filter when `quick_tools.reduce_noise` is enabled.
+    #[must_use]
+    pub const fn active_reduce_noise_filter(&self) -> Option<&'static str> {
+        if self.quick_tools.reduce_noise {
+            Some(REDUCE_NOISE_FFMPEG_FALLBACK_AF)
+        } else {
+            None
+        }
     }
 
     /// Effective linear gain for visual Timeline waveform bars at `timeline_secs`, combining
