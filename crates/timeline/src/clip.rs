@@ -46,10 +46,9 @@ pub fn snap_enhance_voice_intensity(raw: f32) -> u8 {
     (snapped.round() as i32).clamp(0, 100) as u8
 }
 
-/// Builds the FFmpeg broadcast studio-voice enhancement `-af` filter graph for `intensity` (`0..=100`):
-/// sub-bass rumble/pop removal, adaptive spectral denoise/de-reverb (`afftdn`), boxy-room cut (`260 Hz`),
-/// vocal presence boost (`3.2 kHz`), air shelf (`8 kHz`), speech leveling (`acompressor`), and brickwall
-/// safety limiter (`alimiter`). Returns `None` at `intensity == 0` (bypass).
+/// Builds the offline FFmpeg studio-voice enhancement `-af` fallback filter graph for `intensity`
+/// (`0..=100`, used only when neural `Kim_Vocal_2 + GTCRN` ONNX models are unavailable offline).
+/// Calibrated to CapCut 10.0's measured studio vocal EQ/compression profile; returns `None` at `0`.
 #[must_use]
 pub fn enhance_voice_ffmpeg_filter(intensity: u8) -> Option<String> {
     let snapped = snap_enhance_voice_intensity(f32::from(intensity));
@@ -57,17 +56,19 @@ pub fn enhance_voice_ffmpeg_filter(intensity: u8) -> Option<String> {
         return None;
     }
     let s = (f32::from(snapped) / 100.0).clamp(0.0, 1.0);
-    let nr_db = 6.0 + 18.0 * s;
-    let mud_cut_db = -2.5 * s;
-    let presence_db = 3.5 * s;
-    let air_db = 1.5 * s;
-    let comp_ratio = 1.8 + 1.8 * s;
-    let comp_makeup = 1.2 + 2.0 * s;
+    let nr_db = 8.0 + 18.0 * s;
+    let chest_db = 0.8 * s;
+    let presence_db = 2.0 * s;
+    let clarity_db = 2.2 * s;
+    let air_db = 3.2 * s;
+    let comp_ratio = 1.5 + 0.8 * s;
+    let comp_makeup = 1.0 + 2.2 * s;
     Some(format!(
-        "highpass=f=85,lowpass=f=14500,afftdn=nr={nr_db:.1}:nf=-35:tn=1,\
-equalizer=f=260:t=q:w=1.2:g={mud_cut_db:.2},equalizer=f=3200:t=q:w=1.1:g={presence_db:.2},\
-treble=g={air_db:.2}:f=8000,acompressor=threshold=-20dB:ratio={comp_ratio:.2}:attack=8:release=120:makeup={comp_makeup:.2},\
-alimiter=limit=0.95"
+        "highpass=f=70,afftdn=nr={nr_db:.1}:nf=-35:tn=1,\
+equalizer=f=160:t=q:w=1.0:g={chest_db:.2},equalizer=f=3600:t=q:w=0.9:g={presence_db:.2},\
+equalizer=f=6800:t=q:w=1.0:g={clarity_db:.2},treble=g={air_db:.2}:f=11000,\
+acompressor=threshold=-20dB:ratio={comp_ratio:.2}:attack=6:release=110:makeup={comp_makeup:.2},\
+alimiter=limit=0.96:attack=3:release=50"
     ))
 }
 
@@ -1139,6 +1140,27 @@ impl TimelineClip {
         h
     }
 
+    /// Stable FNV-1a cache key for the intensity-independent 2-stem neural vocal/background
+    /// separation (`Kim_Vocal_2 + GTCRN`), keyed by `(asset_path, trim_in, trim_out)` so sliding
+    /// `Intensity` across `0/25/50/75/100` re-mixes cached stems instantaneously.
+    #[must_use]
+    pub fn enhance_voice_stem_signature(&self, asset_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"enhv_stem_v2");
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        h
+    }
+
     /// Stable FNV-1a cache key for `Audio > Basic > Enhance voice` rendered WAV cache,
     /// keyed by `(asset_path, trim_in, trim_out, enhance_voice_intensity)`.
     #[must_use]
@@ -1150,7 +1172,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"enhv_v1");
+        mix(&mut h, b"enhv_v2");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;

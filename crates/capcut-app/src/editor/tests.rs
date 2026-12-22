@@ -33328,7 +33328,8 @@ fn capcut_10_enhance_voice_timeline_pill_task_center_playback_wav_and_export() {
     assert!((specs_off[0].trim_in_secs - 5.0).abs() < 1e-4);
     assert!((specs_off[0].trim_out_secs - 25.0).abs() < 1e-4);
 
-    // Re-enable and verify Export FFmpeg snapshot carries `inline_af_filters` with `afftdn` + `acompressor`.
+    // Re-enable and verify Export FFmpeg snapshot carries `inline_af_filters` when uncached,
+    // and substitutes the exact neural cached WAV (`enhanced_audio_path`) once present on disk.
     assert!(st.set_selected_clip_enhance_voice(true));
     let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
     assert_eq!(snap.clip_basic_fx.len(), 1);
@@ -33337,8 +33338,22 @@ fn capcut_10_enhance_voice_timeline_pill_task_center_playback_wav_and_export() {
             .inline_af_filters
             .iter()
             .any(|f| f.contains("afftdn=") && f.contains("acompressor=")),
-        "Export snapshot must include active Enhance voice FFmpeg filter chain"
+        "Export snapshot must include fallback Enhance voice FFmpeg filter chain when uncached"
     );
+
+    let cache_wav_path = enhance_voice_worker::enhance_voice_cache_path(sig);
+    if let Some(p) = cache_wav_path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&cache_wav_path, vec![0u8; 256]);
+    let snap_cached = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(
+        snap_cached.clip_basic_fx[0].enhanced_audio_path.as_ref(),
+        Some(&cache_wav_path),
+        "Export snapshot must mount cached neural Enhance voice WAV directly when ready on disk"
+    );
+    assert!(snap_cached.clip_basic_fx[0].inline_af_filters.is_empty());
+    let _ = std::fs::remove_file(&cache_wav_path);
 
     ui_st.stop_playback();
     let _ = std::fs::remove_dir_all(&tmp);
