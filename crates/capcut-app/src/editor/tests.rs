@@ -16991,14 +16991,72 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
     assert_eq!(st.timeline_clips.len(), 1);
     assert!(::timeline::is_audio_track_index(st.timeline_clips[0].track_index));
 
-    // 2. `Brand music`: gear button opens shared `No access` modal, `OK` closes it.
-    st.select_audio_child(
+    // 2. `Brand music` panel unit test directly via `show_audio_panel_content` (hidden from sidebar).
+    st.selected_audio_nav = capcut_core::editor::AudioTreeSelection::GroupChild(
         capcut_core::editor::AudioTreeGroup::Yours,
         capcut_core::editor::AudioTreeChild::BrandMusic,
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let audio_content_rect = Rect::from_min_max(
+        Pos2::new(content_min_x - 1.0, content_min_y),
+        panel_rect.max,
+    );
+    let step_brand = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::audio_library_ui::show_audio_panel_content(
+                ui,
+                audio_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_brand = |t: f64, pos: Pos2, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        step_brand(t, vec![egui::Event::PointerMoved(pos)], st, ui_st, ct);
+        step_brand(
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+        step_brand(
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+    };
+    step_brand(0.2, vec![], &mut st, &mut ui_st, &mut ct);
     let gear_pos = Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, gear_pos);
+    click_brand(0.3, gear_pos, &mut st, &mut ui_st, &mut ct);
     let modal_open = ctx.data(|d| {
         d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
             super::audio_library_ui::audio_library_ui_state_id(),
@@ -17006,7 +17064,7 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
     });
     assert!(modal_open.is_some_and(|s| s.no_access_modal_open));
     let ok_pos = Pos2::new(screen.center().x, screen.center().y + 61.0);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, ok_pos);
+    click_brand(0.4, ok_pos, &mut st, &mut ui_st, &mut ct);
     let modal_after = ctx.data(|d| {
         d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
             super::audio_library_ui::audio_library_ui_state_id(),
@@ -17323,13 +17381,17 @@ fn capcut_10_audio_seed_generator_showcase_model_and_history_works() {
     let mut st = EditorWorkspaceState::new_project("AudioSeed", "C:/Drafts");
     let mut ui_st = EditorUiState::default();
     st.active_media_tab = MediaMainTab::Audio;
-    st.select_audio_child(
+    st.selected_audio_nav = capcut_core::editor::AudioTreeSelection::GroupChild(
         capcut_core::editor::AudioTreeGroup::Generate,
         capcut_core::editor::AudioTreeChild::AudioGenerator,
     );
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let audio_content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + 42.0),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -17340,8 +17402,19 @@ fn capcut_10_audio_seed_generator_showcase_model_and_history_works() {
         raw.screen_rect = Some(screen);
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            super::audio_library_ui::show_audio_panel_content(
+                ui,
+                audio_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -17629,14 +17702,74 @@ fn capcut_10_audio_tab_full_library_favorites_seed_and_copyright_e2e() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(right_x - 17.0, body_top + 27.0));
     assert_eq!(st.timeline_clips.len(), 2);
 
-    // 4. Generate > Audio generator -> Showcase + Generate WAV -> inserts clip 3 & deducts credits.
-    st.select_audio_child(
+    // 4. `Generate` / `Seed Audio` is removed from the Audio sidebar (`AudioTreeGroup::VISIBLE`),
+    //    so selecting it normalizes cleanly back to `Music > Vlog`; exercise Seed Audio content
+    //    directly via `show_audio_panel_content` to keep backend WAV + credit deduction covered.
+    st.selected_audio_nav = capcut_core::editor::AudioTreeSelection::GroupChild(
         capcut_core::editor::AudioTreeGroup::Generate,
         capcut_core::editor::AudioTreeChild::AudioGenerator,
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, Pos2::new(right_x - 32.0, top_y + 38.0 + 10.0));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(right_x - 46.0, panel_rect.max.y - 22.0));
+    let audio_content_rect = Rect::from_min_max(
+        Pos2::new(content_min_x - 1.0, content_min_y),
+        panel_rect.max,
+    );
+    let step_seed = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::audio_library_ui::show_audio_panel_content(
+                ui,
+                audio_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_seed = |t: f64, pos: Pos2, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        step_seed(t, vec![egui::Event::PointerMoved(pos)], st, ui_st, ct);
+        step_seed(
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+        step_seed(
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+    };
+    step_seed(0.5, vec![], &mut st, &mut ui_st, &mut ct);
+    click_seed(0.55, Pos2::new(right_x - 32.0, top_y + 38.0 + 10.0), &mut st, &mut ui_st, &mut ct);
+    click_seed(0.6, Pos2::new(right_x - 46.0, panel_rect.max.y - 22.0), &mut st, &mut ui_st, &mut ct);
     assert_eq!(st.timeline_clips.len(), 3);
     assert_eq!(st.generated_audio_history.len(), 1);
     assert!(st.credits_balance < initial_credits);
@@ -17904,20 +18037,78 @@ fn capcut_10_stickers_yours_favorites_and_brand_stickers_work() {
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].track_index, 1);
 
-    // 3. Switch to Brand stickers -> shared gear opens No access modal, OK closes it.
-    st.select_sticker_child(
+    // 3. Brand stickers subpanel unit test directly via `show_stickers_panel_content` (hidden from sidebar).
+    st.selected_sticker_nav = capcut_core::editor::StickerTreeSelection::GroupChild(
         capcut_core::editor::StickerTreeGroup::Yours,
         capcut_core::editor::StickerTreeChild::BrandStickers,
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0));
+    let stk_content_rect = Rect::from_min_max(
+        Pos2::new(content_min_x - 1.0, content_min_y),
+        panel_rect.max,
+    );
+    let step_brand = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::stickers_panel_ui::show_stickers_panel_content(
+                ui,
+                stk_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_brand = |t: f64, pos: Pos2, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        step_brand(t, vec![egui::Event::PointerMoved(pos)], st, ui_st, ct);
+        step_brand(
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+        step_brand(
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+    };
+    step_brand(0.4, vec![], &mut st, &mut ui_st, &mut ct);
+    click_brand(0.5, Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0), &mut st, &mut ui_st, &mut ct);
     let opened = ctx.data(|d| {
         d.get_temp::<super::stickers_panel_ui::StickersUiState>(
             super::stickers_panel_ui::stickers_ui_state_id(),
         )
     });
     assert!(opened.is_some_and(|s| s.no_access_modal_open));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(screen.center().x, screen.center().y + 61.0));
+    click_brand(0.6, Pos2::new(screen.center().x, screen.center().y + 61.0), &mut st, &mut ui_st, &mut ct);
     let closed = ctx.data(|d| {
         d.get_temp::<super::stickers_panel_ui::StickersUiState>(
             super::stickers_panel_ui::stickers_ui_state_id(),
@@ -18195,7 +18386,7 @@ fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
     let mut st = EditorWorkspaceState::new_project("StickerAiGen", "C:/Drafts");
     let mut ui_st = EditorUiState::default();
     st.active_media_tab = MediaMainTab::Stickers;
-    st.select_sticker_child(
+    st.selected_sticker_nav = capcut_core::editor::StickerTreeSelection::GroupChild(
         capcut_core::editor::StickerTreeGroup::Stickers,
         capcut_core::editor::StickerTreeChild::StickersAiGenerated,
     );
@@ -18203,6 +18394,10 @@ fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let stk_content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + 42.0),
+        panel_rect.max,
+    );
     let step = |ctx: &egui::Context,
                 st: &mut EditorWorkspaceState,
                 ui_st: &mut EditorUiState,
@@ -18213,8 +18408,19 @@ fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
         raw.screen_rect = Some(screen);
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            super::stickers_panel_ui::show_stickers_panel_content(
+                ui,
+                stk_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -18369,19 +18575,12 @@ fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].track_index, 1);
 
-    // 2. `Yours > Favorites` displays the starred sticker & Brand stickers opens No access modal.
+    // 2. `Yours > Favorites` displays the starred sticker (`Brand stickers` removed from sidebar).
     st.select_sticker_child(
         capcut_core::editor::StickerTreeGroup::Yours,
         capcut_core::editor::StickerTreeChild::Favorites,
     );
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
-    st.select_sticker_child(
-        capcut_core::editor::StickerTreeGroup::Yours,
-        capcut_core::editor::StickerTreeChild::BrandStickers,
-    );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(screen.center().x, screen.center().y + 61.0));
 
     // 3. `Shapes` leaf: add Square PNG overlay at playhead -> auto-stacks onto overlay track 2!
     st.click_sticker_group(capcut_core::editor::StickerTreeGroup::Shapes);
@@ -18401,19 +18600,7 @@ fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.65, Pos2::new(left_x + card_size - 13.0, giphy_body_top + card_size - 13.0));
     assert_eq!(st.timeline_clips.len(), 3);
     assert_eq!(st.timeline_clips[2].track_index, 3);
-
-    // 5. `Stickers > AI generated`: Showcase + Generate deducts 4 credits & stacks overlay track 4!
-    st.select_sticker_child(
-        capcut_core::editor::StickerTreeGroup::Stickers,
-        capcut_core::editor::StickerTreeChild::StickersAiGenerated,
-    );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.75, Pos2::new(right_x - 50.0, top_y + 64.0));
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(right_x - 50.0, top_y + 178.0));
-    assert_eq!(st.generated_stickers.len(), 1);
-    assert_eq!(st.credits_balance, initial_credits - 4);
-    assert_eq!(st.timeline_clips.len(), 4);
-    assert_eq!(st.timeline_clips[3].track_index, 4);
+    let _ = (right_x, initial_credits);
 }
 
 #[test]
@@ -22575,20 +22762,35 @@ fn capcut_10_stickers_yours_brand_space_refresh_and_layout_work() {
     let mut ui_st = EditorUiState::default();
     st.brand_space_name = "doa ibu778 ruang".to_owned();
     st.active_media_tab = MediaMainTab::Stickers;
-    st.select_sticker_child(
+    st.selected_sticker_nav = capcut_core::editor::StickerTreeSelection::GroupChild(
         capcut_core::editor::StickerTreeGroup::Yours,
         capcut_core::editor::StickerTreeChild::BrandStickers,
     );
 
     let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let stk_content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + 42.0),
+        panel_rect.max,
+    );
     let mut step = |t: f64, events: Vec<egui::Event>| {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(screen);
         raw.time = Some(t);
         raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let mut out = ctx.run_ui(raw, |ui| {
-            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+            super::stickers_panel_ui::show_stickers_panel_content(
+                ui,
+                stk_content_rect,
+                &mut st,
+                &mut ui_st,
+                &icons,
+                &mut ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
         });
         out.textures_delta.clear();
     };
@@ -22717,20 +22919,42 @@ fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
     assert!(sst.cat_search.is_empty());
     assert!(!sst.cat_commercial_only);
 
-    // 2. AI generated with 0 credits blocks generation without panicking or adding entries.
+    // 2. AI generated panel with 0 credits blocks generation cleanly (verified directly since
+    //    `AI generated` is hidden from the Stickers sidebar).
     st.credits_balance = 0;
-    st.select_sticker_child(
+    st.selected_sticker_nav = capcut_core::editor::StickerTreeSelection::GroupChild(
         capcut_core::editor::StickerTreeGroup::Stickers,
         capcut_core::editor::StickerTreeChild::StickersAiGenerated,
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let stk_content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + 42.0),
+        panel_rect.max,
+    );
+    let step_ai = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::stickers_panel_ui::show_stickers_panel_content(
+                ui,
+                stk_content_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                rgb(EditorPalette::PANEL_BG),
+                uv,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    step_ai(0.2, vec![], &mut st, &mut ui_st, &mut ct);
     let gen_pos = Pos2::new(right_x - 50.0, top_y + 178.0);
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![egui::Event::PointerMoved(gen_pos)]);
-    step(
-        &ctx,
-        &mut st,
-        &mut ui_st,
-        &mut ct,
+    step_ai(0.3, vec![egui::Event::PointerMoved(gen_pos)], &mut st, &mut ui_st, &mut ct);
+    step_ai(
         0.31,
         vec![
             egui::Event::PointerMoved(gen_pos),
@@ -22741,12 +22965,11 @@ fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
                 modifiers: egui::Modifiers::NONE,
             },
         ],
-    );
-    step(
-        &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
+    );
+    step_ai(
         0.32,
         vec![
             egui::Event::PointerMoved(gen_pos),
@@ -22757,6 +22980,9 @@ fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
                 modifiers: egui::Modifiers::NONE,
             },
         ],
+        &mut st,
+        &mut ui_st,
+        &mut ct,
     );
     assert!(st.generated_stickers.is_empty());
     assert_eq!(st.credits_balance, 0);
@@ -23296,6 +23522,8 @@ fn capcut_10_stickers_capcut_10_parity_trending_filter_brand_and_undo_e2e() {
     );
     assert_eq!(st.selected_sticker_nav, StickerTreeSelection::Shapes);
 
+    // Expanding `Yours` shows only `Favorites` (`Brand stickers` removed); row `+ 32 * 2` is now
+    // the `Stickers` group header directly beneath `Favorites` (collapsing `Stickers` when clicked).
     click_at(
         &ctx,
         &mut st,
@@ -23305,6 +23533,11 @@ fn capcut_10_stickers_capcut_10_parity_trending_filter_brand_and_undo_e2e() {
         Pos2::new(panel_rect.min.x + 28.0, content_min_y + 27.0),
     );
     assert!(st.is_sticker_group_expanded(StickerTreeGroup::Yours));
+    assert_eq!(
+        st.selected_sticker_nav,
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::Favorites)
+    );
+    assert!(st.is_sticker_group_expanded(StickerTreeGroup::Stickers));
     click_at(
         &ctx,
         &mut st,
@@ -23313,10 +23546,7 @@ fn capcut_10_stickers_capcut_10_parity_trending_filter_brand_and_undo_e2e() {
         0.6,
         Pos2::new(panel_rect.min.x + 28.0, content_min_y + 27.0 + 32.0 * 2.0),
     );
-    assert_eq!(
-        st.selected_sticker_nav,
-        StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers)
-    );
+    assert!(!st.is_sticker_group_expanded(StickerTreeGroup::Stickers));
 }
 
 #[test]
@@ -31188,6 +31418,77 @@ fn text_sidebar_hides_generate_ai_font_presets_and_ai_fonts_and_normalizes_selec
             "hidden Text selection {hidden:?} must normalize back to AddText"
         );
     }
+}
+
+#[test]
+fn audio_stickers_and_adjustment_sidebars_hide_removed_items_and_normalize_selection() {
+    use capcut_core::editor::{
+        AudioTreeChild, AudioTreeGroup, AudioTreeSelection, StickerTreeChild, StickerTreeGroup,
+        StickerTreeSelection,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CleanSidebars", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(470.0, 420.0));
+
+    // 1. `Audio`: hidden `Generate` (`Seed Audio`) and `Yours > Brand music` normalize to `Music > Vlog`.
+    st.active_media_tab = MediaMainTab::Audio;
+    for hidden in [
+        AudioTreeSelection::GroupChild(AudioTreeGroup::Generate, AudioTreeChild::AudioGenerator),
+        AudioTreeSelection::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::BrandMusic),
+    ] {
+        st.selected_audio_nav = hidden;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(panel_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            st.selected_audio_nav,
+            AudioTreeSelection::default(),
+            "hidden Audio selection {hidden:?} must normalize back to Music > Vlog"
+        );
+    }
+
+    // 2. `Stickers`: hidden `Yours > Brand stickers` and `Stickers > AI generated` normalize to `Stickers > Trending`.
+    st.active_media_tab = MediaMainTab::Stickers;
+    for hidden in [
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers),
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Stickers, StickerTreeChild::StickersAiGenerated),
+    ] {
+        st.selected_sticker_nav = hidden;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(panel_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            st.selected_sticker_nav,
+            StickerTreeSelection::default(),
+            "hidden Stickers selection {hidden:?} must normalize back to Stickers > Trending"
+        );
+    }
+
+    // 3. `Adjustment`: stale nav index 2 (`LUT` before `Yours` removal) clamps cleanly into `0..=1` (`Add adjustment`, `LUT`).
+    st.active_media_tab = MediaMainTab::Adjustment;
+    let adj_nav_id = egui::Id::NULL.with("ed_adj_nav_idx");
+    ctx.data_mut(|d| d.insert_temp(adj_nav_id, 2usize));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(panel_rect);
+    let mut out = ctx.run_ui(raw, |ui| {
+        show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<usize>(adj_nav_id)),
+        Some(1),
+        "Adjustment nav index must clamp to 0..=1 after removing Yours"
+    );
 }
 
 #[test]

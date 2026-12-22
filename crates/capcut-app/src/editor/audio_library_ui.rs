@@ -293,8 +293,11 @@ pub(super) fn show_audio_left_tree(
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
 ) {
+    if state.selected_audio_nav.is_hidden_in_audio_tree() {
+        state.selected_audio_nav = AudioTreeSelection::default();
+    }
     let mut tree_row_count: usize = 0;
-    for g in AudioTreeGroup::ALL {
+    for g in AudioTreeGroup::VISIBLE {
         tree_row_count += 1;
         if state.is_audio_group_expanded(g) {
             tree_row_count += g.children().len();
@@ -318,7 +321,7 @@ pub(super) fn show_audio_left_tree(
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
-        for group in AudioTreeGroup::ALL {
+        for group in AudioTreeGroup::VISIBLE {
             let expanded = state.is_audio_group_expanded(group);
             let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
             let hit = group_rect.intersect(tree_rect);

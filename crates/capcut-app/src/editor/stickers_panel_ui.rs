@@ -194,6 +194,9 @@ pub(super) fn show_stickers_left_tree(
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
 ) {
+    if state.selected_sticker_nav.is_hidden_in_sticker_tree() {
+        state.selected_sticker_nav = StickerTreeSelection::default();
+    }
     let mut tree_row_count: usize = 0;
     let mut shapes_natural_row_idx: usize = 0;
     for g in StickerTreeGroup::ALL {

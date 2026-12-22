@@ -566,6 +566,16 @@ impl AudioTreeGroup {
         Self::Copyright,
     ];
 
+    /// Top-level groups currently shown in the `Audio` left navigation tree
+    /// (`Generate` / `Seed Audio` is hidden per user preference).
+    pub const VISIBLE: [Self; 5] = [
+        Self::Import,
+        Self::Yours,
+        Self::Music,
+        Self::SoundEffects,
+        Self::Copyright,
+    ];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -595,7 +605,7 @@ impl AudioTreeGroup {
     pub const fn children(self) -> &'static [AudioTreeChild] {
         match self {
             Self::Import | Self::Copyright => &[],
-            Self::Yours => &[AudioTreeChild::Favorites, AudioTreeChild::BrandMusic],
+            Self::Yours => &[AudioTreeChild::Favorites],
             Self::Generate => &[AudioTreeChild::AudioGenerator],
             Self::Music => &[
                 AudioTreeChild::MusicVlog,
@@ -773,6 +783,17 @@ impl AudioTreeSelection {
         }
     }
 
+    /// Returns `true` for legacy/hidden `Audio` sidebar nodes removed from the active tree
+    /// (`Generate` / `Audio generator` and `Yours > Brand music`).
+    #[must_use]
+    pub const fn is_hidden_in_audio_tree(self) -> bool {
+        matches!(
+            self,
+            Self::GroupChild(AudioTreeGroup::Generate, _)
+                | Self::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::BrandMusic)
+        )
+    }
+
     #[must_use]
     pub const fn display_label(self) -> &'static str {
         match self {
@@ -826,9 +847,8 @@ impl StickerTreeGroup {
     #[must_use]
     pub const fn children(self) -> &'static [StickerTreeChild] {
         match self {
-            Self::Yours => &[StickerTreeChild::Favorites, StickerTreeChild::BrandStickers],
+            Self::Yours => &[StickerTreeChild::Favorites],
             Self::Stickers => &[
-                StickerTreeChild::StickersAiGenerated,
                 StickerTreeChild::StickersTrending,
                 StickerTreeChild::StickersChristmas,
                 StickerTreeChild::StickersVisionBoard,
@@ -1026,6 +1046,20 @@ impl StickerTreeSelection {
             Self::GroupChild(group, _) => group,
             Self::Shapes => StickerTreeGroup::Shapes,
         }
+    }
+
+    /// Returns `true` for legacy/hidden `Stickers` sidebar nodes removed from the active tree
+    /// (`Yours > Brand stickers` and `Stickers > AI generated`).
+    #[must_use]
+    pub const fn is_hidden_in_sticker_tree(self) -> bool {
+        matches!(
+            self,
+            Self::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers)
+                | Self::GroupChild(
+                    StickerTreeGroup::Stickers,
+                    StickerTreeChild::StickersAiGenerated
+                )
+        )
     }
 
     #[must_use]
