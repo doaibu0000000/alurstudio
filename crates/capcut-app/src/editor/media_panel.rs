@@ -948,6 +948,22 @@ pub(super) const MEDIA_DRAG_CARD_BG: Color32 = Color32::from_rgb(0x21, 0x20, 0x2
 pub(super) const MEDIA_DRAG_CARD_BORDER: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
 pub(super) const MEDIA_DRAG_CIRCLE_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
 
+/// Computes the floating `48px` Audio row drag ghost rect centered horizontally around `pointer.x`
+/// with the `NoDrop` cursor anchored near the lower edge (`rel_x = 0.50`, `rel_y = 0.82`, measured
+/// 1:1 from CapCut 10.0 `82aa00d5.png`).
+#[must_use]
+pub(super) fn compute_audio_row_drag_ghost_rect(pointer: Pos2, row_width: f32) -> Rect {
+    let card_w = row_width.clamp(220.0, 380.0).round();
+    let card_h = 48.0_f32;
+    Rect::from_min_size(
+        Pos2::new(
+            (pointer.x - card_w * 0.5).round(),
+            (pointer.y - card_h * 0.82).round(),
+        ),
+        Vec2::new(card_w, card_h),
+    )
+}
+
 /// Media category icon chips shown inside CapCut `DragFllowItem.qml` when `isIconMode` is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaDragTypeChipKind {
@@ -1279,21 +1295,13 @@ pub(super) fn paint_media_drag_preview(
         return;
     }
 
-    // CapCut 10.0 `MusicBaseNewItem.qml` floating `48px` Audio row drag ghost:
+    // CapCut 10.0 `MusicBaseNewItem.qml` floating `48px` Audio row drag ghost (`82aa00d5.png`):
     // `#3B3B3B` card with `2px #00C1CD` border (`r=8`), `#1E1E1E` `32×32` note icon,
     // white title, muted duration, and cyan `#00C1CD` `+` button on the right.
     if item_count == 1
         && let Some(ref aud_vis) = ui_state.dragging_audio_row
     {
-        let card_w = aud_vis.width.clamp(220.0, 380.0).round();
-        let card_h = 48.0_f32;
-        let rect = Rect::from_min_size(
-            Pos2::new(
-                (pointer.x - card_w * 0.25).round(),
-                (pointer.y - card_h * 0.5).round(),
-            ),
-            Vec2::new(card_w, card_h),
-        );
+        let rect = compute_audio_row_drag_ghost_rect(pointer, aud_vis.width);
         let area_rect = rect.expand(6.0);
         ui.scope_builder(
             egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),

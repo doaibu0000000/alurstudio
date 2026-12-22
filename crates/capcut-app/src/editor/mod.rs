@@ -1638,6 +1638,24 @@ pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPa
 
 /// Renders the full CapCut 9.9-matched Editor workspace inside `ui` and returns any navigation command.
 #[allow(clippy::too_many_arguments)]
+/// Resolves whether the active media drag cursor should show `cursor_drag_copy` (`arrow + [+]`)
+/// instead of `CursorIcon::NoDrop` (`⊘`).
+/// CapCut 10.0 (`82aa00d5.png` vs `65c99dba.png`): dragging an `Audio > Import` row only accepts
+/// drops on the Timeline (showing red `⊘` over Panel 1 / Details / Player), whereas general Media
+/// cards also allow drops within Panel 1.
+#[must_use]
+fn is_valid_media_drag_drop_target(
+    dragging_audio_row: bool,
+    over_timeline: bool,
+    over_media: bool,
+) -> bool {
+    if dragging_audio_row {
+        over_timeline
+    } else {
+        over_timeline || over_media
+    }
+}
+
 pub fn show_editor_workspace(
     ui: &mut egui::Ui,
     state: &mut EditorWorkspaceState,
@@ -2021,7 +2039,11 @@ pub fn show_editor_workspace(
                 }
             }
         } else {
-            if over_timeline || over_media {
+            if is_valid_media_drag_drop_target(
+                ui_state.dragging_audio_row.is_some(),
+                over_timeline,
+                over_media,
+            ) {
                 ui.ctx()
                     .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
             } else {

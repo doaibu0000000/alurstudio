@@ -17747,6 +17747,85 @@ fn capcut_10_audio_import_row_hover_cursor_cyan_add_tooltip_and_no_duplicate() {
 }
 
 #[test]
+fn capcut_10_audio_drag_nodrop_outside_timeline_drag_copy_inside_and_ghost_anchor() {
+    // 1. Drop-target cursor routing (`82aa00d5.png` vs `65c99dba.png`):
+    //    Audio row drag shows `NoDrop` over Panel 1 / Details / Player and `cursor_drag_copy` only over Timeline.
+    assert!(!is_valid_media_drag_drop_target(true, false, true));
+    assert!(!is_valid_media_drag_drop_target(true, false, false));
+    assert!(is_valid_media_drag_drop_target(true, true, false));
+    assert!(is_valid_media_drag_drop_target(false, false, true));
+    assert!(is_valid_media_drag_drop_target(false, true, false));
+
+    // 2. Floating 48px Audio row ghost centers horizontally over the red NoDrop cursor near bottom edge.
+    let ptr = Pos2::new(260.0, 216.0);
+    let ghost = super::media_panel::compute_audio_row_drag_ghost_rect(ptr, 340.0);
+    assert_eq!(ghost.width(), 340.0);
+    assert_eq!(ghost.height(), 48.0);
+    let rel_x = (ptr.x - ghost.min.x) / ghost.width();
+    let rel_y = (ptr.y - ghost.min.y) / ghost.height();
+    assert!((rel_x - 0.5).abs() <= 0.02, "expected centered rel_x (~0.5), got {rel_x}");
+    assert!((rel_y - 0.82).abs() <= 0.05, "expected lower-edge rel_y (~0.82), got {rel_y}");
+
+    // 3. End-to-end workspace frame verification: dragging Audio row over Panel 1 yields CursorIcon::NoDrop,
+    //    and moving onto the Timeline canvas switches to `cursor_drag_copy`.
+    let ctx = egui::Context::default();
+    let sidebar_icons = crate::svg_icons::SidebarIconTextures::load(&ctx);
+    let mut icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioDragCursor", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Import);
+    let audio_id = st.add_imported_media(
+        "C:/tmp/drag_cursor.wav".to_owned(),
+        "Extracted20261222-2".to_owned(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "20:03:39".to_owned(),
+    );
+    ui_st.dragging_media_id = Some(audio_id);
+    ui_st.dragging_media_ids = vec![audio_id];
+    ui_st.dragging_audio_row = Some(super::audio_library_ui::AudioRowDragVisual {
+        width: 340.0,
+        title: "Extracted20261222-2".to_owned(),
+        duration_label: "00:40".to_owned(),
+    });
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let mut run_drag_at = |t: f64, pos: Pos2| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_editor_workspace(ui, &mut st, &mut ui_st, None, &sidebar_icons, &mut icons, &mut ct, false);
+        });
+        out.textures_delta.clear();
+        (out.platform_output.cursor_icon, out.platform_output.cursor_image.is_some())
+    };
+
+    // Over Panel 1 (`Audio > Import`): must show `CursorIcon::NoDrop` with no custom drag-copy image.
+    let (cur_panel1, img_panel1) = run_drag_at(0.05, Pos2::new(260.0, 210.0));
+    assert_eq!(cur_panel1, CursorIcon::NoDrop);
+    assert!(!img_panel1);
+
+    // Over Timeline canvas: must switch to custom `cursor_drag_copy` image.
+    let (_, img_timeline) = run_drag_at(0.10, Pos2::new(320.0, 520.0));
+    assert!(img_timeline, "dragging Audio row over Timeline must activate cursor_drag_copy");
+}
+
+#[test]
 fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
