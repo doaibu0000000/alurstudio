@@ -3348,11 +3348,16 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     );
     assert!(TextEffectCategory::Trending.has_none_tile());
     assert!(TextEffectCategory::Classic.has_none_tile());
-    assert!(!TextEffectCategory::Christmas.has_none_tile());
+    assert!(TextEffectCategory::Christmas.has_none_tile());
+    assert!(TextEffectCategory::ALL.iter().all(|c| c.has_none_tile()));
     assert_eq!(style.text_effect_index, None);
-    style.text_effect_index = Some(2);
+    assert_eq!(style.text_effect_asset_id, None);
+    style.apply_text_effect_asset(Some(2), Some("7551385749896039741".to_owned()));
+    assert_eq!(style.text_effect_index, Some(2));
+    assert_eq!(style.text_effect_asset_id.as_deref(), Some("7551385749896039741"));
     style.reset_text_effect();
     assert_eq!(style.text_effect_index, None);
+    assert_eq!(style.text_effect_asset_id, None);
 
     // `Text > Effects` Trending & Christmas catalog + search/commercial filters.
     let trending = text_effects_matching(Some(TextEffectCategory::Trending), "", false);

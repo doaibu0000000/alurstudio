@@ -1427,7 +1427,10 @@ impl TextEffectCategory {
 
     #[must_use]
     pub const fn has_none_tile(self) -> bool {
-        matches!(self, Self::Trending | Self::Classic)
+        // CapCut Desktop 10.0 `FlowerSettingSubView.qml` displays the Clear `⊘` card at slot 0
+        // across all 6 Inspector categories (`Trending`, `Christmas`, `New Year`, `Classic`, `NEW`, `Hits`).
+        let _ = self;
+        true
     }
 }
 
@@ -3738,8 +3741,10 @@ pub struct CaptionStyle {
     pub bubble_style_index: Option<usize>,
     /// Optional CapCut Desktop 10.0 `Text > Bubble` resource ID (e.g. `"7446994129516596485"`).
     pub bubble_asset_id: Option<String>,
-    /// Selected index into `TEXT_EFFECT_PRESETS` (`None` = clear `⊘`).
+    /// Selected index into `TEXT_EFFECT_PRESETS` or live CapCut Effects catalog (`None` = clear `⊘`).
     pub text_effect_index: Option<usize>,
+    /// Optional CapCut Desktop 10.0 `Text > Effects` resource ID (e.g. `"7551385749896039741"`).
+    pub text_effect_asset_id: Option<String>,
     /// Selected `In` animation ID (`None` = None `⊘`) + entrance duration (`0.1..=5.0s`).
     pub in_anim_id: Option<String>,
     pub in_anim_duration_secs: f32,
@@ -3839,6 +3844,7 @@ impl Default for CaptionStyle {
             bubble_style_index: None,
             bubble_asset_id: None,
             text_effect_index: None,
+            text_effect_asset_id: None,
             in_anim_id: None,
             in_anim_duration_secs: 0.5,
             out_anim_id: None,
@@ -4041,11 +4047,19 @@ impl CaptionStyle {
     pub fn apply_text_effect(&mut self, index: Option<usize>) {
         self.text_effect_index =
             index.and_then(|i| (i < TEXT_EFFECT_PRESETS.len()).then_some(i));
+        self.text_effect_asset_id = None;
+    }
+
+    /// Applies or clears a live CapCut 10.0 `Text > Effects` catalog entry with its asset ID.
+    pub fn apply_text_effect_asset(&mut self, index: Option<usize>, asset_id: Option<String>) {
+        self.text_effect_index = index;
+        self.text_effect_asset_id = asset_id;
     }
 
     /// Clears the active `Text > Effects` preset without altering unrelated properties.
     pub fn reset_text_effect(&mut self) {
         self.text_effect_index = None;
+        self.text_effect_asset_id = None;
     }
 
     /// Sets the active `In` / `Out` / `Loop` animation ID (`None` = `None`) and defaults duration if unset.

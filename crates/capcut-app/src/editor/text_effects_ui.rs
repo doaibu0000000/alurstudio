@@ -1,9 +1,15 @@
 //! CapCut 10.0 `Text > Effects` Inspector subtab (`text_effects_ui.rs`).
 //!
-//! Renders the search input (`Search for text effects/style`), `[★]` Favorites toggle & empty
-//! state (`No favorites yet`), scrollable/expandable category pills (`Trending`, `Christmas`,
-//! `New Year`, `Classic`, `NEW`, `Hits`), Commercial filter icon, and the 4-column stylized `ART`
-//! effect gallery.
+//! Matches CapCut Desktop 10.0 (`FlowerSettingSubView.qml` + `FlowerItemInfoView.qml` +
+//! `TextFlowerThirdTabList.qml` + `materialCollectEmptyItemView.qml`):
+//! - Top search bar (`Search for text effects/style`)
+//! - Scrollable/expandable pill bar (`[★]`, `Trending`, `Christmas 🎄`, `New Year🎆`, `Classic`,
+//!   `NEW`, `Hits`) with horizontal fade masks & auto-scroll when collapsed, 2-row wrap + hairline
+//!   divider when expanded
+//! - Right-side `[funnel]` Commercial dropdown (`All` / `Commercial` with cyan `✓`) & `[▾/▴]` expand
+//! - 4-column `62×62` (`gap=16`) gallery backed by live CapCut 1,016-effect catalog + WebP thumbnails
+//!   (gracefully falling back to procedural `TEXT_EFFECT_PRESETS` when CapCut is not installed)
+//! - Top-left VIP `[◆]` (`voiceover_vip_subscribed`) & bottom-right dark-circle `[☆]` favorite button.
 
 use std::collections::HashSet;
 
@@ -16,8 +22,13 @@ use timeline::{
     TextEffectStyleKind, text_effects_matching,
 };
 
+use super::text_bubble_ui::bubble_grid_metrics;
+use super::text_effects_catalog_win::{
+    capcut_text_effects_catalog, with_text_effect_thumb_cache, CapCutTextEffectEntry,
+};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::editor_icons::EditorIconTextures;
 
 /// Temp storage ID for `TextEffectsUiState` (exposed for deterministic Inspector UI tests).
 pub(super) fn text_effects_ui_state_id() -> egui::Id {
@@ -31,6 +42,7 @@ pub(super) struct TextEffectsUiState {
     pub active_category: TextEffectCategory,
     pub favorites_only: bool,
     pub commercial_only: bool,
+    pub filter_open: bool,
     pub categories_expanded: bool,
     pub category_scroll_x: f32,
     pub scroll_y: f32,
@@ -45,6 +57,7 @@ impl Default for TextEffectsUiState {
             active_category: TextEffectCategory::Trending,
             favorites_only: false,
             commercial_only: false,
+            filter_open: false,
             categories_expanded: false,
             category_scroll_x: 0.0,
             scroll_y: 0.0,
@@ -54,18 +67,20 @@ impl Default for TextEffectsUiState {
     }
 }
 
-/// Renders the CapCut 10.0 `Text > Effects` Inspector subtab inside `main_rect`.
+/// Renders the CapCut 10.0 `Text > Effects` Inspector subtab inside `main_rect`
+/// (`FlowerSettingSubView.qml` + `TextFlowerThirdTabList.qml`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show_text_effects_subtab(
     ui: &mut egui::Ui,
     main_rect: Rect,
     sub_bar_bottom: f32,
     state: &mut EditorWorkspaceState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     is_text: bool,
 ) {
-    let pad_x = 14.0;
+    let pad_x = 12.0;
     let left_x = (main_rect.min.x + pad_x).round();
     let right_x = (main_rect.max.x - pad_x).round();
     let inner_w = (right_x - left_x).max(160.0);
@@ -91,9 +106,10 @@ pub(super) fn show_text_effects_subtab(
         state.caption_style.clone()
     };
     let active_effect_idx = cur_style.text_effect_index;
+    let active_asset_id = cur_style.text_effect_asset_id.clone();
 
-    // 1. Hairline below `Basic | Bubble | Effects` + `Search for text effects/style` box (`f_001.png`).
-    let div_y = (sub_bar_bottom + 10.0).round();
+    // 1. Hairline below `Basic | Bubble | Effects` (`#373737`) + `Search for text effects/style` box.
+    let div_y = (sub_bar_bottom + 12.0).round();
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(left_x, div_y), Vec2::new(inner_w, 1.0)),
         CornerRadius::ZERO,
@@ -101,29 +117,29 @@ pub(super) fn show_text_effects_subtab(
     );
 
     let search_rect = Rect::from_min_size(
-        Pos2::new(left_x, (div_y + 10.0).round()),
-        Vec2::new(inner_w, 28.0),
+        Pos2::new(left_x, (div_y + 12.0).round()),
+        Vec2::new(inner_w, 26.0),
     );
-    let search_bg = Color32::from_rgb(0x1D, 0x1D, 0x20);
+    let search_bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
     ui.painter().rect(
         search_rect,
-        CornerRadius::same(6),
+        CornerRadius::same(4),
         search_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x32, 0x32, 0x36)),
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3A)),
         StrokeKind::Inside,
     );
     paint_search_loupe(
         ui.painter(),
-        Pos2::new((search_rect.min.x + 14.0).round(), search_rect.center().y.round()),
-        5.0,
-        Color32::from_rgb(0x7C, 0x7C, 0x84),
+        Pos2::new((search_rect.min.x + 13.0).round(), search_rect.center().y.round()),
+        4.6,
+        Color32::from_rgb(0x76, 0x76, 0x7E),
     );
 
     let has_query = !fx_state.search_query.is_empty();
     let clear_reserve = if has_query { 22.0 } else { 8.0 };
     let text_edit_rect = Rect::from_min_max(
-        Pos2::new(search_rect.min.x + 25.0, search_rect.min.y + 4.0),
-        Pos2::new(search_rect.max.x - clear_reserve, search_rect.max.y - 4.0),
+        Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 3.0),
+        Pos2::new(search_rect.max.x - clear_reserve, search_rect.max.y - 3.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(text_edit_rect), |sub_ui| {
         sub_ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
@@ -140,7 +156,7 @@ pub(super) fn show_text_effects_subtab(
                 .hint_text(
                     egui::RichText::new("Search for text effects/style")
                         .size(11.0)
-                        .color(Color32::from_rgb(0x72, 0x72, 0x7A)),
+                        .color(Color32::from_rgb(0x76, 0x76, 0x7E)),
                 ),
         );
     });
@@ -177,15 +193,16 @@ pub(super) fn show_text_effects_subtab(
         }
     }
 
-    // 2. Category / Favorites / Commercial / Expand drawer toolbar (`f_001.png`, `f_039.png`, `f_042.png`).
-    let bar_top = (search_rect.max.y + 12.0).round();
-    let btn_sz = 22.0;
+    // 2. Category pill bar (`[★]`, `Trending`, `Christmas 🎄`, `New Year🎆`, `Classic`, `NEW`, `Hits`)
+    //    + right-side `[funnel]` (opens `All`/`Commercial` popup) & `[▾/▴]` expand (`24×24`, `r=4`).
+    let bar_top = (search_rect.max.y + 14.0).round();
+    let btn_sz = 24.0;
     let expand_rect = Rect::from_min_size(
         Pos2::new((right_x - btn_sz).round(), bar_top),
         Vec2::new(btn_sz, btn_sz),
     );
     let commercial_rect = Rect::from_min_size(
-        Pos2::new((expand_rect.min.x - 6.0 - btn_sz).round(), bar_top),
+        Pos2::new((expand_rect.min.x - 8.0 - btn_sz).round(), bar_top),
         Vec2::new(btn_sz, btn_sz),
     );
 
@@ -197,24 +214,29 @@ pub(super) fn show_text_effects_subtab(
     if comm_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let comm_bg = if fx_state.commercial_only {
-        Color32::from_rgb(0x1E, 0x35, 0x38)
-    } else if comm_resp.hovered() {
-        Color32::from_rgb(0x3B, 0x3B, 0x40)
+    let comm_bg = if fx_state.filter_open || comm_resp.hovered() {
+        Color32::from_rgb(0x46, 0x46, 0x4A)
+    } else if fx_state.commercial_only {
+        Color32::from_rgb(0x1E, 0x35, 0x3A)
     } else {
-        Color32::from_rgb(0x2D, 0x2D, 0x31)
+        Color32::from_rgb(0x38, 0x38, 0x3C)
     };
     ui.painter()
-        .rect_filled(commercial_rect, CornerRadius::same(5), comm_bg);
-    let comm_fg = if fx_state.commercial_only {
+        .rect_filled(commercial_rect, CornerRadius::same(4), comm_bg);
+    let funnel_tint = if fx_state.commercial_only {
         rgb(EditorPalette::BRAND_CYAN)
     } else {
-        Color32::from_rgb(0xD8, 0xD8, 0xDE)
+        Color32::WHITE
     };
-    paint_commercial_funnel(ui.painter(), commercial_rect.center(), comm_fg);
+    let funnel_r = Rect::from_center_size(commercial_rect.center().round(), Vec2::new(14.0, 10.0));
+    ui.painter().image(
+        editor_icons.filter_funnel_icon.id(),
+        funnel_r,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        funnel_tint,
+    );
     if comm_resp.clicked() {
-        fx_state.commercial_only = !fx_state.commercial_only;
-        fx_state.scroll_y = 0.0;
+        fx_state.filter_open = !fx_state.filter_open;
     }
 
     let exp_resp = ui.interact(
@@ -226,188 +248,284 @@ pub(super) fn show_text_effects_subtab(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let exp_bg = if exp_resp.hovered() {
-        Color32::from_rgb(0x3B, 0x3B, 0x40)
+        Color32::from_rgb(0x46, 0x46, 0x4A)
     } else {
-        Color32::from_rgb(0x2D, 0x2D, 0x31)
+        Color32::from_rgb(0x38, 0x38, 0x3C)
     };
     ui.painter()
-        .rect_filled(expand_rect, CornerRadius::same(5), exp_bg);
+        .rect_filled(expand_rect, CornerRadius::same(4), exp_bg);
     paint_drawer_chevron(
         ui.painter(),
         expand_rect.center(),
         fx_state.categories_expanded,
-        Color32::from_rgb(0xD8, 0xD8, 0xDE),
+        Color32::from_rgb(0xE8, 0xE8, 0xEE),
     );
     if exp_resp.clicked() {
         fx_state.categories_expanded = !fx_state.categories_expanded;
+        fx_state.filter_open = false;
     }
 
-    // Favorites `[★]` toggle pill at left of toolbar row.
-    let fav_rect = Rect::from_min_size(Pos2::new(left_x, bar_top), Vec2::new(28.0, btn_sz));
-    let fav_resp = ui.interact(
-        fav_rect,
-        egui::Id::NULL.with("ed_cap_text_effects_favorites_btn"),
-        Sense::click(),
-    );
-    if fav_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    // Pill definitions (`TextFlowerThirdTabList.qml`: `[★]` is item 0 inside the scrollable/wrapping
+    // flow so clicking `New Year🎆` smoothly scrolls `[★]` off-left, and expanding wraps neatly into
+    // Row 1 (`[★]`, `Trending`, `Christmas 🎄`) + Row 2 (`New Year🎆`, `Classic`, `NEW`, `Hits`)).
+    #[derive(Clone, Copy)]
+    enum PillItem {
+        Favorites,
+        Category(TextEffectCategory),
     }
-    let fav_bg = if fx_state.favorites_only {
-        Color32::from_rgb(0x3D, 0x3D, 0x42)
-    } else if fav_resp.hovered() {
-        Color32::from_rgb(0x33, 0x33, 0x37)
-    } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2E)
-    };
-    ui.painter()
-        .rect_filled(fav_rect, CornerRadius::same(11), fav_bg);
-    if fx_state.favorites_only {
-        ui.painter().rect_stroke(
-            fav_rect,
-            CornerRadius::same(11),
-            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
-            StrokeKind::Inside,
-        );
-    }
-    let star_col = if fx_state.favorites_only {
-        rgb(EditorPalette::BRAND_CYAN)
-    } else {
-        Color32::from_rgb(0xD0, 0xD0, 0xD6)
-    };
-    paint_star_glyph(ui.painter(), fav_rect.center(), 5.5, star_col, true);
-    if fav_resp.clicked() {
-        fx_state.favorites_only = !fx_state.favorites_only;
-        fx_state.scroll_y = 0.0;
-    }
-
-    // Category pill strip: single-row scrollable (collapsed) or multi-row wrap (expanded, `f_039.png`).
-    let strip_left = (fav_rect.max.x + 8.0).round();
-    let strip_right = (commercial_rect.min.x - 8.0).round();
-    let pill_gap = 6.0;
-    let pill_widths: Vec<f32> = TextEffectCategory::ALL
-        .iter()
-        .map(|cat| match cat {
-            TextEffectCategory::Trending => 68.0,
-            TextEffectCategory::Christmas => 84.0,
-            TextEffectCategory::NewYear => 82.0,
-            TextEffectCategory::Classic => 58.0,
-            TextEffectCategory::New => 48.0,
-            TextEffectCategory::Hits => 46.0,
-        })
-        .collect();
+    let pill_items: [(PillItem, f32); 7] = [
+        (PillItem::Favorites, 34.0),
+        (PillItem::Category(TextEffectCategory::Trending), 72.0),
+        (PillItem::Category(TextEffectCategory::Christmas), 96.0),
+        (PillItem::Category(TextEffectCategory::NewYear), 90.0),
+        (PillItem::Category(TextEffectCategory::Classic), 62.0),
+        (PillItem::Category(TextEffectCategory::New), 50.0),
+        (PillItem::Category(TextEffectCategory::Hits), 46.0),
+    ];
+    let pill_gap = 8.0;
+    let strip_left = left_x;
+    let strip_right = (commercial_rect.min.x - 10.0).round();
 
     let mut style_changed = false;
-    let toolbar_bottom = if fx_state.categories_expanded {
-        // Wrap pills across rows cleanly: Row 1 up to `strip_right`, Row 2 starts at `left_x`.
+    let prev_caps_for_undo = if is_text {
+        Some(state.caption_clips.clone())
+    } else {
+        None
+    };
+
+    let grid_top = if fx_state.categories_expanded {
+        // Expanded 2-row flow (`0eb69bf7.png`): Row 1 stops left of `[funnel]`/`[▴]`, Row 2 uses full width.
         let mut px = strip_left;
         let mut py = bar_top;
-        for (i, &cat) in TextEffectCategory::ALL.iter().enumerate() {
-            let pw = pill_widths[i];
+        for (item, pw) in pill_items {
             let max_rx = if py <= bar_top + 1.0 { strip_right } else { right_x };
-            if px + pw > max_rx && px > left_x + 1.0 {
-                px = left_x;
-                py += btn_sz + 8.0;
+            if px + pw > max_rx && px > strip_left + 1.0 {
+                px = strip_left;
+                py += btn_sz + 10.0;
             }
             let pr = Rect::from_min_size(Pos2::new(px.round(), py.round()), Vec2::new(pw, btn_sz));
-            if paint_category_pill(
-                ui,
-                pr,
-                cat,
-                !fx_state.favorites_only && fx_state.active_category == cat,
-                cleartype_text,
-            ) {
-                fx_state.active_category = cat;
-                fx_state.favorites_only = false;
+            let clicked = match item {
+                PillItem::Favorites => paint_favorites_pill_in(ui, pr, pr, fx_state.favorites_only),
+                PillItem::Category(cat) => paint_category_pill_in(
+                    ui,
+                    pr,
+                    pr,
+                    cat,
+                    !fx_state.favorites_only && fx_state.active_category == cat,
+                    cleartype_text,
+                ),
+            };
+            if clicked {
+                match item {
+                    PillItem::Favorites => fx_state.favorites_only = true,
+                    PillItem::Category(cat) => {
+                        fx_state.active_category = cat;
+                        fx_state.favorites_only = false;
+                    }
+                }
                 fx_state.scroll_y = 0.0;
             }
             px += pw + pill_gap;
         }
-        py + btn_sz + 10.0
+        // Subtle horizontal divider ONLY when expanded (`TextFlowerThirdTabList.qml:357-366`).
+        let exp_div_y = (py + btn_sz + 12.0).round();
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(left_x, exp_div_y), Vec2::new(inner_w, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x37, 0x37, 0x37),
+        );
+        exp_div_y + 12.0
     } else {
         let strip_w = (strip_right - strip_left).max(40.0);
-        let strip_rect = Rect::from_min_size(Pos2::new(strip_left, bar_top), Vec2::new(strip_w, btn_sz));
-        let total_w: f32 = pill_widths.iter().sum::<f32>()
-            + pill_gap * ((TextEffectCategory::ALL.len().saturating_sub(1)) as f32);
+        let strip_rect =
+            Rect::from_min_size(Pos2::new(strip_left, bar_top), Vec2::new(strip_w, btn_sz));
+        let total_w: f32 = pill_items.iter().map(|(_, w)| *w).sum::<f32>()
+            + pill_gap * ((pill_items.len().saturating_sub(1)) as f32);
         let max_sx = (total_w - strip_w).max(0.0);
-        if ui.rect_contains_pointer(strip_rect) && max_sx > 0.0 {
+
+        if ui.rect_contains_pointer(strip_rect) && max_sx > 0.0 && !fx_state.filter_open {
             let dx = ui.input(|i| i.smooth_scroll_delta.x - i.smooth_scroll_delta.y * 0.5);
             fx_state.category_scroll_x = (fx_state.category_scroll_x - dx).clamp(0.0, max_sx);
         } else {
             fx_state.category_scroll_x = fx_state.category_scroll_x.clamp(0.0, max_sx);
         }
+
+        let mut auto_scroll_target: Option<(f32, f32)> = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |row_ui| {
             row_ui.set_clip_rect(strip_rect);
-            let mut px = strip_left - fx_state.category_scroll_x;
-            for (i, &cat) in TextEffectCategory::ALL.iter().enumerate() {
-                let pw = pill_widths[i];
+            let mut rel_x = 0.0_f32;
+            for (item, pw) in pill_items {
+                let px = strip_left + rel_x - fx_state.category_scroll_x;
                 let pr = Rect::from_min_size(Pos2::new(px.round(), bar_top), Vec2::new(pw, btn_sz));
                 if pr.max.x >= strip_rect.min.x && pr.min.x <= strip_rect.max.x {
                     let vis = pr.intersect(strip_rect);
-                    let selected = !fx_state.favorites_only && fx_state.active_category == cat;
-                    if paint_category_pill_in(row_ui, pr, vis, cat, selected, cleartype_text) {
-                        fx_state.active_category = cat;
-                        fx_state.favorites_only = false;
+                    let clicked = match item {
+                        PillItem::Favorites => {
+                            paint_favorites_pill_in(row_ui, pr, vis, fx_state.favorites_only)
+                        }
+                        PillItem::Category(cat) => paint_category_pill_in(
+                            row_ui,
+                            pr,
+                            vis,
+                            cat,
+                            !fx_state.favorites_only && fx_state.active_category == cat,
+                            cleartype_text,
+                        ),
+                    };
+                    if clicked {
+                        match item {
+                            PillItem::Favorites => fx_state.favorites_only = true,
+                            PillItem::Category(cat) => {
+                                fx_state.active_category = cat;
+                                fx_state.favorites_only = false;
+                            }
+                        }
                         fx_state.scroll_y = 0.0;
+                        auto_scroll_target = Some((rel_x, rel_x + pw));
                     }
                 }
-                px += pw + pill_gap;
+                rel_x += pw + pill_gap;
+            }
+            // Soft edge fade gradients (`TextFlowerThirdTabList.qml:248-302`: 14px mask on clipped ends).
+            if fx_state.category_scroll_x > 1.0 {
+                paint_horizontal_fade_mask(
+                    row_ui.painter(),
+                    Rect::from_min_size(strip_rect.min, Vec2::new(14.0, btn_sz)),
+                    panel_bg,
+                    true,
+                );
+            }
+            if fx_state.category_scroll_x < max_sx - 1.0 {
+                paint_horizontal_fade_mask(
+                    row_ui.painter(),
+                    Rect::from_min_size(
+                        Pos2::new(strip_rect.max.x - 16.0, strip_rect.min.y),
+                        Vec2::new(16.0, btn_sz),
+                    ),
+                    panel_bg,
+                    false,
+                );
             }
         });
-        bar_top + btn_sz + 10.0
+
+        // CapCut `scrollToCategoryButtonShow`: ensure newly clicked pill is fully visible.
+        if let Some((start_w, end_w)) = auto_scroll_target {
+            if start_w < fx_state.category_scroll_x {
+                fx_state.category_scroll_x = start_w.clamp(0.0, max_sx);
+            } else if end_w > fx_state.category_scroll_x + strip_w {
+                fx_state.category_scroll_x = (end_w - strip_w).clamp(0.0, max_sx);
+            }
+        }
+        (bar_top + btn_sz + 14.0).round()
     };
 
-    let grid_div_y = toolbar_bottom.round();
-    ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(left_x, grid_div_y), Vec2::new(inner_w, 1.0)),
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x30, 0x30, 0x34),
-    );
+    // 3. Build filtered item list (live CapCut 1,016-effect catalog when installed; fallback `TEXT_EFFECT_PRESETS`).
+    let live_catalog = capcut_text_effects_catalog();
+    let use_live_catalog = !live_catalog.is_empty();
+    let q_lower = fx_state.search_query.trim().to_ascii_lowercase();
+    let searching = !q_lower.is_empty();
 
-    // 3. Filtered preset items + 4-column effect grid (`f_001.png`..`f_073.png`).
-    let cat_filter = if fx_state.favorites_only || !fx_state.search_query.trim().is_empty() {
-        None
+    enum FxGridSlot {
+        Clear,
+        Live(&'static CapCutTextEffectEntry),
+        Fallback(usize),
+    }
+
+    let mut grid_items: Vec<FxGridSlot> = Vec::new();
+    let include_none = !fx_state.favorites_only && !searching && !fx_state.commercial_only;
+    if use_live_catalog {
+        let mut matched_live: Vec<&'static CapCutTextEffectEntry> = Vec::new();
+        let mut seen_ids: HashSet<&'static str> = HashSet::new();
+        for entry in live_catalog {
+            if fx_state.commercial_only && !entry.commercial_free {
+                continue;
+            }
+            if fx_state.favorites_only {
+                if !state.is_text_effect_favorite(&entry.effect_id) {
+                    continue;
+                }
+                if searching && !entry.title.to_ascii_lowercase().contains(&q_lower) {
+                    continue;
+                }
+                if !seen_ids.insert(entry.effect_id.as_str()) {
+                    continue;
+                }
+                matched_live.push(entry);
+            } else if searching {
+                if !entry.title.to_ascii_lowercase().contains(&q_lower) {
+                    continue;
+                }
+                if !seen_ids.insert(entry.effect_id.as_str()) {
+                    continue;
+                }
+                matched_live.push(entry);
+            } else if entry.category == fx_state.active_category {
+                matched_live.push(entry);
+            }
+        }
+        if include_none && !matched_live.is_empty() {
+            grid_items.push(FxGridSlot::Clear);
+        }
+        grid_items.extend(matched_live.into_iter().map(FxGridSlot::Live));
     } else {
-        Some(fx_state.active_category)
-    };
-    let matches: Vec<(usize, &'static TextEffectSpec)> =
-        text_effects_matching(cat_filter, &fx_state.search_query, fx_state.commercial_only)
-            .into_iter()
-            .filter(|(idx, _)| !fx_state.favorites_only || fx_state.favorites.contains(idx))
-            .collect();
+        let cat_filter = if fx_state.favorites_only || searching {
+            None
+        } else {
+            Some(fx_state.active_category)
+        };
+        let matches: Vec<(usize, &'static TextEffectSpec)> =
+            text_effects_matching(cat_filter, &fx_state.search_query, fx_state.commercial_only)
+                .into_iter()
+                .filter(|(idx, _)| !fx_state.favorites_only || fx_state.favorites.contains(idx))
+                .collect();
+        if include_none && !matches.is_empty() {
+            grid_items.push(FxGridSlot::Clear);
+        }
+        grid_items.extend(matches.into_iter().map(|(idx, _)| FxGridSlot::Fallback(idx)));
+    }
 
     let grid_rect = Rect::from_min_max(
-        Pos2::new(left_x, grid_div_y + 10.0),
-        Pos2::new(right_x, (main_rect.max.y - 4.0).max(grid_div_y + 60.0)),
+        Pos2::new(main_rect.min.x, grid_top),
+        Pos2::new(main_rect.max.x, (main_rect.max.y - 2.0).max(grid_top + 60.0)),
     );
-    if fx_state.favorites_only && matches.is_empty() {
-        paint_empty_favorites_state(ui, grid_rect, cleartype_text, panel_bg, "No favorites yet");
-    } else if matches.is_empty() {
-        paint_empty_favorites_state(ui, grid_rect, cleartype_text, panel_bg, "No effects found");
-    } else {
-        let include_none = !fx_state.favorites_only
-            && fx_state.search_query.trim().is_empty()
-            && !fx_state.commercial_only
-            && fx_state.active_category.has_none_tile();
-        let mut grid_items: Vec<Option<usize>> = Vec::with_capacity(matches.len() + 1);
-        if include_none {
-            grid_items.push(None);
-        }
-        grid_items.extend(matches.into_iter().map(|(idx, _)| Some(idx)));
 
+    if fx_state.favorites_only && grid_items.is_empty() {
+        paint_empty_favorites_state_with_icons(
+            ui,
+            grid_rect,
+            Some(editor_icons),
+            cleartype_text,
+            panel_bg,
+            "No favorites yet",
+        );
+    } else if grid_items.is_empty() {
+        paint_empty_favorites_state_with_icons(
+            ui,
+            grid_rect,
+            Some(editor_icons),
+            cleartype_text,
+            panel_bg,
+            "No effects found",
+        );
+    } else {
         const COLS: usize = 4;
-        let gap = 8.0;
-        let card_sz = ((inner_w - 8.0 - 3.0 * gap) / (COLS as f32))
-            .floor()
-            .clamp(42.0, 68.0);
-        let row_pitch = card_sz + gap;
+        let avail_grid_w = (right_x - left_x - 8.0).max(160.0);
+        let (card_sz, col_gap, row_gap) = bubble_grid_metrics(avail_grid_w);
+        let row_pitch = card_sz + row_gap;
         let total_rows = grid_items.len().div_ceil(COLS);
         let content_h = if total_rows == 0 {
             0.0
         } else {
-            (total_rows as f32) * card_sz + ((total_rows - 1) as f32) * gap
+            (total_rows as f32) * card_sz + ((total_rows - 1) as f32) * row_gap + 12.0
         };
         let max_scroll = (content_h - grid_rect.height()).max(0.0);
-        if ui.rect_contains_pointer(grid_rect) && max_scroll > 0.0 {
+        let pointer_in_grid = ui.input(|i| {
+            i.pointer
+                .interact_pos()
+                .or_else(|| i.pointer.latest_pos())
+                .is_some_and(|p| grid_rect.contains(p))
+        });
+        if !fx_state.filter_open && pointer_in_grid && max_scroll > 0.0 {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
             if dy.abs() > 0.0 {
                 fx_state.scroll_y -= dy;
@@ -422,7 +540,7 @@ pub(super) fn show_text_effects_subtab(
                 let c = slot_idx % COLS;
                 let cr = Rect::from_min_size(
                     Pos2::new(
-                        (left_x + (c as f32) * (card_sz + gap)).round(),
+                        (left_x + (c as f32) * (card_sz + col_gap)).round(),
                         (grid_rect.min.y + (r as f32) * row_pitch - fx_state.scroll_y).round(),
                     ),
                     Vec2::splat(card_sz),
@@ -432,8 +550,8 @@ pub(super) fn show_text_effects_subtab(
                 }
                 let vis = cr.intersect(grid_rect);
                 match item {
-                    None => {
-                        let resp = if vis.is_positive() {
+                    FxGridSlot::Clear => {
+                        let resp = if vis.is_positive() && !fx_state.filter_open {
                             ui.interact(
                                 vis,
                                 egui::Id::NULL.with(("ed_cap_fx_card_none", slot_idx)),
@@ -452,35 +570,92 @@ pub(super) fn show_text_effects_subtab(
                         paint_clear_effect_card(
                             ui.painter(),
                             cr,
-                            active_effect_idx.is_none(),
+                            active_effect_idx.is_none() && active_asset_id.is_none(),
                             resp.hovered(),
+                            editor_icons,
                         );
                         if resp.clicked() {
                             cur_style.reset_text_effect();
                             style_changed = true;
                         }
                     }
-                    Some(spec_idx) => {
-                        let spec = &TEXT_EFFECT_PRESETS[*spec_idx];
-                        let selected = active_effect_idx == Some(*spec_idx);
-                        let downloaded = fx_state.downloaded.contains(spec_idx);
-                        let favorited = fx_state.favorites.contains(spec_idx);
-
-                        let dl_r = Rect::from_min_size(
-                            Pos2::new(cr.max.x - 16.0, cr.max.y - 16.0),
-                            Vec2::splat(13.0),
+                    FxGridSlot::Live(entry) => {
+                        let selected = active_asset_id.as_deref() == Some(entry.effect_id.as_str())
+                            || (active_asset_id.is_none() && active_effect_idx == Some(entry.index));
+                        let favorited = state.is_text_effect_favorite(&entry.effect_id);
+                        let star_r = Rect::from_center_size(
+                            Pos2::new((cr.max.x - 11.5).round(), (cr.max.y - 11.5).round()),
+                            Vec2::splat(17.0),
                         );
-                        let star_x = if downloaded { cr.max.x - 16.0 } else { cr.max.x - 31.0 };
-                        let star_r = Rect::from_min_size(
-                            Pos2::new(star_x, cr.max.y - 16.0),
-                            Vec2::splat(13.0),
-                        );
-                        let over_sub = ui.input(|i| {
-                            i.pointer.interact_pos().is_some_and(|p| {
-                                star_r.contains(p) || (!downloaded && dl_r.contains(p))
-                            })
+                        let over_star = ui.input(|i| {
+                            i.pointer.interact_pos().is_some_and(|p| star_r.contains(p))
                         });
-                        let card_sense = if vis.is_positive() && !over_sub {
+                        let card_sense = if vis.is_positive() && !over_star && !fx_state.filter_open
+                        {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        };
+                        let card_resp = ui.interact(
+                            if vis.is_positive() { vis } else { Rect::NOTHING },
+                            egui::Id::NULL.with(("ed_cap_fx_card_live", entry.index, slot_idx)),
+                            card_sense,
+                        );
+                        let star_vis = star_r.intersect(grid_rect);
+                        let star_resp = ui.interact(
+                            if star_vis.is_positive() && !fx_state.filter_open {
+                                star_vis
+                            } else {
+                                Rect::NOTHING
+                            },
+                            egui::Id::NULL.with(("ed_cap_fx_star_live", entry.index, slot_idx)),
+                            if star_vis.is_positive() && !fx_state.filter_open {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        let hovered = card_resp.hovered() || star_resp.hovered();
+                        if hovered {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        paint_live_text_effect_card(
+                            ui,
+                            cr,
+                            entry,
+                            selected,
+                            hovered,
+                            favorited,
+                            star_r,
+                            editor_icons,
+                        );
+
+                        if star_resp.clicked() {
+                            let _ = state.toggle_favorite_text_effect(&entry.effect_id);
+                        } else if card_resp.clicked() {
+                            fx_state.downloaded.insert(entry.index);
+                            cur_style.apply_text_effect_asset(
+                                Some(entry.index),
+                                Some(entry.effect_id.clone()),
+                            );
+                            style_changed = true;
+                        }
+                    }
+                    FxGridSlot::Fallback(spec_idx) => {
+                        let spec = &TEXT_EFFECT_PRESETS[*spec_idx];
+                        let selected =
+                            active_asset_id.is_none() && active_effect_idx == Some(*spec_idx);
+                        let favorited = fx_state.favorites.contains(spec_idx);
+                        let star_r = Rect::from_center_size(
+                            Pos2::new((cr.max.x - 11.5).round(), (cr.max.y - 11.5).round()),
+                            Vec2::splat(17.0),
+                        );
+                        let over_star = ui.input(|i| {
+                            i.pointer.interact_pos().is_some_and(|p| star_r.contains(p))
+                        });
+                        let card_sense = if vis.is_positive() && !over_star && !fx_state.filter_open
+                        {
                             Sense::click()
                         } else {
                             Sense::hover()
@@ -490,42 +665,35 @@ pub(super) fn show_text_effects_subtab(
                             egui::Id::NULL.with(("ed_cap_fx_card", *spec_idx, slot_idx)),
                             card_sense,
                         );
+                        let star_vis = star_r.intersect(grid_rect);
                         let star_resp = ui.interact(
-                            star_r.intersect(grid_rect),
+                            if star_vis.is_positive() && !fx_state.filter_open {
+                                star_vis
+                            } else {
+                                Rect::NOTHING
+                            },
                             egui::Id::NULL.with(("ed_cap_fx_star", *spec_idx, slot_idx)),
-                            if star_r.intersect(grid_rect).is_positive() {
+                            if star_vis.is_positive() && !fx_state.filter_open {
                                 Sense::click()
                             } else {
                                 Sense::hover()
                             },
                         );
-                        let dl_resp = if !downloaded && dl_r.intersect(grid_rect).is_positive() {
-                            Some(ui.interact(
-                                dl_r.intersect(grid_rect),
-                                egui::Id::NULL.with(("ed_cap_fx_dl", *spec_idx, slot_idx)),
-                                Sense::click(),
-                            ))
-                        } else {
-                            None
-                        };
 
-                        let hovered = card_resp.hovered()
-                            || star_resp.hovered()
-                            || dl_resp.as_ref().is_some_and(|r| r.hovered());
+                        let hovered = card_resp.hovered() || star_resp.hovered();
                         if hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
 
-                        paint_text_effect_card(
+                        paint_fallback_text_effect_card(
                             ui,
                             cr,
                             spec,
                             selected,
                             hovered,
-                            downloaded,
                             favorited,
                             star_r,
-                            dl_r,
+                            editor_icons,
                         );
 
                         if star_resp.clicked() {
@@ -535,8 +703,6 @@ pub(super) fn show_text_effects_subtab(
                             } else {
                                 fx_state.favorites.remove(spec_idx);
                             }
-                        } else if dl_resp.as_ref().is_some_and(|r| r.clicked()) {
-                            fx_state.downloaded.insert(*spec_idx);
                         } else if card_resp.clicked() {
                             fx_state.downloaded.insert(*spec_idx);
                             cur_style.apply_text_effect(Some(*spec_idx));
@@ -547,7 +713,7 @@ pub(super) fn show_text_effects_subtab(
             }
         });
 
-        // Vertical scrollbar thumb (`ScrollBar.vertical`).
+        // Vertical scrollbar thumb (`ScrollBar.vertical`, sleek 5px pill matching CapCut screenshots).
         if max_scroll > 0.5 {
             let track = Rect::from_min_size(
                 Pos2::new(main_rect.max.x - 8.0, grid_rect.min.y + 4.0),
@@ -559,7 +725,7 @@ pub(super) fn show_text_effects_subtab(
                 Sense::click_and_drag(),
             );
             let thumb_h = ((grid_rect.height() / content_h.max(1.0)) * track.height())
-                .clamp(24.0, track.height());
+                .clamp(16.0, track.height());
             if sb_resp.dragged() {
                 let travel = (track.height() - thumb_h).max(1.0);
                 fx_state.scroll_y = (fx_state.scroll_y
@@ -575,16 +741,28 @@ pub(super) fn show_text_effects_subtab(
             let ratio = (fx_state.scroll_y / max_scroll).clamp(0.0, 1.0);
             let thumb_y = track.min.y + (track.height() - thumb_h) * ratio;
             let sb_col = if sb_resp.hovered() || sb_resp.dragged() {
-                Color32::from_rgb(0x9E, 0x9E, 0xA8)
+                Color32::from_rgb(0xA4, 0xA4, 0xAE)
             } else {
-                Color32::from_rgb(0x78, 0x78, 0x80)
+                Color32::from_rgb(0x88, 0x88, 0x90)
             };
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(track.min.x, thumb_y), Vec2::new(track.width(), thumb_h)),
+                Rect::from_min_size(
+                    Pos2::new(track.min.x, thumb_y),
+                    Vec2::new(track.width(), thumb_h),
+                ),
                 CornerRadius::same(2),
                 sb_col,
             );
         }
+    }
+
+    // 4. Optional floating `All / Commercial` dropdown menu (`#2B2B2E`, `572207ca.png`).
+    if fx_state.filter_open {
+        show_effects_filter_popup(ui, commercial_rect, &mut fx_state, cleartype_text);
+    } else {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with("ed_cap_fx_filter_rect"), Rect::NOTHING);
+        });
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, fx_state));
@@ -593,20 +771,175 @@ pub(super) fn show_text_effects_subtab(
             if let Some(clip) = state.selected_text_clip_mut() {
                 clip.text_style = Some(cur_style);
             }
+            if let Some(prev) = prev_caps_for_undo
+                && prev != state.caption_clips
+            {
+                state.push_caption_undo_snapshot(prev);
+            }
         } else {
             state.caption_style = cur_style;
         }
     }
 }
 
-fn paint_category_pill(
+fn show_effects_filter_popup(
+    ui: &mut egui::Ui,
+    anchor: Rect,
+    fx_state: &mut TextEffectsUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let screen = ui.ctx().content_rect();
+    let pop_w = 128.0;
+    let pop_h = 74.0;
+    let pop_x = (anchor.max.x - pop_w).clamp(
+        screen.min.x + 6.0,
+        (screen.max.x - pop_w - 6.0).max(screen.min.x + 6.0),
+    );
+    let pop_y = (anchor.max.y + 6.0).clamp(
+        screen.min.y + 6.0,
+        (screen.max.y - pop_h - 6.0).max(screen.min.y + 6.0),
+    );
+    let pop_pos = Pos2::new(pop_x.round(), pop_y.round());
+    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_fx_filter_rect"), pop_rect);
+    });
+
+    let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if ui.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        && !pop_rect.contains(pos)
+        && !anchor.contains(pos)
+    {
+        close = true;
+    }
+
+    let pop_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    egui::Area::new(egui::Id::NULL.with("ed_cap_fx_filter_pop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_pos)
+        .constrain(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                pop_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
+                StrokeKind::Inside,
+            );
+            for (row_idx, (is_comm, lbl)) in
+                [(false, "All"), (true, "Commercial")].into_iter().enumerate()
+            {
+                let rr = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 5.0, rect.min.y + 5.0 + (row_idx as f32) * 32.0),
+                    Vec2::new(pop_w - 10.0, 30.0),
+                );
+                let resp = ui.interact(
+                    rr,
+                    egui::Id::NULL.with(("ed_cap_fx_flt_opt", row_idx)),
+                    Sense::click(),
+                );
+                let r_bg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let c = Color32::from_rgb(0x3A, 0x3A, 0x40);
+                    ui.painter().rect_filled(rr, CornerRadius::same(4), c);
+                    c
+                } else {
+                    pop_bg
+                };
+                if fx_state.commercial_only == is_comm {
+                    let c = Pos2::new((rr.min.x + 15.0).round(), rr.center().y.round());
+                    let st = Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN));
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x - 3.6, c.y + 0.2), Pos2::new(c.x - 0.8, c.y + 3.0)],
+                        st,
+                    );
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x - 0.8, c.y + 3.0), Pos2::new(c.x + 4.0, c.y - 2.6)],
+                        st,
+                    );
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((rr.min.x + 30.0).round(), rr.center().y.round()),
+                    lbl,
+                    12.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xEC, 0xEC, 0xF0),
+                    r_bg,
+                );
+                if resp.clicked() {
+                    if fx_state.commercial_only != is_comm {
+                        fx_state.commercial_only = is_comm;
+                        fx_state.scroll_y = 0.0;
+                    }
+                    close = true;
+                }
+            }
+        });
+
+    if close {
+        fx_state.filter_open = false;
+    }
+}
+
+fn paint_horizontal_fade_mask(
+    painter: &egui::Painter,
+    rect: Rect,
+    bg: Color32,
+    opaque_on_left: bool,
+) {
+    let solid = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 248);
+    let clear = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let (left_c, right_c) = if opaque_on_left {
+        (solid, clear)
+    } else {
+        (clear, solid)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left_c);
+    mesh.colored_vertex(rect.right_top(), right_c);
+    mesh.colored_vertex(rect.right_bottom(), right_c);
+    mesh.colored_vertex(rect.left_bottom(), left_c);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_favorites_pill_in(
     ui: &mut egui::Ui,
     pr: Rect,
-    cat: TextEffectCategory,
+    hit: Rect,
     selected: bool,
-    cleartype_text: &mut ClearTypeTextCache,
 ) -> bool {
-    paint_category_pill_in(ui, pr, pr, cat, selected, cleartype_text)
+    let resp = ui.interact(
+        hit,
+        egui::Id::NULL.with("ed_cap_text_effects_favorites_btn"),
+        if hit.is_positive() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let bg = if selected {
+        Color32::from_rgb(0x4B, 0x4B, 0x50)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x3E, 0x3E, 0x42)
+    } else {
+        Color32::from_rgb(0x34, 0x34, 0x37)
+    };
+    ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
+    let star_col = if selected {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xD8, 0xD8, 0xDE)
+    };
+    paint_star_glyph(ui.painter(), pr.center(), 5.2, star_col, true);
+    resp.clicked()
 }
 
 fn paint_category_pill_in(
@@ -630,20 +963,20 @@ fn paint_category_pill_in(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let bg = if selected {
-        Color32::from_rgb(0x3B, 0x3B, 0x40)
+        Color32::from_rgb(0x4B, 0x4B, 0x50)
     } else if resp.hovered() {
-        Color32::from_rgb(0x32, 0x32, 0x36)
+        Color32::from_rgb(0x3E, 0x3E, 0x42)
     } else {
-        Color32::from_rgb(0x28, 0x28, 0x2B)
+        Color32::from_rgb(0x34, 0x34, 0x37)
     };
-    ui.painter().rect_filled(pr, CornerRadius::same(11), bg);
+    ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
     let txt_col = if selected {
         Color32::WHITE
     } else {
-        Color32::from_rgb(0xB6, 0xB6, 0xBE)
+        Color32::from_rgb(0xB4, 0xB4, 0xBC)
     };
     let text_center = if cat.badge_icon().is_some() {
-        Pos2::new((pr.center().x - 6.0).round(), pr.center().y.round())
+        Pos2::new((pr.center().x - 7.0).round(), pr.center().y.round())
     } else {
         pr.center().round()
     };
@@ -651,113 +984,215 @@ fn paint_category_pill_in(
         ui,
         text_center,
         cat.label(),
-        10.5,
+        11.5,
         if selected { CtWeight::Medium } else { CtWeight::Regular },
         txt_col,
         bg,
     );
     match cat {
         TextEffectCategory::Christmas => {
-            let tc = Pos2::new(pr.max.x - 12.0, pr.center().y);
+            // Layered green pine tree `🎄` with brown trunk, gold top star, and red/yellow ornaments.
+            let tc = Pos2::new((pr.max.x - 14.0).round(), pr.center().y.round());
+            ui.painter().rect_filled(
+                Rect::from_center_size(Pos2::new(tc.x, tc.y + 4.4), Vec2::new(2.0, 2.2)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x8D, 0x5A, 0x32),
+            );
             ui.painter().add(egui::Shape::convex_polygon(
                 vec![
-                    Pos2::new(tc.x, tc.y - 4.5),
-                    Pos2::new(tc.x + 4.0, tc.y + 3.0),
-                    Pos2::new(tc.x - 4.0, tc.y + 3.0),
+                    Pos2::new(tc.x, tc.y - 1.5),
+                    Pos2::new(tc.x + 4.4, tc.y + 3.6),
+                    Pos2::new(tc.x - 4.4, tc.y + 3.6),
                 ],
-                Color32::from_rgb(0x3E, 0xB8, 0x58),
+                Color32::from_rgb(0x2E, 0xA0, 0x43),
+                Stroke::NONE,
+            ));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(tc.x, tc.y - 4.8),
+                    Pos2::new(tc.x + 3.4, tc.y + 0.5),
+                    Pos2::new(tc.x - 3.4, tc.y + 0.5),
+                ],
+                Color32::from_rgb(0x3F, 0xBF, 0x56),
                 Stroke::NONE,
             ));
             ui.painter().circle_filled(
-                Pos2::new(tc.x + 1.0, tc.y + 0.5),
+                Pos2::new(tc.x, tc.y - 4.8),
                 1.2,
+                Color32::from_rgb(0xFF, 0xD4, 0x3B),
+            );
+            ui.painter().circle_filled(
+                Pos2::new(tc.x - 1.3, tc.y + 1.8),
+                1.0,
                 Color32::from_rgb(0xEF, 0x44, 0x44),
+            );
+            ui.painter().circle_filled(
+                Pos2::new(tc.x + 1.6, tc.y + 0.4),
+                0.95,
+                Color32::from_rgb(0xFF, 0xC1, 0x36),
             );
         }
         TextEffectCategory::NewYear => {
-            let fc = Pos2::new(pr.max.x - 12.0, pr.center().y);
-            ui.painter().circle_filled(fc, 3.8, Color32::from_rgb(0xEC, 0x48, 0x99));
-            ui.painter().circle_filled(fc, 2.1, Color32::from_rgb(0xFF, 0xD2, 0x48));
+            // Indigo night-sky square `🎆` with golden radial firework burst (matches `6ffb150a.png`).
+            let fc = Pos2::new((pr.max.x - 14.0).round(), pr.center().y.round());
+            let box_r = Rect::from_center_size(fc, Vec2::splat(11.0));
+            ui.painter().rect_filled(box_r, CornerRadius::same(2), Color32::from_rgb(0x48, 0x2F, 0x92));
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let ray_col = if i % 2 == 0 {
+                    Color32::from_rgb(0xFF, 0xD2, 0x48)
+                } else {
+                    Color32::from_rgb(0xFF, 0x6A, 0xA8)
+                };
+                ui.painter().line_segment(
+                    [fc, Pos2::new(fc.x + ang.cos() * 4.0, fc.y + ang.sin() * 4.0)],
+                    Stroke::new(1.0, ray_col),
+                );
+            }
+            ui.painter().circle_filled(fc, 1.8, Color32::from_rgb(0xFF, 0xF0, 0x9A));
         }
         _ => {}
     }
     resp.clicked()
 }
 
-fn paint_clear_effect_card(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
-    let bg = if hovered {
-        Color32::from_rgb(0x34, 0x34, 0x38)
-    } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2E)
-    };
+fn paint_effect_card_frame(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
+    let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+    painter.rect_filled(cr, CornerRadius::same(8), card_bg);
     let border = if selected {
         Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
     } else if hovered {
-        Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6E))
+        Stroke::new(1.2, Color32::from_rgb(0x92, 0x92, 0x9C))
     } else {
-        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E))
+        Stroke::new(1.0, Color32::from_rgb(0x49, 0x49, 0x4D))
     };
-    painter.rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
+    painter.rect_stroke(cr, CornerRadius::same(8), border, StrokeKind::Inside);
+}
 
-    let c = cr.center();
-    let r = (cr.width() * 0.21).clamp(9.0, 14.0);
-    let col = if selected {
-        Color32::from_rgb(0xDA, 0xDA, 0xE2)
+fn paint_clear_effect_card(
+    painter: &egui::Painter,
+    cr: Rect,
+    selected: bool,
+    hovered: bool,
+    editor_icons: &EditorIconTextures,
+) {
+    paint_effect_card_frame(painter, cr, selected, hovered);
+    let icon_r = Rect::from_center_size(cr.center().round(), Vec2::splat(24.0));
+    let tint = if selected || hovered {
+        Color32::from_rgb(0xE8, 0xE8, 0xEE)
     } else {
-        Color32::from_rgb(0x88, 0x88, 0x90)
+        Color32::from_rgb(0x92, 0x92, 0x9A)
     };
-    painter.circle_stroke(c, r, Stroke::new(1.4, col));
-    let d = r * 0.68;
-    painter.line_segment(
-        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
-        Stroke::new(1.4, col),
+    painter.image(
+        editor_icons.preset_style_none.id(),
+        icon_r,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        tint,
     );
 }
 
+fn paint_favorite_star_badge(painter: &egui::Painter, star_r: Rect, favorited: bool) {
+    let c = star_r.center();
+    painter.circle_filled(c, 8.2, Color32::from_rgba_unmultiplied(18, 18, 22, 198));
+    let star_col = if favorited {
+        Color32::from_rgb(0xFF, 0xCC, 0x38)
+    } else {
+        Color32::from_rgba_unmultiplied(244, 244, 248, 235)
+    };
+    paint_star_glyph(painter, c, 4.4, star_col, favorited);
+}
+
 #[allow(clippy::too_many_arguments)]
-fn paint_text_effect_card(
+fn paint_live_text_effect_card(
+    ui: &mut egui::Ui,
+    cr: Rect,
+    entry: &CapCutTextEffectEntry,
+    selected: bool,
+    hovered: bool,
+    favorited: bool,
+    star_r: Rect,
+    editor_icons: &EditorIconTextures,
+) {
+    paint_effect_card_frame(ui.painter(), cr, selected, hovered);
+
+    let thumb = with_text_effect_thumb_cache(ui.ctx(), |cache| {
+        cache.get_or_request_thumb(ui.ctx(), entry)
+    });
+    if let Some((tex_id, [tw, th])) = thumb {
+        let inner = cr.shrink(2.0);
+        let ar = (tw.max(1) as f32) / (th.max(1) as f32);
+        let (dw, dh) = if ar >= 1.0 {
+            (inner.width(), (inner.width() / ar).min(inner.height()))
+        } else {
+            ((inner.height() * ar).min(inner.width()), inner.height())
+        };
+        let dst = Rect::from_center_size(inner.center(), Vec2::new(dw, dh));
+        ui.painter().image(
+            tex_id,
+            dst,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        // Brief placeholder while background WIC finishes decoding the WebP thumbnail.
+        let fallback_idx = entry.index % TEXT_EFFECT_PRESETS.len();
+        paint_text_effect_art(ui.painter(), cr, &TEXT_EFFECT_PRESETS[fallback_idx]);
+    }
+
+    // Re-stroke active cyan border cleanly on top of edge-to-edge thumbnails.
+    if selected {
+        ui.painter().rect_stroke(
+            cr,
+            CornerRadius::same(8),
+            Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN)),
+            StrokeKind::Inside,
+        );
+    }
+
+    if entry.is_vip {
+        let vip_r = Rect::from_min_size(
+            Pos2::new((cr.min.x + 4.0).round(), (cr.min.y + 4.0).round()),
+            Vec2::splat(13.0),
+        );
+        ui.painter().image(
+            editor_icons.voiceover_vip_subscribed.id(),
+            vip_r,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    paint_favorite_star_badge(ui.painter(), star_r, favorited);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_fallback_text_effect_card(
     ui: &mut egui::Ui,
     cr: Rect,
     spec: &TextEffectSpec,
     selected: bool,
     hovered: bool,
-    downloaded: bool,
     favorited: bool,
     star_r: Rect,
-    dl_r: Rect,
+    editor_icons: &EditorIconTextures,
 ) {
-    let bg = if hovered {
-        Color32::from_rgb(0x34, 0x34, 0x3A)
-    } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2F)
-    };
-    let border = if selected {
-        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
-    } else if hovered {
-        Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6E))
-    } else {
-        Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C))
-    };
-    ui.painter()
-        .rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
-
+    paint_effect_card_frame(ui.painter(), cr, selected, hovered);
     paint_text_effect_art(ui.painter(), cr, spec);
 
     if spec.is_pro {
-        let dc = Pos2::new(cr.min.x + 8.5, cr.min.y + 8.5);
-        paint_pro_diamond(ui.painter(), dc);
+        let vip_r = Rect::from_min_size(
+            Pos2::new((cr.min.x + 4.0).round(), (cr.min.y + 4.0).round()),
+            Vec2::splat(13.0),
+        );
+        ui.painter().image(
+            editor_icons.voiceover_vip_subscribed.id(),
+            vip_r,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 
-    let star_col = if favorited {
-        Color32::from_rgb(0xFF, 0xCC, 0x38)
-    } else {
-        Color32::from_rgba_unmultiplied(232, 232, 238, 210)
-    };
-    paint_star_glyph(ui.painter(), star_r.center(), 4.2, star_col, favorited);
-
-    if !downloaded {
-        paint_download_badge(ui.painter(), dl_r.center());
-    }
+    paint_favorite_star_badge(ui.painter(), star_r, favorited);
 }
 
 /// Single stroke ring or extruded shadow pass emitted behind foreground glyphs.
@@ -1168,36 +1603,57 @@ pub(super) fn paint_empty_favorites_state(
     panel_bg: Color32,
     message: &str,
 ) {
+    paint_empty_favorites_state_with_icons(ui, body_rect, None, cleartype_text, panel_bg, message);
+}
+
+pub(super) fn paint_empty_favorites_state_with_icons(
+    ui: &mut egui::Ui,
+    body_rect: Rect,
+    editor_icons: Option<&EditorIconTextures>,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    message: &str,
+) {
     let c = Pos2::new(body_rect.center().x, body_rect.center().y - 12.0);
-    let icon_col = Color32::from_rgb(0x62, 0x62, 0x6A);
-    let box_r = Rect::from_center_size(Pos2::new(c.x, c.y - 10.0), Vec2::new(22.0, 20.0));
-    ui.painter().rect_stroke(
-        box_r,
-        CornerRadius::same(3),
-        Stroke::new(1.4, icon_col),
-        StrokeKind::Inside,
-    );
-    ui.painter().line_segment(
-        [
-            Pos2::new(box_r.min.x + 1.0, box_r.min.y + 5.0),
-            Pos2::new(box_r.max.x - 1.0, box_r.min.y + 5.0),
-        ],
-        Stroke::new(1.3, icon_col),
-    );
-    paint_star_glyph(
-        ui.painter(),
-        Pos2::new(c.x, box_r.center().y + 2.5),
-        4.2,
-        icon_col,
-        true,
-    );
+    if let Some(icons) = editor_icons {
+        let icon_r = Rect::from_center_size(Pos2::new(c.x.round(), (c.y - 10.0).round()), Vec2::splat(48.0));
+        ui.painter().image(
+            icons.text_collection_empty.id(),
+            icon_r,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let icon_col = Color32::from_rgb(0x62, 0x62, 0x6A);
+        let box_r = Rect::from_center_size(Pos2::new(c.x, c.y - 10.0), Vec2::new(22.0, 20.0));
+        ui.painter().rect_stroke(
+            box_r,
+            CornerRadius::same(3),
+            Stroke::new(1.4, icon_col),
+            StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(box_r.min.x + 1.0, box_r.min.y + 5.0),
+                Pos2::new(box_r.max.x - 1.0, box_r.min.y + 5.0),
+            ],
+            Stroke::new(1.3, icon_col),
+        );
+        paint_star_glyph(
+            ui.painter(),
+            Pos2::new(c.x, box_r.center().y + 2.5),
+            4.2,
+            icon_col,
+            true,
+        );
+    }
     cleartype_text.paint_center_w(
         ui,
-        Pos2::new(c.x.round(), (c.y + 18.0).round()),
+        Pos2::new(c.x.round(), (c.y + 22.0).round()),
         message,
-        11.0,
+        12.0,
         CtWeight::Regular,
-        Color32::from_rgb(0x78, 0x78, 0x80),
+        Color32::from_rgb(0x88, 0x88, 0x90),
         panel_bg,
     );
 }
