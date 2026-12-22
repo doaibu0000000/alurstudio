@@ -241,9 +241,46 @@ pub(super) fn poll_media_imports_and_playback(
             );
         }
         if !media_paths.is_empty() {
-            let tx = ui_state.media_import_sender();
-            let existing_keys = state.imported_media_path_keys();
-            media_import::load_media_paths_async(media_paths, existing_keys, tx, ui.ctx().clone());
+            if state.active_media_tab == MediaMainTab::Audio
+                && state.selected_audio_nav == capcut_core::editor::AudioTreeSelection::Import
+            {
+                // CapCut `NewSoundInspector.qml` `DropArea` lines 710-731: dropping videos or
+                // audio files while in `Audio > Import` extracts their audio directly here.
+                let mut extract_paths = Vec::new();
+                let mut other_media = Vec::new();
+                for p in media_paths {
+                    if media_import::is_extractable_video_or_audio_path(&p) {
+                        extract_paths.push(p);
+                    } else {
+                        other_media.push(p);
+                    }
+                }
+                if !extract_paths.is_empty() {
+                    super::audio_extract_worker::enqueue_audio_extract_paths(
+                        ui.ctx(),
+                        extract_paths,
+                    );
+                }
+                if !other_media.is_empty() {
+                    let tx = ui_state.media_import_sender();
+                    let existing_keys = state.imported_media_path_keys();
+                    media_import::load_media_paths_async(
+                        other_media,
+                        existing_keys,
+                        tx,
+                        ui.ctx().clone(),
+                    );
+                }
+            } else {
+                let tx = ui_state.media_import_sender();
+                let existing_keys = state.imported_media_path_keys();
+                media_import::load_media_paths_async(
+                    media_paths,
+                    existing_keys,
+                    tx,
+                    ui.ctx().clone(),
+                );
+            }
         }
     }
 

@@ -39,6 +39,7 @@ use crate::video_inspector;
 mod adjustment_panel_ui;
 mod ai_avatar_panel_ui;
 mod ai_avatar_thumbs;
+mod audio_extract_worker;
 mod audio_library_ui;
 mod auto_captions_engine;
 pub(crate) mod auto_removal_engine;
