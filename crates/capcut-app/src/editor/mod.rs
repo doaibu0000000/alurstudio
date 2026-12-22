@@ -43,6 +43,7 @@ mod audio_library_ui;
 mod auto_captions_engine;
 pub(crate) mod auto_removal_engine;
 mod caption_inspector_ui;
+mod color_picker_ui;
 mod captions_panel_ui;
 mod effect_thumbs;
 mod effects_panel_ui;

@@ -2361,7 +2361,7 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if stroke_expanded {
-                let (st_anc, _) = paint_color_swatch_row_slot(
+                let (st_anc, st_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2379,6 +2379,20 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[1] = st_anc;
+                if st_lbl_dbl && cur_style.stroke_color_rgba != [0, 0, 0, 255] {
+                    cur_style.stroke_color_rgba = [0, 0, 0, 255];
+                    style_changed = true;
+                }
+                let _ = paint_keyframe_cluster_live(
+                    ui,
+                    right_x,
+                    (y + 11.0).round(),
+                    "ed_cap_kf_stroke_color",
+                    false,
+                    false,
+                    false,
+                    editor_icons,
+                );
                 y += 38.0;
                 let th_val = cur_style.stroke_thickness.round() as i32;
                 if let Some(new_th) = paint_slider_num_stepper_kf(
@@ -2440,7 +2454,7 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if bg_exp {
-                let (bg_anc, _) = paint_color_swatch_row_slot(
+                let (bg_anc, bg_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2458,6 +2472,20 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[2] = bg_anc;
+                if bg_lbl_dbl && cur_style.background_color_rgba != [0, 0, 0, 255] {
+                    cur_style.background_color_rgba = [0, 0, 0, 255];
+                    style_changed = true;
+                }
+                let _ = paint_keyframe_cluster_live(
+                    ui,
+                    right_x,
+                    (y + 11.0).round(),
+                    "ed_cap_kf_bg_color",
+                    false,
+                    false,
+                    false,
+                    editor_icons,
+                );
                 y += 38.0;
                 for (sid, lbl, val, max_v, sfx) in [
                     ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100, "%"),
@@ -2510,7 +2538,7 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if glow_exp {
-                let (gl_anc, _) = paint_color_swatch_row_slot(
+                let (gl_anc, gl_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2528,6 +2556,20 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[3] = gl_anc;
+                if gl_lbl_dbl && cur_style.glow_color_rgba != [255, 255, 255, 255] {
+                    cur_style.glow_color_rgba = [255, 255, 255, 255];
+                    style_changed = true;
+                }
+                let _ = paint_keyframe_cluster_live(
+                    ui,
+                    right_x,
+                    (y + 11.0).round(),
+                    "ed_cap_kf_glow_color",
+                    false,
+                    false,
+                    false,
+                    editor_icons,
+                );
                 y += 38.0;
                 for (sid, lbl, val) in [
                     ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32),
@@ -2581,7 +2623,7 @@ fn show_caption_text_tab(
             }
             y += 38.0;
             if sh_exp {
-                let (sh_anc, _) = paint_color_swatch_row_slot(
+                let (sh_anc, sh_lbl_dbl) = paint_color_swatch_row_slot(
                     ui,
                     left_x,
                     ctrl_x,
@@ -2599,6 +2641,20 @@ fn show_caption_text_tab(
                     editor_icons,
                 );
                 color_anchors[4] = sh_anc;
+                if sh_lbl_dbl && cur_style.shadow_color_rgba != [0, 0, 0, 255] {
+                    cur_style.shadow_color_rgba = [0, 0, 0, 255];
+                    style_changed = true;
+                }
+                let _ = paint_keyframe_cluster_live(
+                    ui,
+                    right_x,
+                    (y + 11.0).round(),
+                    "ed_cap_kf_shadow_color",
+                    false,
+                    false,
+                    false,
+                    editor_icons,
+                );
                 y += 38.0;
                 for (sid, lbl, val, min_v, max_v, sfx) in [
                     ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%"),
@@ -2749,7 +2805,7 @@ fn show_caption_text_tab(
                     _ => cur_style.shadow_color_rgba,
                 };
                 let (picked, close_pop, over_popup) =
-                    show_color_picker_popup(ui, anchor, current_rgba, cleartype_text);
+                    show_color_picker_popup(ui, anchor, slot, current_rgba, cleartype_text, editor_icons);
                 if over_popup {
                     ui_state.media_click_over_popup = true;
                 }
@@ -4229,19 +4285,23 @@ fn paint_compact_int_stepper(
 }
 
 /// Paints CapCut `VEColorComboBox` (`84×22`, `radius: 4`, borderless `64×18` `radius: 2` color swatch
-/// + `downPull.svg` right dropdown arrow).
+/// + `downPull.svg` / `upPull.svg` right dropdown arrow reflecting popup open state).
+#[allow(clippy::too_many_arguments)]
 fn paint_color_swatch_combo(
     ui: &mut egui::Ui,
     rect: Rect,
     id_salt: &str,
     rgba: [u8; 4],
+    popup_open: bool,
     bg: Color32,
     hover_bg: Color32,
     editor_icons: &EditorIconTextures,
 ) -> bool {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
-    let frame_bg = if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    let frame_bg = if resp.hovered() || popup_open {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         hover_bg
     } else {
         bg
@@ -4263,11 +4323,16 @@ fn paint_color_swatch_combo(
         Pos2::new((rect.max.x - 9.0).round(), rect.center().y.round()),
         Vec2::new(14.0, 8.0),
     );
+    let arrow_tex = if popup_open {
+        editor_icons.text_spin_up.id()
+    } else {
+        editor_icons.text_color_chevron.id()
+    };
     ui.painter().image(
-        editor_icons.text_color_chevron.id(),
+        arrow_tex,
         arrow_r,
         uv,
-        if resp.hovered() {
+        if resp.hovered() || popup_open {
             Color32::WHITE
         } else {
             Color32::from_rgb(0xEB, 0xEB, 0xEB)
@@ -4276,118 +4341,24 @@ fn paint_color_swatch_combo(
     resp.clicked()
 }
 
-/// Paints CapCut 10.0's floating 12-swatch color picker `LVPopupWindow` (`#303030` + soft shadow)
+/// Paints CapCut 10.0's full floating Color Picker `LVPopupWindow` (`240×385` `#262626`)
 /// and returns `(picked_rgba, should_close, pointer_over_popup)`.
 fn show_color_picker_popup(
     ui: &mut egui::Ui,
     anchor: Rect,
+    slot: u8,
     current_rgba: [u8; 4],
     cleartype_text: &mut ClearTypeTextCache,
+    editor_icons: &EditorIconTextures,
 ) -> (Option<[u8; 4]>, bool, bool) {
-    const SWATCHES: [[u8; 4]; 12] = [
-        [255, 255, 255, 255],
-        [0, 0, 0, 255],
-        [242, 29, 45, 255],
-        [255, 230, 0, 255],
-        [0, 193, 205, 255],
-        [30, 227, 62, 255],
-        [22, 136, 240, 255],
-        [255, 107, 20, 255],
-        [143, 0, 255, 255],
-        [255, 45, 143, 255],
-        [176, 176, 184, 255],
-        [58, 58, 62, 255],
-    ];
-    let screen = ui.ctx().content_rect();
-    let pop_w = 176.0;
-    let pop_h = 86.0;
-    let pop_x = anchor.min.x.clamp(screen.min.x + 6.0, (screen.max.x - pop_w - 6.0).max(screen.min.x + 6.0));
-    let pop_y = (anchor.max.y + 4.0).clamp(screen.min.y + 6.0, (screen.max.y - pop_h - 6.0).max(screen.min.y + 6.0));
-    let pop_pos = Pos2::new(pop_x.round(), pop_y.round());
-    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(egui::Id::NULL.with("ed_cap_color_popup_rect"), pop_rect);
-    });
-
-    let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
-    let over_popup = pointer_pos.is_some_and(|p| pop_rect.contains(p) || anchor.contains(p));
-    let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if ui.input(|i| i.pointer.any_pressed())
-        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        && !pop_rect.contains(pos)
-        && !anchor.contains(pos)
-    {
-        close = true;
-    }
-
-    let mut picked: Option<[u8; 4]> = None;
-    let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-    egui::Area::new(egui::Id::NULL.with("ed_cap_color_popup"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pop_pos)
-        .constrain(false)
-        .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::click_and_drag());
-            let shadow = egui::Shadow {
-                offset: [0, 6],
-                blur: 20,
-                spread: 0,
-                color: Color32::from_black_alpha(128),
-            };
-            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(8),
-                pop_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x27, 0x27, 0x29)),
-                StrokeKind::Inside,
-            );
-            let hex = format!("#{:02X}{:02X}{:02X}", current_rgba[0], current_rgba[1], current_rgba[2]);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(rect.min.x + 10.0, rect.min.y + 14.0),
-                &hex,
-                10.5,
-                CtWeight::Medium,
-                Color32::from_rgb(0xD8, 0xD8, 0xE0),
-                pop_bg,
-            );
-            let cell = 22.0;
-            let gap = 5.0;
-            let x0 = rect.min.x + 10.0;
-            let y0 = rect.min.y + 26.0;
-            for (i, &rgba) in SWATCHES.iter().enumerate() {
-                let col = i % 6;
-                let row = i / 6;
-                let sr = Rect::from_min_size(
-                    Pos2::new(x0 + (col as f32) * (cell + gap), y0 + (row as f32) * (cell + gap)),
-                    Vec2::splat(cell),
-                );
-                let r = ui.interact(sr, egui::Id::NULL.with(("ed_cap_swatch_opt", i)), Sense::click());
-                if r.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                ui.painter().rect_filled(
-                    sr,
-                    CornerRadius::same(4),
-                    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
-                );
-                let selected = current_rgba == rgba;
-                let border = if selected {
-                    Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN))
-                } else if r.hovered() {
-                    Stroke::new(1.2, Color32::WHITE)
-                } else {
-                    Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56))
-                };
-                ui.painter().rect_stroke(sr, CornerRadius::same(4), border, StrokeKind::Inside);
-                if r.clicked() {
-                    picked = Some(rgba);
-                    close = true;
-                }
-            }
-        });
-    (picked, close, over_popup)
+    super::color_picker_ui::show_capcut_color_picker_popup(
+        ui,
+        anchor,
+        slot,
+        current_rgba,
+        cleartype_text,
+        editor_icons,
+    )
 }
 
 /// Action returned by CapCut 10.0's right-side `VEKeyFrame` `< ◇ >` cluster.
@@ -5599,9 +5570,18 @@ fn paint_color_swatch_row_slot(
     if !swatch_box.intersect(clip_bounds).is_positive() {
         return (Rect::NOTHING, lbl_dbl);
     }
-    if paint_color_swatch_combo(ui, swatch_box, id_salt, rgba, ctrl_fill, ctrl_hover, editor_icons) {
-        let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
-        let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
+    let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
+    let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
+    if paint_color_swatch_combo(
+        ui,
+        swatch_box,
+        id_salt,
+        rgba,
+        cur_slot == slot_id,
+        ctrl_fill,
+        ctrl_hover,
+        editor_icons,
+    ) {
         let next_slot: u8 = if cur_slot == slot_id { 0 } else { slot_id };
         ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
     }
