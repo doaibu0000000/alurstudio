@@ -848,7 +848,10 @@ pub(super) fn show_left_toolbar_hover_popup(
                                     let _ = state.mutate_selected_clip_quick_tools(true, |q| q.enhance_voice = !q.enhance_voice);
                                 }
                                 2 => {
-                                    let _ = state.mutate_selected_clip_quick_tools(true, |q| q.normalize_loudness = !q.normalize_loudness);
+                                    let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
+                                    if state.set_selected_clip_normalize_loudness(next) {
+                                        sync_track_live_audio(state, ui_state);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -990,14 +993,21 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                     paint_popup_checkbox(ui.painter(), cb, checked, editor_icons);
                     if cb_resp.clicked() {
-                        let _ = state.mutate_selected_clip_quick_tools(true, |q| match item {
-                            TimelineLeftItem::NormalizeLoudness => q.normalize_loudness = !q.normalize_loudness,
-                            TimelineLeftItem::EnhanceVoice => q.enhance_voice = !q.enhance_voice,
-                            TimelineLeftItem::ReduceNoise => q.reduce_noise = !q.reduce_noise,
-                            TimelineLeftItem::VocalIsolation => q.vocal_isolation = !q.vocal_isolation,
-                            TimelineLeftItem::EnhanceQuality => q.enhance_quality = !q.enhance_quality,
-                            _ => {}
-                        });
+                        if matches!(item, TimelineLeftItem::NormalizeLoudness) {
+                            let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
+                            if state.set_selected_clip_normalize_loudness(next) {
+                                sync_track_live_audio(state, ui_state);
+                            }
+                        } else {
+                            let _ = state.mutate_selected_clip_quick_tools(true, |q| match item {
+                                TimelineLeftItem::NormalizeLoudness => q.normalize_loudness = !q.normalize_loudness,
+                                TimelineLeftItem::EnhanceVoice => q.enhance_voice = !q.enhance_voice,
+                                TimelineLeftItem::ReduceNoise => q.reduce_noise = !q.reduce_noise,
+                                TimelineLeftItem::VocalIsolation => q.vocal_isolation = !q.vocal_isolation,
+                                TimelineLeftItem::EnhanceQuality => q.enhance_quality = !q.enhance_quality,
+                                _ => {}
+                            });
+                        }
                     }
                     ui.painter().rect_filled(
                         Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),

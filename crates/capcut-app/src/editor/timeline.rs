@@ -606,9 +606,10 @@ pub(super) fn show_timeline_panel(
                 ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::NormalizeLoudness => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.normalize_loudness = !q.normalize_loudness;
-                });
+                let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
+                if state.set_selected_clip_normalize_loudness(next) {
+                    sync_track_live_audio(state, ui_state);
+                }
             }
             TimelineLeftItem::EnhanceVoice => {
                 let _ = state.mutate_selected_clip_quick_tools(true, |q| {
@@ -5907,7 +5908,26 @@ pub(super) fn paint_timeline_clip(
                     pill_bg,
                 );
                 let tc_x = (name_pill.max.x + 4.0).round();
-                if !is_audio_only && tc_x + 24.0 < rect.max.x && tc_x < vis_head.max.x {
+                if ui_state.normalize_loudness_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
+                    // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`m_08.png`..`m_10.png`):
+                    // `"Applying Loudness normalization..."` rendered immediately right of the clip filename.
+                    let norm_txt = "Applying Loudness normalization...";
+                    let nw = cleartype_text.measure_width(ui, norm_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let npill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((nw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(npill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(npill.min.x + 2.0, npill.center().y.round()),
+                        norm_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                } else if !is_audio_only && tc_x + 24.0 < rect.max.x && tc_x < vis_head.max.x {
                     let tc_pill = Rect::from_min_size(
                         Pos2::new(tc_x, pill_y),
                         Vec2::new((tc_w + 4.0).round(), pill_h),
@@ -5986,17 +6006,11 @@ pub(super) fn paint_timeline_clip(
         if vis_wave.is_positive() {
             let wpainter = ui.painter().with_clip_rect(vis_wave);
             let ab = &clip.meta.audio_basic;
-            // CapCut 10.0 `SoundWaveRenderer` draws un-faded waveform bars (modulated only by
-            // `Volume` / `KFTypeVolume` + `Basic` enable state), then overlays the curved black
-            // `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top so the dimmed original
-            // waveform silhouette remains faintly visible behind the curve (`VECreator.dll`
-            // `0x181ed7f0e` / `0x181ed8069`).
+            // CapCut 10.0 `SoundWaveRenderer` draws un-faded waveform bars modulated by
+            // `Volume` / `KFTypeVolume` + `Basic` enable state + `Normalize loudness` (`-23 LUFS`),
+            // then overlays the curved black `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top.
             let dynamic_vol_kf = ab.basic_enabled && !ab.volume_keyframes.is_empty();
-            let constant_gain = if ab.basic_enabled {
-                clip.volume_linear_gain()
-            } else {
-                1.0
-            };
+            let constant_gain = clip.effective_waveform_gain_at(clip.start_secs);
             if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
                 let bar_alpha = if track_muted { 77 } else { 255 };
                 let normal_base = if is_audio_only {
@@ -6046,12 +6060,7 @@ pub(super) fn paint_timeline_clip(
                     }
                     let bar_gain = if dynamic_vol_kf {
                         let bar_tl_secs = clip.start_secs + f64::from((dx + 0.5) / safe_pps);
-                        let db = clip.effective_volume_db_at(bar_tl_secs);
-                        if db <= VOLUME_DB_MIN + 1e-3 {
-                            0.0
-                        } else {
-                            10.0_f32.powf(db / 20.0)
-                        }
+                        clip.effective_waveform_gain_at(bar_tl_secs)
                     } else {
                         constant_gain
                     };

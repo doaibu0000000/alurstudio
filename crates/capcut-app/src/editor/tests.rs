@@ -9797,6 +9797,7 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
                 None,
                 None,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -9924,6 +9925,7 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -10197,6 +10199,7 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -27042,6 +27045,7 @@ fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
                     prog,
                     None,
                     None,
+                    None,
                     &icons,
                     &mut ct,
                 );
@@ -27543,6 +27547,7 @@ fn capcut_10_enhance_quality_inspector_taskcenter_cancel_and_timeline_parity() {
                     &[],
                     None,
                     phase,
+                    None,
                     None,
                     &icons,
                     &mut ct,
@@ -28485,6 +28490,7 @@ fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_und
                     None,
                     None,
                     phase,
+                    None,
                     &icons,
                     &mut ct,
                 );
@@ -33141,6 +33147,95 @@ fn capcut_10_timeline_audio_fade_ramps_volume_kf_diamonds_and_live_gains() {
     assert!(
         cyan_diamonds >= 1 && white_diamonds >= 1,
         "Timeline must render 1 cyan (at playhead) and 1 white (inactive) Volume keyframe diamond; got cyan={cyan_diamonds}, white={white_diamonds}"
+    );
+    ui_st.stop_playback();
+}
+
+#[test]
+fn capcut_10_normalize_loudness_scales_timeline_waveform_and_live_gain_to_minus_23_lufs() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("norm_wave_e2e", "C:/Drafts");
+    let aid = st.add_imported_media(
+        "C:/Audio/LoudTrack.wav".into(),
+        "Extracted20261222-2".into(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        30.0,
+        "21:30:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(aid, 0.0, 1.0, "21:30:01".into())
+        .expect("audio clip added");
+    st.selected_timeline_clip_id = Some(cid);
+
+    let mut ui_st = EditorUiState::default();
+    // Loud PCM peaks (~0.95) that trigger orange/red warning zones before normalization.
+    ui_st.media_waveforms.insert(aid, vec![0.95; 256]);
+
+    let count_warn_and_blue = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache, t: f64| -> (usize, f32) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(t),
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        let mut warn_verts = 0usize;
+        let mut min_blue_y = f32::MAX;
+        for cs in &out.shapes {
+            if let egui::Shape::Mesh(m) = &cs.shape {
+                for v in &m.vertices {
+                    if v.color == WAVE_BAR_WARN_ORANGE || v.color == WAVE_BAR_CLIP_RED {
+                        warn_verts += 1;
+                    }
+                    if v.color == WAVE_BAR_AUDIO_BLUE {
+                        min_blue_y = min_blue_y.min(v.pos.y);
+                    }
+                }
+            }
+        }
+        (warn_verts, min_blue_y)
+    };
+
+    // 1. Before normalization: hot peaks draw orange/red clipping zones and live gain == 1.0.
+    let (warn_before, top_y_before) = count_warn_and_blue(&mut st, &mut ui_st, &mut ct, 1.0);
+    assert!(warn_before > 0, "un-normalized hot waveform must display orange/red peaks");
+    let g_before = build_timeline_live_gains_at(&st, 5.0)
+        .into_iter()
+        .find(|(id, _)| *id == cid)
+        .unwrap()
+        .1;
+    assert!((g_before - 1.0).abs() < 1e-4);
+
+    // 2. Enable `Normalize loudness` and apply real measured loudness (`-9.0 LUFS` -> `-14.0 dB` offset):
+    //    orange/red clipping disappears, blue waveform shrinks visibly downward, and live gain drops to ~0.20x!
+    assert!(st.set_selected_clip_normalize_loudness(true));
+    assert!(st.apply_clip_loudness_measurement(cid, -9.0));
+    let (warn_after, top_y_after) = count_warn_and_blue(&mut st, &mut ui_st, &mut ct, 1.1);
+    assert_eq!(
+        warn_after, 0,
+        "after normalizing -9 LUFS clip to -23 LUFS, orange/red clipping peaks must vanish"
+    );
+    assert!(
+        top_y_after > top_y_before + 3.0,
+        "normalized waveform bar top must shrink visibly downward (before={top_y_before}, after={top_y_after})"
+    );
+    let g_after = build_timeline_live_gains_at(&st, 5.0)
+        .into_iter()
+        .find(|(id, _)| *id == cid)
+        .unwrap()
+        .1;
+    assert!(
+        (g_after - 10.0_f32.powf(-14.0 / 20.0)).abs() < 1e-3,
+        "live audio gain must apply -14.0dB normalization offset (got {g_after})"
     );
     ui_st.stop_playback();
 }

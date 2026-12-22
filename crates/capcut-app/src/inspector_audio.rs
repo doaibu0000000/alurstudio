@@ -463,6 +463,7 @@ pub fn show_audio_inspector_panel(
     rect: Rect,
     state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
+    normalize_progress_pct: Option<u8>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -565,6 +566,7 @@ pub fn show_audio_inspector_panel(
                 scroll_rect,
                 state,
                 scroll_y,
+                normalize_progress_pct,
                 panel_bg,
                 editor_icons,
                 cleartype_text,
@@ -605,6 +607,7 @@ pub fn render_audio_inspector_tab(
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
+    normalize_progress_pct: Option<u8>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -683,6 +686,7 @@ pub fn render_audio_inspector_tab(
         scroll_rect,
         state,
         scroll_y,
+        normalize_progress_pct,
         panel_bg,
         editor_icons,
         cleartype_text,
@@ -696,6 +700,7 @@ fn render_audio_basic_scroll_body(
     scroll_rect: Rect,
     state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
+    normalize_progress_pct: Option<u8>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -919,36 +924,57 @@ fn render_audio_basic_scroll_body(
             y += 8.0;
         }
 
-        // 2. `Normalize loudness` (Pro diamond, no caret) + subtitle description.
+        // 2. `Normalize loudness` (`SoundEditSettingSubView.qml:444-491`, `LoudnessViewModel`):
+        //    - Divider -> `16px` top gap -> `22px` titleBar (`checkbox + Normalize loudness + Pro diamond`,
+        //      plus right-aligned `"Processing XX%"` while analyzing, aligned left of `32px` keyframe column)
+        //    - `4px` gap -> `standaloneUnderSummary`:
+        //      * Checked & finished: `"Normalized loudness to -23 LUFS"` (1 line -> `72px` divider-to-divider)
+        //      * Unchecked / processing: `"Normalize the loudness of the selected clip or clips to a target level."`
         ui.painter().rect_filled(Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)), CornerRadius::ZERO, div_color);
-        y += 14.0;
-        let mut norm_on = state.selected_clip_audio_basic_snapshot().normalize_loudness;
+        y += 16.0;
+        let norm_snap = state.selected_clip_audio_basic_snapshot();
+        let mut norm_on = norm_snap.normalize_loudness;
         let prev_norm = norm_on;
-        let n_cy = (y + 10.0).round();
+        let n_cy = (y + 11.0).round();
         let n_chk = Rect::from_min_size(Pos2::new(left_x, (n_cy - 6.0).round()), Vec2::splat(12.0));
         paint_checkbox_hit(ui, "ed_audio_norm_c", n_chk, scroll_rect, &mut norm_on);
         if norm_on != prev_norm {
-            let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                q.normalize_loudness = norm_on;
-            });
+            let _ = state.set_selected_clip_normalize_loudness(norm_on);
         }
         let n_lbl_x = (n_chk.max.x + 8.0).round();
-        let n_lbl_w = cleartype_text.measure_width(ui, "Normalize loudness", 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
-        cleartype_text.paint_left_center_w(ui, Pos2::new(n_lbl_x, n_cy), "Normalize loudness", 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+        let n_lbl_w = cleartype_text.measure_width(ui, "Normalize loudness", 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(n_lbl_x, n_cy), "Normalize loudness", 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
         ui.painter().image(
             editor_icons.proj_vip_diamond.id(),
             Rect::from_min_size(Pos2::new((n_lbl_x + n_lbl_w + 6.0).round(), (n_cy - 7.0).round()), Vec2::splat(14.0)),
             uv,
             Color32::WHITE,
         );
-        let norm_desc = "Normalize the loudness of the selected clip or clips to a target level.";
-        let desc_fg = Color32::from_rgb(0x80, 0x80, 0x86);
-        let (dl1, dl2) = wrap_two_lines(ui, cleartype_text, norm_desc, 10.5, content_w, panel_bg);
+        let desc_fg = Color32::from_rgb(0x88, 0x88, 0x90);
+        if norm_on {
+            if let Some(pct) = normalize_progress_pct {
+                let proc_txt = format!("Processing {}%", pct.min(100));
+                let pw = cleartype_text.measure_width(ui, &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                // `PanelSettingsGroup.qml`: `alignKeyFrame: true` reserves `32px` + `8px` spacing on right.
+                let px = (right_x - 40.0 - pw).max(n_lbl_x + n_lbl_w + 26.0).round();
+                cleartype_text.paint_left_center_w(ui, Pos2::new(px, n_cy), &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+            }
+        }
+        let norm_done = norm_on && normalize_progress_pct.is_none_or(|p| p >= 100);
+        let norm_desc_owned;
+        let norm_desc: &str = if norm_done {
+            let target_int = norm_snap.target_loudness_lufs.round() as i32;
+            norm_desc_owned = format!("Normalized loudness to {target_int} LUFS");
+            &norm_desc_owned
+        } else {
+            "Normalize the loudness of the selected clip or clips to a target level."
+        };
+        let (dl1, dl2) = wrap_two_lines(ui, cleartype_text, norm_desc, 11.0, content_w, panel_bg);
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(left_x, (n_cy + 20.0).round()),
+            Pos2::new(left_x, (n_cy + 22.0).round()),
             &dl1,
-            10.5,
+            11.0,
             CtWeight::Regular,
             desc_fg,
             panel_bg,
@@ -956,16 +982,16 @@ fn render_audio_basic_scroll_body(
         if let Some(second) = dl2 {
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(left_x, (n_cy + 34.0).round()),
+                Pos2::new(left_x, (n_cy + 36.0).round()),
                 &second,
-                10.5,
+                11.0,
                 CtWeight::Regular,
                 desc_fg,
                 panel_bg,
             );
-            y += 64.0;
+            y += 70.0;
         } else {
-            y += 50.0;
+            y += 56.0;
         }
 
         // 3. 5 collapsible rows below `Normalize loudness`.
@@ -2041,7 +2067,10 @@ fn wrap_two_lines(
 fn paint_checkbox_hit(ui: &mut egui::Ui, id_key: &str, rect: Rect, clip: Rect, checked: &mut bool) {
     let hit = rect.expand(4.0).intersect(clip);
     if hit.is_positive() {
-        let resp = ui.interact(hit, egui::Id::NULL.with(id_key), Sense::click());
+        let tip = if *checked { "Hide" } else { "Show" };
+        let resp = ui
+            .interact(hit, egui::Id::NULL.with(id_key), Sense::click())
+            .on_hover_text(tip);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -2704,7 +2733,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -2860,7 +2889,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -2997,5 +3026,132 @@ mod tests {
             ],
         );
         assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-4, "clicking '<' must jump playhead to previous Volume keyframe");
+    }
+
+    #[test]
+    fn capcut_10_normalize_loudness_ui_states_processing_and_minus_23_lufs_subtitle() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("NormUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/norm_ui.wav".to_owned(),
+            "Extracted20261222-2".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            40.0,
+            0,
+            0,
+            0.0,
+            "21:30:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::audio_track_index(0),
+            0.0,
+            false,
+            "21:30:01".to_owned(),
+        );
+        let mut scroll_y = 0.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 420.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+        let run_frame = |ctx: &egui::Context,
+                         st: &mut EditorWorkspaceState,
+                         scroll_y: &mut f32,
+                         prog: Option<u8>,
+                         ct: &mut ClearTypeTextCache,
+                         t: f64,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, prog, &icons, ct);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        // 1. Unchecked state: section divider-to-divider height is 86px (2-line description).
+        let div_col = Color32::from_rgb(0x37, 0x37, 0x37);
+        let div_ys = |shapes: &[egui::epaint::ClippedShape]| -> Vec<f32> {
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == div_col && (rs.rect.height() - 1.0).abs() <= 0.1 && rs.rect.width() > 200.0 =>
+                    {
+                        Some(rs.rect.min.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let s_off = run_frame(&ctx, &mut st, &mut scroll_y, None, &mut ct, 0.0, vec![]);
+        let ys_off = div_ys(&s_off);
+        assert!(ys_off.len() >= 2);
+        let norm_h_off = ys_off[1] - ys_off[0];
+        assert!(
+            (norm_h_off - 86.0).abs() <= 1.0,
+            "unchecked 2-line Normalize loudness section must span 86px, got {norm_h_off}"
+        );
+
+        // 2. Click checkbox to enable Normalize loudness -> updates clip state cleanly.
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let chk_center = Pos2::new(left_x + 6.0, ys_off[0] + 16.0 + 11.0);
+        let _ = run_frame(&ctx, &mut st, &mut scroll_y, None, &mut ct, 0.05, vec![egui::Event::PointerMoved(chk_center)]);
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            None,
+            &mut ct,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(chk_center),
+                egui::Event::PointerButton {
+                    pos: chk_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            None,
+            &mut ct,
+            0.15,
+            vec![
+                egui::Event::PointerMoved(chk_center),
+                egui::Event::PointerButton {
+                    pos: chk_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(st.selected_clip_audio_basic_snapshot().normalize_loudness);
+
+        // 3. While processing (`Some(42)`), keeps 2-line pre-done description + renders `Processing 42%`.
+        let s_proc = run_frame(&ctx, &mut st, &mut scroll_y, Some(42), &mut ct, 0.20, vec![]);
+        let ys_proc = div_ys(&s_proc);
+        assert!((ys_proc[1] - ys_proc[0] - 86.0).abs() <= 1.0);
+
+        // 4. Finished (`None` with checked): switches to 1-line `"Normalized loudness to -23 LUFS"`
+        //    matching CapCut's exact `72px` divider-to-divider height (`media_1797949833116_00dc37e5.png`).
+        let s_done = run_frame(&ctx, &mut st, &mut scroll_y, None, &mut ct, 0.25, vec![]);
+        let ys_done = div_ys(&s_done);
+        let norm_h_done = ys_done[1] - ys_done[0];
+        assert!(
+            (norm_h_done - 72.0).abs() <= 1.0,
+            "completed 1-line Normalized loudness to -23 LUFS section must span 72px, got {norm_h_done}"
+        );
     }
 }

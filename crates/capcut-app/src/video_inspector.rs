@@ -51,6 +51,7 @@ pub fn show_video_inspector_panel(
     stabilize_progress_pct: Option<f32>,
     enhance_quality_phase: Option<::timeline::EnhanceQualityPhase>,
     auto_removal_phase: Option<::timeline::AutoRemovalPhase>,
+    normalize_loudness_progress: Option<u8>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -250,6 +251,7 @@ pub fn show_video_inspector_panel(
             body_rect,
             state,
             scroll_y,
+            normalize_loudness_progress,
             panel_bg,
             editor_icons,
             cleartype_text,
