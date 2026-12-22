@@ -58,6 +58,7 @@ mod text_effects_catalog_win;
 mod font_catalog;
 mod font_preview_wic;
 mod font_sync_win;
+mod loudness_normalize_worker;
 mod thumb_canvas;
 mod media_context_menu;
 mod media_generate_ui;
@@ -890,6 +891,14 @@ pub struct EditorUiState {
     pub auto_removal_cache: HashMap<u64, std::path::PathBuf>,
     /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, rmbg_sig)`.
     pub auto_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Live CapCut 10.0 `Audio > Basic > Normalize loudness` EBU R128 analysis progress (`0..=100%`).
+    pub normalize_loudness_progress: HashMap<u64, u8>,
+    /// Cached EBU R128 integrated loudness (LUFS) keyed by `clip.loudness_analysis_signature`.
+    pub normalize_loudness_cache: HashMap<u64, f32>,
+    /// Active `(sig, cancel_flag)` loudness analysis workers per `clip_id`.
+    pub normalize_loudness_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    pub normalize_loudness_tx: Option<mpsc::Sender<loudness_normalize_worker::LoudnessAsyncEvent>>,
+    pub normalize_loudness_rx: Option<mpsc::Receiver<loudness_normalize_worker::LoudnessAsyncEvent>>,
     /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
     pub timeline_clip_rmbg_sigs: HashMap<u64, Option<u64>>,
     /// Snapshot of `state.current_remove_bg_stroke_style()` synced every frame for cache lookups.
@@ -1672,6 +1681,7 @@ pub fn show_editor_workspace(
     ui.ctx().set_cursor_image(None);
     poll_media_imports_and_playback(ui, state, ui_state);
     poll_media_context_async(ui, state, ui_state);
+    loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
