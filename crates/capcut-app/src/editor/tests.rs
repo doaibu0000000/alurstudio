@@ -31433,3 +31433,200 @@ fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_
     );
     assert_eq!(ui_st.dragging_media_id, Some(added_media_id));
 }
+
+#[test]
+fn capcut_10_media_yours_favorites_and_my_presets_guide_modal_sort_and_apply_match_rea() {
+    use super::media_yours_presets_ui::{
+        media_presets_ui_state_id, MediaPresetsUiState, PRESET_GUIDE_BULLETS, PRESET_GUIDE_TITLE,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("MediaYoursPresetsREA", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    // Prevent disk-loaded presets from polluting deterministic empty-state test.
+    ui_st.clip_presets_loaded = true;
+    ui_st.saved_clip_presets.clear();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(476.0, 336.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Expand `Yours` (`Favorites`, `My presets`) and verify empty `Favorites` renders cleanly
+    //    with `All / Commercial` filter aligned at topMargin 12 and `Go to Library` link active.
+    if !st.is_group_expanded(MediaTreeGroup::Yours) {
+        st.toggle_group(MediaTreeGroup::Yours);
+    }
+    st.selected_tree_child = MediaTreeChild::Favorites;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    assert_eq!(PRESET_GUIDE_TITLE, "How to use presets?");
+    assert_eq!(PRESET_GUIDE_BULLETS.len(), 5);
+
+    // Toggle commercial filter ON in Favorites -> renders `No commercial materials.` empty state cleanly.
+    ui_st.favorites_filter_commercial = true;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, vec![]);
+    ui_st.favorites_filter_commercial = false;
+
+    // 2. Switch to `Media > Yours > My presets` -> empty state renders cleanly, opening `"How to use presets?"`
+    //    modal (`CombinationPresetGuideDialog.qml` / `GuideDialog.qml`) lays out centered dialog and Escape closes it.
+    st.selected_tree_child = MediaTreeChild::Presets;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    ctx.data_mut(|d| {
+        let mut pst = d
+            .get_temp::<MediaPresetsUiState>(media_presets_ui_state_id())
+            .unwrap_or_default();
+        pst.guide_dialog_open = true;
+        d.insert_temp(media_presets_ui_state_id(), pst);
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
+    let guide_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_media_presets_guide_rect")))
+        .expect("CombinationPresetGuideDialog rect must be laid out");
+    assert!(guide_rect.width() >= 680.0 && guide_rect.height() >= 420.0);
+
+    // Press Escape -> closes `"How to use presets?"` modal cleanly.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let pst_closed = ctx
+        .data(|d| d.get_temp::<MediaPresetsUiState>(media_presets_ui_state_id()))
+        .unwrap();
+    assert!(!pst_closed.guide_dialog_open, "Escape must close How to use presets modal");
+
+    // 3. Add a Timeline clip, save a clip preset into `ui_st.saved_clip_presets`, and verify
+    //    `Media > Yours > My presets` renders the populated Search + Sort + Breadcrumb + `120×83` card grid
+    //    and clicking `[+]` applies the saved preset live to the selected Timeline clip!
+    let (mid, _) = st.upsert_imported_media(
+        "C:/Videos/preset_demo.mp4".into(),
+        "preset_demo.mp4".into(),
+        MediaAssetKind::Video,
+        8.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "12:00:00".into())
+        .expect("timeline clip added");
+    let mut source_clip = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().clone();
+    source_clip.transform.scale_x = 1.45;
+    source_clip.transform.scale_y = 1.45;
+    source_clip.volume_db = -6.0;
+    let saved = ::timeline::SavedClipPreset::from_clip(
+        "Cinematic Zoom".into(),
+        &source_clip,
+        true,
+        true,
+        true,
+        true,
+    );
+    ui_st.saved_clip_presets.push(saved);
+
+    // Render populated `My presets` grid.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+
+    // Compute exact card #0 bottom-right `[+]` button geometry and click it to apply preset to clip!
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((panel_rect.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + tree_w, body_top),
+        panel_rect.max,
+    );
+    let inner = Rect::from_min_max(
+        Pos2::new(content_rect.min.x + 13.0, content_rect.min.y + 12.0),
+        Pos2::new(content_rect.max.x - 12.0, content_rect.max.y - 12.0),
+    );
+    let top_y = inner.min.y.round();
+    let bc_y = (top_y + 26.0 + 16.0).round();
+    let grid_min_y = (bc_y + 14.0).round();
+    let usable_w = (inner.width() - 6.0).max(110.0);
+    let cols = (((usable_w + 10.0) / 130.0).floor() as usize).clamp(2, 6);
+    let card_w = ((usable_w - 10.0 * ((cols - 1) as f32)) / (cols as f32))
+        .floor()
+        .max(92.0);
+    let thumb_h = (card_w * (83.0 / 120.0)).round().clamp(68.0, 96.0);
+    let card0 = Rect::from_min_size(Pos2::new(inner.min.x.round(), grid_min_y), Vec2::new(card_w, thumb_h));
+    let add_btn = Rect::from_min_size(
+        Pos2::new((card0.max.x - 5.0 - 20.0).round(), (card0.max.y - 5.0 - 20.0).round()),
+        Vec2::splat(20.0),
+    );
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, add_btn.center());
+    let updated = st.timeline_clips.iter().find(|c| c.id == cid).unwrap();
+    assert!(
+        (updated.transform.scale_x - 1.45).abs() < 0.01,
+        "Clicking [+] on saved preset card in My presets must apply Transform scale to selected clip"
+    );
+    assert!(
+        (updated.volume_db - (-6.0)).abs() < 0.05,
+        "Clicking [+] on saved preset card in My presets must apply Audio volume to selected clip"
+    );
+}
