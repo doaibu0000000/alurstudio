@@ -1,14 +1,17 @@
 //! Zero-dependency runtime CapCut Desktop 10.0 `Media > Library` catalog & thumbnail loader.
 //!
-//! Reads the user's local CapCut Desktop cache strictly read-only at runtime (never ships or
-//! modifies proprietary CapCut files):
-//! - Catalog metadata across all 9 Library categories (`Trending`, `Christmas&NewYear`,
+//! Reads the user's local CapCut Desktop cache strictly read-only at runtime (never ships,
+//! modifies, or decrypts proprietary CapCut files):
+//! - Catalog metadata across all 9 Library categories (`Trending`, `Christmas&New Year`,
 //!   `Green Screen`, `Background`, `Intro&End`, `Transitions`, `Scenery`, `Atmosphere`, `Life`)
-//!   via dynamic `winsqlite3.dll` from `%LOCALAPPDATA%\CapCut\User Data\Cache\ressdk_db\*\rp.db`.
-//! - Local stock video & photo files (`~600` `.mp4` / `.jpeg` assets) matched via pure-Rust
-//!   RFC 1321 MD5 (`md5(common_attr.effect_id)`) inside `Cache\onlineMaterial\`.
-//! - Asynchronous background thumbnail decoding via Windows WIC (`decode_image_rgba_fitted`)
-//!   for photos and Win32 Shell / `ffmpeg` frame-0 decoding for videos, with LRU texture eviction.
+//!   via dynamic `winsqlite3.dll` from `%LOCALAPPDATA%\CapCut\User Data\Cache\ressdk_db\*\rp.db`,
+//!   preserving CapCut's exact latest-session page-1 -> page-2 sequence and integer duration badges.
+//! - Plain unencrypted JPEG/PNG/WebP cover thumbnails resolved via RFC 1321 MD5 of the last path
+//!   segment of `common_attr.cover_url.{static_img,small}` inside `Cache\image\`.
+//! - Plain unencrypted standard MP4/JPEG/PNG/WebP stock files matched via `md5(effect_id)` inside
+//!   `Cache\onlineMaterial\` (strictly skipping `bdve`/`crpt` protected cache containers).
+//! - Asynchronous background thumbnail decoding via Windows WIC (`decode_image_rgba_fitted`) with
+//!   FFmpeg / Win32 Shell fallback and LRU texture eviction.
 //! - Graceful built-in fallback catalog when CapCut Desktop is not installed locally.
 
 #![allow(dead_code)]
@@ -64,16 +67,21 @@ pub struct CapCutLibraryEntry {
     pub category: MediaTreeChild,
     pub title: String,
     pub kind: MediaAssetKind,
-    /// Natural duration in seconds (`5.0` for static photos matching CapCut `00:00:05:00`,
-    /// actual clip duration for videos).
+    /// Exact clip duration in seconds (`5.0` for static photos matching CapCut `00:00:05:00`,
+    /// `video.duration_ms / 1000.0` or MP4 header duration for videos).
     pub duration_secs: f64,
+    /// Exact integer seconds displayed on CapCut's `OnlineMediaInfoView.qml` top-right `MM:SS`
+    /// badge (`video.duration`, which equals `ceil(duration_ms / 1000.0)`).
+    pub badge_duration_secs: u64,
     pub width: u32,
     pub height: u32,
     pub fps: f32,
     pub is_vip: bool,
     pub commercial_free: bool,
     pub aspect_ratio: f32,
-    /// Full path inside `%LOCALAPPDATA%\CapCut\User Data\Cache\onlineMaterial\` when present.
+    /// Plain unencrypted cover thumbnail inside `%LOCALAPPDATA%\CapCut\User Data\Cache\image\`.
+    pub cover_path: Option<PathBuf>,
+    /// Plain unencrypted standard media file inside `%LOCALAPPDATA%\CapCut\User Data\Cache\onlineMaterial\`.
     pub media_path: Option<PathBuf>,
     /// Procedural fallback palette used only when CapCut's local cache is absent.
     pub fallback_colors: [[u8; 3]; 2],
@@ -83,10 +91,20 @@ impl CapCutLibraryEntry {
     /// Formats CapCut's `MM:SS` duration badge (`OnlineMediaInfoView.qml`).
     #[must_use]
     pub fn format_duration_badge(&self) -> String {
-        let total_secs = self.duration_secs.max(0.0).round() as u64;
+        let total_secs = if self.badge_duration_secs > 0 {
+            self.badge_duration_secs
+        } else {
+            self.duration_secs.max(0.0).ceil() as u64
+        };
         let mins = total_secs / 60;
         let secs = total_secs % 60;
         format!("{mins:02}:{secs:02}")
+    }
+
+    /// Returns `true` if either a plain local cover image or plain local media file exists.
+    #[must_use]
+    pub fn has_local_visual(&self) -> bool {
+        self.cover_path.is_some() || self.media_path.is_some()
     }
 }
 
@@ -132,10 +150,10 @@ pub fn capcut_library_catalog() -> &'static CapCutLibraryCatalog {
 }
 
 // ============================================================================
-// Asynchronous LRU Thumbnail Cache (Photos via WIC, Videos via Shell / FFmpeg)
+// Asynchronous LRU Thumbnail Cache (Plain Cache\image Covers + Media Fallback)
 // ============================================================================
 
-const LIBRARY_THUMB_LRU_MAX: usize = 220;
+const LIBRARY_THUMB_LRU_MAX: usize = 360;
 const LIBRARY_THUMB_MAX_EDGE: usize = 288;
 
 struct DecodedLibraryThumb {
@@ -145,28 +163,40 @@ struct DecodedLibraryThumb {
     rgba: Vec<u8>,
 }
 
+struct LibraryThumbJob {
+    effect_id: String,
+    cover_path: Option<PathBuf>,
+    media_path: Option<PathBuf>,
+    kind: MediaAssetKind,
+    ctx: egui::Context,
+}
+
 pub struct LibraryThumbCache {
     textures: HashMap<String, TextureHandle>,
     lru: VecDeque<String>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
-    req_tx: mpsc::Sender<(String, PathBuf, MediaAssetKind, egui::Context)>,
+    req_tx: mpsc::Sender<LibraryThumbJob>,
     res_rx: mpsc::Receiver<(String, Option<DecodedLibraryThumb>)>,
 }
 
 impl LibraryThumbCache {
     fn new() -> Self {
-        let (req_tx, req_rx) =
-            mpsc::channel::<(String, PathBuf, MediaAssetKind, egui::Context)>();
+        let (req_tx, req_rx) = mpsc::channel::<LibraryThumbJob>();
         let (res_tx, res_rx) = mpsc::channel::<(String, Option<DecodedLibraryThumb>)>();
 
         std::thread::Builder::new()
             .name("alur-library-thumb-worker".into())
             .spawn(move || {
-                while let Ok((effect_id, path, kind, ctx)) = req_rx.recv() {
-                    let decoded = decode_library_thumbnail(&effect_id, &path, kind);
-                    let _ = res_tx.send((effect_id, decoded));
-                    ctx.request_repaint();
+                while let Ok(job) = req_rx.recv() {
+                    let decoded = decode_library_thumbnail(
+                        &job.effect_id,
+                        job.cover_path.as_deref(),
+                        job.media_path.as_deref(),
+                        job.kind,
+                    );
+                    let _ = res_tx.send((job.effect_id, decoded));
+                    job.ctx.request_repaint();
                 }
             })
             .ok();
@@ -184,7 +214,7 @@ impl LibraryThumbCache {
     /// Drains ready thumbnails from the background decoder and uploads them to GPU textures.
     pub fn poll_ready(&mut self, ctx: &egui::Context) {
         let mut uploaded = 0usize;
-        while uploaded < 16 {
+        while uploaded < 24 {
             let Ok((effect_id, decoded)) = self.res_rx.try_recv() else {
                 break;
             };
@@ -220,15 +250,18 @@ impl LibraryThumbCache {
             self.touch_lru(&entry.effect_id);
             return Some(tex);
         }
-        let path = entry.media_path.as_ref()?;
+        if entry.cover_path.is_none() && entry.media_path.is_none() {
+            return None;
+        }
         if !self.in_flight.contains(&entry.effect_id) && !self.failed.contains(&entry.effect_id) {
             self.in_flight.insert(entry.effect_id.clone());
-            let _ = self.req_tx.send((
-                entry.effect_id.clone(),
-                path.clone(),
-                entry.kind,
-                ctx.clone(),
-            ));
+            let _ = self.req_tx.send(LibraryThumbJob {
+                effect_id: entry.effect_id.clone(),
+                cover_path: entry.cover_path.clone(),
+                media_path: entry.media_path.clone(),
+                kind: entry.kind,
+                ctx: ctx.clone(),
+            });
         }
         None
     }
@@ -265,163 +298,135 @@ pub fn with_library_thumb_cache<R>(
     })
 }
 
-fn decode_library_thumbnail(
-    effect_id: &str,
-    path: &Path,
+/// Decodes a Library card thumbnail, strongly preferring CapCut's exact plain unencrypted
+/// `Cache\image\<hash>` poster frame (via Windows WIC with FFmpeg WebP/JPEG fallback), then
+/// falling back to `Cache\onlineMaterial\` when no cover is cached.
+pub(super) fn decode_library_thumbnail_rgba(
+    cover_path: Option<&Path>,
+    media_path: Option<&Path>,
     kind: MediaAssetKind,
-) -> Option<DecodedLibraryThumb> {
+    max_edge: usize,
+) -> Option<(usize, usize, Vec<u8>)> {
+    if let Some(cov) = cover_path {
+        if let Some(img) = decode_image_rgba_fitted(cov, max_edge) {
+            return Some((img.width, img.height, img.rgba));
+        }
+        if let Some(f) = media::decode_video_frame_fast(cov, max_edge as u32, max_edge as u32) {
+            return Some((f.width as usize, f.height as usize, f.rgba));
+        }
+    }
+    let path = media_path?;
     match kind {
         MediaAssetKind::Photo => {
-            if let Some(img) = decode_image_rgba_fitted(path, LIBRARY_THUMB_MAX_EDGE) {
-                return Some(DecodedLibraryThumb {
-                    effect_id: effect_id.to_owned(),
-                    width: img.width,
-                    height: img.height,
-                    rgba: img.rgba,
-                });
+            if let Some(img) = decode_image_rgba_fitted(path, max_edge) {
+                return Some((img.width, img.height, img.rgba));
             }
-            media::extract_shell_thumbnail(path, false).map(|f| DecodedLibraryThumb {
-                effect_id: effect_id.to_owned(),
-                width: f.width as usize,
-                height: f.height as usize,
-                rgba: f.rgba,
-            })
+            media::extract_shell_thumbnail(path, false)
+                .map(|f| (f.width as usize, f.height as usize, f.rgba))
         }
         MediaAssetKind::Video => {
             if let Some(f) = media::extract_shell_thumbnail(path, false) {
-                return Some(DecodedLibraryThumb {
-                    effect_id: effect_id.to_owned(),
-                    width: f.width as usize,
-                    height: f.height as usize,
-                    rgba: f.rgba,
-                });
+                return Some((f.width as usize, f.height as usize, f.rgba));
             }
-            media::decode_video_frame_fast(path, LIBRARY_THUMB_MAX_EDGE as u32, 180).map(|f| {
-                DecodedLibraryThumb {
-                    effect_id: effect_id.to_owned(),
-                    width: f.width as usize,
-                    height: f.height as usize,
-                    rgba: f.rgba,
-                }
-            })
+            media::decode_video_frame_fast(path, max_edge as u32, (max_edge as u32 * 2) / 3)
+                .map(|f| (f.width as usize, f.height as usize, f.rgba))
         }
         MediaAssetKind::Audio => None,
     }
 }
 
+fn decode_library_thumbnail(
+    effect_id: &str,
+    cover_path: Option<&Path>,
+    media_path: Option<&Path>,
+    kind: MediaAssetKind,
+) -> Option<DecodedLibraryThumb> {
+    let (width, height, rgba) =
+        decode_library_thumbnail_rgba(cover_path, media_path, kind, LIBRARY_THUMB_MAX_EDGE)?;
+    Some(DecodedLibraryThumb {
+        effect_id: effect_id.to_owned(),
+        width,
+        height,
+        rgba,
+    })
+}
+
 // ============================================================================
-// Runtime Read-Only CapCut Cache Loader (`ressdk_db/*/rp.db` + `onlineMaterial`)
+// Runtime Read-Only CapCut Cache Loader (`ressdk_db/*/rp.db` + `image` + `onlineMaterial`)
 // ============================================================================
+
+/// Read-only index of CapCut's plain `Cache\image\` cover folder and plain `Cache\onlineMaterial\`
+/// media folder.
+pub struct LocalLibraryCacheIndex {
+    pub image_dir: PathBuf,
+    pub image_names: HashSet<String>,
+    pub online_files: HashMap<String, (PathBuf, MediaAssetKind)>,
+}
+
+impl LocalLibraryCacheIndex {
+    fn resolve_plain_cover(&self, urls: &[String]) -> Option<PathBuf> {
+        for url in urls {
+            let Some(seg) = extract_url_last_path_segment(url) else {
+                continue;
+            };
+            let before_tilde = seg.split('~').next().unwrap_or(seg);
+            for candidate in [seg, before_tilde] {
+                if candidate.is_empty() {
+                    continue;
+                }
+                let hash = md5_hex(candidate.as_bytes());
+                if self.image_names.contains(&hash) {
+                    let path = self.image_dir.join(&hash);
+                    if is_plain_standard_image_file(&path) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
 
 #[cfg(windows)]
 fn load_capcut_library_catalog() -> CapCutLibraryCatalog {
     let Some(cache_root) = capcut_user_cache_root() else {
         return build_fallback_catalog();
     };
+    let image_dir = cache_root.join("image");
+    let image_names = index_filename_set(&image_dir);
     let online_dir = cache_root.join("onlineMaterial");
     let online_files = index_online_material_dir(&online_dir);
-    if online_files.is_empty() {
+    if image_names.is_empty() && online_files.is_empty() {
         return build_fallback_catalog();
     }
+
+    let cache_index = LocalLibraryCacheIndex {
+        image_dir,
+        image_names,
+        online_files,
+    };
 
     let dbs = list_capcut_ressdk_dbs(&cache_root);
-    let mut by_category: HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>> = HashMap::new();
-    let mut seen_per_cat: HashMap<MediaTreeChild, HashSet<String>> = HashMap::new();
+    let mut best_by_cat: Option<HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>>> = None;
+    let mut best_score: (usize, usize) = (0, 0);
 
-    // 1. Load `Trending` page 1 (`get_panel_info_4317D60B...`, `category_resources["1306371"]`)
-    //    picking the profile DB row whose effect_ids have the highest local `onlineMaterial` hit count.
-    let mut best_trending_page1: Vec<CapCutLibraryEntry> = Vec::new();
-    let mut best_trending_hits = 0usize;
     for db_path in &dbs {
-        let bodies = query_capcut_http_cache_sqlite(
-            db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '/artist/v1/panel/get_panel_info_4317D60B284A81A8B4E3D4EF49ABBB12%' \
-             ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp DESC",
-            |text| text.contains("\"1306371\"") && text.contains("\"effect_item_list\""),
-        );
-        for body in bodies {
-            let parsed = parse_capcut_library_panel_trending_json(&body, &online_files);
-            let hits = parsed.len();
-            if hits > best_trending_hits {
-                best_trending_hits = hits;
-                best_trending_page1 = parsed;
-            }
-        }
-    }
-    if !best_trending_page1.is_empty() {
-        let cat = MediaTreeChild::Trending;
-        let seen = seen_per_cat.entry(cat).or_default();
-        let list = by_category.entry(cat).or_default();
-        for item in best_trending_page1 {
-            if seen.insert(item.effect_id.clone()) {
-                list.push(item);
-            }
+        let candidate = load_library_from_single_db(db_path, &cache_index);
+        let populated_cats = CAPCUT_LIBRARY_CATEGORIES
+            .iter()
+            .filter(|&&(cat, _)| candidate.get(&cat).is_some_and(|v| !v.is_empty()))
+            .count();
+        let total_items: usize = candidate.values().map(Vec::len).sum();
+        let score = (populated_cats, total_items);
+        if score > best_score {
+            best_score = score;
+            best_by_cat = Some(candidate);
         }
     }
 
-    // 2. Load all 9 categories (+ pagination pages) from `get_resources_by_category_id_%`,
-    //    ordered by `msstore` preference and `timestamp ASC` so page 1 precedes page 2.
-    let mut cat_batches: HashMap<MediaTreeChild, Vec<(usize, Vec<CapCutLibraryEntry>)>> =
-        HashMap::new();
-    for (db_idx, db_path) in dbs.iter().enumerate() {
-        let bodies = query_capcut_http_cache_sqlite(
-            db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '/artist/v1/effect/get_resources_by_category_id_%_insert_%' \
-               AND length(response_body) > 4000 \
-             ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp ASC",
-            |text| {
-                text.contains("\"effect_item_list\"")
-                    && CAPCUT_LIBRARY_CATEGORIES
-                        .iter()
-                        .any(|(_, cid)| text.contains(cid))
-            },
-        );
-        for body in bodies {
-            if let Some((cat, items)) = parse_capcut_library_category_json(&body, &online_files)
-                && !items.is_empty()
-            {
-                // Favor rows with highest local cache hit density (and earlier DB mtime/msstore order).
-                cat_batches.entry(cat).or_default().push((db_idx, items));
-            }
-        }
-    }
-
-    // Merge batches per category: within each category, prefer the DB/row order with the richest
-    // local hits first, preserving exact CapCut page-1 -> page-2 sequence.
-    for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
-        if let Some(mut batches) = cat_batches.remove(&cat) {
-            // Find which DB index has the most total items for this category so active profile's
-            // exact page-1 + page-2 order leads, while other DBs backfill any remaining cached assets.
-            let mut count_by_db: HashMap<usize, usize> = HashMap::new();
-            for (db_idx, items) in &batches {
-                *count_by_db.entry(*db_idx).or_default() += items.len();
-            }
-            let primary_db = count_by_db
-                .into_iter()
-                .max_by_key(|&(_, cnt)| cnt)
-                .map(|(idx, _)| idx)
-                .unwrap_or(0);
-            batches.sort_by_key(|(db_idx, _)| if *db_idx == primary_db { 0usize } else { 1 + *db_idx });
-
-            let seen = seen_per_cat.entry(cat).or_default();
-            let list = by_category.entry(cat).or_default();
-            for (_, items) in batches {
-                for mut item in items {
-                    item.category = cat;
-                    if seen.insert(item.effect_id.clone()) {
-                        list.push(item);
-                    }
-                }
-            }
-        }
-    }
-
-    let total: usize = by_category.values().map(Vec::len).sum();
-    if total == 0 {
+    let Some(mut by_category) = best_by_cat.filter(|_| best_score.1 > 0) else {
         return build_fallback_catalog();
-    }
+    };
 
     // Ensure any category that happens to have 0 cached items locally still has fallback items
     // so no Library tab ever looks broken.
@@ -437,9 +442,103 @@ fn load_capcut_library_catalog() -> CapCutLibraryCatalog {
     finalize_catalog(by_category, true)
 }
 
+#[cfg(windows)]
+fn load_library_from_single_db(
+    db_path: &Path,
+    cache_index: &LocalLibraryCacheIndex,
+) -> HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>> {
+    // Per category: map `page_bucket -> (next_offset, entries)`. Because we iterate newest-first
+    // (`timestamp DESC`), the first row seen for each `(category, page_bucket)` is CapCut's exact
+    // latest live page, cleanly skipping stale historical rows from older sessions.
+    let mut pages_by_cat: HashMap<MediaTreeChild, HashMap<u32, (u32, Vec<CapCutLibraryEntry>)>> =
+        HashMap::new();
+
+    // 1. `Trending` page 1 from `get_panel_info_4317D60B...` (`category_resources["1306371"]`).
+    let panel_bodies = query_capcut_http_cache_sqlite(
+        db_path,
+        "SELECT response_body FROM http_cache \
+         WHERE url LIKE '/artist/v1/panel/get_panel_info_4317D60B284A81A8B4E3D4EF49ABBB12%' \
+         ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp DESC",
+        |text| text.contains("\"1306371\"") && text.contains("\"effect_item_list\""),
+    );
+    for body in panel_bodies {
+        let parsed = parse_capcut_library_panel_trending_json(&body, cache_index);
+        if !parsed.is_empty() {
+            pages_by_cat
+                .entry(MediaTreeChild::Trending)
+                .or_default()
+                .insert(0, (0, parsed));
+            break;
+        }
+    }
+
+    // 2. All 9 categories (page 1 + page 2 + ...) from `get_resources_by_category_id_%`,
+    //    ordered `timestamp DESC` so newest session wins every page bucket.
+    let cat_bodies = query_capcut_http_cache_sqlite(
+        db_path,
+        "SELECT response_body FROM http_cache \
+         WHERE url LIKE '/artist/v1/effect/get_resources_by_category_id_%_insert_%' \
+           AND length(response_body) > 4000 \
+         ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp DESC",
+        |text| {
+            text.contains("\"effect_item_list\"")
+                && CAPCUT_LIBRARY_CATEGORIES
+                    .iter()
+                    .any(|(_, cid)| text.contains(cid))
+        },
+    );
+    for body in cat_bodies {
+        if let Some((cat, next_offset, items)) =
+            parse_capcut_library_category_json(&body, cache_index)
+            && !items.is_empty()
+        {
+            let bucket = library_page_bucket(next_offset);
+            pages_by_cat
+                .entry(cat)
+                .or_default()
+                .entry(bucket)
+                .or_insert((next_offset, items));
+        }
+    }
+
+    // Assemble each category strictly in ascending `next_offset` order (page 1 -> page 2 -> ...),
+    // matching CapCut's exact `LoadOnDemandPanel` feed order and top/bottom card parity.
+    let mut by_category: HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>> = HashMap::new();
+    for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
+        if let Some(buckets) = pages_by_cat.remove(&cat) {
+            let mut ordered: Vec<(u32, Vec<CapCutLibraryEntry>)> = buckets.into_values().collect();
+            ordered.sort_by_key(|(off, _)| *off);
+            let mut merged = Vec::new();
+            for (_, items) in ordered {
+                for mut item in items {
+                    item.category = cat;
+                    merged.push(item);
+                }
+            }
+            if !merged.is_empty() {
+                by_category.insert(cat, merged);
+            }
+        }
+    }
+    by_category
+}
+
 #[cfg(not(windows))]
 fn load_capcut_library_catalog() -> CapCutLibraryCatalog {
     build_fallback_catalog()
+}
+
+/// Maps CapCut's `next_offset` (`50/51` for page 1, `67/83/93/100` for page 2, `150` for page 3...)
+/// into a deterministic page bucket index.
+#[must_use]
+pub(super) const fn library_page_bucket(next_offset: u32) -> u32 {
+    if next_offset <= 55 {
+        0
+    } else if next_offset <= 110 {
+        1
+    } else {
+        next_offset / 50
+    }
 }
 
 fn finalize_catalog(
@@ -466,6 +565,19 @@ fn finalize_catalog(
     }
 }
 
+fn index_filename_set(dir: &Path) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return set;
+    };
+    for entry in rd.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            set.insert(name.to_ascii_lowercase());
+        }
+    }
+    set
+}
+
 fn index_online_material_dir(dir: &Path) -> HashMap<String, (PathBuf, MediaAssetKind)> {
     let mut map = HashMap::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -486,8 +598,24 @@ fn index_online_material_dir(dir: &Path) -> HashMap<String, (PathBuf, MediaAsset
     map
 }
 
+/// Verifies `path` begins with standard unencrypted JPEG, PNG, or WebP magic bytes.
+fn is_plain_standard_image_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 12];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let is_jpeg = head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF;
+    let is_png = &head[0..4] == b"\x89PNG";
+    let is_webp = &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP";
+    is_jpeg || is_png || is_webp
+}
+
 /// Verifies `path` is a standard, unencrypted JPEG / PNG / WebP / MP4 file (strictly rejecting
-/// proprietary DRM/encrypted containers such as CapCut `bdve`/`crpt` VIP packages).
+/// proprietary DRM/encrypted containers such as CapCut `bdve`/`crpt` cache packages).
 fn classify_plain_standard_media_file(path: &Path) -> Option<MediaAssetKind> {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -499,7 +627,7 @@ fn classify_plain_standard_media_file(path: &Path) -> Option<MediaAssetKind> {
     let mut head = [0u8; 12];
     file.read_exact(&mut head).ok()?;
 
-    // Reject any file carrying a `bdve`/`crpt` DRM trailer at the tail.
+    // Reject any file carrying a `bdve`/`crpt` protected trailer at the tail.
     let tail_len = len.min(80) as usize;
     let mut tail = vec![0u8; tail_len];
     if file.seek(SeekFrom::End(-(tail_len as i64))).is_ok()
@@ -523,6 +651,14 @@ fn classify_plain_standard_media_file(path: &Path) -> Option<MediaAssetKind> {
     None
 }
 
+/// Extracts the final URL path segment (after the last `/` and before `?` or `#`).
+#[must_use]
+pub(super) fn extract_url_last_path_segment(url: &str) -> Option<&str> {
+    let before_q = url.split(['?', '#']).next()?;
+    let seg = before_q.rsplit('/').next()?;
+    (!seg.is_empty()).then_some(seg)
+}
+
 // ============================================================================
 // Pure-Rust CapCut `onlineMaterial` JSON Parsers (zero external crate deps)
 // ============================================================================
@@ -531,27 +667,30 @@ fn classify_plain_standard_media_file(path: &Path) -> Option<MediaAssetKind> {
 #[must_use]
 pub fn parse_capcut_library_panel_trending_json(
     json: &str,
-    online_files: &HashMap<String, (PathBuf, MediaAssetKind)>,
+    cache_index: &LocalLibraryCacheIndex,
 ) -> Vec<CapCutLibraryEntry> {
     let Some(cat_pos) = json.find("\"1306371\"") else {
         return Vec::new();
     };
     let tail = &json[cat_pos..];
-    let items = parse_effect_item_list(tail, MediaTreeChild::Trending, Some(online_files));
+    let items = parse_effect_item_list(tail, MediaTreeChild::Trending, Some(cache_index));
     items.into_iter().map(|(entry, _)| entry).collect()
 }
 
-/// Parses a `get_resources_by_category_id_*` JSON body and infers its primary `MediaTreeChild`
-/// category by majority vote across every item's `common_attr.category_ids`.
+/// Parses a `get_resources_by_category_id_*` JSON body and returns
+/// `(category, next_offset, entries)` using majority vote across every item's `category_ids`.
 #[must_use]
 pub fn parse_capcut_library_category_json(
     json: &str,
-    online_files: &HashMap<String, (PathBuf, MediaAssetKind)>,
-) -> Option<(MediaTreeChild, Vec<CapCutLibraryEntry>)> {
-    let parsed = parse_effect_item_list(json, MediaTreeChild::Trending, Some(online_files));
+    cache_index: &LocalLibraryCacheIndex,
+) -> Option<(MediaTreeChild, u32, Vec<CapCutLibraryEntry>)> {
+    let parsed = parse_effect_item_list(json, MediaTreeChild::Trending, Some(cache_index));
     if parsed.is_empty() {
         return None;
     }
+
+    let next_offset = extract_json_f32(json, "next_offset")
+        .map_or(50, |v| v.max(0.0).round() as u32);
 
     let mut votes: HashMap<MediaTreeChild, usize> = HashMap::new();
     for (_, cat_ids) in &parsed {
@@ -581,15 +720,16 @@ pub fn parse_capcut_library_category_json(
             entry
         })
         .collect();
-    Some((best_cat, entries))
+    Some((best_cat, next_offset, entries))
 }
 
 /// Parses `"effect_item_list": [ { ... }, ... ]` into `(CapCutLibraryEntry, category_ids)` pairs.
-/// When `online_files` is `Some`, filters strictly to items whose local `md5(effect_id)` file exists.
+/// When `cache_index` is `Some`, filters strictly to items that have either a plain local
+/// `Cache\image\` cover or a plain local `Cache\onlineMaterial\` media file.
 pub(super) fn parse_effect_item_list(
     src: &str,
     default_cat: MediaTreeChild,
-    online_files: Option<&HashMap<String, (PathBuf, MediaAssetKind)>>,
+    cache_index: Option<&LocalLibraryCacheIndex>,
 ) -> Vec<(CapCutLibraryEntry, Vec<String>)> {
     let Some(list_key) = src.find("\"effect_item_list\"") else {
         return Vec::new();
@@ -625,19 +765,25 @@ pub(super) fn parse_effect_item_list(
             continue;
         };
 
-        let (media_path, detected_kind) = if let Some(map) = online_files {
+        let (cover_path, media_path, detected_kind) = if let Some(idx) = cache_index {
+            let cover_urls = extract_cover_urls(obj);
+            let cov = idx.resolve_plain_cover(&cover_urls);
             let h = md5_hex(effect_id.as_bytes());
-            let found = map.get(&h).cloned().or_else(|| {
+            let found_media = idx.online_files.get(&h).cloned().or_else(|| {
                 extract_json_string(obj, "id")
                     .filter(|alt| alt != &effect_id)
-                    .and_then(|alt| map.get(&md5_hex(alt.as_bytes())).cloned())
+                    .and_then(|alt| idx.online_files.get(&md5_hex(alt.as_bytes())).cloned())
             });
-            let Some((p, k)) = found else {
-                continue;
+            let (mp, dk) = match found_media {
+                Some((p, k)) => (Some(p), Some(k)),
+                None => (None, None),
             };
-            (Some(p), Some(k))
+            if cov.is_none() && mp.is_none() {
+                continue;
+            }
+            (cov, mp, dk)
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let title = extract_json_string(obj, "title")
@@ -654,32 +800,51 @@ pub(super) fn parse_effect_item_list(
             .unwrap_or(1.5);
         let cat_ids = extract_json_id_array(obj, "category_ids");
 
-        let kind = detected_kind.unwrap_or_else(|| match effect_type {
+        let kind = match effect_type {
             Some(5) => MediaAssetKind::Video,
-            _ => MediaAssetKind::Photo,
-        });
+            Some(9) => MediaAssetKind::Photo,
+            _ => detected_kind.unwrap_or(MediaAssetKind::Photo),
+        };
+
+        let video_obj = extract_json_subobject(obj, "video");
+        let video_dur_int = video_obj
+            .and_then(|v| extract_json_f32(v, "duration"))
+            .or_else(|| extract_json_f32(obj, "duration"))
+            .filter(|d| d.is_finite() && *d >= 0.5 && *d < 3600.0)
+            .map(|d| d.round() as u64);
+        let video_dur_ms = video_obj
+            .and_then(|v| extract_json_f32(v, "duration_ms"))
+            .or_else(|| extract_json_f32(obj, "duration_ms"))
+            .filter(|ms| ms.is_finite() && *ms > 50.0)
+            .map(|ms| f64::from(ms) / 1000.0);
 
         let mut duration_secs = if kind == MediaAssetKind::Photo {
             5.0
         } else {
-            let raw_dur = extract_json_f32(obj, "duration_ms")
-                .map(|ms| f64::from(ms) / 1000.0)
-                .or_else(|| {
-                    extract_json_f32(obj, "duration").map(|d| {
-                        let df = f64::from(d);
-                        if df > 600.0 { df / 1000.0 } else { df }
-                    })
-                })
-                .unwrap_or(0.0);
-            if raw_dur > 0.05 && raw_dur < 3600.0 {
-                raw_dur
-            } else {
-                0.0
-            }
+            video_dur_ms
+                .or_else(|| video_dur_int.map(|s| s as f64))
+                .unwrap_or(0.0)
+        };
+        let mut badge_duration_secs = if kind == MediaAssetKind::Photo {
+            5
+        } else {
+            video_dur_int.unwrap_or_else(|| {
+                if duration_secs > 0.05 {
+                    duration_secs.ceil() as u64
+                } else {
+                    0
+                }
+            })
         };
 
-        let mut width = extract_json_f32(obj, "width").map_or(0, |v| v.max(0.0) as u32);
-        let mut height = extract_json_f32(obj, "height").map_or(0, |v| v.max(0.0) as u32);
+        let mut width = video_obj
+            .and_then(|v| extract_json_f32(v, "width"))
+            .or_else(|| extract_json_f32(obj, "width"))
+            .map_or(0, |v| v.max(0.0) as u32);
+        let mut height = video_obj
+            .and_then(|v| extract_json_f32(v, "height"))
+            .or_else(|| extract_json_f32(obj, "height"))
+            .map_or(0, |v| v.max(0.0) as u32);
         let mut fps = 30.0_f32;
 
         if kind == MediaAssetKind::Video
@@ -687,8 +852,11 @@ pub(super) fn parse_effect_item_list(
             && (duration_secs <= 0.05 || width == 0 || height == 0)
             && let Some((d, w, h, f)) = media::parse_mp4_header(p)
         {
-            if d > 0.05 {
+            if duration_secs <= 0.05 && d > 0.05 {
                 duration_secs = d;
+            }
+            if badge_duration_secs == 0 && d > 0.05 {
+                badge_duration_secs = d.ceil() as u64;
             }
             if w > 0 && h > 0 {
                 width = w;
@@ -699,7 +867,14 @@ pub(super) fn parse_effect_item_list(
             }
         }
         if kind == MediaAssetKind::Video && duration_secs <= 0.05 {
-            duration_secs = 5.0;
+            duration_secs = if badge_duration_secs > 0 {
+                badge_duration_secs as f64
+            } else {
+                5.0
+            };
+        }
+        if kind == MediaAssetKind::Video && badge_duration_secs == 0 {
+            badge_duration_secs = duration_secs.ceil().max(1.0) as u64;
         }
         if width == 0 || height == 0 {
             if aspect_ratio >= 1.0 {
@@ -719,12 +894,14 @@ pub(super) fn parse_effect_item_list(
                 title,
                 kind,
                 duration_secs,
+                badge_duration_secs,
                 width,
                 height,
                 fps,
                 is_vip,
                 commercial_free,
                 aspect_ratio,
+                cover_path,
                 media_path,
                 fallback_colors: palette,
             },
@@ -732,6 +909,36 @@ pub(super) fn parse_effect_item_list(
         ));
     }
     out
+}
+
+fn extract_json_subobject<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let pos = src.find(&needle)?;
+    let rest = &src[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after_colon = &rest[colon + 1..];
+    let trim_offset = after_colon.len() - after_colon.trim_start().len();
+    let trimmed = &after_colon[trim_offset..];
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let end = find_matching_brace(trimmed.as_bytes(), 0)?;
+    Some(&trimmed[..=end])
+}
+
+fn extract_cover_urls(obj: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(cov) = extract_json_subobject(obj, "cover_url") {
+        for key in ["static_img", "small", "medium", "large"] {
+            if let Some(u) = extract_json_string(cov, key)
+                && u.starts_with("http")
+                && !urls.contains(&u)
+            {
+                urls.push(u);
+            }
+        }
+    }
+    urls
 }
 
 fn extract_json_id_array(src: &str, key: &str) -> Vec<String> {
@@ -793,73 +1000,73 @@ fn build_fallback_catalog() -> CapCutLibraryCatalog {
         (
             MediaTreeChild::ChristmasNewYear,
             &[
-                ("fb_xmas_01", "Snowy Christmas Tree", MediaAssetKind::Video, 6.0, true, true, 1.78),
-                ("fb_xmas_02", "Golden Fireworks Celebration", MediaAssetKind::Video, 5.0, false, true, 1.78),
-                ("fb_xmas_03", "Festive Warm Bokeh Lights", MediaAssetKind::Video, 8.0, true, false, 1.78),
-                ("fb_xmas_04", "New Year Countdown Sparkles", MediaAssetKind::Video, 5.0, false, true, 1.78),
+                ("fb_xmas_01", "321", MediaAssetKind::Video, 4.0, false, true, 1.78),
+                ("fb_xmas_02", "4k Candles burning in the night", MediaAssetKind::Video, 15.0, false, true, 1.78),
+                ("fb_xmas_03", "Happy New Year Scene", MediaAssetKind::Video, 11.0, false, false, 1.78),
+                ("fb_xmas_04", "Falling down White Snowflakes", MediaAssetKind::Video, 10.0, false, true, 1.78),
             ],
         ),
         (
             MediaTreeChild::GreenScreen,
             &[
-                ("fb_gs_01", "Subscribe Bell Green Screen", MediaAssetKind::Video, 4.0, false, true, 1.78),
-                ("fb_gs_02", "Explosion Smoke Chroma Key", MediaAssetKind::Video, 3.0, true, true, 1.78),
-                ("fb_gs_03", "Like & Share Lower Third", MediaAssetKind::Video, 4.0, false, false, 1.78),
-                ("fb_gs_04", "Confetti Burst Green Screen", MediaAssetKind::Video, 5.0, true, true, 1.78),
+                ("fb_gs_01", "3d animation of stacks green screen", MediaAssetKind::Video, 16.0, true, true, 1.78),
+                ("fb_gs_02", "Old letters on greenscreen", MediaAssetKind::Video, 9.0, true, true, 1.78),
+                ("fb_gs_03", "Coin rainy animation green screen", MediaAssetKind::Video, 7.0, true, false, 1.78),
+                ("fb_gs_04", "Hand holding green screen phone", MediaAssetKind::Video, 8.0, true, true, 1.78),
             ],
         ),
         (
             MediaTreeChild::Background,
             &[
-                ("fb_bg_01", "Abstract Cyan Gradient Wave", MediaAssetKind::Video, 10.0, false, true, 1.78),
-                ("fb_bg_02", "Minimalist Studio Backdrop", MediaAssetKind::Photo, 5.0, false, true, 1.78),
-                ("fb_bg_03", "Neon Grid Tunnel Loop", MediaAssetKind::Video, 8.0, true, true, 1.78),
-                ("fb_bg_04", "Soft Paper Grain Canvas", MediaAssetKind::Photo, 5.0, false, false, 1.50),
+                ("fb_bg_01", "4K Time lapse, beautiful clouds", MediaAssetKind::Video, 14.0, true, true, 1.78),
+                ("fb_bg_02", "Abstract fire Hearts tunnel", MediaAssetKind::Video, 11.0, true, true, 1.78),
+                ("fb_bg_03", "Floating pink heart background", MediaAssetKind::Video, 24.0, true, true, 1.78),
+                ("fb_bg_04", "3D animation of planet Earth", MediaAssetKind::Video, 11.0, true, false, 1.78),
             ],
         ),
         (
             MediaTreeChild::IntroEnd,
             &[
-                ("fb_ie_01", "Cinematic Film Countdown", MediaAssetKind::Video, 5.0, false, true, 1.78),
-                ("fb_ie_02", "Thanks For Watching Outro", MediaAssetKind::Video, 6.0, true, true, 1.78),
-                ("fb_ie_03", "Vlog Opening Glitch Flash", MediaAssetKind::Video, 4.0, false, true, 1.78),
-                ("fb_ie_04", "Minimal End Screen Cards", MediaAssetKind::Video, 7.0, true, false, 1.78),
+                ("fb_ie_01", "Animation of welcome lined paper", MediaAssetKind::Video, 10.0, true, true, 1.78),
+                ("fb_ie_02", "Smartphone on a desk", MediaAssetKind::Video, 10.0, true, true, 1.78),
+                ("fb_ie_03", "Welcome circular letters", MediaAssetKind::Video, 8.0, true, true, 1.78),
+                ("fb_ie_04", "Hit the like icon loop", MediaAssetKind::Video, 7.0, true, false, 1.78),
             ],
         ),
         (
             MediaTreeChild::LibraryTransitions,
             &[
-                ("fb_tr_01", "Light Leak Film Burn", MediaAssetKind::Video, 2.0, false, true, 1.78),
-                ("fb_tr_02", "Ink Splash Matte Wipe", MediaAssetKind::Video, 2.0, true, true, 1.78),
-                ("fb_tr_03", "VHS Glitch Static Sweep", MediaAssetKind::Video, 2.0, false, true, 1.78),
-                ("fb_tr_04", "Camera Flash Whip Pan", MediaAssetKind::Video, 2.0, true, false, 1.78),
+                ("fb_tr_01", "Abstract transitions dark matte", MediaAssetKind::Video, 6.0, true, true, 1.78),
+                ("fb_tr_02", "5 pattern circles transition", MediaAssetKind::Video, 7.0, true, true, 1.78),
+                ("fb_tr_03", "Liquid drop ink transition", MediaAssetKind::Video, 13.0, true, true, 1.78),
+                ("fb_tr_04", "Gold diamond matte transition", MediaAssetKind::Video, 6.0, true, false, 1.78),
             ],
         ),
         (
             MediaTreeChild::Scenery,
             &[
-                ("fb_sc_01", "Sunset Ocean Aerial Drone", MediaAssetKind::Video, 8.0, true, true, 1.78),
-                ("fb_sc_02", "Misty Alpine Mountain Peaks", MediaAssetKind::Photo, 5.0, false, true, 1.50),
-                ("fb_sc_03", "Tokyo Night City Timelapse", MediaAssetKind::Video, 7.0, true, true, 1.78),
-                ("fb_sc_04", "Golden Hour Forest Sunlight", MediaAssetKind::Video, 6.0, false, false, 1.78),
+                ("fb_sc_01", "Little flower close-up", MediaAssetKind::Video, 6.0, false, true, 1.78),
+                ("fb_sc_02", "Aerial view of a beach", MediaAssetKind::Video, 31.0, false, true, 1.78),
+                ("fb_sc_03", "Aerial view of Khao Sok mountains", MediaAssetKind::Video, 56.0, false, true, 1.78),
+                ("fb_sc_04", "Shoot tall buildings from below", MediaAssetKind::Video, 8.0, false, false, 1.78),
             ],
         ),
         (
             MediaTreeChild::Atmosphere,
             &[
-                ("fb_at_01", "Floating Golden Dust Motes", MediaAssetKind::Video, 8.0, false, true, 1.78),
-                ("fb_at_02", "Falling Rain Drops Overlay", MediaAssetKind::Video, 6.0, true, true, 1.78),
-                ("fb_at_03", "Dreamy Prism Lens Flare", MediaAssetKind::Video, 5.0, false, true, 1.78),
-                ("fb_at_04", "Drifting Fog Clouds Loop", MediaAssetKind::Video, 9.0, true, false, 1.78),
+                ("fb_at_01", "New Moon Night Sky Background", MediaAssetKind::Video, 14.0, false, true, 1.78),
+                ("fb_at_02", "Warm bokeh sparks glow", MediaAssetKind::Video, 21.0, false, true, 1.78),
+                ("fb_at_03", "Starlight night dust", MediaAssetKind::Video, 12.0, false, true, 1.78),
+                ("fb_at_04", "A realistic fiery explosion cloud", MediaAssetKind::Video, 9.0, false, false, 1.78),
             ],
         ),
         (
             MediaTreeChild::Life,
             &[
-                ("fb_lf_01", "Morning Coffee Pour Slowmo", MediaAssetKind::Video, 6.0, false, true, 1.78),
-                ("fb_lf_02", "Creative Desk Workspace", MediaAssetKind::Photo, 5.0, true, true, 1.50),
-                ("fb_lf_03", "Street Walk Golden Sunset", MediaAssetKind::Video, 7.0, false, true, 1.78),
-                ("fb_lf_04", "Cooking Fresh Pasta Steam", MediaAssetKind::Video, 5.0, true, false, 1.78),
+                ("fb_lf_01", "Happy family run at sunset", MediaAssetKind::Video, 25.0, false, true, 1.78),
+                ("fb_lf_02", "Camping with campfire at dusk", MediaAssetKind::Video, 14.0, false, true, 1.78),
+                ("fb_lf_03", "Graduates throw caps into sky", MediaAssetKind::Video, 22.0, false, true, 1.78),
+                ("fb_lf_04", "Blue camper van coastal road", MediaAssetKind::Video, 17.0, false, false, 1.78),
             ],
         ),
     ];
@@ -879,12 +1086,14 @@ fn build_fallback_catalog() -> CapCutLibraryCatalog {
                 title: title.to_owned(),
                 kind,
                 duration_secs: dur,
+                badge_duration_secs: dur.ceil() as u64,
                 width: w,
                 height: h,
                 fps: 30.0,
                 is_vip: vip,
                 commercial_free: comm,
                 aspect_ratio: aspect,
+                cover_path: None,
                 media_path: None,
                 fallback_colors: palette_from_id(id),
             });
@@ -902,18 +1111,29 @@ mod tests {
     fn library_json_parser_and_live_capcut_cache_load_all_9_categories() {
         let sample = r#"{"data":{"effect_item_list":[
             {"common_attr":{"id":"7340275362384874754","effect_id":"7340275362384874754","effect_type":9,"title":"Adorable asian baby boy","is_business":true,"aspect_ratio":1.5,"category_ids":["1306371","5223363"]},"business_info":{"json_str":"{\"is_vip\":true}"}},
-            {"common_attr":{"id":"7275640858441960710","effect_id":"7275640858441960710","effect_type":9,"title":"Crepe paper texture background","is_business":false,"aspect_ratio":0.67,"category_ids":["1306371"]}}
+            {"common_attr":{"id":"7106436207264959771","effect_id":"7106436207264959771","effect_type":5,"title":"321","is_business":true,"aspect_ratio":1.775,"category_ids":["29184067"]},"video":{"duration":4,"duration_ms":3933,"origin_video":{"width":1080,"height":720}}},
+            {"common_attr":{"id":"7330890575186529537","effect_id":"7330890575186529537","effect_type":5,"title":"3d animation","is_business":true,"aspect_ratio":1.778,"category_ids":["5223235"]},"business_info":{"json_str":"{\"is_vip\":true}"},"video":{"duration":16,"duration_ms":15100,"origin_video":{"width":1920,"height":1080}}}
         ]}}"#;
         let parsed = parse_effect_item_list(sample, MediaTreeChild::Trending, None);
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0].0.effect_id, "7340275362384874754");
         assert_eq!(parsed[0].0.title, "Adorable asian baby boy");
         assert!(parsed[0].0.is_vip);
         assert!(parsed[0].0.commercial_free);
         assert_eq!(parsed[0].0.kind, MediaAssetKind::Photo);
         assert!((parsed[0].0.duration_secs - 5.0).abs() < 0.01);
-        assert!(!parsed[1].0.is_vip);
-        assert!(!parsed[1].0.commercial_free);
+        assert_eq!(parsed[1].0.kind, MediaAssetKind::Video);
+        assert_eq!(parsed[1].0.format_duration_badge(), "00:04");
+        assert!((parsed[1].0.duration_secs - 3.933).abs() < 0.01);
+        assert_eq!(parsed[2].0.format_duration_badge(), "00:16");
+        assert!(parsed[2].0.is_vip);
+
+        assert_eq!(
+            extract_url_last_path_segment(
+                "https://p16-heycan-image-sign-sg.ibyteimg.com/tos-alisg/10aeb38b~tplv-resize:0:0.webp?x-expires=123"
+            ),
+            Some("10aeb38b~tplv-resize:0:0.webp")
+        );
 
         let catalog = capcut_library_catalog();
         for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
@@ -927,23 +1147,46 @@ mod tests {
 
         if catalog.from_live_capcut_cache {
             assert!(
-                catalog.total_category_entries() >= 140,
-                "expected full live plain CapCut Library catalog (>=140 entries across 9 categories), got {}",
+                catalog.total_category_entries() >= 500,
+                "expected full live CapCut Library catalog (>=500 entries across 9 categories), got {}",
                 catalog.total_category_entries()
             );
+            assert_eq!(trending[0].title, "Adorable asian baby boy");
+            assert!(trending[0].is_vip);
             assert!(
-                trending[0].media_path.as_ref().is_some_and(|p| p.is_file()),
-                "Trending[0] must resolve to a real plain file in Cache\\onlineMaterial"
+                trending[0].cover_path.as_ref().is_some_and(|p| p.is_file()),
+                "Trending[0] must resolve to a plain local Cache\\image cover file"
             );
+
+            // Verify exact CapCut category lead items & integer duration badges from the 18 screenshots.
+            let xmas = catalog.entries_for(MediaTreeChild::ChristmasNewYear);
+            assert_eq!(xmas[0].format_duration_badge(), "00:04");
+            assert_eq!(xmas[1].format_duration_badge(), "00:15");
+            let gs = catalog.entries_for(MediaTreeChild::GreenScreen);
+            assert_eq!(gs[0].format_duration_badge(), "00:16");
+            assert!(gs[0].is_vip);
+            let bg = catalog.entries_for(MediaTreeChild::Background);
+            assert_eq!(bg[0].format_duration_badge(), "00:14");
+            let life = catalog.entries_for(MediaTreeChild::Life);
+            assert_eq!(life[0].format_duration_badge(), "00:25");
+
+            // Verify live WebP/JPEG cover decodes cleanly via WIC/FFmpeg into non-empty RGBA!
+            let decoded_cover = decode_library_thumbnail_rgba(
+                xmas[0].cover_path.as_deref(),
+                xmas[0].media_path.as_deref(),
+                xmas[0].kind,
+                LIBRARY_THUMB_MAX_EDGE,
+            );
+            let (cw, ch, crgba) = decoded_cover.expect("Live CapCut cover must decode to RGBA");
+            assert!(cw > 0 && ch > 0 && crgba.len() == cw * ch * 4);
+
             for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
                 let items = catalog.entries_for(cat);
-                let real_files = items
-                    .iter()
-                    .filter(|e| e.media_path.as_ref().is_some_and(|p| p.is_file()))
-                    .count();
-                assert!(
-                    real_files >= 5,
-                    "expected >=5 real plain local CapCut files for {cat:?}, got {real_files}"
+                let real_visuals = items.iter().filter(|e| e.has_local_visual()).count();
+                assert_eq!(
+                    real_visuals,
+                    items.len(),
+                    "Every live entry in {cat:?} must have a real plain local cover or media file"
                 );
             }
         } else {

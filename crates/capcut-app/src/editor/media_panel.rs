@@ -2388,7 +2388,27 @@ pub(super) fn show_media_panel(
                 }
             }
 
-            // CapCut 10.0 `NewVETree.qml` bottom scroll fade & slim vertical scrollbar (`9773ff4a`, `eba13f6c`).
+            // CapCut 10.0 `NewVETree.qml:52-64` top & bottom scroll fades + slim vertical scrollbar.
+            if ui_state.media_tree_scroll_y > 0.5 {
+                let fade_top = tree_rect.min.y;
+                let fade_bot = (tree_rect.min.y + 16.0).min(tree_rect.max.y);
+                let steps = 8usize;
+                let band_h = (fade_bot - fade_top) / steps as f32;
+                for step in 0..steps {
+                    let t = 1.0 - (step as f32 + 0.5) / steps as f32;
+                    let alpha = (t * t * 235.0).round().clamp(0.0, 255.0) as u8;
+                    let y0 = fade_top + band_h * step as f32;
+                    let y1 = (y0 + band_h + 0.5).min(fade_bot);
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(tree_rect.min.x, y0),
+                            Pos2::new(tree_rect.max.x - 6.0, y1),
+                        ),
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
+                    );
+                }
+            }
             if ui_state.media_tree_scroll_y < tree_max_scroll - 0.5 {
                 super::text_yours_ui::paint_vertical_scroll_fade(
                     ui.painter(),

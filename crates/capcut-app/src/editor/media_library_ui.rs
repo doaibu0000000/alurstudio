@@ -2,11 +2,14 @@
 //! + `OnlineMediaInfoView.qml`) and synced `Media > Yours > Favorites` panel UI.
 //!
 //! Features 1:1 CapCut parity:
-//! - All 9 `Media > Library` categories (`Trending`, `Christmas&NewYear`, `Green Screen`,
+//! - All 9 `Media > Library` categories (`Trending`, `Christmas&New Year`, `Green Screen`,
 //!   `Background`, `Intro&End`, `Transitions`, `Scenery`, `Atmosphere`, `Life`)
-//! - Live search bar (`"People are searching people"`) + `[funnel v]` (`All` / `Commercial`) popup
-//! - Responsive landscape card grid (`r=8`, `#363639` pillarbox for portrait media, top-left VIP
-//!   badge, top-right Video `MM:SS` duration pill)
+//! - Live `24px` search bar (`"People are searching people"`) + `[funnel v]` (`All` / `Commercial`)
+//! - Scrollable section heading + fixed `120×80` (`3:2`) card grid (`16px` col gap, `12px` row gap)
+//! - Exact CapCut `Image.PreserveAspectFit` on `#3B3B3B` `r=8` cards (edge-to-edge `3:2` photos,
+//!   `6px` `#3B3B3B` letterbox on `16:9` videos, `#3B3B3B` pillarbox on `9:16` portrait media)
+//! - Top-left VIP gem badge, top-right drop-shadowed white `10px` Video `MM:SS` duration text
+//!   (`OnlineMediaInfoView.qml:27-50`, no opaque box), flush-right `6px` `#828282` scrollbar
 //! - Hover yellow vertical scrub axis (`#F2C921`), bottom-right `[☆]/[★]` golden-yellow favorite
 //!   toggle synced live with `Media > Yours > Favorites`, and cyan `[+]` Add-to-Track button
 //! - Full drag-to-timeline with cyan-bordered landscape drag preview, dark teal `#0D5B63`
@@ -18,8 +21,8 @@ use std::sync::Arc;
 
 use capcut_core::editor::{EditorPalette, MediaAssetKind, MediaTreeChild, MediaTreeGroup};
 use eframe::egui::{
-    self, Color32, ColorImage, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
-    Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect,
+    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use ::timeline::EditorWorkspaceState;
 
@@ -30,7 +33,8 @@ use crate::media_import::{self, MediaImportEvent};
 
 use super::font_preview_wic::decode_image_rgba_fitted;
 use super::media_library_catalog_win::{
-    capcut_library_catalog, with_library_thumb_cache, CapCutLibraryEntry,
+    capcut_library_catalog, decode_library_thumbnail_rgba, with_library_thumb_cache,
+    CapCutLibraryEntry,
 };
 use super::media_panel::{
     compute_rounded_vline_y_inset, paint_rounded_corner_spandrel_mask, MEDIA_PREVIEW_AXIS_COLOR,
@@ -91,8 +95,9 @@ pub(super) fn show_media_library_panel(
         lst.filter_popup_open = false;
     }
 
-    let top_y = (inner.min.y + 4.0).round();
-    let bar_h = 26.0_f32;
+    // Exact CapCut 10.0 `OnlineMediaPanelView.qml:61-94`: `topMargin: 12`, `height: 24`, `8px` gap.
+    let top_y = inner.min.y.round();
+    let bar_h = 24.0_f32;
 
     // 1. Right `[funnel v]` filter button (`All` / `Commercial`).
     let flt_rect = Rect::from_min_size(
@@ -116,25 +121,14 @@ pub(super) fn show_media_library_panel(
         uv,
     );
 
-    // 3. Category heading (`Trending`, `Christmas&NewYear`, `Green Screen`, ...).
-    let heading_y = (search_rect.max.y + 16.0).round();
+    // 3. Filter catalog entries for current category (or cross-category search when typing).
     let q_trimmed = lst.query.trim().to_ascii_lowercase();
     let heading_label = if q_trimmed.is_empty() {
         category.label()
     } else {
         "Search results"
     };
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(inner.min.x.round(), heading_y),
-        heading_label,
-        12.0,
-        CtWeight::Regular,
-        Color32::from_rgb(0xD4, 0xD4, 0xDA),
-        panel_bg,
-    );
 
-    // 4. Filter catalog entries for current category (or cross-category search when typing).
     let catalog = capcut_library_catalog();
     let source_slice: &[CapCutLibraryEntry] = if q_trimmed.is_empty() {
         catalog.entries_for(category)
@@ -151,12 +145,23 @@ pub(super) fn show_media_library_panel(
         })
         .collect();
 
-    // 5. Scrollable responsive card grid.
+    // 4. Scrollable viewport (`OnlineMediaPanelView.qml:319` `anchors.topMargin: 4`), extending
+    //    flush to the right/bottom panel edges so CapCut's `6px` scrollbar sits at `rightMargin: 2`
+    //    and the category heading scrolls naturally off the top when scrolling down.
     let grid_rect = Rect::from_min_max(
-        Pos2::new(inner.min.x, (heading_y + 16.0).round()),
-        inner.max,
+        Pos2::new(inner.min.x, (search_rect.max.y + 4.0).round()),
+        Pos2::new(inner.max.x + 10.0, inner.max.y + 10.0),
     );
     if filtered.is_empty() {
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(inner.min.x.round(), (grid_rect.min.y + 14.0).round()),
+            heading_label,
+            11.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xD4, 0xD4, 0xDA),
+            panel_bg,
+        );
         let empty_msg = if !q_trimmed.is_empty() {
             "No matching videos or photos"
         } else if lst.commercial_only {
@@ -177,6 +182,7 @@ pub(super) fn show_media_library_panel(
         show_library_card_grid(
             ui,
             grid_rect,
+            Some(heading_label),
             &filtered,
             &mut lst.scroll_y,
             lst.filter_popup_open,
@@ -242,7 +248,7 @@ pub(super) fn show_media_favorites_panel(
 
     let grid_rect = Rect::from_min_max(
         Pos2::new(inner.min.x, (flt_rect.max.y + 8.0).round()),
-        inner.max,
+        Pos2::new(inner.max.x + 10.0, inner.max.y + 10.0),
     );
 
     if fav_entries.is_empty() {
@@ -351,6 +357,7 @@ pub(super) fn show_media_favorites_panel(
         show_library_card_grid(
             ui,
             grid_rect,
+            None,
             &fav_entries,
             &mut lst.favorites_scroll_y,
             ui_state.favorites_filter_open,
@@ -380,29 +387,66 @@ pub(super) fn show_media_favorites_panel(
     ui.ctx().data_mut(|d| d.insert_temp(st_id, lst));
 }
 
-/// Computes responsive grid `(cols, card_w, card_h, col_gap, row_gap)` matching CapCut 10.0
-/// `OnlineMediaGridView.qml` (`120×80` base, `12px` spacing, cleanly 2 columns at standard pane width).
+/// Exact CapCut 10.0 `OnlineMediaPanelView.qml:322-323` card dimensions & spacing
+/// (`itemWidth: 120`, `itemHeight: 80`, `16px` horizontal gap, `12px` vertical gap).
+pub(super) const LIBRARY_CARD_W: f32 = 120.0;
+pub(super) const LIBRARY_CARD_H: f32 = 80.0;
+pub(super) const LIBRARY_COL_GAP: f32 = 16.0;
+pub(super) const LIBRARY_ROW_GAP: f32 = 12.0;
+pub(super) const LIBRARY_HEADING_BLOCK_H: f32 = 33.0;
+pub(super) const LIBRARY_CARD_BACKING_BG: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+
+/// Computes grid `(cols, card_w, card_h, col_gap, row_gap)` matching CapCut 10.0
+/// `OnlineMediaPanelView.qml` (`120×80` fixed `3:2` cards, `16px` col gap, `12px` row gap;
+/// 2 columns at standard pane width, automatically expanding to 3+ columns when widened).
 #[must_use]
 pub(super) fn compute_library_grid_metrics(grid_w: f32) -> (usize, f32, f32, f32, f32) {
-    let col_gap = 12.0_f32;
-    let row_gap = 12.0_f32;
-    let usable_w = (grid_w - 6.0).max(110.0);
-    let cols = if usable_w < 210.0 {
-        1
+    let col_gap = LIBRARY_COL_GAP;
+    let row_gap = LIBRARY_ROW_GAP;
+    let usable_w = (grid_w - 12.0).max(88.0);
+    if usable_w < LIBRARY_CARD_W {
+        let card_w = usable_w.floor().max(80.0);
+        let card_h = (card_w * LIBRARY_CARD_H / LIBRARY_CARD_W).round().max(54.0);
+        (1, card_w, card_h, col_gap, row_gap)
     } else {
-        (((usable_w + col_gap) / (128.0 + col_gap)).floor() as usize).clamp(2, 6)
+        let cols = (((usable_w + col_gap) / (LIBRARY_CARD_W + col_gap)).floor() as usize).clamp(1, 8);
+        (cols, LIBRARY_CARD_W, LIBRARY_CARD_H, col_gap, row_gap)
+    }
+}
+
+/// Computes exact CapCut `Image.PreserveAspectFit` destination rect centered inside `card_rect`:
+/// - `3:2` (`1.50`) photos fill `120×80` edge-to-edge cleanly
+/// - `16:9` (`1.78`) videos center with crisp `~6px` `#3B3B3B` top & bottom letterbox strips
+/// - `9:16` / `2:3` portrait media centers with crisp `#3B3B3B` left & right pillarboxes.
+#[must_use]
+pub(super) fn compute_aspect_fit_rect(card_rect: Rect, tex_size: Vec2) -> Rect {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || !card_rect.is_positive() {
+        return card_rect;
+    }
+    let tex_aspect = tex_size.x / tex_size.y;
+    let card_aspect = card_rect.width() / card_rect.height().max(1.0);
+    if (tex_aspect - card_aspect).abs() < 0.02 {
+        return card_rect;
+    }
+    let (fit_w, fit_h) = if tex_aspect > card_aspect {
+        let w = card_rect.width();
+        let h = (w / tex_aspect).round().clamp(14.0, card_rect.height());
+        (w, h)
+    } else {
+        let h = card_rect.height();
+        let w = (h * tex_aspect).round().clamp(14.0, card_rect.width());
+        (w, h)
     };
-    let card_w = ((usable_w - col_gap * ((cols - 1) as f32)) / (cols as f32))
-        .floor()
-        .max(96.0);
-    let card_h = (card_w * 0.60).round().clamp(72.0, 108.0);
-    (cols, card_w, card_h, col_gap, row_gap)
+    let min_x = (card_rect.center().x - fit_w * 0.5).round();
+    let min_y = (card_rect.center().y - fit_h * 0.5).round();
+    Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::new(fit_w, fit_h))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_library_card_grid(
     ui: &mut egui::Ui,
     grid_rect: Rect,
+    section_heading: Option<&str>,
     entries: &[&CapCutLibraryEntry],
     scroll_y: &mut f32,
     popup_open: bool,
@@ -419,12 +463,17 @@ fn show_library_card_grid(
         return;
     }
 
+    let heading_block_h = if section_heading.is_some() {
+        LIBRARY_HEADING_BLOCK_H
+    } else {
+        0.0
+    };
     let (cols, card_w, card_h, col_gap, row_gap) = compute_library_grid_metrics(grid_rect.width());
     let rows = entries.len().div_ceil(cols);
     let content_h = if rows == 0 {
-        0.0
+        heading_block_h
     } else {
-        (rows as f32) * card_h + ((rows - 1) as f32) * row_gap + 12.0
+        heading_block_h + (rows as f32) * card_h + ((rows - 1) as f32) * row_gap + 14.0
     };
     let max_scroll = (content_h - grid_rect.height()).max(0.0);
 
@@ -449,12 +498,29 @@ fn show_library_card_grid(
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         ui.set_clip_rect(grid_rect);
 
+        if let Some(heading_label) = section_heading {
+            let hy = (grid_rect.min.y + 14.0 - *scroll_y).round();
+            if hy > grid_rect.min.y - 20.0 && hy < grid_rect.max.y + 20.0 {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(grid_rect.min.x.round(), hy),
+                    heading_label,
+                    11.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xD4, 0xD4, 0xDA),
+                    panel_bg,
+                );
+            }
+        }
+
         with_library_thumb_cache(&grid_ctx, |thumb_cache| {
             for (idx, &entry) in entries.iter().enumerate() {
                 let row = idx / cols;
                 let col = idx % cols;
                 let x = (grid_rect.min.x + (col as f32) * (card_w + col_gap)).round();
-                let y = (grid_rect.min.y + (row as f32) * (card_h + row_gap) - *scroll_y).round();
+                let y = (grid_rect.min.y + heading_block_h + (row as f32) * (card_h + row_gap)
+                    - *scroll_y)
+                    .round();
                 let card_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
 
                 // Skip cards completely outside the visible scroll viewport.
@@ -512,7 +578,7 @@ fn show_library_card_grid(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
-                // 1. Paint card surface + media artwork (`#363639` backing, `r=8`, portrait pillarbox vs landscape cover).
+                // 1. Paint card surface + media artwork (`#3B3B3B` `r=8` backing, `Image.PreserveAspectFit`).
                 paint_library_card_artwork(
                     ui,
                     card_rect,
@@ -522,11 +588,11 @@ fn show_library_card_grid(
                     cleartype_text,
                 );
 
-                // 2. Top-left VIP gem badge (`editor_icons.voiceover_vip_subscribed`, `15×15`).
+                // 2. Top-left VIP gem badge (`editor_icons.voiceover_vip_subscribed`, `14×14`).
                 if entry.is_vip {
                     let vip_rect = Rect::from_min_size(
                         Pos2::new((card_rect.min.x + 5.0).round(), (card_rect.min.y + 5.0).round()),
-                        Vec2::splat(15.0),
+                        Vec2::splat(14.0),
                     );
                     ui.painter().image(
                         editor_icons.voiceover_vip_subscribed.id(),
@@ -536,32 +602,31 @@ fn show_library_card_grid(
                     );
                 }
 
-                // 3. Top-right duration badge on Videos (`00:05`).
+                // 3. Top-right Video duration text (`OnlineMediaInfoView.qml:17-50`: `LVFont.OverlineRegular10`,
+                //    `topMargin: 4`, `rightMargin: 8`, crisp white with soft transparent DropShadow, NO box).
                 if entry.kind == MediaAssetKind::Video {
                     let dur_str = entry.format_duration_badge();
-                    let pill_bg = Color32::from_rgba_unmultiplied(16, 16, 20, 175);
-                    let dw = cleartype_text.measure_width(
-                        ui,
+                    let dur_pos = Pos2::new(
+                        (card_rect.max.x - 6.0).round(),
+                        (card_rect.min.y + 4.0).round(),
+                    );
+                    let dur_font = FontId::new(10.0, FontFamily::Proportional);
+                    let shadow_col = Color32::from_rgba_unmultiplied(0, 0, 0, 128);
+                    for (dx, dy) in [(-0.8_f32, 0.0_f32), (0.8, 0.0), (0.0, -0.8), (0.0, 0.8), (0.0, 1.0)] {
+                        ui.painter().text(
+                            Pos2::new(dur_pos.x + dx, dur_pos.y + dy),
+                            Align2::RIGHT_TOP,
+                            &dur_str,
+                            dur_font.clone(),
+                            shadow_col,
+                        );
+                    }
+                    ui.painter().text(
+                        dur_pos,
+                        Align2::RIGHT_TOP,
                         &dur_str,
-                        9.5,
-                        CtWeight::Medium,
+                        dur_font,
                         Color32::WHITE,
-                        Color32::from_rgb(0x16, 0x16, 0x1A),
-                    );
-                    let pill_w = (dw + 8.0).ceil();
-                    let pill_r = Rect::from_min_size(
-                        Pos2::new((card_rect.max.x - 5.0 - pill_w).round(), (card_rect.min.y + 5.0).round()),
-                        Vec2::new(pill_w, 15.0),
-                    );
-                    ui.painter().rect_filled(pill_r, CornerRadius::same(3), pill_bg);
-                    cleartype_text.paint_center_w(
-                        ui,
-                        pill_r.center().round(),
-                        &dur_str,
-                        9.5,
-                        CtWeight::Medium,
-                        Color32::from_rgb(0xF0, 0xF0, 0xF4),
-                        Color32::from_rgb(0x16, 0x16, 0x1A),
                     );
                 }
 
@@ -676,8 +741,8 @@ fn show_library_card_grid(
     }
 }
 
-/// Paints the thumbnail image (cover-fill for landscape, centered `#363639` pillarbox for portrait)
-/// or procedural gradient fallback inside `card_rect` (`r=8`).
+/// Paints the thumbnail image (`Image.PreserveAspectFit` on `#3B3B3B` `r=8` card) or calm
+/// `#3B3B3B` loading surface / procedural fallback inside `card_rect`.
 pub(super) fn paint_library_card_artwork(
     ui: &mut egui::Ui,
     card_rect: Rect,
@@ -686,12 +751,12 @@ pub(super) fn paint_library_card_artwork(
     panel_bg: Color32,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let card_bg = Color32::from_rgb(0x36, 0x36, 0x39);
-    ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
+    ui.painter()
+        .rect_filled(card_rect, CornerRadius::same(8), LIBRARY_CARD_BACKING_BG);
 
     if let Some(tex) = thumb_tex {
         paint_fitted_or_covered_texture(ui, card_rect, tex, 8, panel_bg);
-    } else {
+    } else if !entry.has_local_visual() {
         let [c0, c1] = entry.fallback_colors;
         let top_col = Color32::from_rgb(c0[0], c0[1], c0[2]);
         let bot_col = Color32::from_rgb(c1[0], c1[1], c1[2]);
@@ -705,34 +770,33 @@ pub(super) fn paint_library_card_artwork(
         ui.painter().add(egui::Shape::mesh(mesh));
         paint_rounded_corner_spandrel_mask(ui.painter(), card_rect, 8.0, panel_bg);
 
-        if entry.media_path.is_none() {
-            let max_w = (card_rect.width() - 16.0).max(40.0);
-            let disp = super::text_yours_ui::fit_label_ellipsis(
-                ui,
-                cleartype_text,
-                &entry.title,
-                10.5,
-                CtWeight::Medium,
-                Color32::from_rgb(0xF0, 0xF0, 0xF5),
-                top_col,
-                max_w,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                card_rect.center().round(),
-                &disp,
-                10.5,
-                CtWeight::Medium,
-                Color32::from_rgb(0xF0, 0xF0, 0xF5),
-                top_col,
-            );
-        }
+        let max_w = (card_rect.width() - 16.0).max(40.0);
+        let disp = super::text_yours_ui::fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            &entry.title,
+            10.5,
+            CtWeight::Medium,
+            Color32::from_rgb(0xF0, 0xF0, 0xF5),
+            top_col,
+            max_w,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            card_rect.center().round(),
+            &disp,
+            10.5,
+            CtWeight::Medium,
+            Color32::from_rgb(0xF0, 0xF0, 0xF5),
+            top_col,
+        );
     }
 }
 
-/// Renders a texture into `rect` matching CapCut 10.0 `OnlineMediaInfoView.qml`:
-/// - Portrait textures (`aspect < 0.90`) center vertically with dark `#363639` side pillarboxes
-/// - Landscape/square textures fill `rect` cleanly (`PreserveAspectCrop`) with rounded corners.
+/// Renders a texture into `rect` matching CapCut 10.0 `OnlineMediaInfoView.qml` (`Image.PreserveAspectFit`):
+/// centers the full uncropped texture inside the `#3B3B3B` `r=8` card so `3:2` photos fill
+/// edge-to-edge, `16:9` videos display crisp `~6px` top/bottom `#3B3B3B` letterbox strips, and
+/// `9:16`/`2:3` portrait media displays crisp `#3B3B3B` left/right pillarboxes.
 pub(super) fn paint_fitted_or_covered_texture(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -744,39 +808,17 @@ pub(super) fn paint_fitted_or_covered_texture(
     if ts.x <= 0.0 || ts.y <= 0.0 || !rect.is_positive() {
         return;
     }
-    let tex_aspect = ts.x / ts.y;
-    let card_aspect = rect.width() / rect.height().max(1.0);
     let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-
-    if tex_aspect < 0.90 && tex_aspect < card_aspect * 0.82 {
-        let fit_w = (rect.height() * tex_aspect).round().clamp(14.0, rect.width());
-        let fit_rect = Rect::from_center_size(rect.center(), Vec2::new(fit_w, rect.height()));
-        egui::Image::from_texture((tex.id(), fit_rect.size()))
-            .uv(full_uv)
-            .paint_at(ui, fit_rect);
-        if fit_w > rect.width() - (radius as f32) * 2.0 {
-            paint_rounded_corner_spandrel_mask(ui.painter(), rect, radius as f32, corner_mask_bg);
-        }
-    } else {
-        let crop_uv = if tex_aspect > card_aspect {
-            let keep_u = (card_aspect / tex_aspect).clamp(0.05, 1.0);
-            let m = (1.0 - keep_u) * 0.5;
-            Rect::from_min_max(Pos2::new(m, 0.0), Pos2::new(1.0 - m, 1.0))
-        } else {
-            let keep_v = (tex_aspect / card_aspect).clamp(0.05, 1.0);
-            let m = (1.0 - keep_v) * 0.5;
-            Rect::from_min_max(Pos2::new(0.0, m), Pos2::new(1.0, 1.0 - m))
-        };
-        egui::Image::from_texture((tex.id(), rect.size()))
-            .uv(crop_uv)
-            .corner_radius(CornerRadius::same(radius))
-            .paint_at(ui, rect);
-    }
+    let fit_rect = compute_aspect_fit_rect(rect, ts);
+    egui::Image::from_texture((tex.id(), fit_rect.size()))
+        .uv(full_uv)
+        .paint_at(ui, fit_rect);
+    paint_rounded_corner_spandrel_mask(ui.painter(), rect, radius as f32, corner_mask_bg);
 }
 
 /// Ensures a `Media > Library` item is registered in `state.imported_media` (deduplicated by path)
-/// with an immediately uploaded GPU texture and (for videos) parallel background filmstrip,
-/// waveform, and metadata enrichment — WITHOUT leaving `Media > Library` or `Media > Yours > Favorites`.
+/// with an immediately uploaded GPU texture and (for real plain videos) parallel background
+/// filmstrip, waveform, and metadata enrichment — WITHOUT leaving `Media > Library` or Favorites.
 pub(super) fn ensure_library_asset_in_workspace(
     entry: &CapCutLibraryEntry,
     cached_thumb: Option<TextureHandle>,
@@ -784,9 +826,10 @@ pub(super) fn ensure_library_asset_in_workspace(
     ui_state: &mut EditorUiState,
     ctx: &egui::Context,
 ) -> u64 {
-    let path_str = match &entry.media_path {
-        Some(p) => p.to_string_lossy().into_owned(),
-        None => format!("alurstudio://library/{}", entry.effect_id),
+    let path_str = match (&entry.media_path, &entry.cover_path) {
+        (Some(p), _) => p.to_string_lossy().into_owned(),
+        (None, Some(cov)) => cov.to_string_lossy().into_owned(),
+        (None, None) => format!("alurstudio://library/{}", entry.effect_id),
     };
 
     if let Some(existing_id) = state.find_imported_media_by_path(&path_str) {
@@ -801,6 +844,13 @@ pub(super) fn ensure_library_asset_in_workspace(
     let mut width = entry.width;
     let mut height = entry.height;
     let mut initial_image: Option<ColorImage> = None;
+    let effective_kind = if entry.media_path.is_some() {
+        entry.kind
+    } else if entry.cover_path.is_some() {
+        MediaAssetKind::Photo
+    } else {
+        entry.kind
+    };
 
     if let Some(ref p) = entry.media_path {
         match entry.kind {
@@ -820,14 +870,24 @@ pub(super) fn ensure_library_asset_in_workspace(
                 }
             }
             MediaAssetKind::Video if cached_thumb.is_none() => {
-                if let Some(frame) = media::extract_shell_thumbnail(p, false)
-                    .or_else(|| media::decode_video_frame_fast(p, 640, 360))
-                {
-                    initial_image =
-                        Some(ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba));
+                if let Some((w, h, rgba)) = decode_library_thumbnail_rgba(
+                    entry.cover_path.as_deref(),
+                    Some(p.as_path()),
+                    MediaAssetKind::Video,
+                    640,
+                ) {
+                    initial_image = Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba));
                 }
             }
             _ => {}
+        }
+    } else if let Some(ref cov) = entry.cover_path {
+        if let Some((w, h, rgba)) =
+            decode_library_thumbnail_rgba(Some(cov.as_path()), None, MediaAssetKind::Photo, 1440)
+        {
+            width = w as u32;
+            height = h as u32;
+            initial_image = Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba));
         }
     } else {
         // Headless/non-CapCut fallback: synthesize a clean gradient bitmap so Player & Timeline render crisply.
@@ -853,7 +913,7 @@ pub(super) fn ensure_library_asset_in_workspace(
     let (media_id, _is_new) = state.upsert_imported_media(
         path_str,
         entry.title.clone(),
-        entry.kind,
+        effective_kind,
         entry.duration_secs,
         width,
         height,
@@ -976,8 +1036,8 @@ fn paint_library_search_box(
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
 ) {
-    let bg = Color32::from_rgb(0x1D, 0x1D, 0x1F);
-    let border = Color32::from_rgb(0x36, 0x36, 0x3A);
+    let bg = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+    let border = Color32::from_rgb(0x32, 0x32, 0x34);
     ui.painter().rect(
         search_rect,
         CornerRadius::same(4),
@@ -1033,8 +1093,8 @@ fn paint_library_search_box(
     }
 
     let edit_r = Rect::from_min_max(
-        Pos2::new((search_rect.min.x + 22.0).round(), (search_rect.min.y + 4.0).round()),
-        Pos2::new(edit_max_x.max(search_rect.min.x + 30.0), (search_rect.max.y - 3.0).round()),
+        Pos2::new((search_rect.min.x + 22.0).round(), (search_rect.min.y + 3.0).round()),
+        Pos2::new(edit_max_x.max(search_rect.min.x + 30.0), (search_rect.max.y - 2.0).round()),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
         let mut visuals = ui.style().visuals.clone();
@@ -1223,6 +1283,8 @@ fn paint_commercial_filter_button_and_popup(
     }
 }
 
+/// Exact CapCut 10.0 `VECollectionView.qml` flush-right `6px` rounded scrollbar (`#828282`,
+/// `r=3`, `min_thumb_h: 25px`) matching all 18 `Media > Library` screenshots 1:1.
 fn paint_library_grid_scrollbar(
     ui: &mut egui::Ui,
     grid_rect: Rect,
@@ -1234,14 +1296,14 @@ fn paint_library_grid_scrollbar(
     if max_scroll <= 0.5 || content_h <= grid_rect.height() {
         return;
     }
-    let track_top = grid_rect.min.y + 4.0;
-    let track_h = (grid_rect.height() - 8.0).max(24.0);
-    let thumb_h = (track_h * (grid_rect.height() / content_h)).clamp(24.0, track_h);
+    let track_top = grid_rect.min.y + 2.0;
+    let track_h = (grid_rect.height() - 4.0).max(25.0);
+    let thumb_h = (track_h * (grid_rect.height() / content_h)).clamp(25.0, track_h);
     let ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
     let thumb_y = track_top + (track_h - thumb_h) * ratio;
     let thumb_rect = Rect::from_min_size(
-        Pos2::new((grid_rect.max.x - 4.0).round(), thumb_y.round()),
-        Vec2::new(4.0, thumb_h.round()),
+        Pos2::new((grid_rect.max.x - 6.0).round(), thumb_y.round()),
+        Vec2::new(6.0, thumb_h.round()),
     );
     let hit_rect = Rect::from_min_size(
         Pos2::new(grid_rect.max.x - 10.0, track_top),
@@ -1251,7 +1313,7 @@ fn paint_library_grid_scrollbar(
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::Default);
     }
-    if resp.dragged()
+    if (resp.dragged() || resp.clicked())
         && let Some(p) = ui.input(|i| i.pointer.interact_pos())
     {
         let usable = (track_h - thumb_h).max(1.0);
@@ -1259,11 +1321,11 @@ fn paint_library_grid_scrollbar(
         *scroll_y = new_ratio * max_scroll;
     }
     let col = if resp.hovered() || resp.dragged() {
-        Color32::from_rgb(0x76, 0x76, 0x7E)
+        Color32::from_rgb(0x9E, 0x9E, 0xA6)
     } else {
-        Color32::from_rgb(0x4E, 0x4E, 0x56)
+        Color32::from_rgb(0x82, 0x82, 0x82)
     };
-    ui.painter().rect_filled(thumb_rect, CornerRadius::same(2), col);
+    ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), col);
 }
 
 fn paint_small_dark_tooltip(
