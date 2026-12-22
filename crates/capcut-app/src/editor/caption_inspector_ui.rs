@@ -3191,6 +3191,7 @@ fn show_caption_text_tab(
             main_rect,
             sub_bar.max.y,
             state,
+            editor_icons,
             cleartype_text,
             panel_bg,
             is_text,

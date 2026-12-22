@@ -507,17 +507,14 @@ pub fn with_bubble_texture_cache<R>(
 // CapCut `ressdk_db` discovery & read-only `winsqlite3.dll` loader
 // ============================================================================
 
-fn capcut_user_cache_root() -> Option<PathBuf> {
+pub(super) fn capcut_user_cache_root() -> Option<PathBuf> {
     let local_app = std::env::var_os("LOCALAPPDATA")?;
     let root = PathBuf::from(local_app).join("CapCut").join("User Data").join("Cache");
     root.is_dir().then_some(root)
 }
 
 #[cfg(windows)]
-fn load_capcut_bubble_catalog() -> Vec<CapCutBubbleEntry> {
-    let Some(cache_root) = capcut_user_cache_root() else {
-        return Vec::new();
-    };
+pub(super) fn list_capcut_ressdk_dbs(cache_root: &Path) -> Vec<PathBuf> {
     let db_root = cache_root.join("ressdk_db");
     let Ok(rd) = std::fs::read_dir(&db_root) else {
         return Vec::new();
@@ -533,6 +530,15 @@ fn load_capcut_bubble_catalog() -> Vec<CapCutBubbleEntry> {
         }
     }
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().map(|(_, p)| p).collect()
+}
+
+#[cfg(windows)]
+fn load_capcut_bubble_catalog() -> Vec<CapCutBubbleEntry> {
+    let Some(cache_root) = capcut_user_cache_root() else {
+        return Vec::new();
+    };
+    let candidates = list_capcut_ressdk_dbs(&cache_root);
 
     let img_dir = cache_root.join("image");
     let eff_dir = cache_root.join("effect");
@@ -544,7 +550,7 @@ fn load_capcut_bubble_catalog() -> Vec<CapCutBubbleEntry> {
     let mut best_thumb_hits = 0usize;
     let mut thumb_by_id: HashMap<String, PathBuf> = HashMap::new();
 
-    for (_, db_path) in candidates {
+    for db_path in candidates {
         for json_body in read_bubble_panel_jsons_from_sqlite(&db_path) {
             let entries = parse_capcut_bubble_panel_json(&json_body, Some(&img_dir), Some(&eff_dir));
             if entries.is_empty() {
@@ -582,6 +588,25 @@ fn load_capcut_bubble_catalog() -> Vec<CapCutBubbleEntry> {
 
 #[cfg(windows)]
 fn read_bubble_panel_jsons_from_sqlite(db_path: &Path) -> Vec<String> {
+    query_capcut_http_cache_sqlite(
+        db_path,
+        "SELECT response_body FROM http_cache \
+         WHERE url LIKE '/artist/v1/panel/get_panel_info_%' \
+         AND length(response_body) BETWEEN 150000 AND 1500000 \
+         ORDER BY timestamp DESC",
+        |text| {
+            text.contains("\"2052\"")
+                && (text.contains("\"effect_type\":49") || text.contains("\"effect_type\": 49"))
+        },
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn query_capcut_http_cache_sqlite(
+    db_path: &Path,
+    sql_query: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<String> {
     use std::ffi::{c_char, c_int, c_void, CString};
 
     const SQLITE_OK: c_int = 0;
@@ -651,12 +676,7 @@ fn read_bubble_panel_jsons_from_sqlite(db_path: &Path) -> Vec<String> {
         return Vec::new();
     }
 
-    let Ok(sql) = CString::new(
-        "SELECT response_body FROM http_cache \
-         WHERE url LIKE '/artist/v1/panel/get_panel_info_%' \
-         AND length(response_body) BETWEEN 150000 AND 1500000 \
-         ORDER BY timestamp DESC",
-    ) else {
+    let Ok(sql) = CString::new(sql_query) else {
         unsafe {
             sqlite3_close(db);
             FreeLibrary(hmod);
@@ -674,8 +694,7 @@ fn read_bubble_panel_jsons_from_sqlite(db_path: &Path) -> Vec<String> {
             if n > 0 && !ptr.is_null() {
                 let slice = unsafe { std::slice::from_raw_parts(ptr, n as usize) };
                 if let Ok(text) = std::str::from_utf8(slice)
-                    && text.contains("\"2052\"")
-                    && (text.contains("\"effect_type\":49") || text.contains("\"effect_type\": 49"))
+                    && predicate(text)
                 {
                     found.push(text.to_owned());
                 }
@@ -778,7 +797,7 @@ pub fn parse_capcut_bubble_panel_json(
     out
 }
 
-fn find_matching_brace(bytes: &[u8], open_idx: usize) -> Option<usize> {
+pub(super) fn find_matching_brace(bytes: &[u8], open_idx: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut in_str = false;
     let mut escaped = false;
@@ -808,7 +827,7 @@ fn find_matching_brace(bytes: &[u8], open_idx: usize) -> Option<usize> {
     None
 }
 
-fn extract_json_string(src: &str, key: &str) -> Option<String> {
+pub(super) fn extract_json_string(src: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let mut offset = 0usize;
     while let Some(pos) = src[offset..].find(&needle) {
@@ -826,7 +845,7 @@ fn extract_json_string(src: &str, key: &str) -> Option<String> {
     None
 }
 
-fn extract_json_bool(src: &str, key: &str) -> Option<bool> {
+pub(super) fn extract_json_bool(src: &str, key: &str) -> Option<bool> {
     let needle = format!("\"{key}\"");
     let mut offset = 0usize;
     while let Some(pos) = src[offset..].find(&needle) {
@@ -846,7 +865,7 @@ fn extract_json_bool(src: &str, key: &str) -> Option<bool> {
     None
 }
 
-fn extract_json_f32(src: &str, key: &str) -> Option<f32> {
+pub(super) fn extract_json_f32(src: &str, key: &str) -> Option<f32> {
     let needle = format!("\"{key}\"");
     let mut offset = 0usize;
     while let Some(pos) = src[offset..].find(&needle) {

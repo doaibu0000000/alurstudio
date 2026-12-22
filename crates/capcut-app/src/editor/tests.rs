@@ -12401,17 +12401,30 @@ fn capcut_10_text_effects_subtab_search_filter_empty_favorites_and_reset_work() 
     );
     assert_eq!(st.text_inspector_subtab, 2);
 
-    // Toggle Commercial filter (`[▽]`), Expand drawer (`[▼]`), and Favorites (`[★]`).
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let left_x = (panel_rect.min.x + 14.0).round();
-    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
-    let search_bottom = (div_y + 10.0).round() + 28.0;
-    let bar_top = (search_bottom + 12.0).round();
-    let exp_btn = Pos2::new(right_x - 11.0, bar_top + 11.0);
-    let comm_btn = Pos2::new(right_x - 22.0 - 6.0 - 11.0, bar_top + 11.0);
-    let fav_btn = Pos2::new(left_x + 14.0, bar_top + 11.0);
+    // Toggle Commercial funnel popup (`All` -> `Commercial`), Expand drawer (`[▾]` -> `[▴]`), and Favorites (`[★]`).
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let div_y = (body_top + 12.0 + 24.0 + 12.0).round();
+    let search_bottom = (div_y + 12.0).round() + 26.0;
+    let bar_top = (search_bottom + 14.0).round();
+    let exp_btn = Pos2::new(right_x - 12.0, bar_top + 12.0);
+    let comm_btn = Pos2::new(right_x - 24.0 - 8.0 - 12.0, bar_top + 12.0);
+    let fav_btn = Pos2::new(left_x + 17.0, bar_top + 12.0);
 
+    // Clicking `[funnel]` opens the floating `All / Commercial` dropdown (`572207ca.png`); clicking `Commercial` enables it.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, comm_btn);
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_fx_filter_rect")))
+        .expect("funnel click must open floating All/Commercial popup");
+    assert!(pop_rect.width() >= 100.0 && pop_rect.height() >= 60.0);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.15,
+        Pos2::new(pop_rect.center().x, pop_rect.min.y + 5.0 + 32.0 + 15.0),
+    );
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, exp_btn);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, fav_btn);
 
@@ -12419,10 +12432,11 @@ fn capcut_10_text_effects_subtab_search_filter_empty_favorites_and_reset_work() 
         .data(|d| d.get_temp::<text_effects_ui::TextEffectsUiState>(text_effects_ui::text_effects_ui_state_id()))
         .expect("TextEffectsUiState must persist across frames");
     assert!(fx_st.commercial_only);
+    assert!(!fx_st.filter_open);
     assert!(fx_st.categories_expanded);
     assert!(fx_st.favorites_only);
 
-    // Footer `Reset` on `Effects` subtab clears `text_effect_index` cleanly!
+    // Footer `Reset` on `Effects` subtab clears both `text_effect_index` and `text_effect_asset_id` cleanly!
     let footer_y = panel_rect.max.y - EditorLayoutMetrics::DETAILS_FOOTER_HEIGHT * 0.5;
     click_at(
         &ctx,
@@ -12432,13 +12446,12 @@ fn capcut_10_text_effects_subtab_search_filter_empty_favorites_and_reset_work() 
         1.4,
         Pos2::new(panel_rect.max.x - 12.0 - 32.0, footer_y),
     );
-    assert_eq!(
-        st.selected_text_clip()
-            .unwrap()
-            .effective_style(&st.caption_style)
-            .text_effect_index,
-        None
-    );
+    let reset_style = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style);
+    assert_eq!(reset_style.text_effect_index, None);
+    assert_eq!(reset_style.text_effect_asset_id, None);
 }
 
 #[test]
@@ -12528,19 +12541,19 @@ fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
     );
     assert_eq!(st.text_inspector_subtab, 2);
 
-    let left_x = (panel_rect.min.x + 14.0).round();
-    let right_x = (panel_rect.max.x - 14.0).round();
-    let inner_w = (right_x - left_x).max(160.0);
-    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
-    let search_bottom = (div_y + 10.0).round() + 28.0;
-    let bar_top = (search_bottom + 12.0).round();
-    let gap = 8.0;
-    let card_sz = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
-    let collapsed_grid_top = (bar_top + 22.0 + 10.0).round() + 10.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let avail_grid_w = (right_x - left_x - 8.0).max(160.0);
+    let div_y = (body_top + 12.0 + 24.0 + 12.0).round();
+    let search_bottom = (div_y + 12.0).round() + 26.0;
+    let bar_top = (search_bottom + 14.0).round();
+    let (card_sz, col_gap, _row_gap) = super::text_bubble_ui::bubble_grid_metrics(avail_grid_w);
+    let collapsed_grid_top = (bar_top + 24.0 + 14.0).round();
+    let live_catalog = super::text_effects_catalog_win::capcut_text_effects_catalog();
 
-    // 1. Click card (0, 1) -> first Trending preset (`idx 0`, `Gold Sparkle`).
+    // 1. Click card (0, 1) -> first Trending effect (`idx 0`).
     let card1 = Rect::from_min_size(
-        Pos2::new((left_x + card_sz + gap).round(), collapsed_grid_top),
+        Pos2::new((left_x + card_sz + col_gap).round(), collapsed_grid_top),
         Vec2::splat(card_sz),
     );
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, card1.center());
@@ -12563,16 +12576,21 @@ fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
         None
     );
 
-    // 3. Click star button `[☆]` inside card (0, 2) (`idx 1`), switch to `[★]` Favorites, and verify card 0 becomes `idx 1`.
+    // 3. Click star button `[☆]` inside card (0, 2) (`idx 1`), switch to `[★]` Favorites, and verify card 0 selects `idx 1`.
     let card2 = Rect::from_min_size(
-        Pos2::new((left_x + 2.0 * (card_sz + gap)).round(), collapsed_grid_top),
+        Pos2::new((left_x + 2.0 * (card_sz + col_gap)).round(), collapsed_grid_top),
         Vec2::splat(card_sz),
     );
-    let star2 = Pos2::new(card2.max.x - 31.0 + 6.5, card2.max.y - 16.0 + 6.5);
+    let star2 = Pos2::new((card2.max.x - 11.5).round(), (card2.max.y - 11.5).round());
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, star2);
-    assert!(st.is_text_effect_favorite(::timeline::TEXT_EFFECT_PRESETS[1].id));
+    let expected_fav_id = if !live_catalog.is_empty() {
+        live_catalog[1].effect_id.as_str()
+    } else {
+        ::timeline::TEXT_EFFECT_PRESETS[1].id
+    };
+    assert!(st.is_text_effect_favorite(expected_fav_id));
 
-    let fav_btn = Pos2::new(left_x + 14.0, bar_top + 11.0);
+    let fav_btn = Pos2::new(left_x + 17.0, bar_top + 12.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, fav_btn);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, card0.center());
     assert_eq!(
@@ -12583,21 +12601,25 @@ fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
         Some(1)
     );
 
-    // 4. Switch to `Christmas` category pill (`[Christmas]` sits right of `Trending`) and verify Christmas effect is selectable.
-    let strip_left = left_x + 28.0 + 8.0;
-    let xmas_pill = Pos2::new(strip_left + 68.0 + 6.0 + 42.0, bar_top + 11.0);
+    // 4. Switch to `Christmas` category pill (`[★]` 34 + gap 8 + `Trending` 72 + gap 8 = +122)
+    //    and click slot 1 (slot 0 is Clear `⊘` in all 6 CapCut 10.0 categories!).
+    let xmas_pill = Pos2::new(left_x + 34.0 + 8.0 + 72.0 + 8.0 + 48.0, bar_top + 12.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, xmas_pill);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, card0.center());
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, card1.center());
     let chosen = st
         .selected_text_clip()
         .unwrap()
         .effective_style(&st.caption_style)
         .text_effect_index
         .expect("Christmas card click must select effect");
-    assert_eq!(
-        ::timeline::TEXT_EFFECT_PRESETS[chosen].category,
-        ::timeline::TextEffectCategory::Christmas
-    );
+    if !live_catalog.is_empty() {
+        assert_eq!(live_catalog[chosen].category, ::timeline::TextEffectCategory::Christmas);
+    } else {
+        assert_eq!(
+            ::timeline::TEXT_EFFECT_PRESETS[chosen].category,
+            ::timeline::TextEffectCategory::Christmas
+        );
+    }
 }
 
 #[test]
@@ -30912,6 +30934,88 @@ fn capcut_10_text_bubble_live_241_catalog_62px_grid_and_player_sprite_match_rea(
             bubble_mesh_drawn,
             "Player must composite real CapCut bubble sprite quad for bubble index {idx} ({})",
             entry.effect_id
+        );
+        out.textures_delta.clear();
+    }
+}
+
+#[test]
+fn capcut_10_text_effects_live_1016_catalog_funnel_popup_expanded_drawer_and_player_render_match_rea()
+{
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    let live = super::text_effects_catalog_win::capcut_text_effects_catalog();
+    if live.is_empty() {
+        // Headless CI host without CapCut installed: verify fallback presets remain intact.
+        assert!(::timeline::TEXT_EFFECT_PRESETS.len() >= 42);
+        return;
+    }
+
+    // 1. Live CapCut Desktop 10.0 host: verify exact 6 Inspector categories matching all 14 screenshots
+    //    (Trending 199, Christmas 200, New Year 74, Classic 197, NEW 200, Hits 146 = 1,016).
+    assert_eq!(live.len(), 1016, "CapCut 10.0 Text > Effects catalog has 1,016 items");
+    let count_cat = |cat: ::timeline::TextEffectCategory| {
+        live.iter().filter(|e| e.category == cat).count()
+    };
+    assert_eq!(count_cat(::timeline::TextEffectCategory::Trending), 199);
+    assert_eq!(count_cat(::timeline::TextEffectCategory::Christmas), 200);
+    assert_eq!(count_cat(::timeline::TextEffectCategory::NewYear), 74);
+    assert_eq!(count_cat(::timeline::TextEffectCategory::Classic), 197);
+    assert_eq!(count_cat(::timeline::TextEffectCategory::New), 200);
+    assert_eq!(count_cat(::timeline::TextEffectCategory::Hits), 146);
+
+    // First 3 Trending items match screenshot `99122a78.png` 1:1 (all VIP `[◆]`).
+    assert_eq!(live[0].effect_id, "7551385749896039741");
+    assert!(live[0].is_vip);
+    assert_eq!(live[1].effect_id, "7678967744313838869");
+    assert!(live[1].is_vip);
+    assert_eq!(live[2].effect_id, "7336838747683605765");
+    assert!(live[2].is_vip);
+
+    // 2. Apply Trending[0] (`effectStyle.json` cyan neon glow), Trending[1] (`texture` fill + shadows),
+    //    and Trending[2] (prefab thumbnail fallback) and verify live Player renders multi-layer TextShapes!
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    for idx in [0usize, 1usize, 2usize] {
+        let entry = &live[idx];
+        let plan = super::text_effects_catalog_win::render_plan_for_effect_asset(
+            &entry.effect_id,
+            1.5,
+            1.0,
+        )
+        .expect("every live CapCut text effect must yield a Player render plan");
+        assert!(
+            !plan.passes.is_empty(),
+            "effect {} ({}) must emit stroke/glow/shadow passes",
+            entry.effect_id,
+            entry.title
+        );
+
+        if let Some(c) = st.selected_text_clip_mut() {
+            let ts = c
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            ts.apply_text_effect_asset(Some(entry.index), Some(entry.effect_id.clone()));
+        }
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        let text_shapes = out
+            .shapes
+            .iter()
+            .filter(|cs| matches!(cs.shape, egui::epaint::Shape::Text(_)))
+            .count();
+        assert!(
+            text_shapes >= 5,
+            "Player must paint layered effect passes for {} (got {} text shapes)",
+            entry.effect_id,
+            text_shapes
         );
         out.textures_delta.clear();
     }

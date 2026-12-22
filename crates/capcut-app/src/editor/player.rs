@@ -2358,13 +2358,25 @@ fn paint_centered_caption_line(
     opacity_mul: f32,
 ) -> Vec2 {
     let desired_px = font_id.size * gpu_scale.max(0.01);
-    let active_effect = style
-        .text_effect_index
-        .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx));
-    let effect_plan = active_effect.map(|spec| {
-        let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
-        super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
-    });
+    let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
+    let effect_plan = style
+        .text_effect_asset_id
+        .as_deref()
+        .and_then(|eid| {
+            super::text_effects_catalog_win::render_plan_for_effect_asset(
+                eid,
+                fx_scale,
+                opacity_mul,
+            )
+        })
+        .or_else(|| {
+            style
+                .text_effect_index
+                .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx))
+                .map(|spec| {
+                    super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
+                })
+        });
     let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
     let eff_fill = effect_plan.as_ref().map_or_else(
         || Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a())),
@@ -2718,13 +2730,25 @@ fn paint_curved_caption_lines(
     opacity_mul: f32,
 ) {
     let desired_px = font_id.size * gpu_scale.max(0.01);
-    let active_effect = style
-        .text_effect_index
-        .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx));
-    let effect_plan = active_effect.map(|spec| {
-        let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
-        super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
-    });
+    let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
+    let effect_plan = style
+        .text_effect_asset_id
+        .as_deref()
+        .and_then(|eid| {
+            super::text_effects_catalog_win::render_plan_for_effect_asset(
+                eid,
+                fx_scale,
+                opacity_mul,
+            )
+        })
+        .or_else(|| {
+            style
+                .text_effect_index
+                .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx))
+                .map(|spec| {
+                    super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
+                })
+        });
     let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
     let eff_fill = effect_plan.as_ref().map_or_else(
         || Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a())),
