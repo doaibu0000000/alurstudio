@@ -42,7 +42,7 @@ use super::{
 /// Floating `48px` row snapshot metadata while dragging a row out of `Audio > Import`
 /// (`MusicBaseNewItem.qml`, CapCut drag-to-timeline ghost card).
 #[derive(Clone, Debug)]
-pub(super) struct AudioRowDragVisual {
+pub(crate) struct AudioRowDragVisual {
     pub width: f32,
     pub title: String,
     pub duration_label: String,
