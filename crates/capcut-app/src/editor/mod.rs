@@ -52,6 +52,7 @@ pub(crate) use effects_panel_ui::render_active_effects_inspector_strip;
 mod filter_thumbs;
 mod filters_panel_ui;
 pub(crate) use filters_panel_ui::render_active_filter_inspector_strip;
+mod bubble_catalog_win;
 mod font_catalog;
 mod font_preview_wic;
 mod font_sync_win;

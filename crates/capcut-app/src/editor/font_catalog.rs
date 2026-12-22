@@ -783,6 +783,7 @@ fn ensure_single_font_loaded(ctx: &egui::Context, font_name: &str, bold: bool) -
 
     if !already_attempted
         && let Some((bytes, face_index)) = load_bytes_for_registered_or_system(trimmed, bold)
+        && has_valid_sfnt_units_per_em(&bytes, face_index)
     {
         let mut data = egui::FontData::from_owned(bytes);
         data.index = face_index;
@@ -849,6 +850,47 @@ fn ensure_single_font_loaded(ctx: &egui::Context, font_name: &str, bold: bool) -
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     reg.faces.contains_key(&key)
+}
+
+/// Validates that a TrueType/OpenType/TTC font face has a non-zero `head.unitsPerEm` (`>= 16`)
+/// so malformed or bitmap-only font files never cause `epaint` `px_scale_factor = scale / 0 = inf`.
+fn has_valid_sfnt_units_per_em(bytes: &[u8], face_index: u32) -> bool {
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s = bytes.get(off..off + 2)?;
+        Some(u16::from_be_bytes([s[0], s[1]]))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s = bytes.get(off..off + 4)?;
+        Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let sfnt_off: usize = if bytes.get(0..4) == Some(b"ttcf") {
+        let count = read_u32(8).unwrap_or(0);
+        if face_index >= count {
+            return false;
+        }
+        let Some(off) = read_u32(12 + (face_index as usize) * 4) else {
+            return false;
+        };
+        off as usize
+    } else {
+        0
+    };
+    let Some(num_tables) = read_u16(sfnt_off + 4) else {
+        return false;
+    };
+    for i in 0..(num_tables as usize) {
+        let rec = sfnt_off + 12 + i * 16;
+        if bytes.get(rec..rec + 4) == Some(b"head") {
+            let Some(head_off) = read_u32(rec + 8).map(|v| v as usize) else {
+                return false;
+            };
+            let Some(upem) = read_u16(head_off + 18) else {
+                return false;
+            };
+            return upem >= 16;
+        }
+    }
+    false
 }
 
 /// Ensures real TrueType/OpenType font bytes for `font_family` (any of the 4,523 CapCut fonts,

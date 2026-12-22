@@ -3315,10 +3315,16 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             .max(24.0);
         let content_h = (p_h + bi_gap + b_h).max(14.0);
 
-        let has_bubble = style
-            .bubble_style_index
-            .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
-            .is_some();
+        let live_bubble_asset = style.bubble_asset_id.as_deref().and_then(|eid| {
+            super::bubble_catalog_win::with_bubble_texture_cache(painter.ctx(), |cache| {
+                cache.get_or_load_player_asset(painter.ctx(), eid)
+            })
+        });
+        let has_bubble = live_bubble_asset.is_some()
+            || style
+                .bubble_style_index
+                .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
+                .is_some();
         let (pad_x, pad_y) = if is_text_overlay {
             let (px, raw_py) =
                 ::timeline::text_overlay_box_padding(desired_base_px, has_bubble, scale);
@@ -3338,10 +3344,10 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
         } else {
             (14.0, 8.0)
         };
-        let side_pad = (pad_x * 0.5).round();
-        let top_pad = (pad_y * 0.5).round();
-        let box_w = content_w + pad_x;
-        let box_h = content_h + pad_y;
+        let mut side_pad = (pad_x * 0.5).round();
+        let mut top_pad = (pad_y * 0.5).round();
+        let mut box_w = content_w + pad_x;
+        let mut box_h = content_h + pad_y;
         let center_x = frame_rect.center().x + pos_offset_norm[0] * frame_rect.width();
         let raw_center_y =
             frame_rect.min.y + frame_rect.height() * default_y_frac + pos_offset_norm[1] * frame_rect.height();
@@ -3358,10 +3364,22 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             stacked_auto_y = Some(center_y - box_h * 0.5);
         }
 
-        let draw_rect = Rect::from_center_size(
-            Pos2::new(center_x.round(), center_y.round()),
-            Vec2::new(box_w.round(), box_h.round()),
-        );
+        let draw_rect = if let Some(ref asset) = live_bubble_asset {
+            let (outer, text_center) =
+                asset.compute_outer_rect(content_w, content_h, Pos2::new(center_x.round(), center_y.round()));
+            box_w = outer.width();
+            box_h = outer.height();
+            side_pad = ((box_w - content_w) * 0.5).max(4.0).round();
+            top_pad = ((text_center.y - content_h * 0.5) - outer.min.y)
+                .clamp(4.0, (box_h - content_h).max(4.0))
+                .round();
+            outer
+        } else {
+            Rect::from_center_size(
+                Pos2::new(center_x.round(), center_y.round()),
+                Vec2::new(box_w.round(), box_h.round()),
+            )
+        };
         let geom = compute_player_edit_geometry(draw_rect, rotation_deg);
         let left_pill_center = Pos2::new((geom.lt.x + geom.lb.x) * 0.5, (geom.lt.y + geom.lb.y) * 0.5);
         let right_pill_center = Pos2::new((geom.rt.x + geom.rb.x) * 0.5, (geom.rt.y + geom.rb.y) * 0.5);
@@ -4019,18 +4037,40 @@ fn paint_player_caption_overlay(
             0.0
         };
         if opacity_mul > 0.001 {
-            let active_bubble = layout
-                .style
-                .bubble_style_index
-                .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i));
+            let live_bubble_asset = layout.style.bubble_asset_id.as_deref().and_then(|eid| {
+                super::bubble_catalog_win::with_bubble_texture_cache(frame_painter.ctx(), |cache| {
+                    cache.get_or_load_player_asset(frame_painter.ctx(), eid)
+                })
+            });
+            let active_bubble = if live_bubble_asset.is_none() {
+                layout
+                    .style
+                    .bubble_style_index
+                    .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
+            } else {
+                None
+            };
             let mut cursor_y = (layout.draw_rect.min.y + layout.top_pad).round();
             let cx = layout.draw_rect.center().x;
             let box_left_x = layout.draw_rect.min.x + layout.side_pad;
             let box_right_x = layout.draw_rect.max.x - layout.side_pad;
             let pivot = layout.geom.center;
             let rot_deg = layout.geom.rotation_deg;
+            let clip_local_secs = (playhead_secs - layout.clip_start_secs).max(0.0);
 
-            if let Some(spec) = active_bubble {
+            if let Some(ref asset) = live_bubble_asset {
+                let tint_a = (opacity_mul * 255.0).round().clamp(0.0, 255.0) as u8;
+                paint_rotated_image_cropped_mirrored(
+                    &frame_painter,
+                    asset.texture.id(),
+                    pivot,
+                    layout.draw_rect.size(),
+                    rot_deg.to_radians(),
+                    false,
+                    asset.uv_at(clip_local_secs),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, tint_a),
+                );
+            } else if let Some(spec) = active_bubble {
                 super::text_bubble_ui::paint_bubble_shape(
                     &frame_painter,
                     layout.draw_rect,
@@ -4041,19 +4081,24 @@ fn paint_player_caption_overlay(
                 );
             }
 
-            let eval_color = ::timeline::evaluate_text_color_at(
-                &layout.style,
-                (playhead_secs - layout.clip_start_secs).max(0.0),
-            );
-            let [cr, cg, cb, ca] = match active_bubble {
-                Some(spec)
-                    if eval_color == [255, 255, 255, 255]
-                        && layout.style.color_keyframes.is_empty()
-                        && layout.style.preset_style_index.is_none() =>
-                {
+            let eval_color = ::timeline::evaluate_text_color_at(&layout.style, clip_local_secs);
+            let default_white_unmodified = eval_color == [255, 255, 255, 255]
+                && layout.style.color_keyframes.is_empty()
+                && layout.style.preset_style_index.is_none();
+            let [cr, cg, cb, ca] = if default_white_unmodified {
+                if let Some(ref asset) = live_bubble_asset {
+                    if asset.light_interior {
+                        [0x1E, 0x1E, 0x22, 255]
+                    } else {
+                        eval_color
+                    }
+                } else if let Some(spec) = active_bubble {
                     spec.text_rgba
+                } else {
+                    eval_color
                 }
-                _ => eval_color,
+            } else {
+                eval_color
             };
             let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
 
