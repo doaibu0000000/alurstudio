@@ -24,6 +24,9 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::media_playback::VideoPlaybackEngine;
 
+use super::audio_extract_worker::{
+    PendingAudioExtract, poll_audio_extract_runtime, trigger_audio_extract_dialog,
+};
 use super::caption_inspector_ui::paint_cyan_switch;
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph};
 use super::text_yours_ui::{
@@ -80,6 +83,7 @@ pub(super) struct AudioLibraryUiState {
     pub seed_history_scroll_y: f32,
     pub seed_history_refresh_count: u32,
     pub import_scroll_y: f32,
+    pub import_context_menu: Option<(u64, Pos2)>,
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub preview_playing_id: Option<String>,
@@ -91,10 +95,26 @@ pub(super) fn audio_library_ui_state_id() -> egui::Id {
     egui::Id::NULL.with("ed_audio_library_ui_state")
 }
 
+#[derive(Clone, Default)]
+struct AudioAuditionSnapshot {
+    active_track_id: Option<String>,
+    is_playing: bool,
+    title: String,
+    author: String,
+    current_secs: f64,
+    duration_secs: f64,
+}
+
 #[derive(Default)]
 struct AudioAuditionRuntime {
     generation: u64,
     active_track_id: Option<String>,
+    active_title: String,
+    active_author: String,
+    active_path: Option<String>,
+    duration_secs: f64,
+    current_secs: f64,
+    paused: bool,
     player: Option<VideoPlaybackEngine>,
     ready_wav: Option<(u64, String, String, f64)>,
 }
@@ -191,9 +211,18 @@ fn toggle_catalog_track_audition(ctx: &egui::Context, spec: &AudioLibraryTrackSp
         rt.ready_wav = None;
         if was_same {
             rt.active_track_id = None;
+            rt.active_path = None;
+            rt.paused = false;
+            rt.current_secs = 0.0;
             return;
         }
         rt.active_track_id = Some(spec.id.to_owned());
+        rt.active_title = spec.title.to_owned();
+        rt.active_author = spec.artist.to_owned();
+        rt.active_path = None;
+        rt.duration_secs = spec.duration_secs.max(0.1);
+        rt.current_secs = 0.0;
+        rt.paused = false;
         rt.generation
     };
 
@@ -209,44 +238,200 @@ fn toggle_catalog_track_audition(ctx: &egui::Context, spec: &AudioLibraryTrackSp
         } else if let Ok(mut rt) = arc.lock() {
             if rt.generation == epoch {
                 rt.active_track_id = None;
+                rt.active_path = None;
+                rt.paused = false;
             }
         }
         ctx_clone.request_repaint();
     });
 }
 
-fn poll_audio_track_audition(ctx: &egui::Context) -> Option<String> {
+fn local_audio_track_id(media_id: u64) -> String {
+    format!("local_audio_{media_id}")
+}
+
+fn start_audition_engine_at(
+    rt: &mut AudioAuditionRuntime,
+    start_secs: f64,
+    ctx: &egui::Context,
+) {
+    if let Some(mut prev) = rt.player.take() {
+        prev.stop_nonblocking();
+    }
+    let Some(ref path) = rt.active_path else {
+        return;
+    };
+    let clamped = start_secs.clamp(0.0, (rt.duration_secs - 0.05).max(0.0));
+    let asset = ImportedMediaAsset {
+        id: rt.generation,
+        path: path.clone(),
+        file_name: rt.active_title.clone(),
+        kind: MediaAssetKind::Audio,
+        duration_secs: rt.duration_secs.max(0.1),
+        width: 0,
+        height: 0,
+        fps: 30.0,
+        created_at_unix_ms: 0,
+    };
+    rt.current_secs = clamped;
+    rt.paused = false;
+    rt.player = Some(VideoPlaybackEngine::start(&asset, clamped, (16, 16), ctx.clone()));
+}
+
+fn toggle_local_audio_audition(ctx: &egui::Context, item: &ImportedMediaAsset) {
+    let tid = local_audio_track_id(item.id);
     let arc = audio_audition_runtime(ctx);
     let Ok(mut rt) = arc.lock() else {
-        return None;
+        return;
     };
-    if let Some((epoch, tid, path, dur)) = rt.ready_wav.take() {
-        if rt.generation == epoch {
+    let same = rt.active_track_id.as_deref() == Some(tid.as_str());
+    if same {
+        if rt.paused {
+            rt.generation += 1;
+            let pos = rt.current_secs;
+            start_audition_engine_at(&mut rt, pos, ctx);
+        } else {
             if let Some(mut prev) = rt.player.take() {
                 prev.stop_nonblocking();
             }
-            let asset = ImportedMediaAsset {
-                id: epoch,
-                path,
-                file_name: format!("{tid}.wav"),
-                kind: MediaAssetKind::Audio,
-                duration_secs: dur,
-                width: 0,
-                height: 0,
-                fps: 30.0,
-                created_at_unix_ms: 0,
-            };
-            rt.player = Some(VideoPlaybackEngine::start(&asset, 0.0, (16, 16), ctx.clone()));
-            rt.active_track_id = Some(tid);
+            rt.paused = true;
         }
+        ctx.request_repaint();
+        return;
     }
-    if rt.player.as_ref().is_some_and(|p| p.poll().finished) {
-        if let Some(mut p) = rt.player.take() {
-            p.stop_nonblocking();
+
+    if let Some(mut prev) = rt.player.take() {
+        prev.stop_nonblocking();
+    }
+    rt.generation += 1;
+    rt.ready_wav = None;
+    rt.active_track_id = Some(tid);
+    rt.active_title = item.file_name.clone();
+    rt.active_author.clear();
+    rt.active_path = Some(item.path.clone());
+    rt.duration_secs = item.duration_secs.max(0.1);
+    rt.current_secs = 0.0;
+    rt.paused = false;
+    if Path::new(&item.path).is_file() {
+        start_audition_engine_at(&mut rt, 0.0, ctx);
+    }
+    ctx.request_repaint();
+}
+
+fn pause_or_resume_audition(ctx: &egui::Context) {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return;
+    };
+    if rt.active_track_id.is_none() {
+        return;
+    }
+    if rt.paused {
+        rt.generation += 1;
+        let pos = rt.current_secs;
+        if rt.active_path.as_deref().is_some_and(|p| Path::new(p).is_file()) {
+            start_audition_engine_at(&mut rt, pos, ctx);
+        } else {
+            rt.paused = false;
         }
+    } else {
+        if let Some(mut prev) = rt.player.take() {
+            prev.stop_nonblocking();
+        }
+        rt.paused = true;
+    }
+    ctx.request_repaint();
+}
+
+fn seek_audition(ctx: &egui::Context, target_secs: f64) {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return;
+    };
+    if rt.active_track_id.is_none() {
+        return;
+    }
+    let clamped = target_secs.clamp(0.0, rt.duration_secs.max(0.1));
+    rt.current_secs = clamped;
+    if !rt.paused && rt.active_path.as_deref().is_some_and(|p| Path::new(p).is_file()) {
+        rt.generation += 1;
+        start_audition_engine_at(&mut rt, clamped, ctx);
+    }
+    ctx.request_repaint();
+}
+
+fn stop_audition(ctx: &egui::Context) {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return;
+    };
+    if let Some(mut prev) = rt.player.take() {
+        prev.stop_nonblocking();
+    }
+    rt.generation += 1;
+    rt.ready_wav = None;
+    rt.active_track_id = None;
+    rt.active_path = None;
+    rt.current_secs = 0.0;
+    rt.paused = false;
+    ctx.request_repaint();
+}
+
+fn stop_audition_if_id(ctx: &egui::Context, target_id: &str) {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return;
+    };
+    if rt.active_track_id.as_deref() == Some(target_id) {
+        if let Some(mut prev) = rt.player.take() {
+            prev.stop_nonblocking();
+        }
+        rt.generation += 1;
+        rt.ready_wav = None;
         rt.active_track_id = None;
+        rt.active_path = None;
+        rt.current_secs = 0.0;
+        rt.paused = false;
+        ctx.request_repaint();
     }
-    rt.active_track_id.clone()
+}
+
+fn poll_audio_track_audition(ctx: &egui::Context) -> AudioAuditionSnapshot {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return AudioAuditionSnapshot::default();
+    };
+    if let Some((epoch, tid, path, dur)) = rt.ready_wav.take() {
+        if rt.generation == epoch {
+            rt.active_track_id = Some(tid);
+            rt.active_path = Some(path);
+            rt.duration_secs = dur.max(0.1);
+            rt.current_secs = 0.0;
+            rt.paused = false;
+            start_audition_engine_at(&mut rt, 0.0, ctx);
+        }
+    }
+    if let Some(ref player) = rt.player {
+        let upd = player.poll();
+        rt.current_secs = upd.current_time_secs.clamp(0.0, rt.duration_secs.max(0.1));
+        if upd.finished {
+            if let Some(mut p) = rt.player.take() {
+                p.stop_nonblocking();
+            }
+            rt.active_track_id = None;
+            rt.active_path = None;
+            rt.current_secs = 0.0;
+            rt.paused = false;
+        }
+    }
+    AudioAuditionSnapshot {
+        active_track_id: rt.active_track_id.clone(),
+        is_playing: rt.active_track_id.is_some() && !rt.paused,
+        title: rt.active_title.clone(),
+        author: rt.active_author.clone(),
+        current_secs: rt.current_secs,
+        duration_secs: rt.duration_secs,
+    }
 }
 
 /// Inserts an audio WAV/file path onto the dedicated timeline Audio track at playhead.
@@ -519,19 +704,36 @@ pub(super) fn show_audio_panel_content(
     uv: Rect,
     now: f64,
 ) {
-    let active_preview = poll_audio_track_audition(ui.ctx());
+    let pending_extracts = poll_audio_extract_runtime(ui.ctx(), state, ui_state, now);
+    let audition = poll_audio_track_audition(ui.ctx());
     let st_id = audio_library_ui_state_id();
     ui.ctx().data_mut(|d| {
         let mut ast = d.get_temp::<AudioLibraryUiState>(st_id).unwrap_or_default();
-        ast.preview_playing_id = active_preview;
+        ast.preview_playing_id = if audition.is_playing {
+            audition.active_track_id.clone()
+        } else {
+            None
+        };
         d.insert_temp(st_id, ast);
     });
+
+    // CapCut `NewSoundInspector.qml` lines 686-708: dock `MusicPreviewPanel` (`height: 56` + `1px`
+    // top split line) at the bottom of the right Audio pane whenever audio audition is active.
+    let show_preview_bar = audition.active_track_id.is_some() && content_rect.height() >= 140.0;
+    let body_content_rect = if show_preview_bar {
+        Rect::from_min_max(
+            content_rect.min,
+            Pos2::new(content_rect.max.x, (content_rect.max.y - 57.0).round()),
+        )
+    } else {
+        content_rect
+    };
 
     match state.selected_audio_nav {
         AudioTreeSelection::Import => {
             show_audio_import_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 state,
                 ui_state,
                 editor_icons,
@@ -539,12 +741,14 @@ pub(super) fn show_audio_panel_content(
                 panel_bg,
                 uv,
                 now,
+                &pending_extracts,
+                &audition,
             );
         }
         AudioTreeSelection::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::Favorites) => {
             show_audio_yours_favorites_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 state,
                 ui_state,
                 editor_icons,
@@ -557,7 +761,7 @@ pub(super) fn show_audio_panel_content(
         AudioTreeSelection::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::BrandMusic) => {
             show_audio_brand_music_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 state,
                 ui_state,
                 cleartype_text,
@@ -568,7 +772,7 @@ pub(super) fn show_audio_panel_content(
         AudioTreeSelection::GroupChild(AudioTreeGroup::Generate, AudioTreeChild::AudioGenerator) => {
             show_audio_seed_generator_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 state,
                 ui_state,
                 editor_icons,
@@ -581,7 +785,7 @@ pub(super) fn show_audio_panel_content(
         AudioTreeSelection::GroupChild(AudioTreeGroup::Music, child) => {
             show_audio_catalog_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 AudioLibraryKind::Music,
                 child,
                 state,
@@ -596,7 +800,7 @@ pub(super) fn show_audio_panel_content(
         AudioTreeSelection::GroupChild(AudioTreeGroup::SoundEffects, child) => {
             show_audio_catalog_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 AudioLibraryKind::SoundEffect,
                 child,
                 state,
@@ -611,7 +815,7 @@ pub(super) fn show_audio_panel_content(
         AudioTreeSelection::Copyright => {
             show_audio_copyright_panel(
                 ui,
-                content_rect,
+                body_content_rect,
                 state,
                 ui_state,
                 cleartype_text,
@@ -623,7 +827,7 @@ pub(super) fn show_audio_panel_content(
             let lbl = format!("{} · {}", group.label(), child.label());
             cleartype_text.paint_center_w(
                 ui,
-                content_rect.center(),
+                body_content_rect.center(),
                 &lbl,
                 12.5,
                 CtWeight::SemiBold,
@@ -632,8 +836,335 @@ pub(super) fn show_audio_panel_content(
             );
         }
     }
+
+    if show_preview_bar {
+        let bar_rect = Rect::from_min_max(
+            Pos2::new(content_rect.min.x, body_content_rect.max.y),
+            content_rect.max,
+        );
+        paint_music_preview_bar(ui, bar_rect, &audition, cleartype_text);
+    }
 }
 
+/// Formats seconds as CapCut `MM:SS` (`MusicPreviewControlViewModel::convertMsToString`).
+fn format_mm_ss(secs: f64) -> String {
+    let total = secs.max(0.0).floor() as u64;
+    let mins = total / 60;
+    let rem = total % 60;
+    format!("{mins:02}:{rem:02}")
+}
+
+/// Exact CapCut `qrc:/MaterialPanel/resource/Base/music_extract_button.svg` (`16×16` music note + tray).
+fn paint_music_extract_button_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let sx = rect.width() / 16.0;
+    let sy = rect.height() / 16.0;
+    let pt = |x: f32, y: f32| Pos2::new(rect.min.x + x * sx, rect.min.y + y * sy);
+    // Open tray base (`M2 6V12.5H14V6` with top ears)
+    let stroke = Stroke::new((1.15 * sx.min(sy)).max(1.0), color);
+    painter.line_segment([pt(2.0, 6.0), pt(4.5, 6.0)], stroke);
+    painter.line_segment([pt(11.0, 6.0), pt(14.0, 6.0)], stroke);
+    painter.line_segment([pt(2.0, 6.0), pt(2.0, 12.6)], stroke);
+    painter.line_segment([pt(2.0, 12.6), pt(14.0, 12.6)], stroke);
+    painter.line_segment([pt(14.0, 6.0), pt(14.0, 12.6)], stroke);
+    // Music note stem, flag, and notehead
+    painter.line_segment([pt(9.0, 3.2), pt(9.0, 8.0)], stroke);
+    painter.line_segment([pt(9.0, 3.3), pt(11.2, 4.1)], Stroke::new((1.4 * sx.min(sy)).max(1.1), color));
+    painter.circle_stroke(pt(7.6, 8.1), (1.35 * sx.min(sy)).max(1.1), stroke);
+}
+
+/// Exact CapCut `qrc:/MaterialPanel/resource/Sound/sound_icon_default.png` (`32×32` dark square + note).
+fn paint_default_sound_icon(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1C));
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    let s = (rect.width() / 32.0).max(0.75);
+    let note_col = Color32::from_rgb(0xD2, 0xD2, 0xD6);
+    let st = Stroke::new(1.8 * s, note_col);
+    // Stem + angled flag + notehead ring matching `sound_icon_default.png`
+    painter.line_segment(
+        [Pos2::new(cx + 1.0 * s, cy - 6.0 * s), Pos2::new(cx + 1.0 * s, cy + 3.2 * s)],
+        st,
+    );
+    painter.line_segment(
+        [Pos2::new(cx + 0.5 * s, cy - 5.6 * s), Pos2::new(cx + 5.6 * s, cy - 3.3 * s)],
+        Stroke::new(2.0 * s, note_col),
+    );
+    painter.circle_stroke(Pos2::new(cx - 2.4 * s, cy + 3.2 * s), 3.2 * s, st);
+}
+
+/// Exact CapCut `MusicBaseNewItem.qml` / `MusicPreviewPanel.qml` `20×20` dark circle + Play/Pause glyph.
+fn paint_audio_play_pause_overlay(painter: &egui::Painter, rect: Rect, is_playing: bool) {
+    let c = rect.center();
+    painter.circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(0x16, 0x16, 0x17, 210));
+    let fg = Color32::from_rgb(0xFA, 0xFA, 0xFA);
+    if is_playing {
+        // `musicpause.svg`: two crisp vertical bars
+        let bar_st = Stroke::new(1.8, fg);
+        painter.line_segment([Pos2::new(c.x - 2.3, c.y - 3.4), Pos2::new(c.x - 2.3, c.y + 3.4)], bar_st);
+        painter.line_segment([Pos2::new(c.x + 2.3, c.y - 3.4), Pos2::new(c.x + 2.3, c.y + 3.4)], bar_st);
+    } else {
+        // `musicresume.svg`: right-pointing triangle
+        let tri = vec![
+            Pos2::new(c.x - 2.3, c.y - 3.8),
+            Pos2::new(c.x + 3.8, c.y),
+            Pos2::new(c.x - 2.3, c.y + 3.8),
+        ];
+        painter.add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
+    }
+}
+
+/// Exact CapCut `MusicBaseNewItem.qml` `addBtn` (`18×18` circle + `soundadd.png` crisp white `+`).
+fn paint_audio_row_add_button(painter: &egui::Painter, rect: Rect, hovered: bool) {
+    let bg = if hovered {
+        rgb(EditorPalette::BRAND_CYAN)
+    } else {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 128)
+    };
+    let c = rect.center();
+    painter.circle_filled(c, rect.width() * 0.5, bg);
+    let st = Stroke::new(1.6, Color32::WHITE);
+    painter.line_segment([Pos2::new(c.x - 4.0, c.y), Pos2::new(c.x + 4.0, c.y)], st);
+    painter.line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x, c.y + 4.0)], st);
+}
+
+/// Animated loading ring (`MusicBaseNewItem.qml` `loading.svg`, 1.0s rotation).
+fn paint_extract_spinner(painter: &egui::Painter, center: Pos2, radius: f32, now: f64) {
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.8, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 45)),
+    );
+    let base_angle = (now as f32) * std::f32::consts::TAU;
+    let steps = 12usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = base_angle + (i as f32 / steps as f32) * (std::f32::consts::PI * 1.15);
+        pts.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+    }
+    painter.add(egui::Shape::line(
+        pts,
+        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN)),
+    ));
+}
+
+/// Exact CapCut 10.0 `MusicPreviewPanel.qml` (`height: 56` + `1px` top divider) docked at bottom
+/// of the Audio panel while auditioning local/extracted or catalog tracks.
+fn paint_music_preview_bar(
+    ui: &mut egui::Ui,
+    bar_rect: Rect,
+    audition: &AudioAuditionSnapshot,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let divider_y = bar_rect.min.y;
+    ui.painter().line_segment(
+        [Pos2::new(bar_rect.min.x, divider_y), Pos2::new(bar_rect.max.x, divider_y)],
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3A)),
+    );
+    let body = Rect::from_min_max(Pos2::new(bar_rect.min.x, divider_y + 1.0), bar_rect.max);
+    let bar_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    ui.painter().rect_filled(body, CornerRadius::ZERO, bar_bg);
+
+    // Left `40×40` thumbnail + centered Play/Pause toggle (`MusicPreviewPanel.qml` lines 52-123).
+    let thumb_r = Rect::from_min_size(
+        Pos2::new((body.min.x + 12.0).round(), (body.center().y - 20.0).round()),
+        Vec2::splat(40.0),
+    );
+    paint_default_sound_icon(ui.painter(), thumb_r);
+    paint_audio_play_pause_overlay(ui.painter(), thumb_r, audition.is_playing);
+    let play_resp = ui.interact(
+        thumb_r,
+        egui::Id::NULL.with("ed_aud_preview_play_pause"),
+        Sense::click(),
+    );
+    if play_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if play_resp.clicked() {
+        pause_or_resume_audition(ui.ctx());
+    }
+
+    // Right `24×24` circular stop/close button (`MusicPreviewPanel.qml` lines 213-238).
+    let stop_r = Rect::from_min_size(
+        Pos2::new((body.max.x - 12.0 - 24.0).round(), (body.center().y - 12.0).round()),
+        Vec2::splat(24.0),
+    );
+    let stop_resp = ui.interact(
+        stop_r,
+        egui::Id::NULL.with("ed_aud_preview_stop_btn"),
+        Sense::click(),
+    );
+    if stop_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let stop_bg = if stop_resp.hovered() {
+        Color32::from_rgb(0x4A, 0x4A, 0x52)
+    } else {
+        Color32::from_rgb(0x3A, 0x3A, 0x40)
+    };
+    ui.painter().circle_filled(stop_r.center(), 12.0, stop_bg);
+    let xc = stop_r.center();
+    let xst = Stroke::new(1.4, Color32::from_rgb(0xD8, 0xD8, 0xDE));
+    ui.painter().line_segment([Pos2::new(xc.x - 3.5, xc.y - 3.5), Pos2::new(xc.x + 3.5, xc.y + 3.5)], xst);
+    ui.painter().line_segment([Pos2::new(xc.x + 3.5, xc.y - 3.5), Pos2::new(xc.x - 3.5, xc.y + 3.5)], xst);
+    if stop_resp.clicked() {
+        stop_audition(ui.ctx());
+    }
+
+    // Title (`MusicPreviewPanel.qml` lines 125-149).
+    let text_left = thumb_r.max.x + 8.0;
+    let text_right = (stop_r.min.x - 16.0).max(text_left + 40.0);
+    let title_full = if audition.author.is_empty() {
+        audition.title.clone()
+    } else {
+        format!("{} - {}", audition.title, audition.author)
+    };
+    let title_disp = fit_label_ellipsis(
+        ui,
+        cleartype_text,
+        &title_full,
+        11.5,
+        CtWeight::Regular,
+        Color32::WHITE,
+        bar_bg,
+        text_right - text_left,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(text_left, (thumb_r.min.y + 10.0).round()),
+        &title_disp,
+        11.5,
+        CtWeight::Regular,
+        Color32::WHITE,
+        bar_bg,
+    );
+
+    // Current time (`#00D6E2`) | Total time (`#808088`) + interactive progress slider.
+    let time_y = (body.max.y - 14.0).round();
+    let cur_str = format_mm_ss(audition.current_secs);
+    let tot_str = format_mm_ss(audition.duration_secs);
+    let cur_w = cleartype_text.measure_width(
+        ui,
+        &cur_str,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::BRAND_CYAN),
+        bar_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(text_left, time_y),
+        &cur_str,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::BRAND_CYAN),
+        bar_bg,
+    );
+    let sep_x = (text_left + cur_w + 4.0).round();
+    ui.painter().line_segment(
+        [Pos2::new(sep_x, time_y - 4.0), Pos2::new(sep_x, time_y + 4.0)],
+        Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4A)),
+    );
+    let tot_x = sep_x + 5.0;
+    let tot_w = cleartype_text.measure_width(
+        ui,
+        &tot_str,
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x7E, 0x7E, 0x86),
+        bar_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(tot_x, time_y),
+        &tot_str,
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x7E, 0x7E, 0x86),
+        bar_bg,
+    );
+
+    let slider_left = (tot_x + tot_w + 10.0).round();
+    let slider_right = text_right;
+    if slider_right - slider_left >= 28.0 {
+        let slider_r = Rect::from_min_max(
+            Pos2::new(slider_left, time_y - 8.0),
+            Pos2::new(slider_right, time_y + 8.0),
+        );
+        let sresp = ui.interact(
+            slider_r,
+            egui::Id::NULL.with("ed_aud_preview_seek_slider"),
+            Sense::click_and_drag(),
+        );
+        if sresp.hovered() || sresp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let dur = audition.duration_secs.max(0.1);
+        let ratio = (audition.current_secs / dur).clamp(0.0, 1.0) as f32;
+        let track_r = Rect::from_min_max(
+            Pos2::new(slider_left, time_y - 1.5),
+            Pos2::new(slider_right, time_y + 1.5),
+        );
+        ui.painter().rect_filled(
+            track_r,
+            CornerRadius::same(2),
+            Color32::from_rgb(0x45, 0x45, 0x4A),
+        );
+        let fill_x = slider_left + (slider_right - slider_left) * ratio;
+        if fill_x > slider_left {
+            ui.painter().rect_filled(
+                Rect::from_min_max(track_r.min, Pos2::new(fill_x, track_r.max.y)),
+                CornerRadius::same(2),
+                rgb(EditorPalette::BRAND_CYAN),
+            );
+        }
+        ui.painter().circle_filled(Pos2::new(fill_x, time_y), 4.0, Color32::WHITE);
+
+        if sresp.clicked() || sresp.dragged() {
+            if let Some(pos) = sresp.interact_pointer_pos() {
+                let frac = ((pos.x - slider_left) / (slider_right - slider_left).max(1.0))
+                    .clamp(0.0, 1.0);
+                seek_audition(ui.ctx(), f64::from(frac) * dur);
+            }
+        }
+    }
+}
+
+/// Wraps short copy text across whitespace to fit `max_w` (CapCut `OneButtonOneLine.qml` `WordWrap`).
+fn wrap_copy_lines(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    text: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let cand = if cur.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{cur} {word}")
+        };
+        if !cur.is_empty() && cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
+            lines.push(cur);
+            cur = word.to_owned();
+        } else {
+            cur = cand;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// CapCut 10.0 `ImportAndLocalAudioList.qml` + `OneButtonOneLine.qml` + `MusicBaseNewItem.qml`.
 #[allow(clippy::too_many_arguments)]
 fn show_audio_import_panel(
     ui: &mut egui::Ui,
@@ -645,6 +1176,8 @@ fn show_audio_import_panel(
     panel_bg: Color32,
     uv: Rect,
     now: f64,
+    pending_extracts: &[PendingAudioExtract],
+    audition: &AudioAuditionSnapshot,
 ) {
     let st_id = audio_library_ui_state_id();
     let mut ast = ui
@@ -658,202 +1191,443 @@ fn show_audio_import_panel(
     let card_w = (right_x - left_x).max(120.0);
     let top_y = (content_rect.min.y + 12.0).round();
 
-    let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, 86.0));
-    let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2F);
-    ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
-
-    let title_pos = Pos2::new(card_r.min.x + 14.0, card_r.min.y + 26.0);
-    let title_w = cleartype_text.measure_width(
-        ui,
-        "Extract audio",
-        13.0,
-        CtWeight::SemiBold,
-        Color32::WHITE,
-        card_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        title_pos,
-        "Extract audio",
-        13.0,
-        CtWeight::SemiBold,
-        Color32::WHITE,
-        card_bg,
-    );
-    ui.painter().image(
-        editor_icons.proj_vip_diamond.id(),
-        Rect::from_min_size(
-            Pos2::new((title_pos.x + title_w + 5.0).round(), (title_pos.y - 6.0).round()),
-            Vec2::splat(12.0),
-        ),
-        uv,
-        Color32::WHITE,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(card_r.min.x + 14.0, card_r.min.y + 48.0),
-        "Extract audio from video",
-        10.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0x9C, 0x9C, 0xA6),
-        card_bg,
-    );
-
-    let imp_r = Rect::from_min_size(
-        Pos2::new((card_r.max.x - 80.0).round(), (card_r.center().y - 14.0).round()),
-        Vec2::new(66.0, 28.0),
-    );
-    let imp_resp = ui.interact(imp_r, egui::Id::NULL.with("ed_aud_extract_import_btn"), Sense::click());
-    if imp_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let imp_bg = if imp_resp.hovered() {
-        Color32::from_rgb(0x4A, 0x4A, 0x52)
-    } else {
-        Color32::from_rgb(0x3B, 0x3B, 0x40)
-    };
-    ui.painter().rect_filled(imp_r, CornerRadius::same(6), imp_bg);
-    cleartype_text.paint_center_w(
-        ui,
-        imp_r.center(),
-        "Import",
-        11.5,
-        CtWeight::Medium,
-        Color32::WHITE,
-        imp_bg,
-    );
-    if imp_resp.clicked() {
-        let tx = ui_state.media_import_sender();
-        let existing_keys = state.imported_media_path_keys();
-        media_import::open_media_file_dialog_async(tx, ui.ctx().clone(), existing_keys);
-    }
-
-    let audio_assets: Vec<_> = state
+    let audio_assets: Vec<ImportedMediaAsset> = state
         .imported_media
         .iter()
         .filter(|m| m.kind == MediaAssetKind::Audio)
         .cloned()
         .collect();
-    if !audio_assets.is_empty() {
-        let list_r = Rect::from_min_max(
-            Pos2::new(left_x, card_r.max.y + 14.0),
-            Pos2::new(right_x, (content_rect.max.y - 6.0).max(card_r.max.y + 60.0)),
-        );
-        let row_pitch = 48.0_f32;
-        let total_h = 22.0 + (audio_assets.len() as f32) * row_pitch;
-        update_grid_scroll(ui, list_r, total_h, &mut ast.import_scroll_y);
 
-        let mut add_item: Option<(String, String, f64)> = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
-            ui.set_clip_rect(list_r);
-            let mut ry = (list_r.min.y - ast.import_scroll_y).round();
+    if audio_assets.is_empty() && pending_extracts.is_empty() {
+        // Exact CapCut 10.0 `OneButtonOneLine.qml` empty state (`media_1797940561647_7e61f52d.png`):
+        //   - Card fill `#373737` (`LVColor.White0A`), `radius: 8`, `margins: 12`
+        //   - Card height `102 + tipText.implicitHeight` -> `114px` single-line (`126px` wrapped)
+        //   - Inner margins `left: 20, right: 20, top: 24, bottom: 24`
+        //   - Title `"Extract audio"` (`14px` SemiBold `#FFFFFF`) + VIP diamond (`+4px`, `12×12`)
+        //   - Subtitle `"Extract audio from video"` (`10px` Regular `#A2A2A6`, `topMargin: 4`, WordWrap)
+        //   - `LVButton` `"Import"` (`72×24`, `radius: 4`, right `-20px`, verticalCenter, `#4F4F4F`)
+        let card_bg = Color32::from_rgb(0x37, 0x37, 0x37);
+        let sub_fg = Color32::from_rgb(0xA2, 0xA2, 0xA6);
+        let btn_w = 72.0_f32;
+        let btn_h = 24.0_f32;
+        let max_sub_w = (card_w - 20.0 - 20.0 - btn_w - 12.0).max(60.0);
+        let sub_lines = wrap_copy_lines(
+            ui,
+            cleartype_text,
+            "Extract audio from video",
+            10.0,
+            CtWeight::Regular,
+            sub_fg,
+            card_bg,
+            max_sub_w,
+        );
+        let sub_implicit_h = (sub_lines.len() as f32) * 12.0;
+        let card_h = (102.0 + sub_implicit_h).round();
+        let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, card_h));
+        ui.painter()
+            .rect_filled(card_r, CornerRadius::same(8), card_bg);
+
+        let inner_left = (card_r.min.x + 20.0).round();
+        let inner_top = (card_r.min.y + 24.0).round();
+        let title_cy = (inner_top + 7.0).round();
+        let title_w = cleartype_text.measure_width(
+            ui,
+            "Extract audio",
+            14.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            card_bg,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(inner_left, title_cy),
+            "Extract audio",
+            14.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            card_bg,
+        );
+        ui.painter().image(
+            editor_icons.proj_vip_diamond.id(),
+            Rect::from_min_size(
+                Pos2::new((inner_left + title_w + 4.0).round(), (title_cy - 6.0).round()),
+                Vec2::splat(12.0),
+            ),
+            uv,
+            Color32::WHITE,
+        );
+
+        let sub_start_y = (inner_top + 25.0).round();
+        for (li, line) in sub_lines.iter().enumerate() {
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(left_x, ry + 8.0),
-                "Imported audio",
+                Pos2::new(inner_left, sub_start_y + (li as f32) * 12.0),
+                line,
+                10.0,
+                CtWeight::Regular,
+                sub_fg,
+                card_bg,
+            );
+        }
+
+        let imp_r = Rect::from_min_size(
+            Pos2::new(
+                (card_r.max.x - 20.0 - btn_w).round(),
+                (card_r.center().y - btn_h * 0.5).round(),
+            ),
+            Vec2::new(btn_w, btn_h),
+        );
+        let imp_resp = ui.interact(
+            imp_r,
+            egui::Id::NULL.with("ed_aud_extract_import_btn"),
+            Sense::click(),
+        );
+        if imp_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let imp_bg = if imp_resp.is_pointer_button_down_on() {
+            Color32::from_rgb(0x3C, 0x3C, 0x3C)
+        } else if imp_resp.hovered() {
+            Color32::from_rgb(0x5A, 0x5A, 0x5A)
+        } else {
+            Color32::from_rgb(0x4F, 0x4F, 0x4F)
+        };
+        ui.painter()
+            .rect_filled(imp_r, CornerRadius::same(4), imp_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            imp_r.center(),
+            "Import",
+            11.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            imp_bg,
+        );
+        if imp_resp.clicked() {
+            trigger_audio_extract_dialog(ui.ctx());
+        }
+        ast.import_context_menu = None;
+        ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
+        return;
+    }
+
+    // Non-empty state (`ImportAndLocalAudioList.qml` lines 116-211):
+    // Compact top-left `Extract audio` button (`height: 24`, `radius: 4`, `topMargin: 12`, `leftMargin: 12`)
+    let lbl_w = cleartype_text.measure_width(
+        ui,
+        "Extract audio",
+        11.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        Color32::from_rgb(0x37, 0x37, 0x37),
+    );
+    let icon_w = 14.0_f32;
+    let vip_w = 12.0_f32;
+    let small_btn_w = (12.0 + icon_w + 4.0 + lbl_w + 4.0 + vip_w + 12.0).ceil();
+    let small_btn_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(small_btn_w, 24.0));
+    let small_resp = ui.interact(
+        small_btn_r,
+        egui::Id::NULL.with("ed_aud_extract_small_btn"),
+        Sense::click(),
+    );
+    if small_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let small_bg = if small_resp.is_pointer_button_down_on() {
+        Color32::from_rgb(0x2F, 0x2F, 0x31)
+    } else if small_resp.hovered() {
+        Color32::from_rgb(0x47, 0x47, 0x47)
+    } else {
+        Color32::from_rgb(0x37, 0x37, 0x37)
+    };
+    ui.painter()
+        .rect_filled(small_btn_r, CornerRadius::same(4), small_bg);
+
+    let icon_x = (small_btn_r.min.x + 12.0).round();
+    paint_music_extract_button_icon(
+        ui.painter(),
+        Rect::from_min_size(
+            Pos2::new(icon_x, (small_btn_r.center().y - 7.0).round()),
+            Vec2::splat(icon_w),
+        ),
+        Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    );
+    let lbl_x = icon_x + icon_w + 4.0;
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(lbl_x, small_btn_r.center().y.round()),
+        "Extract audio",
+        11.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        small_bg,
+    );
+    ui.painter().image(
+        editor_icons.proj_vip_diamond.id(),
+        Rect::from_min_size(
+            Pos2::new((lbl_x + lbl_w + 4.0).round(), (small_btn_r.center().y - 6.0).round()),
+            Vec2::splat(vip_w),
+        ),
+        uv,
+        Color32::WHITE,
+    );
+    if small_resp.clicked() {
+        ast.import_context_menu = None;
+        trigger_audio_extract_dialog(ui.ctx());
+    }
+
+    // Scrollable extracted/local audio list (`ImportAndLocalAudioList.qml` lines 181-211 + `MusicBaseNewItem.qml`):
+    // `itemHeight: 48`, `itemRowSpacing: 12`, `leftMargin: 12`, `rightMargin: 12`.
+    let list_r = Rect::from_min_max(
+        Pos2::new(left_x, (small_btn_r.max.y + 12.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 8.0).max(small_btn_r.max.y + 68.0)),
+    );
+    let row_h = 48.0_f32;
+    let row_pitch = 60.0_f32;
+    let row_count = pending_extracts.len() + audio_assets.len();
+    let total_h = (row_count as f32) * row_pitch;
+    update_grid_scroll(ui, list_r, total_h, &mut ast.import_scroll_y);
+
+    let mut add_item: Option<(String, String, f64)> = None;
+    let mut audition_item: Option<ImportedMediaAsset> = None;
+    let mut open_ctx_menu: Option<(u64, Pos2)> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
+        ui.set_clip_rect(list_r);
+        let mut ry = (list_r.min.y - ast.import_scroll_y).round();
+
+        // In-flight background FFmpeg extraction rows (`Extracting audio...`).
+        for pending in pending_extracts {
+            let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, row_h));
+            let rbg = Color32::from_rgb(0x33, 0x33, 0x33);
+            ui.painter().rect_filled(rr, CornerRadius::same(8), rbg);
+            let icon_r = Rect::from_min_size(
+                Pos2::new((rr.min.x + 8.0).round(), (rr.center().y - 16.0).round()),
+                Vec2::splat(32.0),
+            );
+            ui.painter()
+                .rect_filled(icon_r, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1C));
+            paint_extract_spinner(ui.painter(), icon_r.center(), 7.5, now);
+
+            let text_x = icon_r.max.x + 8.0;
+            let max_name_w = (rr.max.x - text_x - 16.0).max(40.0);
+            let name_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                &pending.display_name,
                 11.0,
                 CtWeight::SemiBold,
-                Color32::from_rgb(0xD8, 0xD8, 0xE0),
-                panel_bg,
+                Color32::WHITE,
+                rbg,
+                max_name_w,
             );
-            ry += 22.0;
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, (rr.min.y + 15.0).round()),
+                &name_disp,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                rbg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, (rr.min.y + 32.0).round()),
+                "Extracting audio...",
+                10.0,
+                CtWeight::Regular,
+                rgb(EditorPalette::BRAND_CYAN),
+                rbg,
+            );
+            ui.ctx().request_repaint();
+            ry += row_pitch;
+        }
 
-            for (idx, item) in audio_assets.iter().enumerate() {
-                let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, 42.0));
-                let add_r = Rect::from_min_size(
-                    Pos2::new((rr.max.x - 28.0).round(), (rr.center().y - 10.0).round()),
-                    Vec2::splat(20.0),
+        // Completed extracted / local audio items (`MusicBaseNewItem.qml`).
+        for (idx, item) in audio_assets.iter().enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, row_h));
+            let add_r = Rect::from_min_size(
+                Pos2::new((rr.max.x - 8.0 - 18.0).round(), (rr.center().y - 9.0).round()),
+                Vec2::splat(18.0),
+            );
+            let row_resp = ui.interact(
+                rr.intersect(list_r),
+                egui::Id::NULL.with(("ed_aud_imp_row", idx, item.id)),
+                Sense::click(),
+            );
+            let add_resp = ui.interact(
+                add_r.intersect(list_r),
+                egui::Id::NULL.with(("ed_aud_imp_add", idx, item.id)),
+                Sense::click(),
+            );
+            let tid = local_audio_track_id(item.id);
+            let is_active = audition.active_track_id.as_deref() == Some(tid.as_str());
+            let is_playing = is_active && audition.is_playing;
+            let hovered = row_resp.hovered() || add_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let rbg = if is_active {
+                Color32::from_rgb(0x2E, 0x36, 0x39)
+            } else if hovered {
+                Color32::from_rgb(0x3D, 0x3D, 0x40)
+            } else {
+                Color32::from_rgb(0x33, 0x33, 0x33)
+            };
+            ui.painter().rect_filled(rr, CornerRadius::same(8), rbg);
+            if is_active {
+                ui.painter().rect_stroke(
+                    rr,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
                 );
-                let row_resp = ui.interact(
-                    rr.intersect(list_r),
-                    egui::Id::NULL.with(("ed_aud_imp_row", idx)),
+            }
+
+            // Left `32×32` `sound_icon_default` tile (`leftMargin: 8`, `radius: 4`).
+            let icon_r = Rect::from_min_size(
+                Pos2::new((rr.min.x + 8.0).round(), (rr.center().y - 16.0).round()),
+                Vec2::splat(32.0),
+            );
+            paint_default_sound_icon(ui.painter(), icon_r);
+            if hovered || is_active {
+                paint_audio_play_pause_overlay(ui.painter(), icon_r, is_playing);
+            }
+
+            let text_x = icon_r.max.x + 8.0;
+            let max_name_w = (add_r.min.x - text_x - 8.0).max(40.0);
+            let title_col = if is_active {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                Color32::WHITE
+            };
+            let name_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                &item.file_name,
+                11.0,
+                CtWeight::SemiBold,
+                title_col,
+                rbg,
+                max_name_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, (rr.min.y + 15.0).round()),
+                &name_disp,
+                11.0,
+                CtWeight::SemiBold,
+                title_col,
+                rbg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, (rr.min.y + 32.0).round()),
+                &item.format_card_duration(),
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x8E, 0x8E, 0x98),
+                rbg,
+            );
+
+            paint_audio_row_add_button(ui.painter(), add_r, add_resp.hovered());
+
+            if add_resp.clicked() || row_resp.double_clicked() {
+                add_item = Some((
+                    item.path.clone(),
+                    item.file_name.clone(),
+                    item.duration_secs.max(0.5),
+                ));
+            } else if row_resp.clicked() {
+                audition_item = Some(item.clone());
+            } else if row_resp.secondary_clicked() {
+                if let Some(pos) = row_resp.interact_pointer_pos() {
+                    open_ctx_menu = Some((item.id, pos));
+                }
+            }
+            ry += row_pitch;
+        }
+    });
+
+    if let Some((path, name, dur)) = add_item {
+        add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
+    }
+    if let Some(item) = audition_item {
+        ast.import_context_menu = None;
+        toggle_local_audio_audition(ui.ctx(), &item);
+    }
+    if let Some((mid, pos)) = open_ctx_menu {
+        ast.import_context_menu = Some((mid, pos));
+    }
+
+    // CapCut `MusicBaseNewItem.qml` right-click `LVMenu` (`Delete`).
+    if let Some((menu_media_id, anchor_pos)) = ast.import_context_menu {
+        let mut close_menu = false;
+        let mut delete_id: Option<u64> = None;
+        egui::Area::new(egui::Id::NULL.with("ed_aud_imp_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor_pos)
+            .show(ui.ctx(), |ui| {
+                let menu_r = Rect::from_min_size(anchor_pos, Vec2::new(104.0, 34.0));
+                let mbg = Color32::from_rgb(0x2B, 0x2B, 0x2F);
+                ui.painter().rect_filled(menu_r, CornerRadius::same(6), mbg);
+                ui.painter().rect_stroke(
+                    menu_r,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x48)),
+                    StrokeKind::Inside,
+                );
+                let item_r = menu_r.shrink(4.0);
+                let del_resp = ui.interact(
+                    item_r,
+                    egui::Id::NULL.with("ed_aud_imp_ctx_delete"),
                     Sense::click(),
                 );
-                let add_resp = ui.interact(
-                    add_r.intersect(list_r),
-                    egui::Id::NULL.with(("ed_aud_imp_add", idx)),
-                    Sense::click(),
-                );
-                let hovered = row_resp.hovered() || add_resp.hovered();
-                if hovered {
+                if del_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let rbg = if hovered {
-                    Color32::from_rgb(0x30, 0x30, 0x35)
+                let ibg = if del_resp.hovered() {
+                    Color32::from_rgb(0x3D, 0x3D, 0x44)
                 } else {
-                    Color32::from_rgb(0x25, 0x25, 0x29)
+                    mbg
                 };
-                ui.painter().rect_filled(rr, CornerRadius::same(6), rbg);
-
-                let icon_r = Rect::from_min_size(
-                    Pos2::new(rr.min.x + 8.0, rr.min.y + 7.0),
-                    Vec2::splat(28.0),
-                );
-                ui.painter()
-                    .rect_filled(icon_r, CornerRadius::same(5), Color32::from_rgb(0x38, 0x3C, 0x46));
-                ui.painter().text(
-                    icon_r.center(),
-                    Align2::CENTER_CENTER,
-                    "♪",
-                    FontId::new(14.0, FontFamily::Proportional),
-                    rgb(EditorPalette::BRAND_CYAN),
-                );
-
-                let max_name_w = (rr.width() - 82.0).max(40.0);
-                let name_disp = fit_label_ellipsis(
-                    ui,
-                    cleartype_text,
-                    &item.file_name,
-                    11.0,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    rbg,
-                    max_name_w,
-                );
+                ui.painter().rect_filled(item_r, CornerRadius::same(4), ibg);
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(icon_r.max.x + 10.0, rr.min.y + 14.0),
-                    &name_disp,
+                    Pos2::new(item_r.min.x + 10.0, item_r.center().y.round()),
+                    "Delete",
                     11.0,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    rbg,
-                );
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(icon_r.max.x + 10.0, rr.min.y + 29.0),
-                    &item.format_card_duration(),
-                    9.5,
                     CtWeight::Regular,
-                    Color32::from_rgb(0x8E, 0x8E, 0x98),
-                    rbg,
+                    Color32::from_rgb(0xF0, 0xF0, 0xF4),
+                    ibg,
                 );
-
-                let bcol = if add_resp.hovered() {
-                    rgb(EditorPalette::BRAND_CYAN_HOVER)
-                } else {
-                    rgb(EditorPalette::BRAND_CYAN)
-                };
-                ui.painter().circle_filled(add_r.center(), 9.0, bcol);
-                ui.painter()
-                    .image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
-
-                if add_resp.clicked() || row_resp.double_clicked() {
-                    add_item = Some((
-                        item.path.clone(),
-                        item.file_name.clone(),
-                        item.duration_secs.max(1.0),
-                    ));
+                if del_resp.clicked() {
+                    delete_id = Some(menu_media_id);
+                    close_menu = true;
+                } else if ui.input(|i| {
+                    i.key_pressed(egui::Key::Escape)
+                        || (i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_none_or(|p| !menu_r.contains(p)))
+                }) {
+                    close_menu = true;
                 }
-                ry += row_pitch;
+            });
+        if let Some(did) = delete_id {
+            let tid = local_audio_track_id(did);
+            stop_audition_if_id(ui.ctx(), &tid);
+            if state.remove_imported_media(&[did], false, media_import::local_time_hms()) > 0 {
+                ui_state.media_waveforms.remove(&did);
+                ui_state.show_toast("Deleted extracted audio", now);
             }
-        });
-
-        if let Some((path, name, dur)) = add_item {
-            add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
+        }
+        if close_menu {
+            ast.import_context_menu = None;
         }
     }
 
+    let _ = panel_bg;
     ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
 }
 

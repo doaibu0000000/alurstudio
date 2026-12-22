@@ -16971,7 +16971,9 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
         );
     };
 
-    // 1. Imported audio shows in `Audio > Import`, clicking `+` adds it to dedicated Audio track.
+    // 1. Imported audio shows in `Audio > Import` (`ImportAndLocalAudioList.qml` non-empty layout:
+    //    `topMargin: 12` + `importSmallButton` (`24px`) + `12px` gap + `48px` row),
+    //    clicking `+` (`rightMargin: 8`, `18×18`) adds it to dedicated Audio track.
     st.add_imported_media(
         "C:/tmp/local_theme.wav".to_owned(),
         "local_theme.wav".to_owned(),
@@ -16985,8 +16987,8 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
     let content_min_y = panel_rect.min.y + 42.0;
-    let row0_y = content_min_y + 12.0 + 86.0 + 14.0 + 22.0 + 21.0;
-    let add_x = panel_rect.max.x - 12.0 - 18.0;
+    let row0_y = content_min_y + 12.0 + 24.0 + 12.0 + 24.0;
+    let add_x = panel_rect.max.x - 12.0 - 8.0 - 9.0;
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(add_x, row0_y));
     assert_eq!(st.timeline_clips.len(), 1);
     assert!(::timeline::is_audio_track_index(st.timeline_clips[0].track_index));
@@ -17072,6 +17074,254 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
     });
     assert!(modal_after.is_some_and(|s| !s.no_access_modal_open));
     let _ = content_min_x;
+}
+
+#[test]
+fn capcut_10_audio_import_extract_card_ffmpeg_extraction_audition_bar_and_delete() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("ExtractAudioParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Import);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+
+    let run_frame = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // 1. Empty state paints exact CapCut `OneButtonOneLine.qml` card (`#373737`, `h=114`, `r=8`)
+    //    and `LVButton` (`72×24`, `#4F4F4F`, right margin `20px`, vertically centered).
+    let shapes = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let mut found_card = false;
+    let mut found_btn = false;
+    let card_left = (content_min_x + 12.0).round();
+    let card_right = (panel_rect.max.x - 12.0).round();
+    let card_top = (content_min_y + 12.0).round();
+    for cs in &shapes {
+        if let egui::Shape::Rect(rs) = &cs.shape {
+            if rs.fill == Color32::from_rgb(0x37, 0x37, 0x37)
+                && (rs.rect.min.x - card_left).abs() <= 1.0
+                && (rs.rect.max.x - card_right).abs() <= 1.0
+                && (rs.rect.min.y - card_top).abs() <= 1.0
+                && (rs.rect.height() - 114.0).abs() <= 1.0
+            {
+                found_card = true;
+            }
+            if rs.fill == Color32::from_rgb(0x4F, 0x4F, 0x4F)
+                && (rs.rect.width() - 72.0).abs() <= 1.0
+                && (rs.rect.height() - 24.0).abs() <= 1.0
+                && ((card_right - rs.rect.max.x) - 20.0).abs() <= 1.0
+            {
+                found_btn = true;
+            }
+        }
+    }
+    assert!(found_card, "expected exact CapCut 114px #373737 Extract audio card");
+    assert!(found_btn, "expected exact CapCut 72x24 #4F4F4F Import button at right -20px");
+
+    // 2. Real FFmpeg extraction from a generated MP4 with audio + rejection of silent video-only MP4.
+    let uniq = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp_dir = std::env::temp_dir().join(format!("alur_extract_audio_test_{uniq}"));
+    let cache_dir = tmp_dir.join("cache");
+    std::fs::create_dir_all(&cache_dir).expect("create temp test dirs");
+    let av_mp4 = tmp_dir.join("sample_clip.mp4");
+    let silent_mp4 = tmp_dir.join("silent_clip.mp4");
+
+    let av_ok = media::hidden_ffmpeg()
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.2",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&av_mp4)
+        .status()
+        .is_ok_and(|s| s.success());
+    let silent_ok = media::hidden_ffmpeg()
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=0.6",
+            "-an",
+            "-c:v",
+            "mpeg4",
+        ])
+        .arg(&silent_mp4)
+        .status()
+        .is_ok_and(|s| s.success());
+
+    if av_ok {
+        let extracted = super::audio_extract_worker::extract_audio_from_media_file_into(
+            &av_mp4,
+            &cache_dir,
+        )
+        .expect("FFmpeg must extract real stereo PCM WAV from MP4 with audio");
+        assert!(extracted.extracted_from_video);
+        assert_eq!(extracted.display_name, "sample_clip");
+        assert!(extracted.duration_secs >= 1.0 && extracted.duration_secs <= 1.6);
+        assert!(!extracted.waveform_peaks.is_empty());
+        assert!(std::path::Path::new(&extracted.audio_path).is_file());
+        assert!(
+            super::audio_extract_worker::parse_pcm_wav_duration_secs(std::path::Path::new(
+                &extracted.audio_path
+            ))
+            .is_some_and(|d| d >= 1.0)
+        );
+
+        // Register extracted audio directly and verify non-empty compact UI + audition bar + Delete.
+        st.add_imported_media(
+            extracted.audio_path.clone(),
+            extracted.display_name.clone(),
+            MediaAssetKind::Audio,
+            extracted.duration_secs,
+            0,
+            0,
+            0.0,
+            "12:00:00".to_owned(),
+        );
+    } else {
+        st.add_imported_media(
+            "C:/tmp/fallback_extracted.wav".to_owned(),
+            "sample_clip".to_owned(),
+            MediaAssetKind::Audio,
+            3.0,
+            0,
+            0,
+            0.0,
+            "12:00:00".to_owned(),
+        );
+    }
+
+    if silent_ok {
+        let err = super::audio_extract_worker::extract_audio_from_media_file_into(
+            &silent_mp4,
+            &cache_dir,
+        )
+        .expect_err("silent video-only MP4 must report missing audio track");
+        assert!(
+            err.to_ascii_lowercase().contains("no audio"),
+            "expected 'No audio track found' error, got: {err}"
+        );
+    }
+
+    let click_btn = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     pos: Pos2,
+                     button: egui::PointerButton| {
+        run_frame(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        run_frame(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 3. Single-click row starts audition and opens docked `MusicPreviewPanel` (`56px`),
+    //    clicking close `X` stops audition cleanly.
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let row0_center = Pos2::new(content_min_x + 80.0, content_min_y + 12.0 + 24.0 + 12.0 + 24.0);
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, row0_center, egui::PointerButton::Primary);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
+    let playing = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+        .and_then(|s| s.preview_playing_id)
+    });
+    assert!(playing.is_some(), "clicking extracted audio row must start audition");
+
+    // Click `X` close button on `MusicPreviewPanel` (`right - 24`, `bottom - 28`).
+    let close_x = Pos2::new(panel_rect.max.x - 24.0, panel_rect.max.y - 28.0);
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, close_x, egui::PointerButton::Primary);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, vec![]);
+    let after_stop = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+        .and_then(|s| s.preview_playing_id)
+    });
+    assert!(after_stop.is_none(), "clicking MusicPreviewPanel X must stop audition");
+
+    // 4. Right-click row opens `Delete` context menu; clicking `Delete` removes the audio item.
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, row0_center, egui::PointerButton::Secondary);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![]);
+    let delete_pos = Pos2::new(row0_center.x + 28.0, row0_center.y + 16.0);
+    click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, delete_pos, egui::PointerButton::Primary);
+    assert!(
+        st.imported_media.iter().all(|m| m.kind != MediaAssetKind::Audio),
+        "right-click Delete must remove extracted audio item"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]

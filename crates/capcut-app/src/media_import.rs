@@ -158,6 +158,67 @@ pub fn open_subproject_file_dialog_async(tx: mpsc::Sender<Vec<PathBuf>>, ctx: eg
     });
 }
 
+/// Returns `true` when `path` has a direct audio file extension (`Audio > Import` fast path).
+#[must_use]
+pub fn is_direct_audio_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp3" | "wav" | "aac" | "m4a" | "flac" | "ogg" | "oga" | "opus" | "wma"
+    )
+}
+
+/// Returns `true` when `path` is a video container from which FFmpeg can extract an audio track
+/// (`CreateAudioExtractImporterImpl` / `LocalAudioLibraryViewModel::checkSuffix`).
+#[must_use]
+pub fn is_extractable_video_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" | "wmv" | "flv" | "f4v" | "mpg" | "mpeg"
+            | "ts" | "mts" | "m2ts" | "3gp" | "asf" | "vob" | "ogv"
+    )
+}
+
+/// Returns `true` when `path` is accepted by CapCut's `Audio > Import` (`Extract audio`) drop zone
+/// or file picker (either a video to extract audio from, or a direct audio file).
+#[must_use]
+pub fn is_extractable_video_or_audio_path(path: &Path) -> bool {
+    is_extractable_video_path(path) || is_direct_audio_path(path)
+}
+
+/// Opens the native Windows file picker for CapCut 10.0 `Audio > Import` (`Extract audio from video`,
+/// `LocalAudioLibraryViewModel::importButtonClicked` / `CreateAudioExtractImporterImpl`).
+/// Sends selected file paths back on `tx` without forcing a tab switch back to `Media`.
+pub fn open_audio_extract_file_dialog_async(tx: mpsc::Sender<Vec<PathBuf>>, ctx: egui::Context) {
+    if OPEN_DIALOG_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let owner_hwnd = current_active_hwnd();
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let paths = pick_files_win32_with_filter(
+            owner_hwnd,
+            "Select a video or audio file\0",
+            "Video & Audio files (*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.ts;*.3gp;*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg)\0*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.ts;*.3gp;*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg\0Video files (*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.ts;*.3gp)\0*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;*.wmv;*.flv;*.mpg;*.mpeg;*.ts;*.3gp\0Audio files (*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg)\0*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg\0All files (*.*)\0*.*\0\0",
+        );
+        #[cfg(not(target_os = "windows"))]
+        let paths: Vec<PathBuf> = Vec::new();
+        OPEN_DIALOG_ACTIVE.store(false, Ordering::SeqCst);
+
+        if !paths.is_empty() {
+            let _ = tx.send(paths);
+            ctx.request_repaint();
+        }
+    });
+}
+
 /// Streams dropped/pre-selected file paths into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel),
 /// skipping decode work for paths already listed in `existing_path_keys`.
 pub fn load_media_paths_async(
