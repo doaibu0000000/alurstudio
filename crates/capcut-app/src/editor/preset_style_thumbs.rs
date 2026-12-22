@@ -65,6 +65,112 @@ pub(super) fn preset_style_textures(ctx: &egui::Context) -> Arc<Vec<TextureHandl
     arc
 }
 
+/// Returns cached `124×124` (2× HiDPI for `62×62` tiles) CapCut 10.0 `Text > Basic > Glow`
+/// style thumbnails (`[0]` = `Rays` radial light beams, `[1]` = `Halo` soft Gaussian bloom).
+pub(super) fn glow_style_textures(ctx: &egui::Context) -> [TextureHandle; 2] {
+    let cache_id = egui::Id::NULL.with("ed_cap_glow_style_thumb_textures_v1");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<[TextureHandle; 2]>(cache_id)) {
+        return cached;
+    }
+    let rays_img = rasterize_glow_style_card(true);
+    let halo_img = rasterize_glow_style_card(false);
+    let pair = [
+        ctx.load_texture("ed_cap_glow_style_rays", rays_img, TextureOptions::LINEAR),
+        ctx.load_texture("ed_cap_glow_style_halo", halo_img, TextureOptions::LINEAR),
+    ];
+    ctx.data_mut(|d| d.insert_temp(cache_id, pair.clone()));
+    pair
+}
+
+/// Pure helper rasterizing CapCut 10.0's `62×62` (@2× = `124×124`) Glow `Aa` style thumbnail.
+pub(super) fn rasterize_glow_style_card(is_rays: bool) -> ColorImage {
+    const N: usize = 124;
+    const RADIUS_PX: f32 = 16.0;
+    let img = rasterize_linear_rect(64.0, 64.0, N, N, AA_GLYPH_OPS);
+    let aa_mask: Vec<f32> = img.pixels().iter().map(|px| (px.a() as f32) / 255.0).collect();
+
+    let mut buf = vec![CARD_BASE_RGB; N * N];
+    if is_rays {
+        // Volumetric radial zoom-blur light rays radiating from slightly above center behind `Aa`.
+        let cx = (N as f32) * 0.50;
+        let cy = (N as f32) * 0.44;
+        let mut rays = vec![0.0_f32; N * N];
+        const STEPS: usize = 24;
+        for y in 0..N {
+            let dy = (y as f32 + 0.5) - cy;
+            for x in 0..N {
+                let dx = (x as f32 + 0.5) - cx;
+                let mut acc = 0.0_f32;
+                let mut w_sum = 0.0_f32;
+                for s in 0..STEPS {
+                    let t = (s as f32) / ((STEPS - 1) as f32);
+                    // Sample inward along ray toward `(cx, cy)` so bright glyphs streak outward!
+                    let scale = 1.0 - t * 0.62;
+                    let sx = cx + dx * scale;
+                    let sy = cy + dy * scale;
+                    let ix = sx.floor() as isize;
+                    let iy = sy.floor() as isize;
+                    let fx = sx - ix as f32;
+                    let fy = sy - iy as f32;
+                    let sample = |px: isize, py: isize| -> f32 {
+                        if px < 0 || py < 0 || px >= N as isize || py >= N as isize {
+                            0.0
+                        } else {
+                            aa_mask[(py as usize) * N + (px as usize)]
+                        }
+                    };
+                    let v = (sample(ix, iy) * (1.0 - fx) + sample(ix + 1, iy) * fx) * (1.0 - fy)
+                        + (sample(ix, iy + 1) * (1.0 - fx) + sample(ix + 1, iy + 1) * fx) * fy;
+                    let w = (1.0 - t * 0.72).powf(1.4);
+                    acc += v * w;
+                    w_sum += w;
+                }
+                let radial_dist = (dx * dx + dy * dy).sqrt() / ((N as f32) * 0.52);
+                let edge_fade = (1.12 - radial_dist * 0.75).clamp(0.0, 1.0);
+                rays[y * N + x] = ((acc / w_sum.max(1e-4)) * 1.45 * edge_fade).clamp(0.0, 1.0);
+            }
+        }
+        let rays_soft = gaussian_blur_separable(&rays, N, 1.8);
+        let core_halo = gaussian_blur_separable(&aa_mask, N, 5.5);
+        composite_mask_over(&mut buf, &rays_soft, [1.0, 1.0, 1.0], 0.85);
+        composite_mask_over(&mut buf, &core_halo, [1.0, 1.0, 1.0], 0.45);
+    } else {
+        // Soft dual-sigma isotropic Gaussian bloom around `Aa` (`0e2cd1c7.png` right card).
+        let outer = gaussian_blur_separable(&aa_mask, N, 8.5);
+        let inner = gaussian_blur_separable(&aa_mask, N, 3.6);
+        composite_mask_over(&mut buf, &outer, [1.0, 1.0, 1.0], 0.48);
+        composite_mask_over(&mut buf, &inner, [1.0, 1.0, 1.0], 0.52);
+    }
+
+    // Crisp solid white `Aa` glyph on top.
+    composite_mask_over(&mut buf, &aa_mask, [1.0, 1.0, 1.0], 1.0);
+
+    // Anti-aliased `r=8` (`16px` @ 2×) rounded card opacity mask.
+    let half = (N as f32) * 0.5;
+    let inner_half = half - RADIUS_PX;
+    let mut pixels = Vec::with_capacity(N * N);
+    for y in 0..N {
+        let py = (y as f32 + 0.5 - half).abs();
+        for x in 0..N {
+            let px = (x as f32 + 0.5 - half).abs();
+            let qx = (px - inner_half).max(0.0);
+            let qy = (py - inner_half).max(0.0);
+            let sdf = (qx * qx + qy * qy).sqrt() + (px - inner_half).max(py - inner_half).min(0.0)
+                - RADIUS_PX;
+            let cov = (0.5 - sdf).clamp(0.0, 1.0);
+            let a = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+            let rgb = buf[y * N + x];
+            pixels.push(Color32::from_rgba_unmultiplied(
+                (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                a,
+            ));
+        }
+    }
+    ColorImage::new([N, N], pixels)
+}
+
 /// Pure helper that rasterizes a single `80×80` preset card image (used by unit tests & audit).
 #[cfg(test)]
 pub(super) fn rasterize_preset_style_card_image(spec: &TextPresetStyleSpec) -> ColorImage {

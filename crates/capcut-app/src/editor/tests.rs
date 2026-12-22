@@ -30247,3 +30247,176 @@ fn capcut_10_text_basic_background_styles_sliders_and_player_wrap_match_rea() {
     let sq_plates = render_plates(&mut st, &mut ui_st, &mut ct);
     assert_eq!(sq_plates.len(), 1, "Square mode must paint 1 uniform background plate");
 }
+
+#[test]
+fn capcut_10_text_basic_glow_styles_sliders_and_player_rays_match_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextGlowRea", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // 1. Exact CapCut `TextGlowPanel.qml` defaults (`Rays`, `#FFFFFF`, Intensity=30, Range=20, Y=0°, X=0°).
+    let def_ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(def_ts.glow_style, ::timeline::CaptionGlowStyle::Rays);
+    assert_eq!(def_ts.glow_color_rgba, [255, 255, 255, 255]);
+    assert!((def_ts.glow_intensity - 30.0).abs() < 1e-4);
+    assert!((def_ts.glow_range - 20.0).abs() < 1e-4);
+    assert!((def_ts.glow_offset_y - 0.0).abs() < 1e-4);
+    assert!((def_ts.glow_offset_x - 0.0).abs() < 1e-4);
+
+    // 2. Verify both procedural `124×124` Glow style thumbnails rasterize non-empty & visually distinct.
+    let rays_img = super::preset_style_thumbs::rasterize_glow_style_card(true);
+    let halo_img = super::preset_style_thumbs::rasterize_glow_style_card(false);
+    assert_eq!(rays_img.resolution(), [124, 124]);
+    assert_eq!(halo_img.resolution(), [124, 124]);
+    let diff_sum: u64 = rays_img
+        .pixels()
+        .iter()
+        .zip(halo_img.pixels().iter())
+        .map(|(a, b)| (i32::from(a.r()) - i32::from(b.r())).unsigned_abs() as u64)
+        .sum();
+    assert!(diff_sum > 20_000, "Rays vs Halo thumbnails must look clearly distinct (diff={diff_sum})");
+
+    let panel_rect = Rect::from_min_size(Pos2::new(820.0, 36.0), Vec2::new(340.0, 680.0));
+    let step = |st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            super::caption_inspector_ui::show_caption_inspector_panel(
+                ui, panel_rect, st, ui_st, &icons, ct,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click = |st: &mut EditorWorkspaceState,
+                 ui_st: &mut EditorUiState,
+                 ct: &mut ClearTypeTextCache,
+                 t: f64,
+                 pos: Pos2|
+     -> Vec<egui::epaint::ClippedShape> {
+        let _ = step(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // Collapse Transform/Blend/Stroke/Background, expand Glow, and scroll directly to Glow.
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_blend_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_stroke_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), true);
+        d.insert_temp(egui::Id::NULL.with(("ed_cap_basic_scroll", true)), 650.0_f32);
+    });
+    let _ = step(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    // End of collapsed Background = 624.0 + 55.0 = 679.0; Glow header sits at +17.0.
+    let glow_hdr_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_val + 679.0 + 17.0;
+    let cards_y = glow_hdr_y + 38.0;
+    let color_y = cards_y + 78.0;
+    let sliders_y0 = color_y + 38.0;
+
+    // 3. Step all 4 Rays-mode sliders (`Intensity: 30->31`, `Range: 20->21`, `Y-offset: 0->1°`, `X-offset: 0->1°`).
+    let step_x = right_x - 38.0 - 8.0;
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.20, Pos2::new(step_x, sliders_y0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.25, Pos2::new(step_x, sliders_y0 + 51.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.30, Pos2::new(step_x, sliders_y0 + 102.0 + 13.0 + 5.0));
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.35, Pos2::new(step_x, sliders_y0 + 153.0 + 13.0 + 5.0));
+
+    let ts_rays = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(ts_rays.glow_enabled);
+    assert!((ts_rays.glow_intensity - 31.0).abs() < 1e-4);
+    assert!((ts_rays.glow_range - 21.0).abs() < 1e-4);
+    assert!((ts_rays.glow_offset_y - 1.0).abs() < 1e-4);
+    assert!((ts_rays.glow_offset_x - 1.0).abs() < 1e-4);
+
+    // 4. Switch to Card 1 (`Halo`) -> hides `Y-offset`/`X-offset`, then verify `Glow` header reset `↺` restores defaults!
+    let halo_card_pt = Pos2::new(left_x + 62.0 + 16.0 + 31.0, cards_y + 31.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.45, halo_card_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).glow_style,
+        ::timeline::CaptionGlowStyle::Halo
+    );
+
+    // Clicking reset icon `↺` on Glow header (`right_x - 34 - 8 - 10`, `glow_hdr_y + 11`) restores defaults.
+    let reset_pt = Pos2::new(right_x - 34.0 - 8.0 - 10.0, glow_hdr_y + 11.0);
+    let _ = click(&mut st, &mut ui_st, &mut ct, 0.55, reset_pt);
+    let ts_rst = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(!ts_rst.glow_enabled);
+    assert_eq!(ts_rst.glow_style, ::timeline::CaptionGlowStyle::Rays);
+    assert!((ts_rst.glow_intensity - 30.0).abs() < 1e-4);
+    assert!((ts_rst.glow_range - 20.0).abs() < 1e-4);
+    assert!((ts_rst.glow_offset_y - 0.0).abs() < 1e-4);
+    assert!((ts_rst.glow_offset_x - 0.0).abs() < 1e-4);
+
+    // 5. Verify live Player renders cleanly in both `Rays` (directional non-zero angle) & `Halo` modes.
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    for (mode, ox, oy) in [
+        (::timeline::CaptionGlowStyle::Rays, 35.0, -25.0),
+        (::timeline::CaptionGlowStyle::Rays, 0.0, 0.0),
+        (::timeline::CaptionGlowStyle::Halo, 0.0, 0.0),
+    ] {
+        if let Some(c) = st.selected_text_clip_mut()
+            && let Some(ref mut ts) = c.text_style
+        {
+            ts.glow_enabled = true;
+            ts.glow_style = mode;
+            ts.glow_offset_x = ox;
+            ts.glow_offset_y = oy;
+        }
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        assert!(!out.shapes.is_empty());
+    }
+}
