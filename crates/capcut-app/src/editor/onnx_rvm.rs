@@ -51,6 +51,80 @@ pub fn is_rvm_runtime_installed() -> bool {
     dll_ok && model_ok
 }
 
+/// Ensures `onnxruntime.dll` (`v1.19.2`) exists in `%LOCALAPPDATA%\AlurStudio\matting`,
+/// downloading and extracting it via `curl.exe` + PowerShell `Expand-Archive` on first use.
+pub fn ensure_ort_dll_ready<F>(cancel: &AtomicBool, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(f32),
+{
+    let dir = rvm_runtime_dir();
+    let dll_path = rvm_onnx_dll_path();
+    if std::fs::metadata(&dll_path).is_ok_and(|m| m.len() > 1_000_000) {
+        on_progress(100.0);
+        return Ok(dll_path);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("canceled".to_owned());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create matting dir: {e}"))?;
+    on_progress(10.0);
+    let tmp_zip = dir.join("onnxruntime-win-x64-1.19.2.zip.tmp");
+    let extract_dir = dir.join("ort_extract_tmp");
+    let _ = std::fs::remove_file(&tmp_zip);
+    let _ = std::fs::remove_dir_all(&extract_dir);
+
+    let dl = hidden_command("curl.exe")
+        .args([
+            "-fsSL",
+            "-L",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "180",
+            ORT_WIN_X64_ZIP_URL,
+            "-o",
+        ])
+        .arg(&tmp_zip)
+        .status()
+        .map_err(|e| format!("curl.exe onnxruntime: {e}"))?;
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&tmp_zip);
+        return Err("canceled".to_owned());
+    }
+    if !dl.success() || !tmp_zip.is_file() {
+        let _ = std::fs::remove_file(&tmp_zip);
+        return Err("Failed to download ONNX Runtime".to_owned());
+    }
+    on_progress(55.0);
+
+    let ps_script = format!(
+        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+        tmp_zip.to_string_lossy().replace('\'', "''"),
+        extract_dir.to_string_lossy().replace('\'', "''"),
+    );
+    let ex = hidden_command("powershell")
+        .args(["-NoProfile", "-Command", &ps_script])
+        .status()
+        .map_err(|e| format!("Expand-Archive onnxruntime: {e}"))?;
+    let extracted_dll = extract_dir
+        .join("onnxruntime-win-x64-1.19.2")
+        .join("lib")
+        .join("onnxruntime.dll");
+    if ex.success() && extracted_dll.is_file() {
+        let tmp_dll = dir.join("onnxruntime.dll.tmp");
+        std::fs::copy(&extracted_dll, &tmp_dll)
+            .map_err(|e| format!("copy onnxruntime.dll: {e}"))?;
+        let _ = std::fs::rename(&tmp_dll, &dll_path);
+    }
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    let _ = std::fs::remove_file(&tmp_zip);
+    if !std::fs::metadata(&dll_path).is_ok_and(|m| m.len() > 1_000_000) {
+        return Err("onnxruntime.dll missing after extract".to_owned());
+    }
+    on_progress(100.0);
+    Ok(dll_path)
+}
+
 /// Ensures `onnxruntime.dll` and `rvm_mobilenetv3_fp32.onnx` exist in
 /// `%LOCALAPPDATA%\AlurStudio\matting`, downloading them via Windows built-in `curl.exe` +
 /// PowerShell `Expand-Archive` on first use. Reports `0.0..=100.0` bootstrap progress via
@@ -60,11 +134,10 @@ where
     F: FnMut(f32),
 {
     let dir = rvm_runtime_dir();
-    let dll_path = rvm_onnx_dll_path();
     let model_path = rvm_model_path();
     if is_rvm_runtime_installed() {
         on_progress(100.0);
-        return Ok((dll_path, model_path));
+        return Ok((rvm_onnx_dll_path(), model_path));
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
@@ -72,62 +145,7 @@ where
     std::fs::create_dir_all(&dir).map_err(|e| format!("create matting dir: {e}"))?;
 
     // Step 1: Download & extract onnxruntime.dll if absent
-    if !std::fs::metadata(&dll_path).is_ok_and(|m| m.len() > 1_000_000) {
-        on_progress(10.0);
-        let tmp_zip = dir.join("onnxruntime-win-x64-1.19.2.zip.tmp");
-        let extract_dir = dir.join("ort_extract_tmp");
-        let _ = std::fs::remove_file(&tmp_zip);
-        let _ = std::fs::remove_dir_all(&extract_dir);
-
-        let dl = hidden_command("curl.exe")
-            .args([
-                "-fsSL",
-                "-L",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "180",
-                ORT_WIN_X64_ZIP_URL,
-                "-o",
-            ])
-            .arg(&tmp_zip)
-            .status()
-            .map_err(|e| format!("curl.exe onnxruntime: {e}"))?;
-        if cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&tmp_zip);
-            return Err("canceled".to_owned());
-        }
-        if !dl.success() || !tmp_zip.is_file() {
-            let _ = std::fs::remove_file(&tmp_zip);
-            return Err("Failed to download ONNX Runtime".to_owned());
-        }
-        on_progress(45.0);
-
-        let ps_script = format!(
-            "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-            tmp_zip.to_string_lossy().replace('\'', "''"),
-            extract_dir.to_string_lossy().replace('\'', "''"),
-        );
-        let ex = hidden_command("powershell")
-            .args(["-NoProfile", "-Command", &ps_script])
-            .status()
-            .map_err(|e| format!("Expand-Archive onnxruntime: {e}"))?;
-        let extracted_dll = extract_dir
-            .join("onnxruntime-win-x64-1.19.2")
-            .join("lib")
-            .join("onnxruntime.dll");
-        if ex.success() && extracted_dll.is_file() {
-            let tmp_dll = dir.join("onnxruntime.dll.tmp");
-            std::fs::copy(&extracted_dll, &tmp_dll)
-                .map_err(|e| format!("copy onnxruntime.dll: {e}"))?;
-            let _ = std::fs::rename(&tmp_dll, &dll_path);
-        }
-        let _ = std::fs::remove_dir_all(&extract_dir);
-        let _ = std::fs::remove_file(&tmp_zip);
-        if !std::fs::metadata(&dll_path).is_ok_and(|m| m.len() > 1_000_000) {
-            return Err("onnxruntime.dll missing after extract".to_owned());
-        }
-    }
+    let dll_path = ensure_ort_dll_ready(cancel, |p| on_progress(p * 0.60))?;
     on_progress(60.0);
 
     // Step 2: Download rvm_mobilenetv3_fp32.onnx if absent
@@ -784,10 +802,224 @@ mod win_ort {
             }
         }
     }
+
+    /// General-purpose zero-dependency ONNX Runtime CPU inference session (`OrtApi` v19),
+    /// shared by neural audio models (`Kim_Vocal_2.onnx`, `gtcrn_simple.onnx`) without
+    /// duplicating Win32 dynamic FFI bindings.
+    pub struct OrtGenericSession {
+        api: Arc<OrtApiTable>,
+        env: *mut OrtEnv,
+        options: *mut OrtSessionOptions,
+        session: *mut OrtSession,
+        mem_info: *mut OrtMemoryInfo,
+    }
+
+    unsafe impl Send for OrtGenericSession {}
+
+    impl OrtGenericSession {
+        pub fn open(dll_path: &Path, model_path: &Path, intra_threads: i32) -> Result<Self, String> {
+            let api = load_ort_api(dll_path)?;
+            let mut env: *mut OrtEnv = std::ptr::null_mut();
+            let mut options: *mut OrtSessionOptions = std::ptr::null_mut();
+            let mut session: *mut OrtSession = std::ptr::null_mut();
+            let mut mem_info: *mut OrtMemoryInfo = std::ptr::null_mut();
+
+            let res: Result<(), String> = (|| {
+                api.check(
+                    unsafe {
+                        (api.create_env)(
+                            ORT_LOGGING_LEVEL_ERROR,
+                            c"AlurStudioAudio".as_ptr(),
+                            &mut env,
+                        )
+                    },
+                    "CreateEnv",
+                )?;
+                api.check(
+                    unsafe { (api.create_session_options)(&mut options) },
+                    "CreateSessionOptions",
+                )?;
+                let threads = if intra_threads > 0 {
+                    intra_threads as c_int
+                } else {
+                    std::thread::available_parallelism()
+                        .map(|n| (n.get() as c_int).clamp(2, 8))
+                        .unwrap_or(4)
+                };
+                api.check(
+                    unsafe { (api.set_intra_threads)(options, threads) },
+                    "SetIntraOpNumThreads",
+                )?;
+                api.check(
+                    unsafe { (api.set_inter_threads)(options, 1) },
+                    "SetInterOpNumThreads",
+                )?;
+                api.check(
+                    unsafe { (api.set_graph_opt)(options, ORT_ENABLE_ALL) },
+                    "SetSessionGraphOptimizationLevel",
+                )?;
+                let model_wide: Vec<u16> = model_path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                api.check(
+                    unsafe { (api.create_session)(env, model_wide.as_ptr(), options, &mut session) },
+                    "CreateSession",
+                )?;
+                api.check(
+                    unsafe {
+                        (api.create_cpu_mem_info)(
+                            ORT_ARENA_ALLOCATOR,
+                            ORT_MEM_TYPE_DEFAULT,
+                            &mut mem_info,
+                        )
+                    },
+                    "CreateCpuMemoryInfo",
+                )?;
+                Ok(())
+            })();
+
+            if let Err(e) = res {
+                unsafe {
+                    if !mem_info.is_null() {
+                        (api.release_mem_info)(mem_info);
+                    }
+                    if !session.is_null() {
+                        (api.release_session)(session);
+                    }
+                    if !options.is_null() {
+                        (api.release_session_options)(options);
+                    }
+                    if !env.is_null() {
+                        (api.release_env)(env);
+                    }
+                }
+                return Err(e);
+            }
+            Ok(Self {
+                api,
+                env,
+                options,
+                session,
+                mem_info,
+            })
+        }
+
+        pub fn run_f32(
+            &mut self,
+            inputs: &[(&CStr, &[i64], &[f32])],
+            output_names: &[&CStr],
+        ) -> Result<Vec<(Vec<i64>, Vec<f32>)>, String> {
+            let mut in_names: Vec<*const c_char> = Vec::with_capacity(inputs.len());
+            let mut in_vals: Vec<*mut OrtValue> = Vec::with_capacity(inputs.len());
+            let mut out_names: Vec<*const c_char> = Vec::with_capacity(output_names.len());
+            for name in output_names {
+                out_names.push(name.as_ptr());
+            }
+            let mut out_vals: Vec<*mut OrtValue> = vec![std::ptr::null_mut(); output_names.len()];
+
+            let run_result: Result<Vec<(Vec<i64>, Vec<f32>)>, String> = (|| {
+                for &(name, shape, data) in inputs {
+                    let mut val: *mut OrtValue = std::ptr::null_mut();
+                    self.api.check(
+                        unsafe {
+                            (self.api.create_tensor_with_data)(
+                                self.mem_info,
+                                data.as_ptr().cast_mut().cast::<c_void>(),
+                                std::mem::size_of_val(data),
+                                shape.as_ptr(),
+                                shape.len(),
+                                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                &mut val,
+                            )
+                        },
+                        "CreateTensorWithDataAsOrtValue",
+                    )?;
+                    in_names.push(name.as_ptr());
+                    in_vals.push(val);
+                }
+
+                let in_ptrs: Vec<*const OrtValue> = in_vals.iter().map(|&p| p as *const OrtValue).collect();
+                self.api.check(
+                    unsafe {
+                        (self.api.run)(
+                            self.session,
+                            std::ptr::null(),
+                            in_names.as_ptr(),
+                            in_ptrs.as_ptr(),
+                            in_ptrs.len(),
+                            out_names.as_ptr(),
+                            out_names.len(),
+                            out_vals.as_mut_ptr(),
+                        )
+                    },
+                    "Run",
+                )?;
+
+                let mut outputs = Vec::with_capacity(out_vals.len());
+                for &ov in &out_vals {
+                    let tb = RvmOnnxSession::read_f32_tensor(&self.api, ov)?;
+                    outputs.push((tb.shape, tb.data));
+                }
+                Ok(outputs)
+            })();
+
+            unsafe {
+                for v in in_vals {
+                    if !v.is_null() {
+                        (self.api.release_value)(v);
+                    }
+                }
+                for v in out_vals {
+                    if !v.is_null() {
+                        (self.api.release_value)(v);
+                    }
+                }
+            }
+            run_result
+        }
+    }
+
+    impl Drop for OrtGenericSession {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.mem_info.is_null() {
+                    (self.api.release_mem_info)(self.mem_info);
+                }
+                if !self.session.is_null() {
+                    (self.api.release_session)(self.session);
+                }
+                if !self.options.is_null() {
+                    (self.api.release_session_options)(self.options);
+                }
+                if !self.env.is_null() {
+                    (self.api.release_env)(self.env);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use win_ort::RvmOnnxSession;
+pub use win_ort::{OrtGenericSession, RvmOnnxSession};
+
+#[cfg(not(windows))]
+pub struct OrtGenericSession;
+
+#[cfg(not(windows))]
+impl OrtGenericSession {
+    pub fn open(_dll_path: &Path, _model_path: &Path, _intra_threads: i32) -> Result<Self, String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
+    pub fn run_f32(
+        &mut self,
+        _inputs: &[(&CStr, &[i64], &[f32])],
+        _output_names: &[&CStr],
+    ) -> Result<Vec<(Vec<i64>, Vec<f32>)>, String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
+}
 
 #[cfg(not(windows))]
 pub struct RvmOnnxSession;
