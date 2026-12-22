@@ -86,8 +86,18 @@ pub(super) fn glow_style_textures(ctx: &egui::Context) -> [TextureHandle; 2] {
 pub(super) fn rasterize_glow_style_card(is_rays: bool) -> ColorImage {
     const N: usize = 124;
     const RADIUS_PX: f32 = 16.0;
-    let img = rasterize_linear_rect(64.0, 64.0, N, N, AA_GLYPH_OPS);
-    let aa_mask: Vec<f32> = img.pixels().iter().map(|px| (px.a() as f32) / 255.0).collect();
+    // Scale `Aa` to ~78% centered inside the 124×124 tile so rays & halo breathe cleanly around it
+    // without colliding with the top-left VIP diamond badge (`d5063a96.png`).
+    let inner_n: usize = 96;
+    let pad = (N - inner_n) / 2;
+    let small = rasterize_linear_rect(64.0, 64.0, inner_n, inner_n, AA_GLYPH_OPS);
+    let small_px = small.pixels();
+    let mut aa_mask = vec![0.0_f32; N * N];
+    for sy in 0..inner_n {
+        for sx in 0..inner_n {
+            aa_mask[(sy + pad) * N + (sx + pad)] = (small_px[sy * inner_n + sx].a() as f32) / 255.0;
+        }
+    }
 
     let mut buf = vec![CARD_BASE_RGB; N * N];
     if is_rays {
@@ -105,7 +115,7 @@ pub(super) fn rasterize_glow_style_card(is_rays: bool) -> ColorImage {
                 for s in 0..STEPS {
                     let t = (s as f32) / ((STEPS - 1) as f32);
                     // Sample inward along ray toward `(cx, cy)` so bright glyphs streak outward!
-                    let scale = 1.0 - t * 0.62;
+                    let scale = 1.0 - t * 0.65;
                     let sx = cx + dx * scale;
                     let sy = cy + dy * scale;
                     let ix = sx.floor() as isize;
@@ -125,21 +135,21 @@ pub(super) fn rasterize_glow_style_card(is_rays: bool) -> ColorImage {
                     acc += v * w;
                     w_sum += w;
                 }
-                let radial_dist = (dx * dx + dy * dy).sqrt() / ((N as f32) * 0.52);
-                let edge_fade = (1.12 - radial_dist * 0.75).clamp(0.0, 1.0);
-                rays[y * N + x] = ((acc / w_sum.max(1e-4)) * 1.45 * edge_fade).clamp(0.0, 1.0);
+                let radial_dist = (dx * dx + dy * dy).sqrt() / ((N as f32) * 0.50);
+                let edge_fade = (1.08 - radial_dist * 0.78).clamp(0.0, 1.0);
+                rays[y * N + x] = ((acc / w_sum.max(1e-4)) * 1.40 * edge_fade).clamp(0.0, 1.0);
             }
         }
         let rays_soft = gaussian_blur_separable(&rays, N, 1.8);
-        let core_halo = gaussian_blur_separable(&aa_mask, N, 5.5);
-        composite_mask_over(&mut buf, &rays_soft, [1.0, 1.0, 1.0], 0.85);
-        composite_mask_over(&mut buf, &core_halo, [1.0, 1.0, 1.0], 0.45);
+        let core_halo = gaussian_blur_separable(&aa_mask, N, 4.5);
+        composite_mask_over(&mut buf, &rays_soft, [1.0, 1.0, 1.0], 0.80);
+        composite_mask_over(&mut buf, &core_halo, [1.0, 1.0, 1.0], 0.38);
     } else {
-        // Soft dual-sigma isotropic Gaussian bloom around `Aa` (`0e2cd1c7.png` right card).
-        let outer = gaussian_blur_separable(&aa_mask, N, 8.5);
-        let inner = gaussian_blur_separable(&aa_mask, N, 3.6);
-        composite_mask_over(&mut buf, &outer, [1.0, 1.0, 1.0], 0.48);
-        composite_mask_over(&mut buf, &inner, [1.0, 1.0, 1.0], 0.52);
+        // Soft dual-sigma isotropic Gaussian bloom around `Aa` (`52847860.png` right card).
+        let outer = gaussian_blur_separable(&aa_mask, N, 7.2);
+        let inner = gaussian_blur_separable(&aa_mask, N, 2.8);
+        composite_mask_over(&mut buf, &outer, [1.0, 1.0, 1.0], 0.36);
+        composite_mask_over(&mut buf, &inner, [1.0, 1.0, 1.0], 0.38);
     }
 
     // Crisp solid white `Aa` glyph on top.
