@@ -881,6 +881,7 @@ pub struct ExportClipBasicFx {
     pub ai_movement_scale: f32,
     pub ai_movement_distance: f32,
     pub inline_vf_filters: Vec<String>,
+    pub inline_af_filters: Vec<String>,
 }
 
 impl Default for ExportClipBasicFx {
@@ -900,6 +901,7 @@ impl Default for ExportClipBasicFx {
             ai_movement_scale: 0.0,
             ai_movement_distance: 0.0,
             inline_vf_filters: Vec::new(),
+            inline_af_filters: Vec::new(),
         }
     }
 }
@@ -2127,6 +2129,10 @@ pub fn build_timeline_export_snapshot_for_clips(
             None
         };
         let bfx = &clip.meta.basic_fx;
+        let mut inline_af_filters: Vec<String> = Vec::new();
+        if let Some(enh_af) = clip.active_enhance_voice_filter() {
+            inline_af_filters.push(enh_af);
+        }
         let export_fx = ExportClipBasicFx {
             blend_mode: eff_blend.effective_mode(),
             blend_opacity: eff_blend.effective_opacity(),
@@ -2146,6 +2152,7 @@ pub fn build_timeline_export_snapshot_for_clips(
             ai_movement_scale: bfx.ai_movement_scale,
             ai_movement_distance: bfx.ai_movement_distance,
             inline_vf_filters,
+            inline_af_filters,
         };
 
         entries.push((
@@ -2533,8 +2540,14 @@ pub fn build_ffmpeg_video_args(
         if clip_has_audio {
             let delay_ms = (clip.start_secs * 1000.0).round().max(0.0) as u64;
             let alabel = format!("[ac{idx}]");
+            let af_extra = snapshot
+                .clip_basic_fx
+                .get(idx)
+                .filter(|fx| !fx.inline_af_filters.is_empty())
+                .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
+                .unwrap_or_default();
             filter_parts.push(format!(
-                "[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+                "[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
                 clip.volume_linear
             ));
             a_labels.push(alabel);
@@ -2807,8 +2820,14 @@ pub fn build_ffmpeg_audio_args(
         ]);
         let delay_ms = (clip.start_secs * 1000.0).round().max(0.0) as u64;
         let alabel = format!("[ac{idx}]");
+        let af_extra = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .filter(|fx| !fx.inline_af_filters.is_empty())
+            .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
+            .unwrap_or_default();
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);

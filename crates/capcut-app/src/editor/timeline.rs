@@ -612,9 +612,12 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::EnhanceVoice => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.enhance_voice = !q.enhance_voice;
-                });
+                let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
+                if state.set_selected_clip_enhance_voice(next) {
+                    if state.is_playing && ui_state.timeline_playback.is_some() {
+                        super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
+                }
             }
             TimelineLeftItem::ReduceNoise => {
                 let _ = state.mutate_selected_clip_quick_tools(true, |q| {
@@ -5908,7 +5911,30 @@ pub(super) fn paint_timeline_clip(
                     pill_bg,
                 );
                 let tc_x = (name_pill.max.x + 4.0).round();
-                if ui_state.normalize_loudness_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
+                if let Some(&enh_pct) = ui_state
+                    .enhance_voice_progress
+                    .get(&clip.id)
+                    .filter(|_| tc_x < vis_head.max.x)
+                {
+                    // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_028.png`, `f_030.png`):
+                    // `"Enhancing voice... 7.8%"` rendered immediately right of the clip filename.
+                    let enh_txt = format!("Enhancing voice... {:.1}%", enh_pct.clamp(0.0, 99.9));
+                    let ew = cleartype_text.measure_width(ui, &enh_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let epill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((ew + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(epill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(epill.min.x + 2.0, epill.center().y.round()),
+                        &enh_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                } else if ui_state.normalize_loudness_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`m_08.png`..`m_10.png`):
                     // `"Applying Loudness normalization..."` rendered immediately right of the clip filename.
                     let norm_txt = "Applying Loudness normalization...";
@@ -6011,7 +6037,35 @@ pub(super) fn paint_timeline_clip(
             // then overlays the curved black `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top.
             let dynamic_vol_kf = ab.basic_enabled && !ab.volume_keyframes.is_empty();
             let constant_gain = clip.effective_waveform_gain_at(clip.start_secs);
-            if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
+            let enhanced_peaks = if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
+                let sig = clip.enhance_voice_signature(&asset.path);
+                ui_state
+                    .enhance_voice_waveforms
+                    .get(&sig)
+                    .filter(|p| !p.is_empty())
+            } else {
+                None
+            };
+            let peaks_source = enhanced_peaks
+                .map(|p| (p, true))
+                .or_else(|| {
+                    ui_state
+                        .media_waveforms
+                        .get(&asset.id)
+                        .filter(|p| !p.is_empty())
+                        .map(|p| (p, false))
+                });
+            if let Some((peaks, peaks_are_clip_trimmed)) = peaks_source {
+                let wave_span_secs = if peaks_are_clip_trimmed {
+                    clip.duration_secs().max(0.1)
+                } else {
+                    dur_src
+                };
+                let wave_start_secs = if peaks_are_clip_trimmed {
+                    0.0
+                } else {
+                    clip.trim_in_secs
+                };
                 let bar_alpha = if track_muted { 77 } else { 255 };
                 let normal_base = if is_audio_only {
                     WAVE_BAR_AUDIO_BLUE
@@ -6044,10 +6098,10 @@ pub(super) fn paint_timeline_clip(
                 let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
                 let mut wave_mesh = egui::Mesh::default();
                 while dx < dx_end {
-                    let t0 = clip.trim_in_secs + f64::from(dx / safe_pps);
-                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / safe_pps);
-                    let f0 = (t0 / dur_src).clamp(0.0, 0.999999);
-                    let f1 = (t1 / dur_src).clamp(f0, 1.0);
+                    let t0 = wave_start_secs + f64::from(dx / safe_pps);
+                    let t1 = wave_start_secs + f64::from((dx + 2.0) / safe_pps);
+                    let f0 = (t0 / wave_span_secs).clamp(0.0, 0.999999);
+                    let f1 = (t1 / wave_span_secs).clamp(f0, 1.0);
                     let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
                     let pi_end = ((f1 * peaks.len() as f64).floor() as usize)
                         .max(pi0 + 1)

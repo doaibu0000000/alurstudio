@@ -9798,6 +9798,7 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
                 None,
                 None,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -9925,6 +9926,7 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -10199,6 +10201,7 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -27046,6 +27049,7 @@ fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
                     None,
                     None,
                     None,
+                    None,
                     &icons,
                     &mut ct,
                 );
@@ -27547,6 +27551,7 @@ fn capcut_10_enhance_quality_inspector_taskcenter_cancel_and_timeline_parity() {
                     &[],
                     None,
                     phase,
+                    None,
                     None,
                     None,
                     &icons,
@@ -28490,6 +28495,7 @@ fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_und
                     None,
                     None,
                     phase,
+                    None,
                     None,
                     &icons,
                     &mut ct,
@@ -33238,4 +33244,102 @@ fn capcut_10_normalize_loudness_scales_timeline_waveform_and_live_gain_to_minus_
         "live audio gain must apply -14.0dB normalization offset (got {g_after})"
     );
     ui_st.stop_playback();
+}
+
+#[test]
+fn capcut_10_enhance_voice_timeline_pill_task_center_playback_wav_and_export() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let tmp = std::env::temp_dir().join(format!(
+        "alurstudio_enhv_integ_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let orig_wav = tmp.join("orig_audio.wav");
+    let cached_wav = tmp.join("enhv_cached.wav");
+    let _ = std::fs::write(&orig_wav, vec![0u8; 256]);
+    let _ = std::fs::write(&cached_wav, vec![0u8; 256]);
+
+    let mut st = EditorWorkspaceState::new_project("EnhVInteg", "C:/Drafts");
+    let aid = st.add_imported_media(
+        orig_wav.to_string_lossy().into_owned(),
+        "Extracted20261222-1".into(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "21:56:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(aid, 0.0, 1.0, "21:56:01".into())
+        .expect("audio clip added");
+    st.selected_timeline_clip_id = Some(cid);
+    // Trim clip to `[5.0, 25.0]` (20s duration) to verify trimmed enhanced WAV coordinates.
+    st.timeline_clips[0].trim_in_secs = 5.0;
+    st.timeline_clips[0].trim_out_secs = 25.0;
+
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_waveforms.insert(aid, vec![0.40; 128]);
+    assert!(st.set_selected_clip_enhance_voice(true));
+    let sig = st.timeline_clips[0].enhance_voice_signature(&orig_wav.to_string_lossy());
+
+    // 1. While processing (`7.8%`): Player header activates Task Center (`Applying 1 feature...`)
+    //    and Timeline clip renders `"Enhancing voice... 7.8%"` pill right of clip filename.
+    ui_st.enhance_voice_progress.insert(cid, 7.8);
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+        time: Some(1.0),
+        ..Default::default()
+    };
+    raw.focused = true;
+    let mut out = ctx.run_ui(raw, |ui| {
+        let player_rect = Rect::from_min_size(Pos2::new(860.0, 44.0), Vec2::new(400.0, 320.0));
+        let tl_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+        player::show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("ed_player_task_center_combo")).is_some(),
+        "Player header must show CapCut Task Center combo ('Applying 1 feature...') while Enhance voice runs"
+    );
+
+    // 2. When cached enhanced WAV is ready: live playback substitutes cached WAV with `trim_in=0.0, trim_out=20.0`,
+    //    and Export snapshot injects the studio-voice FFmpeg `-af` filter graph cleanly.
+    ui_st.enhance_voice_progress.remove(&cid);
+    ui_st.enhance_voice_cache.insert(sig, cached_wav.clone());
+    ui_st.enhance_voice_waveforms.insert(sig, vec![0.62; 128]);
+    let specs = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert_eq!(specs.len(), 1);
+    assert_eq!(
+        std::path::PathBuf::from(&specs[0].path),
+        cached_wav,
+        "live playback must substitute cached Enhance voice WAV when active"
+    );
+    assert!((specs[0].trim_in_secs - 0.0).abs() < 1e-4);
+    assert!((specs[0].trim_out_secs - 20.0).abs() < 1e-4);
+
+    // Unchecking Enhance voice immediately reverts playback back to original audio path & trim.
+    assert!(st.set_selected_clip_enhance_voice(false));
+    let specs_off = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert_eq!(std::path::PathBuf::from(&specs_off[0].path), orig_wav);
+    assert!((specs_off[0].trim_in_secs - 5.0).abs() < 1e-4);
+    assert!((specs_off[0].trim_out_secs - 25.0).abs() < 1e-4);
+
+    // Re-enable and verify Export FFmpeg snapshot carries `inline_af_filters` with `afftdn` + `acompressor`.
+    assert!(st.set_selected_clip_enhance_voice(true));
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(snap.clip_basic_fx.len(), 1);
+    assert!(
+        snap.clip_basic_fx[0]
+            .inline_af_filters
+            .iter()
+            .any(|f| f.contains("afftdn=") && f.contains("acompressor=")),
+        "Export snapshot must include active Enhance voice FFmpeg filter chain"
+    );
+
+    ui_st.stop_playback();
+    let _ = std::fs::remove_dir_all(&tmp);
 }
