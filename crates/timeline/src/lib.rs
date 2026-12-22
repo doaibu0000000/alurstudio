@@ -1,6 +1,7 @@
 //! Non-destructive multi-track timeline domain model, evaluator, and editing operations.
 
 pub mod ai_avatar;
+pub mod audio_basic_ops;
 pub mod audio_library;
 pub mod auto_removal;
 pub mod clip;
@@ -29,6 +30,7 @@ pub mod workspace;
 mod tests;
 
 pub use ai_avatar::*;
+pub use audio_basic_ops::*;
 pub use audio_library::*;
 pub use auto_removal::*;
 pub use clip::*;
