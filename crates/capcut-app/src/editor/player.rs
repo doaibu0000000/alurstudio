@@ -2458,98 +2458,7 @@ fn paint_centered_caption_line(
         }
     }
 
-    if style.glow_enabled {
-        let [gr, gg, gb, ga] = style.glow_color_rgba;
-        let intensity_mul = (style.glow_intensity / 35.0).clamp(0.15, 2.4);
-        let scale_f = (desired_px / 18.0).clamp(0.7, 3.2);
-        let max_r = (style.glow_range * 0.14 * scale_f).clamp(2.0, 22.0);
-        if style.glow_style == ::timeline::CaptionGlowStyle::Rays {
-            // CapCut `TextGlowPanel` style 0 (`Rays`): directional volumetric light-ray burst
-            // driven by `glow_offset_x` / `glow_offset_y` (`-50..=50°`) + luminous core bloom.
-            let dir_x = (style.glow_offset_x / 50.0).clamp(-1.0, 1.0);
-            let dir_y = (style.glow_offset_y / 50.0).clamp(-1.0, 1.0);
-            let ray_reach = (max_r * 1.85).clamp(4.0, 34.0);
-            let has_dir = dir_x.abs() > 0.02 || dir_y.abs() > 0.02;
-            for step in 1..=6 {
-                let frac = (step as f32) / 6.0;
-                let a = mod_alpha(
-                    ((ga as f32) * (0.26 * (1.0 - frac * 0.68)) * intensity_mul)
-                        .round()
-                        .clamp(0.0, 210.0) as u8,
-                );
-                if a == 0 {
-                    continue;
-                }
-                let ray_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
-                let ray_galley = layout_caption_line_scaled(
-                    painter,
-                    line,
-                    font_id,
-                    gpu_scale,
-                    ray_col,
-                    italic,
-                    char_spacing_px,
-                );
-                if has_dir {
-                    let shift = Vec2::new(dir_x * ray_reach * frac, dir_y * ray_reach * frac);
-                    draw_galley_at(ray_galley.clone(), local_pos + shift);
-                    // Subtle opposing counter-flare keeps the ray burst balanced around glyph edges.
-                    draw_galley_at(ray_galley, local_pos - shift * 0.25);
-                } else {
-                    // Neutral `0°/0°`: 8-spoke radial starburst streaks around the glyphs.
-                    let dist = ray_reach * frac * 0.82;
-                    for k in 0..8 {
-                        let theta = (k as f32) * (std::f32::consts::TAU / 8.0) + 0.39;
-                        let (sy, cx_s) = theta.sin_cos();
-                        draw_galley_at(ray_galley.clone(), local_pos + Vec2::new(cx_s * dist, sy * dist));
-                    }
-                }
-            }
-            // Inner luminous core halo.
-            let core_a = mod_alpha(((ga as f32) * 0.30 * intensity_mul).round().clamp(0.0, 220.0) as u8);
-            if core_a > 0 {
-                let core_gal = layout_caption_line_scaled(
-                    painter,
-                    line,
-                    font_id,
-                    gpu_scale,
-                    Color32::from_rgba_unmultiplied(gr, gg, gb, core_a),
-                    italic,
-                    char_spacing_px,
-                );
-                let r = (max_r * 0.35).max(1.5);
-                for k in 0..8 {
-                    let theta = (k as f32) * (std::f32::consts::TAU / 8.0);
-                    let (sy, cx_s) = theta.sin_cos();
-                    draw_galley_at(core_gal.clone(), local_pos + Vec2::new(cx_s * r, sy * r));
-                }
-            }
-        } else {
-            // CapCut `TextGlowPanel` style 1 (`Halo`): three concentric luminous halo rings (12 samples each).
-            for (rad_frac, alpha_base) in [(1.05_f32, 0.13_f32), (0.68, 0.22), (0.36, 0.34)] {
-                let a = mod_alpha(((ga as f32) * alpha_base * intensity_mul).round().clamp(0.0, 220.0) as u8);
-                if a == 0 {
-                    continue;
-                }
-                let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, a);
-                let glow_galley = layout_caption_line_scaled(
-                    painter,
-                    line,
-                    font_id,
-                    gpu_scale,
-                    glow_col,
-                    italic,
-                    char_spacing_px,
-                );
-                let r = max_r * rad_frac;
-                for k in 0..12 {
-                    let theta = (k as f32) * (std::f32::consts::TAU / 12.0);
-                    let (sy, cx) = theta.sin_cos();
-                    draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(cx * r, sy * r));
-                }
-            }
-        }
-    } else if style.shadow_enabled {
+    if style.shadow_enabled {
         let [sr, sg, sb, sa] = style.shadow_color_rgba;
         let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round().clamp(0.0, 255.0) as u8);
         let scale_f = (desired_px / 18.0).clamp(0.6, 3.2);
@@ -2595,7 +2504,7 @@ fn paint_centered_caption_line(
             );
             draw_galley_at(sh_gal, local_pos + base_off);
         }
-    } else if !style.background_enabled && style.bubble_style_index.is_none() && effect_plan.is_none() {
+    } else if !style.glow_enabled && !style.background_enabled && style.bubble_style_index.is_none() && effect_plan.is_none() {
         let ambient = layout_caption_line_scaled(
             painter,
             line,
@@ -4025,6 +3934,103 @@ fn paint_player_caption_overlay(
                         .translate(shift);
                     paint_bg_plate(bg_rect);
                 }
+            }
+
+            // CapCut 10.0 optical GPU-cached Glow pass (`Rays` radial zoom-blur / `Halo` multi-octave
+            // gamma-2.2 Gaussian bloom) rendered behind razor-sharp foreground text (`d5063a96.png`, `52847860.png`).
+            if layout.style.glow_enabled {
+                let mut glow_lines: Vec<super::text_glow_shader::GlowLineGlyphs> = Vec::new();
+                if !layout.vertical_columns.is_empty() {
+                    let max_col_h = layout
+                        .vertical_col_heights
+                        .iter()
+                        .copied()
+                        .fold(0.0_f32, f32::max);
+                    let total_cols_w: f32 = layout.vertical_col_widths.iter().sum::<f32>()
+                        + layout.vertical_col_gap
+                            * (layout.vertical_col_widths.len().saturating_sub(1) as f32);
+                    let mut g_col_x = (cx - total_cols_w * 0.5).round();
+                    for (ci, col) in layout.vertical_columns.iter().enumerate() {
+                        let col_w = layout.vertical_col_widths.get(ci).copied().unwrap_or(16.0);
+                        let col_h = layout.vertical_col_heights.get(ci).copied().unwrap_or(max_col_h);
+                        let col_cx = g_col_x + col_w * 0.5;
+                        let mut gy = cursor_y
+                            + ::timeline::vertical_column_top_offset(
+                                layout.style.alignment,
+                                max_col_h,
+                                col_h,
+                            );
+                        for g in col {
+                            let gal = layout_caption_line_scaled(
+                                &frame_painter,
+                                g,
+                                &layout.font_id,
+                                layout.font_gpu_scale,
+                                Color32::WHITE,
+                                layout.italic,
+                                0.0,
+                            );
+                            let gw = gal.size().x * layout.font_gpu_scale;
+                            glow_lines.push(super::text_glow_shader::GlowLineGlyphs {
+                                galley: gal,
+                                local_pos: Pos2::new((col_cx - gw * 0.5).round(), gy),
+                                gpu_scale: layout.font_gpu_scale,
+                                italic: layout.italic,
+                            });
+                            gy += layout.vertical_glyph_pitch;
+                        }
+                        g_col_x += col_w + layout.vertical_col_gap;
+                    }
+                } else {
+                    let mut gy = cursor_y;
+                    for (idx, line) in layout.primary_lines.iter().enumerate() {
+                        let is_last = idx + 1 == layout.primary_lines.len();
+                        let revealed = ::timeline::slice_chars_by_fraction(
+                            line,
+                            layout.anim_frame.visible_char_frac,
+                            layout.anim_frame.show_typewriter_cursor && is_last,
+                        );
+                        if !revealed.is_empty() {
+                            let gal = layout_caption_line_scaled(
+                                &frame_painter,
+                                &revealed,
+                                &layout.font_id,
+                                layout.font_gpu_scale,
+                                Color32::WHITE,
+                                layout.italic,
+                                layout.char_spacing_px,
+                            );
+                            let sz = gal.size() * layout.font_gpu_scale;
+                            let lx = match layout.style.alignment {
+                                ::timeline::CaptionTextAlignment::Left
+                                | ::timeline::CaptionTextAlignment::VerticalLeft => box_left_x.round(),
+                                ::timeline::CaptionTextAlignment::Right
+                                | ::timeline::CaptionTextAlignment::VerticalRight => (box_right_x - sz.x).round(),
+                                _ => (cx - sz.x * 0.5).round(),
+                            };
+                            glow_lines.push(super::text_glow_shader::GlowLineGlyphs {
+                                galley: gal,
+                                local_pos: Pos2::new(lx, gy),
+                                gpu_scale: layout.font_gpu_scale,
+                                italic: layout.italic,
+                            });
+                            gy += if !is_last { layout.line_pitch } else { sz.y };
+                        } else if !is_last {
+                            gy += layout.line_pitch;
+                        }
+                    }
+                }
+                super::text_glow_shader::paint_optical_caption_glow(
+                    &frame_painter,
+                    frame_rect,
+                    layout.draw_rect,
+                    pivot,
+                    rot_deg,
+                    layout.desired_font_px,
+                    &glow_lines,
+                    &layout.style,
+                    opacity_mul,
+                );
             }
 
             if !layout.vertical_columns.is_empty() {

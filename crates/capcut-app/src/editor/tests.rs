@@ -30396,7 +30396,8 @@ fn capcut_10_text_basic_glow_styles_sliders_and_player_rays_match_rea() {
     assert!((ts_rst.glow_offset_y - 0.0).abs() < 1e-4);
     assert!((ts_rst.glow_offset_x - 0.0).abs() < 1e-4);
 
-    // 5. Verify live Player renders cleanly in both `Rays` (directional non-zero angle) & `Halo` modes.
+    // 5. Verify live Player renders the cached optical GPU glow texture (full-frame radial Rays
+    //    and padded multi-octave Gaussian Halo) cleanly behind razor-sharp foreground text.
     let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
     for (mode, ox, oy) in [
         (::timeline::CaptionGlowStyle::Rays, 35.0, -25.0),
@@ -30416,7 +30417,16 @@ fn capcut_10_text_basic_glow_styles_sliders_and_player_rays_match_rea() {
         let mut out = ctx.run_ui(raw, |ui| {
             show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
         });
+        let glow_quad_drawn = out.shapes.iter().any(|cs| {
+            if let egui::epaint::Shape::Mesh(m) = &cs.shape {
+                matches!(m.texture_id, egui::TextureId::Managed(_))
+                    && m.vertices.len() == 4
+                    && m.vertices.iter().any(|v| v.pos.x > 100.0)
+            } else {
+                false
+            }
+        });
+        assert!(glow_quad_drawn, "Player must draw optical GPU glow quad for {mode:?}");
         out.textures_delta.clear();
-        assert!(!out.shapes.is_empty());
     }
 }
