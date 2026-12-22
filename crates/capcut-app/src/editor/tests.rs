@@ -17285,12 +17285,29 @@ fn capcut_10_audio_import_extract_card_ffmpeg_extraction_audition_bar_and_delete
         );
     };
 
-    // 3. Single-click row starts audition and opens docked `MusicPreviewPanel` (`56px`),
-    //    clicking close `X` stops audition cleanly.
+    // 3. Single-click row starts audition, paints `#3B3B3B` row with `2px #00C1CD` selection border
+    //    and `#1E1E1E` icon tile, and opens docked `MusicPreviewPanel` (`56px`); clicking close `X` stops audition.
     run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
     let row0_center = Pos2::new(content_min_x + 80.0, content_min_y + 12.0 + 24.0 + 12.0 + 24.0);
     click_btn(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, row0_center, egui::PointerButton::Primary);
-    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
+    let active_shapes = run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
+    let mut found_selected_row_fill = false;
+    let mut found_selected_row_border = false;
+    for cs in &active_shapes {
+        if let egui::Shape::Rect(rs) = &cs.shape {
+            if rs.fill == Color32::from_rgb(0x3B, 0x3B, 0x3B) && (rs.rect.height() - 48.0).abs() <= 1.0 {
+                found_selected_row_fill = true;
+            }
+            if rs.stroke.color == Color32::from_rgb(0x00, 0xC1, 0xCD)
+                && (rs.stroke.width - 2.0).abs() <= 0.1
+                && (rs.rect.height() - 48.0).abs() <= 1.0
+            {
+                found_selected_row_border = true;
+            }
+        }
+    }
+    assert!(found_selected_row_fill, "expected CapCut #3B3B3B 48px active audio row");
+    assert!(found_selected_row_border, "expected CapCut 2px #00C1CD active row selection border");
     let playing = ctx.data(|d| {
         d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
             super::audio_library_ui::audio_library_ui_state_id(),

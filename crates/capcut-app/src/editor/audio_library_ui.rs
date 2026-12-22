@@ -872,9 +872,9 @@ fn paint_music_extract_button_icon(painter: &egui::Painter, rect: Rect, color: C
     painter.circle_stroke(pt(7.6, 8.1), (1.35 * sx.min(sy)).max(1.1), stroke);
 }
 
-/// Exact CapCut `qrc:/MaterialPanel/resource/Sound/sound_icon_default.png` (`32×32` dark square + note).
-fn paint_default_sound_icon(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1C));
+/// Exact CapCut `qrc:/MaterialPanel/resource/Sound/sound_icon_default.png` (`32×32` `#1E1E1E` dark square + note).
+pub(super) fn paint_default_sound_icon(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x1E, 0x1E, 0x1E));
     let cx = rect.center().x;
     let cy = rect.center().y;
     let s = (rect.width() / 32.0).max(0.75);
@@ -895,7 +895,7 @@ fn paint_default_sound_icon(painter: &egui::Painter, rect: Rect) {
 /// Exact CapCut `MusicBaseNewItem.qml` / `MusicPreviewPanel.qml` `20×20` dark circle + Play/Pause glyph.
 fn paint_audio_play_pause_overlay(painter: &egui::Painter, rect: Rect, is_playing: bool) {
     let c = rect.center();
-    painter.circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(0x16, 0x16, 0x17, 210));
+    painter.circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(0x16, 0x16, 0x17, 145));
     let fg = Color32::from_rgb(0xFA, 0xFA, 0xFA);
     if is_playing {
         // `musicpause.svg`: two crisp vertical bars
@@ -914,11 +914,11 @@ fn paint_audio_play_pause_overlay(painter: &egui::Painter, rect: Rect, is_playin
 }
 
 /// Exact CapCut `MusicBaseNewItem.qml` `addBtn` (`18×18` circle + `soundadd.png` crisp white `+`).
-fn paint_audio_row_add_button(painter: &egui::Painter, rect: Rect, hovered: bool) {
+pub(super) fn paint_audio_row_add_button(painter: &egui::Painter, rect: Rect, hovered: bool) {
     let bg = if hovered {
-        rgb(EditorPalette::BRAND_CYAN)
+        Color32::from_rgb(0x00, 0xC1, 0xCD)
     } else {
-        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 128)
+        Color32::from_rgb(0x1E, 0x1E, 0x1E)
     };
     let c = rect.center();
     painter.circle_filled(c, rect.width() * 0.5, bg);
@@ -1391,6 +1391,7 @@ fn show_audio_import_panel(
     let mut add_item: Option<(String, String, f64)> = None;
     let mut audition_item: Option<ImportedMediaAsset> = None;
     let mut open_ctx_menu: Option<(u64, Pos2)> = None;
+    let mut any_row_hit = false;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
         ui.set_clip_rect(list_r);
@@ -1399,14 +1400,14 @@ fn show_audio_import_panel(
         // In-flight background FFmpeg extraction rows (`Extracting audio...`).
         for pending in pending_extracts {
             let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, row_h));
-            let rbg = Color32::from_rgb(0x33, 0x33, 0x33);
+            let rbg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
             ui.painter().rect_filled(rr, CornerRadius::same(8), rbg);
             let icon_r = Rect::from_min_size(
                 Pos2::new((rr.min.x + 8.0).round(), (rr.center().y - 16.0).round()),
                 Vec2::splat(32.0),
             );
             ui.painter()
-                .rect_filled(icon_r, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1C));
+                .rect_filled(icon_r, CornerRadius::same(4), Color32::from_rgb(0x1E, 0x1E, 0x1E));
             paint_extract_spinner(ui.painter(), icon_r.center(), 7.5, now);
 
             let text_x = icon_r.max.x + 8.0;
@@ -1436,14 +1437,17 @@ fn show_audio_import_panel(
                 "Extracting audio...",
                 10.0,
                 CtWeight::Regular,
-                rgb(EditorPalette::BRAND_CYAN),
+                Color32::from_rgb(0x00, 0xC1, 0xCD),
                 rbg,
             );
             ui.ctx().request_repaint();
             ry += row_pitch;
         }
 
-        // Completed extracted / local audio items (`MusicBaseNewItem.qml`).
+        // Completed extracted / local audio items (`MusicBaseNewItem.qml` 1:1 parity):
+        //   - Fill: `#3B3B3B` idle & selected (never tinted teal), subtle `#424242` hover when idle
+        //   - Active selection border: `2.0px #00C1CD` (`r=8`)
+        //   - Title stays `#FFFFFF` always; `32×32` `#1E1E1E` icon shows Play/Pause overlay ONLY when active
         for (idx, item) in audio_assets.iter().enumerate() {
             let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, row_h));
             let add_r = Rect::from_min_size(
@@ -1468,46 +1472,41 @@ fn show_audio_import_panel(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let rbg = if is_active {
-                Color32::from_rgb(0x2E, 0x36, 0x39)
+                Color32::from_rgb(0x3B, 0x3B, 0x3B)
             } else if hovered {
-                Color32::from_rgb(0x3D, 0x3D, 0x40)
+                Color32::from_rgb(0x42, 0x42, 0x42)
             } else {
-                Color32::from_rgb(0x33, 0x33, 0x33)
+                Color32::from_rgb(0x3B, 0x3B, 0x3B)
             };
             ui.painter().rect_filled(rr, CornerRadius::same(8), rbg);
             if is_active {
                 ui.painter().rect_stroke(
                     rr,
                     CornerRadius::same(8),
-                    Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+                    Stroke::new(2.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
                     StrokeKind::Inside,
                 );
             }
 
-            // Left `32×32` `sound_icon_default` tile (`leftMargin: 8`, `radius: 4`).
+            // Left `32×32` `sound_icon_default` tile (`leftMargin: 8`, `radius: 4`, `#1E1E1E`).
             let icon_r = Rect::from_min_size(
                 Pos2::new((rr.min.x + 8.0).round(), (rr.center().y - 16.0).round()),
                 Vec2::splat(32.0),
             );
             paint_default_sound_icon(ui.painter(), icon_r);
-            if hovered || is_active {
+            if is_active {
                 paint_audio_play_pause_overlay(ui.painter(), icon_r, is_playing);
             }
 
             let text_x = icon_r.max.x + 8.0;
             let max_name_w = (add_r.min.x - text_x - 8.0).max(40.0);
-            let title_col = if is_active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                Color32::WHITE
-            };
             let name_disp = fit_label_ellipsis(
                 ui,
                 cleartype_text,
                 &item.file_name,
                 11.0,
                 CtWeight::SemiBold,
-                title_col,
+                Color32::WHITE,
                 rbg,
                 max_name_w,
             );
@@ -1517,7 +1516,7 @@ fn show_audio_import_panel(
                 &name_disp,
                 11.0,
                 CtWeight::SemiBold,
-                title_col,
+                Color32::WHITE,
                 rbg,
             );
             cleartype_text.paint_left_center_w(
@@ -1533,14 +1532,17 @@ fn show_audio_import_panel(
             paint_audio_row_add_button(ui.painter(), add_r, add_resp.hovered());
 
             if add_resp.clicked() || row_resp.double_clicked() {
+                any_row_hit = true;
                 add_item = Some((
                     item.path.clone(),
                     item.file_name.clone(),
                     item.duration_secs.max(0.5),
                 ));
             } else if row_resp.clicked() {
+                any_row_hit = true;
                 audition_item = Some(item.clone());
             } else if row_resp.secondary_clicked() {
+                any_row_hit = true;
                 if let Some(pos) = row_resp.interact_pointer_pos() {
                     open_ctx_menu = Some((item.id, pos));
                 }
@@ -1548,6 +1550,21 @@ fn show_audio_import_panel(
             ry += row_pitch;
         }
     });
+
+    // Clicking empty background inside `Audio > Import` below all rows deselects & stops audition
+    // (`MusicBaseNewItem.qml` lines 70-74: `!baseViewModel.selected => stopPlay()`).
+    if !any_row_hit
+        && ast.import_context_menu.is_none()
+        && audition.active_track_id.as_deref().is_some_and(|id| id.starts_with("local_audio_"))
+        && ui.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| list_r.contains(p) && p.y >= list_r.min.y + total_h - ast.import_scroll_y)
+        })
+    {
+        stop_audition(ui.ctx());
+    }
 
     if let Some((path, name, dur)) = add_item {
         add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
