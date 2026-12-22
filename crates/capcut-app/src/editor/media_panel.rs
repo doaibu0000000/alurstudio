@@ -6082,7 +6082,10 @@ pub(super) fn show_text_panel_content(
                         .or(Some(card_rect.center()));
                 }
                 if add_resp.clicked() || card_resp.double_clicked() {
-                    ui_state.default_text_card_selected = true;
+                    // CapCut 10.0 `ImportButton.qml` + `OnlineEffectItemView.qml`:
+                    // clicking `+` calls `baseViewModel.importClicked()` directly without selecting
+                    // the `Default text` card — ZERO cyan outline on the card.
+                    ui_state.default_text_card_selected = false;
                     ctx_menu_pos = None;
                     insert_default_text = true;
                 } else if card_resp.clicked() {
@@ -6092,7 +6095,7 @@ pub(super) fn show_text_panel_content(
                     i.pointer.primary_clicked()
                         && i.pointer
                             .interact_pos()
-                            .is_some_and(|p| content_rect.contains(p) && !card_rect.contains(p))
+                            .is_some_and(|p| !card_rect.contains(p))
                 }) {
                     ui_state.default_text_card_selected = false;
                 }
@@ -6110,24 +6113,15 @@ pub(super) fn show_text_panel_content(
                 let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
                 ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
 
-                if !ui_state.dragging_default_text {
-                    if ui_state.default_text_card_selected {
-                        // `CommonItemView.qml` L30-31: `borderColor: LVColor.Brand_Primary_Default`, `borderWidth: 1.5`.
-                        ui.painter().rect_stroke(
-                            card_rect,
-                            CornerRadius::same(8),
-                            Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                            StrokeKind::Inside,
-                        );
-                    } else if card_hovered {
-                        // Subtle hover edge (`Alpha8W_White_008` lifted slightly on pointer hover).
-                        ui.painter().rect_stroke(
-                            card_rect,
-                            CornerRadius::same(8),
-                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
-                            StrokeKind::Inside,
-                        );
-                    }
+                if !ui_state.dragging_default_text && ui_state.default_text_card_selected {
+                    // `CommonItemView.qml` L30-31: `borderColor: LVColor.Brand_Primary_Default`, `borderWidth: 1.5`.
+                    // Hovering without selection (`LVCollectionItemView.qml` `showBorder: false`) draws NO outline.
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
                 }
 
                 // Centered `"Default text"` label (`TextCreateInfoView2.qml` L33-45: `LVFont.SubtitleRegular12`, `white`).
@@ -6207,6 +6201,7 @@ pub(super) fn show_text_panel_content(
                             rbg,
                         );
                         if rresp.clicked() {
+                            ui_state.default_text_card_selected = false;
                             insert_default_text = true;
                             ctx_menu_pos = None;
                         }
