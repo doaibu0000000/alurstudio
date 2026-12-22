@@ -407,7 +407,8 @@ fn load_capcut_library_catalog() -> CapCutLibraryCatalog {
     };
 
     let dbs = list_capcut_ressdk_dbs(&cache_root);
-    let mut best_by_cat: Option<HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>>> = None;
+    let mut db_results: Vec<HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>>> = Vec::new();
+    let mut best_idx = 0usize;
     let mut best_score: (usize, usize) = (0, 0);
 
     for db_path in &dbs {
@@ -420,13 +421,36 @@ fn load_capcut_library_catalog() -> CapCutLibraryCatalog {
         let score = (populated_cats, total_items);
         if score > best_score {
             best_score = score;
-            best_by_cat = Some(candidate);
+            best_idx = db_results.len();
         }
+        db_results.push(candidate);
     }
 
-    let Some(mut by_category) = best_by_cat.filter(|_| best_score.1 > 0) else {
+    if best_score.1 == 0 || db_results.is_empty() {
         return build_fallback_catalog();
-    };
+    }
+
+    // Lead every category with the primary active profile DB's exact page-1 -> page-2 sequence,
+    // then backfill any additional unique plain playable MP4s / photos from secondary profile DBs.
+    let mut by_category: HashMap<MediaTreeChild, Vec<CapCutLibraryEntry>> = HashMap::new();
+    let mut seen_per_cat: HashMap<MediaTreeChild, HashSet<String>> = HashMap::new();
+    let order_indices: Vec<usize> = std::iter::once(best_idx)
+        .chain((0..db_results.len()).filter(|&i| i != best_idx))
+        .collect();
+    for db_i in order_indices {
+        let map = &db_results[db_i];
+        for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
+            if let Some(items) = map.get(&cat) {
+                let seen = seen_per_cat.entry(cat).or_default();
+                let out = by_category.entry(cat).or_default();
+                for item in items {
+                    if seen.insert(item.effect_id.clone()) {
+                        out.push(item.clone());
+                    }
+                }
+            }
+        }
+    }
 
     // Ensure any category that happens to have 0 cached items locally still has fallback items
     // so no Library tab ever looks broken.
@@ -765,7 +789,9 @@ pub(super) fn parse_effect_item_list(
             continue;
         };
 
-        let (cover_path, media_path, detected_kind) = if let Some(idx) = cache_index {
+        let effect_type = extract_json_f32(obj, "effect_type").map(|v| v.round() as i32);
+
+        let (cover_path, media_path, kind) = if let Some(idx) = cache_index {
             let cover_urls = extract_cover_urls(obj);
             let cov = idx.resolve_plain_cover(&cover_urls);
             let h = md5_hex(effect_id.as_bytes());
@@ -778,18 +804,41 @@ pub(super) fn parse_effect_item_list(
                 Some((p, k)) => (Some(p), Some(k)),
                 None => (None, None),
             };
-            if cov.is_none() && mp.is_none() {
-                continue;
+            let resolved_kind = match effect_type {
+                Some(5) => MediaAssetKind::Video,
+                Some(9) => MediaAssetKind::Photo,
+                _ => dk.unwrap_or(MediaAssetKind::Photo),
+            };
+            // Strict Option-1 playability filter:
+            // - Videos MUST have a real, plain, unencrypted standard `.mp4` file in
+            //   `Cache\onlineMaterial\` (never substitute a static cover image for a protected
+            //   `bdve`/`crpt` video container).
+            // - Photos MUST have a real plain image (`Cache\onlineMaterial\` or `Cache\image\`).
+            match resolved_kind {
+                MediaAssetKind::Video => {
+                    if dk != Some(MediaAssetKind::Video) || mp.is_none() {
+                        continue;
+                    }
+                }
+                MediaAssetKind::Photo => {
+                    if mp.is_none() && cov.is_none() {
+                        continue;
+                    }
+                }
+                MediaAssetKind::Audio => continue,
             }
-            (cov, mp, dk)
+            (cov, mp, resolved_kind)
         } else {
-            (None, None, None)
+            let resolved_kind = match effect_type {
+                Some(5) => MediaAssetKind::Video,
+                _ => MediaAssetKind::Photo,
+            };
+            (None, None, resolved_kind)
         };
 
         let title = extract_json_string(obj, "title")
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| format!("Stock {effect_id}"));
-        let effect_type = extract_json_f32(obj, "effect_type").map(|v| v.round() as i32);
         let commercial_free = extract_json_bool(obj, "is_business").unwrap_or(false);
         let is_vip = obj.contains("\"is_vip\":true")
             || obj.contains("\\\"is_vip\\\":true")
@@ -799,12 +848,6 @@ pub(super) fn parse_effect_item_list(
             .filter(|a| a.is_finite() && *a > 0.1 && *a < 10.0)
             .unwrap_or(1.5);
         let cat_ids = extract_json_id_array(obj, "category_ids");
-
-        let kind = match effect_type {
-            Some(5) => MediaAssetKind::Video,
-            Some(9) => MediaAssetKind::Photo,
-            _ => detected_kind.unwrap_or(MediaAssetKind::Photo),
-        };
 
         let video_obj = extract_json_subobject(obj, "video");
         let video_dur_int = video_obj
@@ -849,10 +892,9 @@ pub(super) fn parse_effect_item_list(
 
         if kind == MediaAssetKind::Video
             && let Some(ref p) = media_path
-            && (duration_secs <= 0.05 || width == 0 || height == 0)
             && let Some((d, w, h, f)) = media::parse_mp4_header(p)
         {
-            if duration_secs <= 0.05 && d > 0.05 {
+            if d > 0.05 {
                 duration_secs = d;
             }
             if badge_duration_secs == 0 && d > 0.05 {
@@ -1147,8 +1189,8 @@ mod tests {
 
         if catalog.from_live_capcut_cache {
             assert!(
-                catalog.total_category_entries() >= 500,
-                "expected full live CapCut Library catalog (>=500 entries across 9 categories), got {}",
+                catalog.total_category_entries() >= 180,
+                "expected full playable CapCut Library catalog (>=180 playable videos + photos across 9 categories), got {}",
                 catalog.total_category_entries()
             );
             assert_eq!(trending[0].title, "Adorable asian baby boy");
@@ -1158,19 +1200,30 @@ mod tests {
                 "Trending[0] must resolve to a plain local Cache\\image cover file"
             );
 
-            // Verify exact CapCut category lead items & integer duration badges from the 18 screenshots.
+            // Verify Christmas&New Year lead video (`321`, `00:04`) is a real plain playable MP4
+            // and decodes distinct moving frames at two different timestamps!
             let xmas = catalog.entries_for(MediaTreeChild::ChristmasNewYear);
+            assert_eq!(xmas[0].kind, MediaAssetKind::Video);
             assert_eq!(xmas[0].format_duration_badge(), "00:04");
-            assert_eq!(xmas[1].format_duration_badge(), "00:15");
-            let gs = catalog.entries_for(MediaTreeChild::GreenScreen);
-            assert_eq!(gs[0].format_duration_badge(), "00:16");
-            assert!(gs[0].is_vip);
-            let bg = catalog.entries_for(MediaTreeChild::Background);
-            assert_eq!(bg[0].format_duration_badge(), "00:14");
-            let life = catalog.entries_for(MediaTreeChild::Life);
-            assert_eq!(life[0].format_duration_badge(), "00:25");
+            let xmas_mp4 = xmas[0]
+                .media_path
+                .as_deref()
+                .expect("Christmas&New Year[0] must point to a real plain MP4 file");
+            assert_eq!(
+                classify_plain_standard_media_file(xmas_mp4),
+                Some(MediaAssetKind::Video)
+            );
+            let f_early = media::decode_video_frame_at(xmas_mp4, 0.2, Some((160, 90)))
+                .expect("Live Library MP4 must decode frame at 0.2s");
+            let f_mid = media::decode_video_frame_at(xmas_mp4, 2.0, Some((160, 90)))
+                .expect("Live Library MP4 must decode frame at 2.0s");
+            assert!(f_early.width > 0 && f_early.height > 0);
+            assert_ne!(
+                f_early.rgba, f_mid.rgba,
+                "Live Library MP4 must advance moving video frames across playback timestamps"
+            );
 
-            // Verify live WebP/JPEG cover decodes cleanly via WIC/FFmpeg into non-empty RGBA!
+            // Verify live WebP/JPEG cover decodes cleanly via WIC/FFmpeg into non-empty RGBA.
             let decoded_cover = decode_library_thumbnail_rgba(
                 xmas[0].cover_path.as_deref(),
                 xmas[0].media_path.as_deref(),
@@ -1180,15 +1233,37 @@ mod tests {
             let (cw, ch, crgba) = decoded_cover.expect("Live CapCut cover must decode to RGBA");
             assert!(cw > 0 && ch > 0 && crgba.len() == cw * ch * 4);
 
+            // Strict Option-1 invariant: EVERY Video entry across all 9 categories MUST back onto
+            // a real plain unencrypted MP4 file (zero cover-only static fake videos, zero bdve/crpt).
+            let mut total_playable_videos = 0usize;
             for &(cat, _) in CAPCUT_LIBRARY_CATEGORIES {
                 let items = catalog.entries_for(cat);
-                let real_visuals = items.iter().filter(|e| e.has_local_visual()).count();
-                assert_eq!(
-                    real_visuals,
-                    items.len(),
-                    "Every live entry in {cat:?} must have a real plain local cover or media file"
-                );
+                for e in items {
+                    assert!(
+                        e.has_local_visual(),
+                        "Every live entry in {cat:?} must have a real plain local visual"
+                    );
+                    if e.kind == MediaAssetKind::Video {
+                        let mp4 = e.media_path.as_deref().unwrap_or_else(|| {
+                            panic!(
+                                "Library Video '{}' ({}) in {cat:?} must have a real plain MP4 path",
+                                e.title, e.effect_id
+                            )
+                        });
+                        assert_eq!(
+                            classify_plain_standard_media_file(mp4),
+                            Some(MediaAssetKind::Video),
+                            "Library Video '{}' must be a plain unencrypted MP4",
+                            e.title
+                        );
+                        total_playable_videos += 1;
+                    }
+                }
             }
+            assert!(
+                total_playable_videos >= 140,
+                "Expected >=140 real playable MP4 videos across all 9 categories, got {total_playable_videos}"
+            );
         } else {
             assert_eq!(trending[0].title, "Adorable asian baby boy");
         }
