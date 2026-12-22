@@ -601,15 +601,22 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 .quick_tools
                 .vocal_isolation
                 .then_some(clip.quick_tools.vocal_isolation_keep);
-            let enhanced_wav = ui_state
-                .filter(|_| clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some())
-                .and_then(|ui| {
+            let processed_wav = ui_state.and_then(|ui| {
+                if clip.quick_tools.reduce_noise {
+                    let rn_sig = clip.reduce_noise_signature(&asset.path);
+                    if let Some(p) = ui.reduce_noise_cache.get(&rn_sig).filter(|p| p.is_file()) {
+                        return Some(p);
+                    }
+                }
+                if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
                     let sig = clip.enhance_voice_signature(&asset.path);
-                    ui.enhance_voice_cache
-                        .get(&sig)
-                        .filter(|p| p.is_file())
-                });
-            let (path, trim_in_secs, trim_out_secs) = if let Some(wav_path) = enhanced_wav {
+                    if let Some(p) = ui.enhance_voice_cache.get(&sig).filter(|p| p.is_file()) {
+                        return Some(p);
+                    }
+                }
+                None
+            });
+            let (path, trim_in_secs, trim_out_secs) = if let Some(wav_path) = processed_wav {
                 (
                     wav_path.to_string_lossy().into_owned(),
                     0.0,

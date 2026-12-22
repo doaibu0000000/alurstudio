@@ -33358,3 +33358,81 @@ fn capcut_10_enhance_voice_timeline_pill_task_center_playback_wav_and_export() {
     ui_st.stop_playback();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn capcut_10_reduce_noise_playback_wav_waveform_and_export_parity() {
+    let tmp = std::env::temp_dir().join(format!(
+        "alurstudio_rnoise_integ_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let orig_wav = tmp.join("orig_noisy.wav");
+    let rn_cached_wav = tmp.join("rnoise_cached.wav");
+    let _ = std::fs::write(&orig_wav, vec![0u8; 256]);
+    let _ = std::fs::write(&rn_cached_wav, vec![0u8; 256]);
+
+    let mut st = EditorWorkspaceState::new_project("ReduceNoiseInteg", "C:/Drafts");
+    let aid = st.add_imported_media(
+        orig_wav.to_string_lossy().into_owned(),
+        "NoisyClip".into(),
+        MediaAssetKind::Audio,
+        30.0,
+        0,
+        0,
+        0.0,
+        "06:28:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(aid, 0.0, 1.0, "06:28:01".into())
+        .expect("audio clip added");
+    st.selected_timeline_clip_id = Some(cid);
+    st.timeline_clips[0].trim_in_secs = 2.0;
+    st.timeline_clips[0].trim_out_secs = 14.0;
+
+    let mut ui_st = EditorUiState::default();
+    assert!(st.set_selected_clip_reduce_noise(true));
+    let rn_sig = st.timeline_clips[0].reduce_noise_signature(&orig_wav.to_string_lossy());
+    ui_st.reduce_noise_cache.insert(rn_sig, rn_cached_wav.clone());
+
+    // 1. Live playback substitutes cached Reduce noise WAV with `trim_in=0.0, trim_out=12.0`.
+    let specs = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert_eq!(specs.len(), 1);
+    assert_eq!(std::path::PathBuf::from(&specs[0].path), rn_cached_wav);
+    assert!((specs[0].trim_in_secs - 0.0).abs() < 1e-4);
+    assert!((specs[0].trim_out_secs - 12.0).abs() < 1e-4);
+
+    // 2. Unchecking Reduce noise reverts live playback back to original audio & trim immediately.
+    assert!(st.set_selected_clip_reduce_noise(false));
+    let specs_off = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert_eq!(std::path::PathBuf::from(&specs_off[0].path), orig_wav);
+    assert!((specs_off[0].trim_in_secs - 2.0).abs() < 1e-4);
+
+    // 3. Re-enable and verify Export snapshot carries fallback `-af` when uncached AND mounts
+    //    exact cached neural WAV (`enhanced_audio_path`) once present on disk.
+    assert!(st.set_selected_clip_reduce_noise(true));
+    let snap_fb = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert!(
+        snap_fb.clip_basic_fx[0]
+            .inline_af_filters
+            .iter()
+            .any(|f| f.contains("afftdn=")),
+        "uncached Reduce noise export must include fallback afftdn filter"
+    );
+
+    let disk_rn = reduce_noise_worker::reduce_noise_cache_path(rn_sig);
+    if let Some(p) = disk_rn.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&disk_rn, vec![0u8; 256]);
+    let snap_disk = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(
+        snap_disk.clip_basic_fx[0].enhanced_audio_path.as_ref(),
+        Some(&disk_rn),
+        "cached neural Reduce noise WAV must be mounted directly on Export"
+    );
+    assert!(snap_disk.clip_basic_fx[0].inline_af_filters.is_empty());
+
+    let _ = std::fs::remove_file(&disk_rn);
+    ui_st.stop_playback();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

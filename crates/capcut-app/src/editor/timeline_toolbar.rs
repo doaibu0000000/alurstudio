@@ -842,7 +842,12 @@ pub(super) fn show_left_toolbar_hover_popup(
                         if resp.clicked() {
                             match idx {
                                 0 => {
-                                    let _ = state.mutate_selected_clip_quick_tools(true, |q| q.reduce_noise = !q.reduce_noise);
+                                    let next = !state.selected_clip_audio_basic_snapshot().reduce_noise;
+                                    if state.set_selected_clip_reduce_noise(next) {
+                                        if state.is_playing && ui_state.timeline_playback.is_some() {
+                                            super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                                        }
+                                    }
                                 }
                                 1 => {
                                     let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
@@ -1006,6 +1011,13 @@ pub(super) fn show_left_toolbar_hover_popup(
                         } else if matches!(item, TimelineLeftItem::EnhanceVoice) {
                             let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
                             if state.set_selected_clip_enhance_voice(next) {
+                                if state.is_playing && ui_state.timeline_playback.is_some() {
+                                    super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                                }
+                            }
+                        } else if matches!(item, TimelineLeftItem::ReduceNoise) {
+                            let next = !state.selected_clip_audio_basic_snapshot().reduce_noise;
+                            if state.set_selected_clip_reduce_noise(next) {
                                 if state.is_playing && ui_state.timeline_playback.is_some() {
                                     super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
                                 }
