@@ -669,6 +669,8 @@ pub struct EditorUiState {
     media_marquee: Option<MediaMarqueeState>,
     /// Computed CapCut timeline drop target (main-track placeholder vs above-track cyan insert line).
     pending_timeline_drop: Option<TimelineDragTarget>,
+    /// Snapped Timeline drop start time (seconds) while dragging `Default text` or a Text panel item.
+    pending_text_drop_secs: Option<f64>,
     /// Timeline clip id driving the active `VideoPlaybackEngine` (`None` = Media bin preview).
     pub playback_clip_id: Option<u64>,
     /// Last requested paused Timeline still decode `(clip_id, phys_w, phys_h, src_ms)`.
@@ -2024,14 +2026,18 @@ pub fn show_editor_workspace(
             )
         });
         let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
-        let over_media = pointer.is_some_and(|p| rects.media.contains(p));
         if cancel {
             ui_state.dragging_default_text = false;
+            ui_state.pending_text_drop_secs = None;
         } else if released {
             ui_state.dragging_default_text = false;
+            ui_state.default_text_card_selected = false;
+            let snapped_drop = ui_state.pending_text_drop_secs.take();
             if over_timeline {
                 let was_empty = !state.has_any_timeline_content();
-                let drop_secs = if was_empty {
+                let drop_secs = if let Some(s) = snapped_drop {
+                    s.max(0.0)
+                } else if was_empty {
                     0.0
                 } else if let Some(p) = pointer {
                     let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
@@ -2057,25 +2063,20 @@ pub fn show_editor_workspace(
                 }
             }
         } else {
-            if over_timeline || over_media {
-                ui.ctx().set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            // Exact CapCut 10.0 drag feedback (`media_1797901335517_42446ebf.png` & `fecb22e6.png`):
+            // - Outside Timeline drop zone: red `⊘` forbidden cursor + floating `86×86` cyan-bordered
+            //   `"Default text"` card snapshot anchored at bottom-center.
+            // - Over Timeline drop zone: `DragCopyCursor` (`arrow + [+]`) + NO floating card (Timeline
+            //   renders the live terracotta `"Default text"` bar + horizontal cyan track-insertion line).
+            if over_timeline {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
             } else {
-                ui.ctx().set_cursor_image(None);
-                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
-            }
-            if let Some(p) = pointer {
-                let pill_r = Rect::from_center_size(p + Vec2::new(14.0, 14.0), Vec2::new(84.0, 24.0));
-                let fill = Color32::from_rgb(0x9C, 0x49, 0x37);
-                ui.painter().rect_filled(pill_r, CornerRadius::same(4), fill);
-                cleartype_text.paint_center_w(
-                    ui,
-                    pill_r.center().round(),
-                    "Default text",
-                    10.5,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    fill,
-                );
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_forbidden.clone()));
+                if let Some(p) = pointer {
+                    paint_default_text_drag_preview(ui, p, "Default text", cleartype_text);
+                }
             }
             ui.ctx().request_repaint();
         }
@@ -2097,13 +2098,16 @@ pub fn show_editor_workspace(
             )
         });
         let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
-        let over_media = pointer.is_some_and(|p| rects.media.contains(p));
         if cancel {
             ui_state.dragging_text_item = None;
+            ui_state.pending_text_drop_secs = None;
         } else if released {
             ui_state.dragging_text_item = None;
+            let snapped_drop = ui_state.pending_text_drop_secs.take();
             if over_timeline {
-                let drop_secs = if let Some(p) = pointer {
+                let drop_secs = if let Some(s) = snapped_drop {
+                    s.max(0.0)
+                } else if let Some(p) = pointer {
                     let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
                     let header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
                     let origin_x = effective_timeline_rect.min.x + header_w + left_margin - ui_state.timeline_scroll_x;
@@ -2121,45 +2125,15 @@ pub fn show_editor_workspace(
                 );
             }
         } else {
-            if over_timeline || over_media {
-                ui.ctx().set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            if over_timeline {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
             } else {
-                ui.ctx().set_cursor_image(None);
-                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
-            }
-            if let Some(p) = pointer {
-                let fill = Color32::from_rgb(0x9C, 0x49, 0x37);
-                let label = payload.label();
-                let label_w = cleartype_text.measure_width(
-                    ui,
-                    label,
-                    10.5,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    fill,
-                );
-                let pill_w = (label_w + 20.0).clamp(84.0, 160.0).round();
-                let pill_r = Rect::from_center_size(p + Vec2::new(14.0, 14.0), Vec2::new(pill_w, 24.0));
-                ui.painter().rect_filled(pill_r, CornerRadius::same(4), fill);
-                let disp = text_yours_ui::fit_label_ellipsis(
-                    ui,
-                    cleartype_text,
-                    label,
-                    10.5,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    fill,
-                    pill_w - 14.0,
-                );
-                cleartype_text.paint_center_w(
-                    ui,
-                    pill_r.center().round(),
-                    &disp,
-                    10.5,
-                    CtWeight::Medium,
-                    Color32::WHITE,
-                    fill,
-                );
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_forbidden.clone()));
+                if let Some(p) = pointer {
+                    paint_default_text_drag_preview(ui, p, payload.label(), cleartype_text);
+                }
             }
             ui.ctx().request_repaint();
         }
