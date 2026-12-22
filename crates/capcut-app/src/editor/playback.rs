@@ -591,7 +591,7 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
             {
                 0.0
             } else {
-                clip.volume_linear_gain()
+                clip.effective_audio_gain_at(state.timeline_playhead_secs)
             };
             let vocal_isolation = clip
                 .quick_tools
@@ -613,8 +613,12 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
     specs
 }
 
-/// Collects live `(clip_id, linear_gain)` pairs respecting per-track mute, hide, and per-clip volume dB.
-pub(super) fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u64, f32)> {
+/// Collects live `(clip_id, linear_gain)` pairs at `playhead_secs`, respecting per-track
+/// mute/hide, `Audio > Basic` enable state, interpolated Volume keyframes, and Fade in/out ramps.
+pub(super) fn build_timeline_live_gains_at(
+    state: &EditorWorkspaceState,
+    playhead_secs: f64,
+) -> Vec<(u64, f32)> {
     state
         .timeline_clips
         .iter()
@@ -627,11 +631,16 @@ pub(super) fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u6
             {
                 0.0
             } else {
-                clip.volume_linear_gain()
+                clip.effective_audio_gain_at(playhead_secs)
             };
             (clip.id, gain)
         })
         .collect()
+}
+
+/// Collects live `(clip_id, linear_gain)` pairs at `state.timeline_playhead_secs`.
+pub(super) fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u64, f32)> {
+    build_timeline_live_gains_at(state, state.timeline_playhead_secs)
 }
 
 /// Builds a 1:1 physical-pixel Lanczos-3 video stream spec for a `Video` Timeline clip,
@@ -807,7 +816,7 @@ pub(super) fn drive_timeline_playback(
                 .map(|spec| (t, spec))
         })
         .collect();
-    let mut live_gains = build_timeline_live_gains(state);
+    let mut live_gains = build_timeline_live_gains_at(state, clock_secs);
     if ui_state.voiceover_dialog.should_mute_project_audio() {
         for (_, gain) in &mut live_gains {
             *gain = 0.0;

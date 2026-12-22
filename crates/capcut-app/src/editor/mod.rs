@@ -1774,7 +1774,9 @@ pub fn show_editor_workspace(
         if is_selected_audio {
             // Standalone CapCut 10.0 `DraftInspectorAudio.qml` (`Basic | Voice changer | Speed`,
             // verified `f_126`, `f_130`, `f_202`) replaces `Details` when an Audio clip is selected.
-            let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
+            let audio_basic_before = state
+                .selected_timeline_clip()
+                .map(|c| (c.volume_db, c.meta.audio_basic.clone()));
             crate::inspector_audio::show_audio_inspector_panel(
                 ui,
                 rects.details,
@@ -1783,7 +1785,11 @@ pub fn show_editor_workspace(
                 editor_icons,
                 cleartype_text,
             );
-            if state.selected_timeline_clip().map(|c| c.volume_db) != vol_before {
+            if state
+                .selected_timeline_clip()
+                .map(|c| (c.volume_db, c.meta.audio_basic.clone()))
+                != audio_basic_before
+            {
                 sync_track_live_audio(state, ui_state);
             }
         } else {
@@ -1802,7 +1808,9 @@ pub fn show_editor_workspace(
             let auto_removal_phase = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.auto_removal_progress.get(cid).copied());
-            let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
+            let audio_basic_before = state
+                .selected_timeline_clip()
+                .map(|c| (c.volume_db, c.meta.audio_basic.clone()));
             let fb = video_inspector::show_video_inspector_panel(
                 ui,
                 rects.details,
@@ -1816,7 +1824,11 @@ pub fn show_editor_workspace(
                 editor_icons,
                 cleartype_text,
             );
-            if state.selected_timeline_clip().map(|c| c.volume_db) != vol_before {
+            if state
+                .selected_timeline_clip()
+                .map(|c| (c.volume_db, c.meta.audio_basic.clone()))
+                != audio_basic_before
+            {
                 sync_track_live_audio(state, ui_state);
             }
             if fb.pause_playback && state.is_playing {

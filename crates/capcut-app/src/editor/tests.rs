@@ -33009,3 +33009,123 @@ fn capcut_10_media_yours_favorites_and_my_presets_guide_modal_sort_and_apply_mat
         "Clicking [+] on saved preset card in My presets must apply Audio volume to selected clip"
     );
 }
+
+#[test]
+fn capcut_10_timeline_audio_fade_ramps_volume_kf_diamonds_and_live_gains() {
+    let mut st = EditorWorkspaceState::new_project("audio_basic_timeline", "C:/Drafts");
+    let aid = st.add_imported_media(
+        "C:/Audio/Extracted20261222-2.wav".into(),
+        "Extracted20261222-2".into(),
+        MediaAssetKind::Audio,
+        10.0,
+        0,
+        0,
+        30.0,
+        "20:00:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(aid, 0.0, 1.0, "20:00:01".into())
+        .expect("audio clip added");
+    st.selected_timeline_clip_id = Some(cid);
+
+    // Add Fade in = 2.0s, Fade out = 2.0s, and two Volume keyframes (0.0s -> -6.0dB, 6.0s -> +6.0dB).
+    assert!(st.set_selected_clip_fade_in_secs(2.0, true));
+    assert!(st.set_selected_clip_fade_out_secs(2.0, true));
+    st.timeline_playhead_secs = 0.0;
+    assert!(st.set_selected_clip_volume_db(-6.0, true));
+    assert!(st.toggle_selected_clip_volume_keyframe());
+    st.timeline_playhead_secs = 6.0;
+    // Auto-upserts 2nd keyframe at 6.0s because volume_keyframes is active!
+    assert!(st.set_selected_clip_volume_db(6.0, true));
+    assert_eq!(
+        st.selected_timeline_clip()
+            .unwrap()
+            .meta
+            .audio_basic
+            .volume_keyframes
+            .len(),
+        2
+    );
+
+    let gain_at = |s: &EditorWorkspaceState, t: f64| -> f32 {
+        build_timeline_live_gains_at(s, t)
+            .into_iter()
+            .find(|(id, _)| *id == cid)
+            .map(|(_, g)| g)
+            .unwrap()
+    };
+
+    // 1. Live gain respects Fade in ramp (`0.0s` -> 0.0, `1.0s` -> 0.5 * interpolated volume gain),
+    //    interpolated Volume keyframes (`3.0s` -> ~0.0dB = 1.0, `6.0s` -> +6.0dB ~ 1.995),
+    //    and Fade out ramp (`9.0s` -> 0.5 * +6dB, `10.0s` -> 0.0).
+    assert!(gain_at(&st, 0.0) < 1e-4, "Fade-in at t=0.0s must silence audio");
+    let g_mid = gain_at(&st, 3.0);
+    assert!(
+        (g_mid - 1.0).abs() < 0.03,
+        "Midpoint between -6dB@0s and +6dB@6s should be ~0dB (1.0x), got {g_mid}"
+    );
+    let g_kf2 = gain_at(&st, 6.0);
+    assert!(
+        (g_kf2 - 10.0_f32.powf(6.0 / 20.0)).abs() < 0.03,
+        "At t=6.0s keyframe (+6dB) gain should be ~1.995, got {g_kf2}"
+    );
+    let g_fadeout_mid = gain_at(&st, 9.0);
+    assert!(
+        (g_fadeout_mid - g_kf2 * 0.5).abs() < 0.05,
+        "Midway through 2s fade-out (t=9.0s) gain should be half of +6dB, got {g_fadeout_mid}"
+    );
+    assert!(gain_at(&st, 10.0) < 1e-4, "Fade-out at clip end (t=10.0s) must reach 0.0");
+
+    // 2. Unchecking `Audio > Basic` bypasses Volume keyframes and Fade ramps back to neutral 1.0 (0.0dB).
+    assert!(st.set_selected_clip_audio_basic_enabled(false));
+    assert!((gain_at(&st, 0.0) - 1.0).abs() < 1e-4);
+    assert!((gain_at(&st, 6.0) - 1.0).abs() < 1e-4);
+    assert!(st.set_selected_clip_audio_basic_enabled(true));
+
+    // 3. Headless Timeline render paints Fade in/out ramps + cyan/white Volume keyframe diamonds with zero panics.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_waveforms.insert(aid, vec![0.65; 128]);
+    st.timeline_playhead_secs = 6.0; // Sits directly on 2nd Volume keyframe -> cyan diamond!
+
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+        time: Some(1.0),
+        ..Default::default()
+    };
+    raw.focused = true;
+    let mut out = ctx.run_ui(raw, |ui| {
+        let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+        show_timeline_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+
+    let brand_cyan = rgb(EditorPalette::BRAND_CYAN);
+    let mut cyan_diamonds = 0usize;
+    let mut white_diamonds = 0usize;
+    let mut fade_triangles = 0usize;
+    for cs in &out.shapes {
+        if let egui::Shape::Path(path) = &cs.shape {
+            if path.closed && path.points.len() == 4 {
+                if path.fill == brand_cyan {
+                    cyan_diamonds += 1;
+                } else if path.fill == Color32::WHITE {
+                    white_diamonds += 1;
+                }
+            } else if path.closed && path.points.len() == 3 && path.fill == Color32::from_rgba_unmultiplied(0, 0, 0, 92) {
+                fade_triangles += 1;
+            }
+        }
+    }
+    assert!(
+        fade_triangles >= 2,
+        "Timeline must render both Fade-in and Fade-out ramp triangles, got {fade_triangles}"
+    );
+    assert!(
+        cyan_diamonds >= 1 && white_diamonds >= 1,
+        "Timeline must render 1 cyan (at playhead) and 1 white (inactive) Volume keyframe diamond; got cyan={cyan_diamonds}, white={white_diamonds}"
+    );
+    ui_st.stop_playback();
+}

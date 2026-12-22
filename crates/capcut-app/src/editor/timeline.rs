@@ -2246,7 +2246,11 @@ pub(super) fn show_timeline_clips_pass(
             && wave_rect.height() >= 4.0
             && clip_rect.width() >= 16.0
         {
-            let cur_vol_y = wave_rect.min.y + volume_db_to_y(live_clip.volume_db, wave_rect.height());
+            let cur_vol_y = wave_rect.min.y
+                + volume_db_to_y(
+                    live_clip.effective_volume_db_at(state.timeline_playhead_secs),
+                    wave_rect.height(),
+                );
             let vol_hit = Rect::from_min_max(
                 Pos2::new(clip_rect.min.x + 6.0, cur_vol_y - 3.0),
                 Pos2::new(clip_rect.max.x - 6.0, cur_vol_y + 3.0),
@@ -2378,10 +2382,24 @@ pub(super) fn show_timeline_clips_pass(
                 cleartype_text,
             );
             // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L124-127, L3014-3142;
-            // `MainTimeLineSegmentAudio.qml` L958: `clip_top + 21px` for Audio, `clip_bot - 16px` for Video).
+            // `MainTimeLineSegmentAudio.qml` L958: `clip_top + 21px` for Audio, `clip_bot - 16px` for Video),
+            // shifted inward by active `fade_in_secs` / `fade_out_secs` when `Audio > Basic` is enabled.
             if clip_hovered && has_audio_strip && !track_locked && clip_rect.width() >= 24.0 {
                 let anchor_y = compute_fade_anchor_y_for_clip(clip_rect, is_audio_only);
-                for ax in [clip_rect.min.x + 5.0, clip_rect.max.x - 5.0] {
+                let (fin_px, fout_px) = if live_clip.meta.audio_basic.basic_enabled {
+                    let max_fade = live_clip.max_fade_duration_secs();
+                    (
+                        live_clip.meta.audio_basic.fade_in_secs.clamp(0.0, max_fade) * px_per_sec,
+                        live_clip.meta.audio_basic.fade_out_secs.clamp(0.0, max_fade) * px_per_sec,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                let left_ax = (clip_rect.min.x + 5.0 + fin_px)
+                    .clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
+                let right_ax = (clip_rect.max.x - 5.0 - fout_px)
+                    .clamp(clip_rect.min.x + 5.0, clip_rect.max.x - 5.0);
+                for ax in [left_ax, right_ax] {
                     let center = Pos2::new(ax.round(), anchor_y);
                     ui.painter().circle_filled(center, 4.0, Color32::WHITE);
                     ui.painter()
@@ -2416,6 +2434,47 @@ pub(super) fn show_timeline_clips_pass(
                         Color32::WHITE
                     };
                     ui.painter().add(egui::Shape::convex_polygon(
+                        pts,
+                        fill,
+                        Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x18)),
+                    ));
+                }
+            }
+            // CapCut 10.0 `KFTypeVolume` keyframe diamond markers along `SegmentKeyFrameAudioLine`:
+            // solid `#00C1CD` cyan when playhead sits on the keyframe, crisp white diamond otherwise.
+            if has_audio_strip
+                && !live_clip.meta.audio_basic.volume_keyframes.is_empty()
+                && wave_rect.height() >= 4.0
+            {
+                let local_playhead = live_clip.local_offset_secs(state.timeline_playhead_secs);
+                let playhead_in_clip = state.timeline_playhead_secs >= live_clip.start_secs - 1e-4
+                    && state.timeline_playhead_secs <= live_clip.end_secs() + 1e-4;
+                let kf_painter = ui.painter().with_clip_rect(vis);
+                for kf in &live_clip.meta.audio_basic.volume_keyframes {
+                    let kx = (clip_rect.min.x + (kf.offset_secs as f32) * px_per_sec)
+                        .clamp(clip_rect.min.x + 4.0, clip_rect.max.x - 4.0)
+                        .round();
+                    let ky = (wave_rect.min.y + volume_db_to_y(kf.value, wave_rect.height()))
+                        .clamp(wave_rect.min.y + 4.0, wave_rect.max.y - 4.0)
+                        .round();
+                    let active = playhead_in_clip
+                        && (kf.offset_secs - local_playhead).abs()
+                            <= capcut_core::editor::KEYFRAME_TIME_EPS_SECS;
+                    let d = 4.0_f32;
+                    let pts = vec![
+                        Pos2::new(kx, ky - d),
+                        Pos2::new(kx + d, ky),
+                        Pos2::new(kx, ky + d),
+                        Pos2::new(kx - d, ky),
+                    ];
+                    let fill = if !live_clip.meta.audio_basic.basic_enabled {
+                        Color32::from_rgb(0x8E, 0x8E, 0x93)
+                    } else if active {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::WHITE
+                    };
+                    kf_painter.add(egui::Shape::convex_polygon(
                         pts,
                         fill,
                         Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x18)),
@@ -5794,7 +5853,16 @@ pub(super) fn paint_timeline_clip(
         let vis_wave = wave.intersect(ui.clip_rect());
         if vis_wave.is_positive() {
             let wpainter = ui.painter().with_clip_rect(vis_wave);
-            let gain = clip.volume_linear_gain();
+            let ab = &clip.meta.audio_basic;
+            let dynamic_gain = ab.basic_enabled
+                && (ab.fade_in_secs > 1e-4
+                    || ab.fade_out_secs > 1e-4
+                    || !ab.volume_keyframes.is_empty());
+            let constant_gain = if ab.basic_enabled {
+                clip.volume_linear_gain()
+            } else {
+                1.0
+            };
             if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
                 let bar_alpha = if track_muted { 77 } else { 255 };
                 let normal_base = if is_audio_only {
@@ -5825,10 +5893,11 @@ pub(super) fn paint_timeline_clip(
                 let start_step = (((vis_wave.min.x - wave.min.x - 1.0) / 2.0).floor().max(0.0)) as u32;
                 let mut dx = 1.0 + (start_step as f32) * 2.0;
                 let dx_end = (vis_wave.max.x - wave.min.x).min(wave.width() - 1.0);
+                let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
                 let mut wave_mesh = egui::Mesh::default();
                 while dx < dx_end {
-                    let t0 = clip.trim_in_secs + f64::from(dx / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
-                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
+                    let t0 = clip.trim_in_secs + f64::from(dx / safe_pps);
+                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / safe_pps);
                     let f0 = (t0 / dur_src).clamp(0.0, 0.999999);
                     let f1 = (t1 / dur_src).clamp(f0, 1.0);
                     let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
@@ -5841,7 +5910,13 @@ pub(super) fn paint_timeline_clip(
                             raw_peak = p;
                         }
                     }
-                    let (teal_h, orange_h, red_h) = compute_waveform_bar_zones(raw_peak * gain, strip_h);
+                    let bar_gain = if dynamic_gain {
+                        let bar_tl_secs = clip.start_secs + f64::from((dx + 0.5) / safe_pps);
+                        clip.effective_audio_gain_at(bar_tl_secs)
+                    } else {
+                        constant_gain
+                    };
+                    let (teal_h, orange_h, red_h) = compute_waveform_bar_zones(raw_peak * bar_gain, strip_h);
                     let x = (wave.min.x + dx).round();
                     if teal_h >= 1.0 {
                         let y_top = base_y - teal_h;
@@ -5876,12 +5951,78 @@ pub(super) fn paint_timeline_clip(
                 }
             }
             if asset.kind != MediaAssetKind::Photo {
-                // `SegmentKeyFrameAudioLine`: 1px white horizontal line (`opacity: 0.3` idle, `1.0` hover/drag).
-                let line_y = (wave.min.y + volume_db_to_y(clip.volume_db, wave.height()))
-                    .clamp(wave.min.y + 0.5, wave.max.y - 0.5);
+                // Fade-in / Fade-out visual ramp overlay (`AudioFadeView`): subtle dark veil + white ramp line.
+                if ab.basic_enabled {
+                    let max_fade = clip.max_fade_duration_secs();
+                    let fin_w = (ab.fade_in_secs.clamp(0.0, max_fade) * px_per_sec)
+                        .clamp(0.0, wave.width());
+                    let fout_w = (ab.fade_out_secs.clamp(0.0, max_fade) * px_per_sec)
+                        .clamp(0.0, wave.width());
+                    let fade_shade = Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 92);
+                    let fade_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 195));
+                    if fin_w >= 1.5 {
+                        wpainter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(wave.min.x, wave.min.y),
+                                Pos2::new(wave.min.x + fin_w, wave.min.y),
+                                Pos2::new(wave.min.x, wave.max.y),
+                            ],
+                            fade_shade,
+                            Stroke::NONE,
+                        ));
+                        wpainter.line_segment(
+                            [
+                                Pos2::new(wave.min.x, wave.max.y),
+                                Pos2::new(wave.min.x + fin_w, wave.min.y),
+                            ],
+                            fade_stroke,
+                        );
+                    }
+                    if fout_w >= 1.5 {
+                        wpainter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(wave.max.x - fout_w, wave.min.y),
+                                Pos2::new(wave.max.x, wave.min.y),
+                                Pos2::new(wave.max.x, wave.max.y),
+                            ],
+                            fade_shade,
+                            Stroke::NONE,
+                        ));
+                        wpainter.line_segment(
+                            [
+                                Pos2::new(wave.max.x - fout_w, wave.min.y),
+                                Pos2::new(wave.max.x, wave.max.y),
+                            ],
+                            fade_stroke,
+                        );
+                    }
+                }
+                // `SegmentKeyFrameAudioLine`: 1px white horizontal line (`opacity: 0.3` idle, `1.0` hover/drag),
+                // switching to a piecewise polyline whenever `>= 2` Volume keyframes are active.
                 let line_alpha = if vol_line_active { 255 } else { 77 };
                 let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
-                wpainter.hline(vis_wave.min.x..=vis_wave.max.x, line_y, Stroke::new(1.0, line_col));
+                if ab.basic_enabled && ab.volume_keyframes.len() >= 2 {
+                    let y_for_db = |db: f32| {
+                        (wave.min.y + volume_db_to_y(db, wave.height()))
+                            .clamp(wave.min.y + 0.5, wave.max.y - 0.5)
+                    };
+                    let mut pts = Vec::with_capacity(ab.volume_keyframes.len() + 2);
+                    let first_y = y_for_db(ab.volume_keyframes[0].value);
+                    pts.push(Pos2::new(wave.min.x, first_y));
+                    for kf in &ab.volume_keyframes {
+                        let x = (wave.min.x + (kf.offset_secs as f32) * px_per_sec)
+                            .clamp(wave.min.x, wave.max.x);
+                        pts.push(Pos2::new(x, y_for_db(kf.value)));
+                    }
+                    let last_y = y_for_db(ab.volume_keyframes[ab.volume_keyframes.len() - 1].value);
+                    pts.push(Pos2::new(wave.max.x, last_y));
+                    wpainter.add(egui::Shape::line(pts, Stroke::new(1.0, line_col)));
+                } else {
+                    let eff_db = clip.effective_volume_db_at(clip.start_secs);
+                    let line_y = (wave.min.y + volume_db_to_y(eff_db, wave.height()))
+                        .clamp(wave.min.y + 0.5, wave.max.y - 0.5);
+                    wpainter.hline(vis_wave.min.x..=vis_wave.max.x, line_y, Stroke::new(1.0, line_col));
+                }
             }
         }
     }
