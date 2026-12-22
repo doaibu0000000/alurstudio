@@ -258,4 +258,23 @@ mod tests {
         assert_eq!(TextAnimationPanelMetrics::CARD_THUMB_W, 128);
         assert_eq!(TextAnimationPanelMetrics::CARD_THUMB_H, 124);
     }
+
+    #[test]
+    fn media_tree_visible_groups_and_yours_children_exclude_removed_sections() {
+        assert_eq!(
+            MediaTreeGroup::VISIBLE,
+            [MediaTreeGroup::Import, MediaTreeGroup::Yours, MediaTreeGroup::Library]
+        );
+        assert_eq!(
+            MediaTreeGroup::Yours.children(),
+            &[MediaTreeChild::Favorites, MediaTreeChild::Presets]
+        );
+        assert!(MediaTreeChild::BrandAssets.is_hidden_in_media_tree());
+        assert!(MediaTreeChild::AiImage.is_hidden_in_media_tree());
+        assert!(MediaTreeChild::MySpace.is_hidden_in_media_tree());
+        assert!(MediaTreeChild::DreaminaAssets.is_hidden_in_media_tree());
+        assert!(!MediaTreeChild::Media.is_hidden_in_media_tree());
+        assert!(!MediaTreeChild::Favorites.is_hidden_in_media_tree());
+        assert!(!MediaTreeChild::Presets.is_hidden_in_media_tree());
+    }
 }
