@@ -2401,21 +2401,28 @@ fn paint_centered_caption_line(
         )
     };
     if style.curve_enabled && style.curve_strength.abs() > 0.5 && !line.is_empty() {
-        return paint_curved_caption_line(
+        let arc = compute_curved_caption_arc_metrics(&[sz], sz.y, style.curve_strength);
+        paint_curved_caption_lines(
             painter,
-            line,
+            &[line.to_owned()],
+            1.0,
+            false,
             font_id,
             gpu_scale,
-            local_pos,
-            sz,
+            Pos2::new(center_x, y + sz.y * 0.5),
             pivot_center,
             rotation_deg,
-            eff_fill,
+            fill,
+            underline,
             italic,
             char_spacing_px,
-            style.curve_strength,
-            effect_plan.as_ref(),
+            alignment,
+            sz.y,
+            arc,
+            style,
+            opacity_mul,
         );
+        return sz;
     }
     let draw_galley_at = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
         if !is_rot {
@@ -2588,96 +2595,291 @@ fn paint_centered_caption_line(
     sz
 }
 
-/// Paints each glyph of `line` along a smooth CapCut `Curve` arc (`strength`: `-100..=100`).
+/// Exact circular-arc layout metrics for CapCut 10.0 `Curve` (`-360°..=360°`, default `+72°`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CurvedCaptionArcMetrics {
+    pub radius: f32,
+    pub sweep_rad: f32,
+    pub max_line_w: f32,
+    pub content_w: f32,
+    pub content_h: f32,
+    pub aabb_cx: f32,
+    pub aabb_cy: f32,
+}
+
+/// Computes the exact tight bounding box & circle radius for CapCut 10.0 circular `Curve` text
+/// spanning `curve_deg` (`-360°..=360°`, default `+72°`, positive = arch upward, negative = U smile).
+pub(super) fn compute_curved_caption_arc_metrics(
+    line_sizes: &[Vec2],
+    line_pitch: f32,
+    curve_deg: f32,
+) -> CurvedCaptionArcMetrics {
+    let sweep_rad = curve_deg.clamp(-360.0, 360.0).to_radians();
+    let abs_sweep = sweep_rad.abs().max(0.008);
+    let sign = if sweep_rad >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+    let max_line_w = line_sizes
+        .iter()
+        .map(|s| s.x)
+        .fold(0.0_f32, f32::max)
+        .max(24.0);
+    let base_h = line_sizes.first().map_or(18.0, |s| s.y).max(10.0);
+    let radius = (max_line_w / abs_sweep).max(base_h * 0.75);
+
+    let mid_idx = (line_sizes.len().saturating_sub(1) as f32) * 0.5;
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    let mut include_polar = |r: f32, theta: f32| {
+        let x = sign * r * theta.sin();
+        let y = -sign * r * theta.cos();
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    };
+
+    for (idx, sz) in line_sizes.iter().enumerate() {
+        let w_i = sz.x.max(4.0);
+        let h_i = sz.y.max(10.0);
+        let line_off = ((idx as f32) - mid_idx) * line_pitch;
+        let r_i = (radius - sign * line_off).max(h_i * 0.60);
+        let r_in = (r_i - h_i * 0.5).max(2.0);
+        let r_out = r_i + h_i * 0.5;
+        let half_theta = (w_i * 0.5) / radius;
+        const STEPS: usize = 48;
+        for step in 0..=STEPS {
+            let t = (step as f32) / (STEPS as f32);
+            let theta = sign * (-half_theta + t * 2.0 * half_theta);
+            include_polar(r_in, theta);
+            include_polar(r_out, theta);
+        }
+        // Include exact cardinal extrema (`0`, `±π/2`, `±π`) whenever inside `[-half_theta, +half_theta]`.
+        for card in [
+            -std::f32::consts::PI,
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ] {
+            if card.abs() <= half_theta {
+                include_polar(r_in, card);
+                include_polar(r_out, card);
+            }
+        }
+    }
+
+    if !min_x.is_finite() || !max_x.is_finite() {
+        return CurvedCaptionArcMetrics {
+            radius,
+            sweep_rad,
+            max_line_w,
+            content_w: max_line_w,
+            content_h: base_h,
+            aabb_cx: 0.0,
+            aabb_cy: -sign * radius,
+        };
+    }
+
+    CurvedCaptionArcMetrics {
+        radius,
+        sweep_rad,
+        max_line_w,
+        content_w: (max_x - min_x).max(24.0),
+        content_h: (max_y - min_y).max(base_h),
+        aabb_cx: (min_x + max_x) * 0.5,
+        aabb_cy: (min_y + max_y) * 0.5,
+    }
+}
+
+/// Paints CapCut 10.0 circularly curved text lines (`-360°..=360°`, default `+72°`) centered
+/// inside `block_center`, supporting multi-line concentric arcs, alignment, rotation, Stroke,
+/// Shadow, Text Effects, and Underline (`a3a8b1d6.png` & `07611d14.png`).
 #[allow(clippy::too_many_arguments)]
-fn paint_curved_caption_line(
+fn paint_curved_caption_lines(
     painter: &egui::Painter,
-    line: &str,
+    lines: &[String],
+    visible_char_frac: f32,
+    show_typewriter_cursor: bool,
     font_id: &egui::FontId,
     gpu_scale: f32,
-    local_pos: Pos2,
-    sz: Vec2,
+    block_center: Pos2,
     pivot_center: Pos2,
     rotation_deg: f32,
     fill: Color32,
+    underline: bool,
     italic: bool,
     char_spacing_px: f32,
-    curve_strength: f32,
-    effect_plan: Option<&super::text_effects_ui::TextEffectRenderPlan>,
-) -> Vec2 {
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() <= 1 || sz.x <= 1.0 {
-        let gal = layout_caption_line_scaled(
-            painter,
-            line,
-            font_id,
-            gpu_scale,
-            fill,
-            italic,
-            char_spacing_px,
-        );
-        painter.galley(local_pos, gal, Color32::TRANSPARENT);
-        return sz;
-    }
+    alignment: ::timeline::CaptionTextAlignment,
+    line_pitch: f32,
+    arc: CurvedCaptionArcMetrics,
+    style: &::timeline::CaptionStyle,
+    opacity_mul: f32,
+) {
+    let desired_px = font_id.size * gpu_scale.max(0.01);
+    let active_effect = style
+        .text_effect_index
+        .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx));
+    let effect_plan = active_effect.map(|spec| {
+        let fx_scale = (desired_px / 18.0).clamp(0.75, 4.5);
+        super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
+    });
+    let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
+    let eff_fill = effect_plan.as_ref().map_or_else(
+        || Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a())),
+        |p| p.fill_color,
+    );
 
-    let sweep = (curve_strength.clamp(-100.0, 100.0) / 100.0) * std::f32::consts::PI * 0.85;
-    let half_w = (sz.x * 0.5).max(8.0);
-    let radius = (half_w / (sweep.abs() * 0.5).max(0.05)).max(18.0);
+    let sign = if arc.sweep_rad >= 0.0 { 1.0_f32 } else { -1.0_f32 };
     let base_angle = rotation_deg.to_radians();
     let (bs, bc) = base_angle.sin_cos();
+    let mid_idx = (lines.len().saturating_sub(1) as f32) * 0.5;
 
-    let mut adv_x = 0.0_f32;
-    for ch in chars {
-        let mut sbuf = [0u8; 4];
-        let gs = ch.encode_utf8(&mut sbuf);
-        let cgal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, fill, italic, 0.0);
-        let gw = cgal.size().x.max(2.0);
-        let u = ((adv_x + gw * 0.5) / sz.x.max(1.0)) - 0.5;
-        let theta = u * sweep;
-        let dy = if sweep >= 0.0 {
-            radius * (1.0 - theta.cos())
-        } else {
-            -radius * (1.0 - theta.cos())
-        };
-        let char_center = Pos2::new(local_pos.x + adv_x + gw * 0.5, local_pos.y + sz.y * 0.5 + dy);
-        let d = char_center - pivot_center;
-        let rot_center = Pos2::new(
-            pivot_center.x + d.x * bc - d.y * bs,
-            pivot_center.y + d.x * bs + d.y * bc,
+    let scale_f = (desired_px / 18.0).clamp(0.6, 3.2);
+    let shadow_off = if style.shadow_enabled && style.shadow_distance > 0.05 {
+        let rad = style.shadow_angle_deg.to_radians();
+        let dist = (style.shadow_distance * 0.24 * scale_f).clamp(0.5, 48.0);
+        let ox = rad.cos() * dist;
+        let oy = -rad.sin() * dist;
+        Vec2::new(ox * bc - oy * bs, ox * bs + oy * bc)
+    } else {
+        Vec2::ZERO
+    };
+    let stroke_r = if style.stroke_enabled && style.stroke_thickness > 0.5 {
+        (style.stroke_thickness / 100.0 * desired_px * 0.14).clamp(1.0, 14.0)
+    } else {
+        0.0
+    };
+
+    for (idx, line) in lines.iter().enumerate() {
+        let is_last = idx + 1 == lines.len();
+        let revealed = ::timeline::slice_chars_by_fraction(
+            line,
+            visible_char_frac,
+            show_typewriter_cursor && is_last,
         );
-        let total_ang = base_angle + theta;
-        let top_left = Pos2::new(
-            rot_center.x - (gw * 0.5) * total_ang.cos() + (sz.y * 0.5) * total_ang.sin(),
-            rot_center.y - (gw * 0.5) * total_ang.sin() - (sz.y * 0.5) * total_ang.cos(),
-        );
-        if let Some(plan) = effect_plan {
-            for pass in plan.passes.iter().take(2) {
-                let pgal = layout_caption_line_scaled(
-                    painter,
-                    gs,
-                    font_id,
-                    gpu_scale,
-                    pass.color,
-                    italic,
-                    0.0,
-                );
-                let off = pass.offset
-                    + if pass.ring_radius > 0.05 {
-                        Vec2::new(pass.ring_radius * 0.55, pass.ring_radius * 0.55)
-                    } else {
-                        Vec2::ZERO
-                    };
-                let pass_shape = egui::epaint::TextShape::new(top_left + off, pgal, Color32::TRANSPARENT)
-                    .with_angle(total_ang);
-                painter.add(egui::Shape::Text(pass_shape));
-            }
+        let full_chars: Vec<char> = line.chars().collect();
+        let rev_chars: Vec<char> = revealed.chars().collect();
+        if rev_chars.is_empty() {
+            continue;
         }
-        let shape = egui::epaint::TextShape::new(top_left, cgal, Color32::TRANSPARENT)
-            .with_angle(total_ang);
-        painter.add(egui::Shape::Text(shape));
-        adv_x += gw + char_spacing_px;
+
+        // Measure per-character widths on the full line so typewriter reveal never shifts letters.
+        let mut char_widths = Vec::with_capacity(full_chars.len().max(rev_chars.len()));
+        let mut line_h = desired_px;
+        for &ch in &full_chars {
+            let mut sbuf = [0u8; 4];
+            let gs = ch.encode_utf8(&mut sbuf);
+            let gal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, eff_fill, italic, 0.0);
+            char_widths.push(gal.size().x.max(2.0));
+            line_h = gal.size().y.max(8.0);
+        }
+        let actual_line_w: f32 = char_widths.iter().sum::<f32>()
+            + char_spacing_px * (full_chars.len().saturating_sub(1) as f32);
+        let line_align_x = match alignment {
+            ::timeline::CaptionTextAlignment::Left => -(arc.max_line_w - actual_line_w).max(0.0) * 0.5,
+            ::timeline::CaptionTextAlignment::Right => (arc.max_line_w - actual_line_w).max(0.0) * 0.5,
+            _ => 0.0,
+        };
+        let line_off = ((idx as f32) - mid_idx) * line_pitch;
+        let r_i = (arc.radius - sign * line_off).max(line_h * 0.60);
+
+        let mut adv_x = 0.0_f32;
+        for (ci, &ch) in rev_chars.iter().enumerate() {
+            let mut sbuf = [0u8; 4];
+            let gs = ch.encode_utf8(&mut sbuf);
+            let cgal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, eff_fill, italic, 0.0);
+            let gw = char_widths.get(ci).copied().unwrap_or_else(|| cgal.size().x.max(2.0));
+            let gh = cgal.size().y.max(8.0);
+
+            let s = line_align_x + (adv_x + gw * 0.5) - actual_line_w * 0.5;
+            let theta = sign * (s / arc.radius);
+            let cx_arc = sign * r_i * theta.sin();
+            let cy_arc = -sign * r_i * theta.cos();
+            let local_center = Pos2::new(
+                block_center.x + (cx_arc - arc.aabb_cx),
+                block_center.y + (cy_arc - arc.aabb_cy),
+            );
+            let d = local_center - pivot_center;
+            let rot_center = Pos2::new(
+                pivot_center.x + d.x * bc - d.y * bs,
+                pivot_center.y + d.x * bs + d.y * bc,
+            );
+            let total_ang = base_angle + theta;
+            let (ta_s, ta_c) = total_ang.sin_cos();
+            let top_left = Pos2::new(
+                rot_center.x - (gw * 0.5) * ta_c + (gh * 0.5) * ta_s,
+                rot_center.y - (gw * 0.5) * ta_s - (gh * 0.5) * ta_c,
+            );
+
+            if style.shadow_enabled {
+                let [sr, sg, sb, sa] = style.shadow_color_rgba;
+                let sh_a = mod_alpha(
+                    ((sa as f32) * (style.shadow_opacity / 100.0)).round().clamp(0.0, 255.0) as u8,
+                );
+                let sh_col = Color32::from_rgba_unmultiplied(sr, sg, sb, sh_a);
+                let sh_gal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, sh_col, italic, 0.0);
+                let sh_shape =
+                    egui::epaint::TextShape::new(top_left + shadow_off, sh_gal, Color32::TRANSPARENT)
+                        .with_angle(total_ang);
+                painter.add(egui::Shape::Text(sh_shape));
+            }
+            if stroke_r > 0.05 {
+                let [kr, kg, kb, ka] = style.stroke_color_rgba;
+                let st_col = Color32::from_rgba_unmultiplied(kr, kg, kb, mod_alpha(ka));
+                let st_gal = layout_caption_line_scaled(painter, gs, font_id, gpu_scale, st_col, italic, 0.0);
+                for k in 0..8 {
+                    let a = (k as f32) * (std::f32::consts::TAU / 8.0);
+                    let off = Vec2::new(a.cos() * stroke_r, a.sin() * stroke_r);
+                    let st_shape =
+                        egui::epaint::TextShape::new(top_left + off, st_gal.clone(), Color32::TRANSPARENT)
+                            .with_angle(total_ang);
+                    painter.add(egui::Shape::Text(st_shape));
+                }
+            }
+            if let Some(plan) = effect_plan.as_ref() {
+                for pass in plan.passes.iter().take(2) {
+                    let pgal = layout_caption_line_scaled(
+                        painter,
+                        gs,
+                        font_id,
+                        gpu_scale,
+                        pass.color,
+                        italic,
+                        0.0,
+                    );
+                    let off = pass.offset
+                        + if pass.ring_radius > 0.05 {
+                            Vec2::new(pass.ring_radius * 0.55, pass.ring_radius * 0.55)
+                        } else {
+                            Vec2::ZERO
+                        };
+                    let pass_shape =
+                        egui::epaint::TextShape::new(top_left + off, pgal, Color32::TRANSPARENT)
+                            .with_angle(total_ang);
+                    painter.add(egui::Shape::Text(pass_shape));
+                }
+            }
+            let shape = egui::epaint::TextShape::new(top_left, cgal, Color32::TRANSPARENT)
+                .with_angle(total_ang);
+            painter.add(egui::Shape::Text(shape));
+
+            if underline {
+                let ul_y = gh * 0.36;
+                let p0 = Pos2::new(
+                    rot_center.x - (gw * 0.52) * ta_c - ul_y * ta_s,
+                    rot_center.y - (gw * 0.52) * ta_s + ul_y * ta_c,
+                );
+                let p1 = Pos2::new(
+                    rot_center.x + (gw * 0.52) * ta_c - ul_y * ta_s,
+                    rot_center.y + (gw * 0.52) * ta_s + ul_y * ta_c,
+                );
+                painter.line_segment([p0, p1], Stroke::new((desired_px * 0.065).max(1.2), eff_fill));
+            }
+            adv_x += gw + char_spacing_px;
+        }
     }
-    sz
 }
 
 /// Resolves CapCut 10.0's Caption Inspector `Font` family (`System` -> geometric Medium sans
@@ -2765,6 +2967,7 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) geom: PlayerEditControlGeometry,
     pub(super) left_pill_center: Pos2,
     pub(super) right_pill_center: Pos2,
+    pub(super) curved_arc: Option<CurvedCaptionArcMetrics>,
 }
 
 #[cfg(test)]
@@ -3068,11 +3271,27 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             })
             .collect();
 
+        let curved_arc = if vertical_columns.is_empty()
+            && style.curve_enabled
+            && style.curve_strength.abs() > 0.5
+            && !primary_metrics.is_empty()
+        {
+            Some(compute_curved_caption_arc_metrics(
+                &primary_metrics,
+                line_pitch,
+                style.curve_strength,
+            ))
+        } else {
+            None
+        };
         let (p_w, p_h, p_first_h) = if !vertical_columns.is_empty() {
             let cols_w: f32 = vertical_col_widths.iter().sum::<f32>()
                 + vertical_col_gap * (vertical_col_widths.len().saturating_sub(1) as f32);
             let cols_h = vertical_col_heights.iter().copied().fold(0.0_f32, f32::max);
             (cols_w, cols_h, desired_base_px)
+        } else if let Some(arc) = curved_arc {
+            let first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
+            (arc.content_w, arc.content_h, first_h)
         } else {
             let pw = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
             let first_h = primary_metrics.first().map_or(desired_base_px, |s| s.y);
@@ -3180,6 +3399,7 @@ pub(super) fn resolve_active_caption_box_layouts_with_preview(
             geom,
             left_pill_center,
             right_pill_center,
+            curved_arc,
         });
     }
     out
@@ -3470,7 +3690,8 @@ fn update_player_caption_edit_interaction(
             if pos.distance(sel.geom.lt) <= close_hit_r {
                 // CapCut `EditControl.qml:1572`: `dotLT` close button keeps `Qt.ArrowCursor`.
                 over_selected_handle = true;
-            } else if sel.draw_rect.height() > 12.0
+            } else if sel.curved_arc.is_none()
+                && sel.draw_rect.height() > 12.0
                 && sel.draw_rect.width() > 12.0
                 && point_in_rotated_box(
                     pos,
@@ -3484,7 +3705,8 @@ fn update_player_caption_edit_interaction(
                     false,
                     sel.geom.rotation_deg,
                 ));
-            } else if sel.draw_rect.height() > 12.0
+            } else if sel.curved_arc.is_none()
+                && sel.draw_rect.height() > 12.0
                 && sel.draw_rect.width() >= 20.0
                 && point_in_rotated_box(
                     pos,
@@ -4106,6 +4328,29 @@ fn paint_player_caption_overlay(
                     col_x += col_w + layout.vertical_col_gap;
                 }
                 cursor_y += max_col_h;
+            } else if let Some(arc) = layout.curved_arc {
+                let block_center = Pos2::new(cx, cursor_y + arc.content_h * 0.5);
+                paint_curved_caption_lines(
+                    &frame_painter,
+                    &layout.primary_lines,
+                    layout.anim_frame.visible_char_frac,
+                    layout.anim_frame.show_typewriter_cursor,
+                    &layout.font_id,
+                    layout.font_gpu_scale,
+                    block_center,
+                    pivot,
+                    rot_deg,
+                    primary_fill,
+                    layout.underline,
+                    layout.italic,
+                    layout.char_spacing_px,
+                    layout.style.alignment,
+                    layout.line_pitch,
+                    arc,
+                    &layout.style,
+                    opacity_mul,
+                );
+                cursor_y += arc.content_h;
             } else {
                 for (idx, line) in layout.primary_lines.iter().enumerate() {
                     let is_last_line = idx + 1 == layout.primary_lines.len();
@@ -4249,8 +4494,12 @@ fn paint_player_caption_overlay(
         }
 
         // Left & right `4×12` vertical white wrap-width pill handles (`EditControl.qml:1827-1847`):
-        // hidden while corner-scaling or rotating; hides opposite side pill while dragging one side.
-        if dragging_scale_corner.is_none() && !dragging_rotate && sel.draw_rect.height() > 12.0 {
+        // hidden while corner-scaling, rotating, or curving text (`07611d14.png`); hides opposite side pill while dragging one side.
+        if sel.curved_arc.is_none()
+            && dragging_scale_corner.is_none()
+            && !dragging_rotate
+            && sel.draw_rect.height() > 12.0
+        {
             let show_left = match dragging_wrap_side {
                 Some(true) => true,
                 Some(false) => false,

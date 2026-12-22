@@ -3877,7 +3877,7 @@ impl Default for CaptionStyle {
             shadow_distance: 5.0,
             shadow_angle_deg: -45.0,
             curve_enabled: false,
-            curve_strength: 0.0,
+            curve_strength: 72.0,
             tracking_enabled: true,
             tracking_mode: TextTrackingMode::None,
             tracking_direction: TextTrackingDirection::Both,
@@ -4125,7 +4125,7 @@ impl CaptionStyle {
 
     pub fn reset_curve(&mut self) {
         self.curve_enabled = false;
-        self.curve_strength = 0.0;
+        self.curve_strength = 72.0;
     }
 
     /// Selects a built-in `Text to speech` voice preset ID on this clip/caption style.

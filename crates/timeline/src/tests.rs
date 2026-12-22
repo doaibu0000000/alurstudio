@@ -3315,9 +3315,9 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(style.rotation_deg.abs() < 1e-6);
 
     style.curve_enabled = true;
-    style.curve_strength = 60.0;
+    style.curve_strength = 120.0;
     style.reset_curve();
-    assert!(!style.curve_enabled && style.curve_strength.abs() < 1e-6);
+    assert!(!style.curve_enabled && (style.curve_strength - 72.0).abs() < 1e-6);
 
     // `Text > Bubble` catalog & style application / reset.
     assert!(TEXT_BUBBLE_PRESETS.len() >= 36);

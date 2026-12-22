@@ -307,6 +307,7 @@ pub struct EditorIconTextures {
     pub preset_style_fold: TextureHandle,
     pub text_bg_square: TextureHandle,
     pub text_bg_wrap: TextureHandle,
+    pub text_curve_icon: TextureHandle,
     pub kf_left_active: TextureHandle,
     pub kf_left_inactive: TextureHandle,
     pub kf_right_active: TextureHandle,
@@ -663,6 +664,7 @@ impl EditorIconTextures {
             preset_style_fold: upload_linear("ed_preset_style_fold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD),
             text_bg_square: upload_linear("ed_text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
             text_bg_wrap: upload_linear("ed_text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
+            text_curve_icon: upload_linear("ed_text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
             kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
             kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
             kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
@@ -3450,6 +3452,31 @@ const OPS_TEXT_BG_WRAP: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG (`FunctionPanel/resources/Text/Align/text_curve.svg`, `62×62`):
+// arched white `A B C D E` vector glyphs for `Text > Basic > Curve` `CurveStyleCellItem`.
+const OPS_TEXT_CURVE_ICON: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M6.17613 31.7466L7.42043 30.7471L15.0435 35.6033L13.874 36.5426L11.9951 35.2993L9.1978 37.5462L9.86048 39.7665L8.69103 40.7058L6.17613 31.7466ZM8.8437 36.3545L10.9861 34.6336L7.71619 32.4471L7.67877 32.4771L8.8437 36.3545Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M15.6538 25.4668L19.3594 24.1759C20.164 23.8956 20.8604 23.8689 21.4375 24.0998C21.9732 24.3197 22.345 24.7364 22.5415 25.3538C22.6871 25.8112 22.6975 26.2395 22.5841 26.6347C22.4634 27.007 22.2266 27.3308 21.8696 27.633C22.4349 27.5504 22.9007 27.6295 23.2782 27.8664C23.6408 28.0957 23.9187 28.4943 24.0934 29.0432C24.3554 29.8665 24.265 30.5713 23.8334 31.1535C23.4594 31.6395 22.8304 32.0364 21.9692 32.3364L18.2523 33.6313L15.6538 25.4668ZM17.329 26.1027L18.0715 28.4354L20.0999 27.7287C20.6665 27.5314 21.0304 27.2903 21.2101 27.0244C21.3749 26.7511 21.4013 26.3989 21.2666 25.9758C21.1429 25.587 20.9272 25.3446 20.646 25.252C20.3385 25.1559 19.9241 25.1986 19.3801 25.3881L17.329 26.1027ZM18.4208 29.5331L19.2287 32.0717L21.4272 31.3058C21.9258 31.1321 22.2969 30.9139 22.5293 30.6551C22.8264 30.323 22.9058 29.9396 22.7602 29.4822C22.611 29.0134 22.3695 28.7292 22.0433 28.6141C21.7059 28.503 21.2425 28.5501 20.6532 28.7554L18.4208 29.5331Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M31.7851 21.6085C32.793 21.621 33.6299 21.8955 34.2718 22.4315C34.8901 22.9433 35.2541 23.6438 35.3763 24.5094L34.0084 24.4924C33.8708 23.9266 33.6115 23.5154 33.2185 23.2465C32.8375 22.9777 32.3469 22.8516 31.747 22.8441C30.8471 22.8329 30.1717 23.1245 29.7086 23.7428C29.2824 24.2895 29.0697 25.0549 29.0585 26.0389C29.047 27.0468 29.2421 27.8293 29.6439 28.3743C30.0813 28.9558 30.7739 29.2645 31.7098 29.2761C32.3218 29.2838 32.8275 29.134 33.2147 28.8508C33.6264 28.5319 33.92 28.0436 34.0953 27.3977L35.4632 27.4147C35.2598 28.4203 34.8069 29.1947 34.0926 29.7498C33.4266 30.2696 32.6317 30.5237 31.7077 30.5122C30.2798 30.4944 29.2171 30.0251 28.5313 29.1285C27.9281 28.353 27.6398 27.3173 27.6546 26.0214C27.6691 24.7495 27.9929 23.7094 28.6379 22.9254C29.3682 22.0224 30.4172 21.5914 31.7851 21.6085Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M40.7827 23.4823L43.7141 24.5853C45.0169 25.0755 45.8692 25.8063 46.2934 26.7862C46.6995 27.708 46.6858 28.8178 46.2411 30.1115C45.8003 31.3939 45.1352 32.2586 44.2571 32.71C43.3336 33.1827 42.2316 33.1782 40.9288 32.688L37.9974 31.585L40.7827 23.4823ZM41.7067 25.1116L39.7016 30.9446L41.0718 31.4602C42.0714 31.8363 42.8833 31.8727 43.5037 31.5806C44.1168 31.2731 44.595 30.6199 44.9383 29.6213C45.2894 28.6 45.3222 27.7665 45.029 27.1435C44.7285 26.5049 44.0765 26.0033 43.0769 25.6272L41.7067 25.1116Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M52.9753 30.4809L57.7466 34.4087L57.0253 35.3677L53.338 32.3322L51.9099 34.2311L55.3749 37.0836L54.6536 38.0426L51.1886 35.1902L49.6307 37.2617L53.4755 40.4269L52.7542 41.3859L47.8255 37.3284L52.9753 30.4809Z",
+        color: Color32::WHITE,
+    },
+];
+
 // CapCut 10.0 REA SVGs (`GeneralBizUI/resources/keyframe/`):
 // `new_color_table_left_active.svg` / `left_noactive.svg`, `right_active.svg` / `right_noactive.svg` (`6×16`),
 // `addpoint_unhovered.svg`, `addpoint_hovered.svg`, `added_unhovered.svg`, `added_hovered.svg` (`12×17`).
@@ -3871,6 +3898,7 @@ mod tests {
             ("kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
             ("text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
             ("text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
+            ("text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
