@@ -31237,8 +31237,33 @@ fn capcut_10_import_tree_timeline_fcpxml_and_subprojects_modals_match_rea() {
 fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_to_timeline_match_rea() {
     use super::media_library_catalog_win::{capcut_library_catalog, CAPCUT_LIBRARY_CATEGORIES};
     use super::media_library_ui::{
-        compute_library_grid_metrics, media_library_ui_state_id, MediaLibraryUiState,
+        compute_aspect_fit_rect, compute_library_grid_metrics, media_library_ui_state_id,
+        MediaLibraryUiState, LIBRARY_HEADING_BLOCK_H,
     };
+
+    // 0. Pure CapCut `OnlineMediaPanelView.qml` geometry & `Image.PreserveAspectFit` invariants.
+    assert_eq!(MediaTreeChild::ChristmasNewYear.label(), "Christmas&New Year");
+    assert_eq!(
+        compute_library_grid_metrics(321.0),
+        (2, 120.0, 80.0, 16.0, 12.0),
+        "Standard Media pane width must lay out 2 fixed 120x80 columns with 16px/12px gaps"
+    );
+    let sample_card = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 80.0));
+    // 3:2 photo fills 120x80 edge-to-edge.
+    assert_eq!(
+        compute_aspect_fit_rect(sample_card, Vec2::new(1920.0, 1280.0)),
+        sample_card
+    );
+    // 16:9 video centers vertically with crisp 6px top/bottom `#3B3B3B` letterbox bars (`120x68`).
+    let fit_16_9 = compute_aspect_fit_rect(sample_card, Vec2::new(1920.0, 1080.0));
+    assert_eq!(fit_16_9.width(), 120.0);
+    assert_eq!(fit_16_9.height(), 68.0);
+    assert_eq!(fit_16_9.min.y - sample_card.min.y, 6.0);
+    // 9:16 portrait video centers horizontally with crisp `#3B3B3B` side pillarboxes (`45x80`).
+    let fit_9_16 = compute_aspect_fit_rect(sample_card, Vec2::new(1080.0, 1920.0));
+    assert_eq!(fit_9_16.height(), 80.0);
+    assert_eq!(fit_9_16.width(), 45.0);
+    assert!(fit_9_16.min.x > sample_card.min.x + 30.0);
 
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
@@ -31324,7 +31349,8 @@ fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_
     assert!(first_entry.duration_secs > 0.0);
     let expected_dur = first_entry.duration_secs;
 
-    // 3. Compute exact card #0 geometry inside `inner` and click `[☆]` to Favorite (`e8c9c696.png`).
+    // 3. Compute exact card #0 geometry inside `inner` (`OnlineMediaPanelView.qml`: `bar_h=24`,
+    //    `topMargin=4`, scrollable `33px` heading block, `120x80` cards) and verify all interactions.
     let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
         .min((panel_rect.width() * 0.32).round())
@@ -31337,12 +31363,15 @@ fn capcut_10_media_library_all_9_categories_favorites_commercial_filter_and_add_
         Pos2::new(content_rect.min.x + 13.0, content_rect.min.y + 12.0),
         Pos2::new(content_rect.max.x - 12.0, content_rect.max.y - 12.0),
     );
-    let top_y = (inner.min.y + 4.0).round();
-    let flt_rect = Rect::from_min_size(Pos2::new((inner.max.x - 32.0).round(), top_y), Vec2::new(32.0, 26.0));
-    let heading_y = (top_y + 26.0 + 16.0).round();
-    let grid_min_y = (heading_y + 16.0).round();
-    let (_cols, card_w, card_h, _col_gap, _row_gap) = compute_library_grid_metrics(inner.width());
-    let card0 = Rect::from_min_size(Pos2::new(inner.min.x.round(), grid_min_y), Vec2::new(card_w, card_h));
+    let top_y = inner.min.y.round();
+    let flt_rect = Rect::from_min_size(Pos2::new((inner.max.x - 32.0).round(), top_y), Vec2::new(32.0, 24.0));
+    let grid_min_y = (top_y + 24.0 + 4.0).round();
+    let (_cols, card_w, card_h, _col_gap, _row_gap) =
+        compute_library_grid_metrics(inner.width() + 10.0);
+    let card0 = Rect::from_min_size(
+        Pos2::new(inner.min.x.round(), (grid_min_y + LIBRARY_HEADING_BLOCK_H).round()),
+        Vec2::new(card_w, card_h),
+    );
     let add_btn = Rect::from_min_size(
         Pos2::new((card0.max.x - 5.0 - 22.0).round(), (card0.max.y - 5.0 - 22.0).round()),
         Vec2::splat(22.0),

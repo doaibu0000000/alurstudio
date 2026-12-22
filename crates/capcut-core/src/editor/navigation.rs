@@ -224,7 +224,7 @@ impl MediaTreeChild {
             Self::AiDialogueScene => "AI dialogue scene",
             Self::MySpace => "My Space",
             Self::Trending => "Trending",
-            Self::ChristmasNewYear => "Christmas&NewYear",
+            Self::ChristmasNewYear => "Christmas&New Year",
             Self::GreenScreen => "Green Screen",
             Self::Background => "Background",
             Self::IntroEnd => "Intro&End",
