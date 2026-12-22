@@ -452,6 +452,49 @@ fn poll_audio_track_audition(ctx: &egui::Context) -> AudioAuditionSnapshot {
     }
 }
 
+/// Places an already-imported Audio asset (`media_id`) onto the topmost free dedicated Timeline
+/// Audio track at playhead without duplicating `state.imported_media` (`MusicBaseNewItem.qml:417`
+/// `baseViewModel.addTimeLine()`).
+pub(super) fn add_existing_audio_media_to_timeline_track(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    media_id: u64,
+    toast_title: &str,
+    now: f64,
+) {
+    let Some(path) = state.media_by_id(media_id).map(|a| a.path.clone()) else {
+        return;
+    };
+    let was_empty = state.timeline_clips.is_empty();
+    let start = if was_empty {
+        0.0
+    } else {
+        state.timeline_playhead_secs.max(0.0)
+    };
+    let ts = media_import::local_time_hms();
+    // Passing `track_index = 0` lets `add_media_to_timeline_on_track` route Audio clips via
+    // `find_free_audio_track(start, dur)` onto the topmost non-overlapping Audio track.
+    if state
+        .add_media_to_timeline_on_track(media_id, 0.0, 1.0, 0, start, false, ts)
+        .is_some()
+    {
+        if was_empty {
+            let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+            state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+            ui_state.timeline_scroll_x = 0.0;
+        }
+        if !ui_state.media_waveforms.contains_key(&media_id) {
+            let peaks = audio::extract_audio_waveform_peaks(Path::new(&path));
+            if !peaks.is_empty() {
+                ui_state.media_waveforms.insert(media_id, peaks);
+            }
+        }
+        super::sync_track_live_audio(state, ui_state);
+        ui_state.reset_player_cache();
+        ui_state.show_toast(format!("Added \"{toast_title}\" to track"), now);
+    }
+}
+
 /// Inserts an audio WAV/file path onto the dedicated timeline Audio track at playhead.
 pub(super) fn add_audio_file_to_timeline_track(
     state: &mut EditorWorkspaceState,
@@ -1360,9 +1403,6 @@ fn show_audio_import_panel(
         egui::Id::NULL.with("ed_aud_extract_small_btn"),
         Sense::click(),
     );
-    if small_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
     let small_bg = if small_resp.is_pointer_button_down_on() {
         Color32::from_rgb(0x2F, 0x2F, 0x31)
     } else if small_resp.hovered() {
@@ -1418,7 +1458,8 @@ fn show_audio_import_panel(
     let total_h = (row_count as f32) * row_pitch;
     update_grid_scroll(ui, list_r, total_h, &mut ast.import_scroll_y);
 
-    let mut add_item: Option<(String, String, f64)> = None;
+    let mut add_item: Option<(u64, String)> = None;
+    let mut add_tooltip_anchor: Option<Pos2> = None;
     let mut audition_item: Option<ImportedMediaAsset> = None;
     let mut open_ctx_menu: Option<(u64, Pos2)> = None;
     let mut pending_drag: Option<(u64, Pos2, f32, String, String)> = None;
@@ -1485,15 +1526,31 @@ fn show_audio_import_panel(
                 Pos2::new((rr.max.x - 8.0 - 18.0).round(), (rr.center().y - 9.0).round()),
                 Vec2::splat(18.0),
             );
+            let row_vis = rr.intersect(list_r);
+            let add_vis = add_r.intersect(list_r);
+            let over_add = ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .or_else(|| i.pointer.interact_pos())
+                    .is_some_and(|p| add_vis.is_positive() && add_vis.contains(p))
+            });
             let row_resp = ui.interact(
-                rr.intersect(list_r),
+                row_vis,
                 egui::Id::NULL.with(("ed_aud_imp_row", idx, item.id)),
-                Sense::click_and_drag(),
+                if row_vis.is_positive() && !over_add {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::hover()
+                },
             );
             let add_resp = ui.interact(
-                add_r.intersect(list_r),
+                add_vis,
                 egui::Id::NULL.with(("ed_aud_imp_add", idx, item.id)),
-                Sense::click(),
+                if add_vis.is_positive() {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
             );
             if row_resp.is_pointer_button_down_on()
                 && !add_resp.is_pointer_button_down_on()
@@ -1516,9 +1573,6 @@ fn show_audio_import_panel(
             let is_active = audition.active_track_id.as_deref() == Some(tid.as_str());
             let is_playing = is_active && audition.is_playing;
             let hovered = row_resp.hovered() || add_resp.hovered();
-            if hovered {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
             let rbg = if is_active {
                 Color32::from_rgb(0x3B, 0x3B, 0x3B)
             } else if hovered {
@@ -1577,15 +1631,17 @@ fn show_audio_import_panel(
                 rbg,
             );
 
-            paint_audio_row_add_button(ui.painter(), add_r, add_resp.hovered());
+            // CapCut 10.0 `MusicBaseNewItem.qml` (`971b559a.png`, `f_016.png`, `f_025.png`):
+            // hovering anywhere on the row turns the right `+` circle cyan `#00C1CD`; hovering `+`
+            // directly shows CapCut's dark `"Add to track"` tooltip while keeping `Qt.ArrowCursor`.
+            paint_audio_row_add_button(ui.painter(), add_r, hovered);
+            if add_resp.hovered() && ui_state.dragging_media_id.is_none() {
+                add_tooltip_anchor = Some(Pos2::new(add_r.center().x, add_r.max.y + 6.0));
+            }
 
             if add_resp.clicked() || row_resp.double_clicked() {
                 any_row_hit = true;
-                add_item = Some((
-                    item.path.clone(),
-                    item.file_name.clone(),
-                    item.duration_secs.max(0.5),
-                ));
+                add_item = Some((item.id, item.file_name.clone()));
             } else if row_resp.clicked() {
                 any_row_hit = true;
                 audition_item = Some(item.clone());
@@ -1614,8 +1670,12 @@ fn show_audio_import_panel(
         stop_audition(ui.ctx());
     }
 
-    if let Some((path, name, dur)) = add_item {
-        add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
+    if let Some(anchor) = add_tooltip_anchor {
+        super::media_library_ui::paint_small_dark_tooltip(ui, anchor, "Add to track", cleartype_text);
+    }
+
+    if let Some((mid, name)) = add_item {
+        add_existing_audio_media_to_timeline_track(state, ui_state, mid, &name, now);
     }
     if let Some((mid, press_pos, width, title, duration_label)) = pending_drag {
         ui_state.media_drag_candidate = Some(MediaDragCandidate {

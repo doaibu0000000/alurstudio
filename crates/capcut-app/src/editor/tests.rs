@@ -17607,6 +17607,146 @@ fn capcut_10_music_preview_panel_preserves_tree_divider_and_player_header() {
 }
 
 #[test]
+fn capcut_10_audio_import_row_hover_cursor_cyan_add_tooltip_and_no_duplicate() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioHoverDedup", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Import);
+    let audio_id = st.add_imported_media(
+        "C:/tmp/hover_dedup.wav".to_owned(),
+        "Extracted20261222-2".to_owned(),
+        MediaAssetKind::Audio,
+        40.0,
+        0,
+        0,
+        0.0,
+        "20:03:39".to_owned(),
+    );
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        (out.shapes, out.platform_output.cursor_icon)
+    };
+
+    // 1. Hovering anywhere on the row body keeps default arrow cursor AND turns `+` cyan `#00C1CD`.
+    let row_body = Pos2::new(content_min_x + 110.0, content_min_y + 12.0 + 24.0 + 12.0 + 24.0);
+    let _ = step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![egui::Event::PointerMoved(row_body)]);
+    let (hover_shapes, hover_cursor) = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.05,
+        vec![egui::Event::PointerMoved(row_body)],
+    );
+    assert_eq!(hover_cursor, CursorIcon::Default);
+    let cyan_add_on_row_hover = hover_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Circle(c)
+                if c.fill == Color32::from_rgb(0x00, 0xC1, 0xCD) && (c.radius - 9.0).abs() <= 0.5
+        )
+    });
+    assert!(
+        cyan_add_on_row_hover,
+        "hovering audio row body must turn right '+' circle cyan #00C1CD"
+    );
+
+    // 2. Hovering `+` directly keeps default arrow cursor and renders dark `"Add to track"` tooltip.
+    let add_btn_center = Pos2::new(panel_rect.max.x - 12.0 - 8.0 - 9.0, row_body.y);
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.08,
+        vec![egui::Event::PointerMoved(add_btn_center)],
+    );
+    let (tip_shapes, tip_cursor) = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.10,
+        vec![egui::Event::PointerMoved(add_btn_center)],
+    );
+    assert_eq!(tip_cursor, CursorIcon::Default);
+    let found_add_tooltip = tip_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x14, 0x14, 0x16) && (rs.rect.height() - 20.0).abs() <= 1.0
+        )
+    });
+    assert!(found_add_tooltip, "hovering '+' button must render CapCut dark 'Add to track' tooltip");
+
+    // 3. Clicking `+` places clip onto dedicated Audio track without duplicating `imported_media`.
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![
+            egui::Event::PointerMoved(add_btn_center),
+            egui::Event::PointerButton {
+                pos: add_btn_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.20,
+        vec![
+            egui::Event::PointerMoved(add_btn_center),
+            egui::Event::PointerButton {
+                pos: add_btn_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(
+        st.imported_media.iter().filter(|m| m.kind == MediaAssetKind::Audio).count(),
+        1,
+        "clicking '+' on Audio > Import row must reuse existing asset and never duplicate it"
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].media_id, audio_id);
+    assert!(::timeline::is_audio_track_index(st.timeline_clips[0].track_index));
+    assert_eq!(st.selected_timeline_clip().map(|c| c.id), Some(st.timeline_clips[0].id));
+    assert_eq!(st.audio_inspector_tab, capcut_core::editor::AudioInspectorTab::Basic);
+    assert!(!st.timeline_undo_stack.is_empty());
+}
+
+#[test]
 fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
