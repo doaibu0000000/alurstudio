@@ -5625,8 +5625,11 @@ pub(super) fn show_text_left_tree(
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
 ) {
+    if state.selected_text_nav.is_hidden_in_text_tree() {
+        state.selected_text_nav = TextTreeSelection::AddText;
+    }
     let mut tree_row_count: usize = 0;
-    for g in TextTreeGroup::ALL {
+    for g in TextTreeGroup::VISIBLE {
         tree_row_count += 1;
         if state.is_text_group_expanded(g) {
             tree_row_count += g.children().len();
@@ -5645,7 +5648,7 @@ pub(super) fn show_text_left_tree(
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
-        for group in TextTreeGroup::ALL {
+        for group in TextTreeGroup::VISIBLE {
             let expanded = state.is_text_group_expanded(group);
             let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
             let hit = group_rect.intersect(tree_rect);

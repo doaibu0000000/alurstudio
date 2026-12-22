@@ -1202,9 +1202,9 @@ fn capcut_10_split_at_cursor_time_and_directional_select_match_rea() {
 fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
 
-    // CapCut 10.0 `NewTextInspector.qml`: 7 top-level rows (including `Generate AI font`),
-    // `Add text` active by default, and only `Yours`, `Text effects`, `Text template` have children.
-    let labels: Vec<&str> = TextTreeGroup::ALL.iter().map(|g| g.label()).collect();
+    // CapCut 10.0 `NewTextInspector.qml`: 6 visible top-level rows (`Generate AI font` hidden
+    // per user preference), `Add text` active by default, and `Yours` shows only `Favorites`.
+    let labels: Vec<&str> = TextTreeGroup::VISIBLE.iter().map(|g| g.label()).collect();
     assert_eq!(
         labels,
         vec![
@@ -1214,7 +1214,6 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
             "Text template",
             "Auto captions",
             "Local captions",
-            "Generate AI font",
         ]
     );
     assert!(!TextTreeGroup::AddText.has_children());
@@ -1224,7 +1223,7 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
         .iter()
         .map(|c| c.label())
         .collect();
-    assert_eq!(yours_labels, vec!["Favorites", "Presets", "AI fonts"]);
+    assert_eq!(yours_labels, vec!["Favorites"]);
     assert!(TextTreeGroup::TextEffects.has_children());
     assert!(TextTreeGroup::TextTemplate.has_children());
     assert!(!TextTreeGroup::AutoCaptions.has_children());
@@ -1246,11 +1245,16 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     );
     assert!(state.is_text_group_active(TextTreeGroup::Yours));
 
-    // Selecting a sibling child updates active selection.
+    // Removed `Yours` children (`Presets`, `AI fonts`) are ignored; selecting a visible child updates active selection.
     state.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
     assert_eq!(
         state.selected_text_nav,
-        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets)
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+    );
+    state.select_text_child(TextTreeGroup::TextEffects, TextTreeChild::EffectsBasic);
+    assert_eq!(
+        state.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsBasic)
     );
 
     // Clicking leaf items `Auto captions` / `Local captions` / `Add text` switches directly without expanding.

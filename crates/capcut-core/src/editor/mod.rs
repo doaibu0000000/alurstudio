@@ -277,4 +277,32 @@ mod tests {
         assert!(!MediaTreeChild::Favorites.is_hidden_in_media_tree());
         assert!(!MediaTreeChild::Presets.is_hidden_in_media_tree());
     }
+
+    #[test]
+    fn text_tree_visible_groups_and_yours_children_exclude_removed_sections() {
+        assert_eq!(
+            TextTreeGroup::VISIBLE,
+            [
+                TextTreeGroup::AddText,
+                TextTreeGroup::Yours,
+                TextTreeGroup::TextEffects,
+                TextTreeGroup::TextTemplate,
+                TextTreeGroup::AutoCaptions,
+                TextTreeGroup::LocalCaptions,
+            ]
+        );
+        assert_eq!(TextTreeGroup::Yours.children(), &[TextTreeChild::Favorites]);
+        assert!(TextTreeSelection::GenerateAiFont.is_hidden_in_text_tree());
+        assert!(TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets)
+            .is_hidden_in_text_tree());
+        assert!(TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::BrandPresets)
+            .is_hidden_in_text_tree());
+        assert!(TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts)
+            .is_hidden_in_text_tree());
+        assert!(!TextTreeSelection::AddText.is_hidden_in_text_tree());
+        assert!(!TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+            .is_hidden_in_text_tree());
+        assert!(!TextTreeSelection::AutoCaptions.is_hidden_in_text_tree());
+        assert!(!TextTreeSelection::LocalCaptions.is_hidden_in_text_tree());
+    }
 }
