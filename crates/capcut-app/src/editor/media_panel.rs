@@ -365,7 +365,7 @@ pub(super) fn compute_media_list_filmstrip_tiles(
 /// Masks the 4 outer corner spandrels outside a rounded rectangle of `radius` with `mask_color`,
 /// matching CapCut `MediaInfoView.qml:358` `OpacityMask { radius: 8 }` so multi-tile filmstrips
 /// always have smooth `r = 8` rounded corners even when the trailing partial tile is narrower than `r`.
-fn paint_rounded_corner_spandrel_mask(
+pub(super) fn paint_rounded_corner_spandrel_mask(
     painter: &egui::Painter,
     rect: Rect,
     radius: f32,
@@ -904,6 +904,7 @@ pub(super) fn update_media_drag_state(
     let (any_down, pos) = ui.input(|i| (i.pointer.any_down(), i.pointer.latest_pos()));
     if !any_down {
         ui_state.media_drag_candidate = None;
+        ui_state.dragging_library_card = None;
         return;
     }
     let Some(p) = pos else {
@@ -1192,6 +1193,91 @@ pub(super) fn paint_media_drag_preview(
 ) {
     let summary = MediaDragTypeSummary::from_media_ids(state, drag_ids);
     let item_count = summary.item_count.max(1);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let drag_layer = egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::NULL.with("ed_media_drag_preview"),
+    );
+
+    // CapCut 10.0 `OnlineMediaInfoView.qml` landscape drag card snapshot (`32c7b9e3.png`):
+    // cyan-bordered (`2px #00C1CD`, `r=8`) landscape thumbnail with VIP gem and bottom-right `[☆/★]` + `[+]`.
+    if item_count == 1
+        && let Some(lib_vis) = ui_state.dragging_library_card
+    {
+        let card_sz = Vec2::new(
+            lib_vis.size.x.clamp(114.0, 146.0).round(),
+            lib_vis.size.y.clamp(68.0, 88.0).round(),
+        );
+        let rect = Rect::from_min_size(
+            Pos2::new(
+                (pointer.x - card_sz.x * 0.5).round(),
+                (pointer.y - card_sz.y * 0.62).round(),
+            ),
+            card_sz,
+        );
+        let area_rect = rect.expand(6.0);
+        ui.scope_builder(
+            egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),
+            |ui| {
+                ui.set_clip_rect(area_rect);
+                let bg = Color32::from_rgb(0x36, 0x36, 0x39);
+                ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+                let inner = rect.shrink(1.5);
+                if let Some(tex) = ui_state.media_textures.get(&media_id) {
+                    super::media_library_ui::paint_fitted_or_covered_texture(ui, inner, tex, 7, bg);
+                }
+                if lib_vis.is_vip {
+                    let vip_r = Rect::from_min_size(
+                        Pos2::new((rect.min.x + 6.0).round(), (rect.min.y + 6.0).round()),
+                        Vec2::splat(14.0),
+                    );
+                    ui.painter().image(
+                        editor_icons.voiceover_vip_subscribed.id(),
+                        vip_r,
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
+                let add_r = Rect::from_min_size(
+                    Pos2::new((rect.max.x - 6.0 - 20.0).round(), (rect.max.y - 6.0 - 20.0).round()),
+                    Vec2::splat(20.0),
+                );
+                let star_r = Rect::from_min_size(
+                    Pos2::new((add_r.min.x - 5.0 - 20.0).round(), add_r.min.y),
+                    Vec2::splat(20.0),
+                );
+                ui.painter()
+                    .circle_filled(star_r.center(), 10.0, Color32::from_rgba_unmultiplied(24, 24, 28, 215));
+                super::text_effects_ui::paint_star_glyph(
+                    ui.painter(),
+                    star_r.center(),
+                    5.0,
+                    if lib_vis.is_fav {
+                        Color32::from_rgb(0xFF, 0xD2, 0x2E)
+                    } else {
+                        Color32::WHITE
+                    },
+                    lib_vis.is_fav,
+                );
+                ui.painter()
+                    .circle_filled(add_r.center(), 10.0, rgb(EditorPalette::BRAND_CYAN));
+                ui.painter().image(
+                    editor_icons.media_card_add.id(),
+                    Rect::from_center_size(add_r.center(), Vec2::splat(16.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(8),
+                    Stroke::new(2.0, MEDIA_DRAG_CARD_BORDER),
+                    StrokeKind::Inside,
+                );
+            },
+        );
+        return;
+    }
+
     let cover = compute_media_drag_preview_rect(pointer);
     let badge = compute_media_drag_badge_rect(cover, item_count);
     let pad = 10.0_f32;
@@ -1204,11 +1290,6 @@ pub(super) fn paint_media_drag_preview(
         (cover.max.y + pad).max(badge.max.y + 2.0),
     );
     let area_rect = Rect::from_min_max(area_min, area_max);
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let drag_layer = egui::LayerId::new(
-        egui::Order::Tooltip,
-        egui::Id::NULL.with("ed_media_drag_preview"),
-    );
 
     ui.scope_builder(
         egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),
@@ -2147,7 +2228,7 @@ pub(super) fn show_media_panel(
                 tree_row_count += g.children().len();
             }
         }
-        let tree_content_h = 12.0 + (tree_row_count as f32) * 32.0;
+        let tree_content_h = 12.0 + (tree_row_count as f32) * 32.0 + 8.0;
         let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2293,10 +2374,34 @@ pub(super) fn show_media_panel(
                             cfg,
                             cbg,
                         );
+                        if disp_lbl != raw_lbl && cresp.hovered() {
+                            cresp.clone().on_hover_text(raw_lbl);
+                        }
                         y += 32.0;
                     }
                 }
             }
+
+            // CapCut 10.0 `NewVETree.qml` bottom scroll fade & slim vertical scrollbar (`9773ff4a`, `eba13f6c`).
+            if ui_state.media_tree_scroll_y < tree_max_scroll - 0.5 {
+                super::text_yours_ui::paint_vertical_scroll_fade(
+                    ui.painter(),
+                    tree_rect.min.x,
+                    tree_rect.max.x - 6.0,
+                    (tree_rect.max.y - 18.0).max(tree_rect.min.y),
+                    tree_rect.max.y,
+                    8,
+                    235.0,
+                    panel_bg,
+                );
+            }
+            super::text_yours_ui::paint_left_tree_scrollbar(
+                ui,
+                tree_rect,
+                tree_content_h,
+                tree_max_scroll,
+                ui_state.media_tree_scroll_y,
+            );
         });
     }
 
@@ -4147,6 +4252,7 @@ pub(super) fn show_media_panel(
         }
         if drag_candidate.is_some() {
             ui_state.media_drag_candidate = drag_candidate;
+            ui_state.dragging_library_card = None;
         }
         if let Some((id, outcome)) = media_action {
             ui_state.playback_clip_id = None;
@@ -5133,152 +5239,35 @@ pub(super) fn show_media_panel(
             uv,
             now,
         );
-    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Favorites {
-        // Top-right filter dropdown button (`[funnel + bars] v`).
-        let flt_rect = Rect::from_min_size(
-            Pos2::new((inner.max.x - 32.0).round(), (inner.min.y + 4.0).round()),
-            Vec2::new(30.0, 22.0),
-        );
-        let flt_resp = ui.interact(flt_rect, egui::Id::NULL.with("ed_fav_filter"), Sense::click());
-        if flt_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if flt_resp.hovered() || ui_state.favorites_filter_open {
-            ui.painter().rect_filled(flt_rect, CornerRadius::same(4), Color32::from_rgb(0x3B, 0x3B, 0x3F));
-        }
-        ui.painter().image(
-            editor_icons.filter_funnel_bars.id(),
-            Rect::from_min_size(Pos2::new(flt_rect.min.x + 3.0, flt_rect.center().y - 8.0), Vec2::splat(16.0)),
-            uv,
-            Color32::WHITE,
-        );
-        let flt_arrow_tex = if ui_state.favorites_filter_open {
-            editor_icons.menu_arrow_up.id()
-        } else {
-            editor_icons.menu_arrow_down.id()
-        };
-        ui.painter().image(
-            flt_arrow_tex,
-            Rect::from_min_size(Pos2::new(flt_rect.max.x - 10.0, flt_rect.center().y - 2.5), Vec2::new(7.0, 5.0)),
-            uv,
-            Color32::from_rgb(0xB4, 0xB4, 0xBC),
-        );
-        if flt_resp.clicked() {
-            ui_state.favorites_filter_open = !ui_state.favorites_filter_open;
-        }
-        if ui_state.favorites_filter_open {
-            let pop_w = 116.0;
-            let pop_h = 72.0;
-            let pop_pos = Pos2::new((flt_rect.max.x - pop_w).round(), (flt_rect.max.y + 4.0).round());
-            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
-            let mut close_flt = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            egui::Area::new(egui::Id::NULL.with("ed_fav_filter_popup"))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(pop_pos)
-                .interactable(true)
-                .show(ui.ctx(), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
-                    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-                    paint_lv_menu_surface(ui.painter(), rect, 6);
-                    for (idx, (label, is_comm)) in [("All", false), ("Commercial", true)].into_iter().enumerate() {
-                        let row = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 4.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
-                            Vec2::new(rect.width() - 8.0, 28.0),
-                        );
-                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_fav_flt_opt", idx)), Sense::click());
-                        let rbg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                            h
-                        } else {
-                            menu_bg
-                        };
-                        if ui_state.favorites_filter_commercial == is_comm {
-                            ui.painter().image(
-                                editor_icons.menu_check_cyan.id(),
-                                Rect::from_min_size(
-                                    Pos2::new(rect.min.x + 4.0, (row.center().y - 14.0).round()),
-                                    Vec2::splat(28.0),
-                                ),
-                                uv,
-                                Color32::WHITE,
-                            );
-                        }
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new((row.min.x + 30.0).round(), row.center().y.round()),
-                            label,
-                            11.5,
-                            CtWeight::Regular,
-                            rgb(EditorPalette::TEXT_PRIMARY),
-                            rbg,
-                        );
-                        if resp.clicked() {
-                            ui_state.favorites_filter_commercial = is_comm;
-                            close_flt = true;
-                        }
-                    }
-                });
-            let click_away = ui.input(|i| {
-                i.pointer.primary_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !pop_rect.contains(p) && !flt_rect.contains(p))
-            });
-            if close_flt || click_away {
-                ui_state.favorites_filter_open = false;
-            }
-        }
-
-        // Centered empty state: star tray icon + `"Your favorite items will appear here. Go to Library"`.
-        let cy = (inner.center().y + 12.0).round();
-        ui.painter().image(
-            editor_icons.favorites_empty_box.id(),
-            Rect::from_center_size(Pos2::new(inner.center().x.round(), (cy - 22.0).round()), Vec2::new(36.0, 30.0)),
-            uv,
-            Color32::WHITE,
-        );
-        let prefix = "Your favorite items will appear here. ";
-        let link = "Go to Library";
-        let muted_fg = rgb(EditorPalette::TEXT_MUTED);
-        let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
-        let pw = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, muted_fg, panel_bg);
-        let lw = cleartype_text.measure_width(ui, link, 11.0, CtWeight::Regular, cyan_fg, panel_bg);
-        let start_x = (inner.center().x - (pw + lw) * 0.5).round();
-        let text_y = (cy + 14.0).round();
-        cleartype_text.paint_left_center_w(
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Favorites
+    {
+        super::media_library_ui::show_media_favorites_panel(
             ui,
-            Pos2::new(start_x, text_y),
-            prefix,
-            11.0,
-            CtWeight::Regular,
-            muted_fg,
+            inner,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
             panel_bg,
+            uv,
+            now,
         );
-        let link_rect = Rect::from_min_size(
-            Pos2::new((start_x + pw).round(), (text_y - 8.0).round()),
-            Vec2::new(lw, 16.0),
-        );
-        let link_resp = ui.interact(link_rect, egui::Id::NULL.with("ed_fav_go_lib"), Sense::click());
-        if link_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        cleartype_text.paint_left_center_w(
+    } else if state.active_media_tab == MediaMainTab::Media
+        && super::media_library_catalog_win::is_media_library_child(state.selected_tree_child)
+    {
+        super::media_library_ui::show_media_library_panel(
             ui,
-            Pos2::new((start_x + pw).round(), text_y),
-            link,
-            11.0,
-            CtWeight::Regular,
-            cyan_fg,
+            inner,
+            state.selected_tree_child,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
             panel_bg,
+            uv,
+            now,
         );
-        if link_resp.clicked() {
-            if !state.is_group_expanded(MediaTreeGroup::Library) {
-                state.toggle_group(MediaTreeGroup::Library);
-            }
-            state.selected_tree_child = MediaTreeChild::Trending;
-        }
     } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Presets {
         let cy = (inner.center().y - 6.0).round();
         ui.painter().image(

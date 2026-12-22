@@ -82,6 +82,8 @@ pub struct EditorWorkspaceState {
     pub text_inspector_subtab: usize,
     /// Presets saved via `Save as preset` in Text/Caption Inspector.
     pub text_presets: Vec<SavedTextPreset>,
+    /// Starred `Media > Library` stock item IDs (`effect_id`) displayed inside `Media > Yours > Favorites`.
+    pub favorite_library_ids: HashSet<String>,
     /// Starred `Text effects` preset IDs displayed inside `Text > Yours > Favorites`.
     pub favorite_text_effect_ids: HashSet<String>,
     /// Starred `Text template` preset IDs displayed inside `Text > Yours > Favorites`.
@@ -337,6 +339,7 @@ impl EditorWorkspaceState {
             text_inspector_tab: 0,
             text_inspector_subtab: 0,
             text_presets: Vec::new(),
+            favorite_library_ids: HashSet::new(),
             favorite_text_effect_ids: HashSet::new(),
             favorite_text_template_ids: HashSet::new(),
             saved_ai_fonts: Vec::new(),
@@ -2631,6 +2634,16 @@ impl EditorWorkspaceState {
             set.insert(id.to_owned());
             true
         }
+    }
+
+    /// Toggles `★` favorite state for a `Media > Library` item ID (`Media > Yours > Favorites`).
+    pub fn toggle_favorite_library_item(&mut self, item_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_library_ids, item_id)
+    }
+
+    #[must_use]
+    pub fn is_library_item_favorite(&self, item_id: &str) -> bool {
+        self.favorite_library_ids.contains(item_id)
     }
 
     /// Toggles `★` favorite state for a `Text effects` preset ID (`Text > Yours > Favorites`).
