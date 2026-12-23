@@ -928,6 +928,73 @@ impl TransformKeyframes {
     }
 }
 
+/// CapCut 10.0 `Audio > Basic > Fill channel` (`SoundEditSettingSubView.qml:1016-1091`
+/// `channelConfigGroup` / `channelConfigIndex`): stereo channel duplication mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AudioFillChannelMode {
+    /// Original stereo channels untouched (`pc_none` = `"None"`).
+    #[default]
+    None = 0,
+    /// Copy Left channel into Right channel (`fill_left_channel_to_right_channel` = `"Fill right with left"`).
+    FillRightWithLeft = 1,
+    /// Copy Right channel into Left channel (`fill_right_channel_to_left_channel` = `"Fill left with right"`).
+    FillLeftWithRight = 2,
+}
+
+impl AudioFillChannelMode {
+    /// Ordered dropdown entries matching CapCut 10.0 `baseViewModel.channelConfigList`.
+    pub const ALL: [Self; 3] = [
+        Self::None,
+        Self::FillRightWithLeft,
+        Self::FillLeftWithRight,
+    ];
+
+    /// Exact CapCut 10.0 `en.po` dropdown label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::FillRightWithLeft => "Fill right with left",
+            Self::FillLeftWithRight => "Fill left with right",
+        }
+    }
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[must_use]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::FillRightWithLeft,
+            2 => Self::FillLeftWithRight,
+            _ => Self::None,
+        }
+    }
+
+    /// Applies real-time zero-latency stereo channel fill to one `(left, right)` PCM16 frame.
+    #[inline]
+    #[must_use]
+    pub const fn apply_stereo_i16(self, left: i16, right: i16) -> (i16, i16) {
+        match self {
+            Self::None => (left, right),
+            Self::FillRightWithLeft => (left, left),
+            Self::FillLeftWithRight => (right, right),
+        }
+    }
+
+    /// FFmpeg `-af` channel-routing filter matching live stereo playback for 1:1 Export parity.
+    #[must_use]
+    pub const fn ffmpeg_pan_filter(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::FillRightWithLeft => Some("pan=stereo|c0=c0|c1=c0"),
+            Self::FillLeftWithRight => Some("pan=stereo|c0=c1|c1=c1"),
+        }
+    }
+}
+
 /// Normalizes a local media file path for duplicate detection, matching CapCut 10.0
 /// `LocalMediaInfoGridViewModel::onSigImportFinished` (`VECreator.dll` `0x182d80b98` `QDir::cleanPath`
 /// + `0x180b8df20`) and `DraftStore::importMaterial` (`videoeditor.dll` `0x181331670`):

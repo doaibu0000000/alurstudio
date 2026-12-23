@@ -5,12 +5,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use capcut_core::editor::AudioFillChannelMode;
 use media::{ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, TIMELINE_PREWARM_SECS, hidden_ffmpeg};
 
 use crate::dsp::{
     AudioMasterLimiter, pcm16_stereo_levels, shape_audio_scrub_grain, stereo_f32_peak_levels,
 };
-use crate::mixer::{TimelineAudioClipSpec, compute_chunk_overlap, mix_stereo_frames_into_bus};
+use crate::mixer::{
+    TimelineAudioClipSpec, compute_chunk_overlap, mix_stereo_frames_into_bus_with_fill,
+};
 
 #[cfg(target_os = "windows")]
 mod winmm_waveout {
@@ -340,6 +343,7 @@ struct ActiveAudioClipStream {
     clip_id: u64,
     clip_start_sample: i64,
     clip_end_sample: i64,
+    fill_channel: AudioFillChannelMode,
     smoothed_gain: f32,
     fade_in_rem: usize,
     missed_frames: usize,
@@ -394,6 +398,7 @@ impl ActiveAudioClipStream {
             clip_id: spec.clip_id,
             clip_start_sample,
             clip_end_sample,
+            fill_channel: spec.fill_channel,
             smoothed_gain: initial_gain.max(0.0),
             fade_in_rem: Self::FADE_IN_SAMPLES,
             missed_frames: 0,
@@ -803,7 +808,7 @@ pub fn run_timeline_audio_mixer_loop(
                     .as_ref()
                     .and_then(|g| g.get(&stream.clip_id).copied())
                     .unwrap_or(stream.smoothed_gain);
-                mix_stereo_frames_into_bus(
+                mix_stereo_frames_into_bus_with_fill(
                     &pull_tmp,
                     from,
                     &mut mix_l[..rem_frames],
@@ -813,6 +818,7 @@ pub fn run_timeline_audio_mixer_loop(
                     gain_slew_alpha,
                     &mut stream.fade_in_rem,
                     ActiveAudioClipStream::FADE_IN_SAMPLES,
+                    stream.fill_channel,
                 );
             }
         }

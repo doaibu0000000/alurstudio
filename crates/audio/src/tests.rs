@@ -194,3 +194,78 @@ fn capcut_db_to_ratio_and_multitrack_audio_mixing_match_rea() {
     assert_eq!(hard_clipped, 0, "multi-track limiter must prevent hard digital clipping");
 }
 
+#[test]
+fn capcut_10_fill_channel_stereo_bus_routing_and_vu_meter_parity() {
+    use capcut_core::editor::AudioFillChannelMode;
+
+    assert_eq!(AudioFillChannelMode::ALL.len(), 3);
+    assert_eq!(AudioFillChannelMode::None.label(), "None");
+    assert_eq!(AudioFillChannelMode::FillRightWithLeft.label(), "Fill right with left");
+    assert_eq!(AudioFillChannelMode::FillLeftWithRight.label(), "Fill left with right");
+    assert_eq!(AudioFillChannelMode::None.ffmpeg_pan_filter(), None);
+    assert_eq!(
+        AudioFillChannelMode::FillRightWithLeft.ffmpeg_pan_filter(),
+        Some("pan=stereo|c0=c0|c1=c0")
+    );
+    assert_eq!(
+        AudioFillChannelMode::FillLeftWithRight.ffmpeg_pan_filter(),
+        Some("pan=stereo|c0=c1|c1=c1")
+    );
+
+    // 1. Left-only clip `[+16384, 0]` (`0.50` Left, silent Right).
+    let left_only = vec![(16_384_i16, 0_i16); 128];
+    let (mut l_none, mut r_none) = (vec![0.0_f32; 128], vec![0.0_f32; 128]);
+    let (mut g, mut fade) = (1.0_f32, 0_usize);
+    mix_stereo_frames_into_bus_with_fill(
+        &left_only,
+        0,
+        &mut l_none,
+        &mut r_none,
+        &mut g,
+        1.0,
+        1.0,
+        &mut fade,
+        0,
+        AudioFillChannelMode::None,
+    );
+    assert!((l_none[64] - 0.5).abs() < 1e-4);
+    assert_eq!(r_none[64], 0.0);
+
+    // 2. `Fill right with left` copies Left channel cleanly into Right -> identical stereo + VU bars!
+    let (mut l_rwl, mut r_rwl) = (vec![0.0_f32; 128], vec![0.0_f32; 128]);
+    mix_stereo_frames_into_bus_with_fill(
+        &left_only,
+        0,
+        &mut l_rwl,
+        &mut r_rwl,
+        &mut g,
+        1.0,
+        1.0,
+        &mut fade,
+        0,
+        AudioFillChannelMode::FillRightWithLeft,
+    );
+    assert!((l_rwl[64] - 0.5).abs() < 1e-4);
+    assert!((r_rwl[64] - 0.5).abs() < 1e-4);
+    let [vu_l, vu_r] = stereo_f32_peak_levels(&l_rwl, &r_rwl);
+    assert!(vu_l > 0.5 && (vu_l - vu_r).abs() < 1e-5);
+
+    // 3. `Fill left with right` on Right-only clip `[0, -16384]` fills Left cleanly with Right.
+    let right_only = vec![(0_i16, -16_384_i16); 128];
+    let (mut l_lwr, mut r_lwr) = (vec![0.0_f32; 128], vec![0.0_f32; 128]);
+    mix_stereo_frames_into_bus_with_fill(
+        &right_only,
+        0,
+        &mut l_lwr,
+        &mut r_lwr,
+        &mut g,
+        1.0,
+        1.0,
+        &mut fade,
+        0,
+        AudioFillChannelMode::FillLeftWithRight,
+    );
+    assert!((l_lwr[64] - (-0.5)).abs() < 1e-4);
+    assert!((r_lwr[64] - (-0.5)).abs() < 1e-4);
+}
+
