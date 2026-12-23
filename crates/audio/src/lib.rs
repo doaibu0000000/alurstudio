@@ -17,7 +17,8 @@ pub use mixer::{
     mix_stereo_frames_into_bus_with_fill,
 };
 pub use playback::{
-    AudioScrubWorker, TimelineAudioShared, run_audio_playback_loop, run_timeline_audio_mixer_loop,
+    AudioScrubWorker, TimelineAudioShared, build_clip_reader_audio_filter, run_audio_playback_loop,
+    run_timeline_audio_mixer_loop,
 };
 pub use waveform::{
     MAX_WAVEFORM_PEAKS, WAVEFORM_FRAMES_PER_PEAK, WaveformPeakFolder, extract_audio_waveform_peaks,

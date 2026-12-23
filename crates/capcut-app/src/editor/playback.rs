@@ -679,6 +679,7 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 fill_channel: clip.effective_fill_channel_mode(),
                 speed_rate: clip.meta.speed_rate,
                 change_audio_pitch: clip.meta.audio_basic.change_audio_pitch,
+                voice_filter_af: None,
             })
         })
         .collect();

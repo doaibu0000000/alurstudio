@@ -269,3 +269,55 @@ fn capcut_10_fill_channel_stereo_bus_routing_and_vu_meter_parity() {
     assert!((r_lwr[64] - (-0.5)).abs() < 1e-4);
 }
 
+#[test]
+fn capcut_10_voice_filter_clip_reader_af_chains_with_speed_and_passes_ffmpeg() {
+    use capcut_core::editor::{voice_filter_by_title, voice_filter_ffmpeg_chain};
+
+    assert_eq!(build_clip_reader_audio_filter(None, None, 1.0, false), None);
+
+    for title in [
+        "Full Voice",
+        "Vocal Enhancement",
+        "Echo",
+        "Telephone",
+        "Left Ear",
+        "Cave",
+        "8-bit",
+        "3D Surround Sound",
+        "Parking Lot",
+    ] {
+        let preset = voice_filter_by_title(title).expect("preset exists");
+        let vf_af = voice_filter_ffmpeg_chain(
+            preset.id,
+            preset.default_param_pct(0).max(50.0),
+            preset.default_param_pct(1),
+            44_100,
+        )
+        .expect("non-original preset returns filter chain");
+        let full_af = build_clip_reader_audio_filter(None, Some(&vf_af), 1.5, false)
+            .expect("combined filter");
+        assert!(full_af.starts_with("aresample=44100,aformat=channel_layouts=stereo,"));
+        assert!(full_af.ends_with(",atempo=1.50000"));
+
+        let status = media::hidden_ffmpeg()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:r=48000:d=0.12",
+                "-ac",
+                "2",
+                "-af",
+                &full_af,
+                "-f",
+                "null",
+                "-",
+            ])
+            .status()
+            .expect("ffmpeg voice filter probe");
+        assert!(status.success(), "FFmpeg playback chain failed for {title}: {full_af}");
+    }
+}
+

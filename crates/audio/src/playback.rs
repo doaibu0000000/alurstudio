@@ -381,6 +381,7 @@ impl ActiveAudioClipStream {
         ));
         let r_path = spec.path.clone();
         let r_vocal_iso = spec.vocal_isolation;
+        let r_voice_filter_af = spec.voice_filter_af.clone();
         let r_speed_rate = spec.speed_rate;
         let r_change_pitch = spec.change_audio_pitch;
         let r_stop = Arc::clone(&stop);
@@ -391,6 +392,7 @@ impl ActiveAudioClipStream {
                 &r_path,
                 src_seek_secs,
                 r_vocal_iso,
+                r_voice_filter_af.as_deref(),
                 r_speed_rate,
                 r_change_pitch,
                 &r_stop,
@@ -493,12 +495,46 @@ impl Drop for ActiveAudioClipStream {
     }
 }
 
+/// Builds the unified 44.1 kHz stereo FFmpeg `-af` chain for a real-time Timeline clip reader:
+/// normalizes arbitrary input sample rates/layouts to `44100 Hz stereo` first so pitch-shifting
+/// Voice filters and `Change audio pitch` speed ratios scale with exact accuracy.
+#[must_use]
+pub fn build_clip_reader_audio_filter(
+    vocal_isolation: Option<bool>,
+    voice_filter_af: Option<&str>,
+    speed_rate: f32,
+    change_audio_pitch: bool,
+) -> Option<String> {
+    let mut stages: Vec<String> = Vec::new();
+    if let Some(keep_vocal) = vocal_isolation {
+        stages.push(if keep_vocal {
+            "highpass=f=180,lowpass=f=3800,afftdn".to_owned()
+        } else {
+            "pan=stereo|c0=c0-c1|c1=c1-c0".to_owned()
+        });
+    }
+    if let Some(vf) = voice_filter_af.map(str::trim).filter(|s| !s.is_empty()) {
+        stages.push(vf.to_owned());
+    }
+    if let Some(speed_af) = audio_speed_ffmpeg_filter(speed_rate, change_audio_pitch, 44_100) {
+        stages.push(speed_af);
+    }
+    if stages.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "aresample=44100,aformat=channel_layouts=stereo,{}",
+        stages.join(",")
+    ))
+}
+
 #[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 fn run_clip_audio_reader(
     path: &str,
     src_seek_secs: f64,
     vocal_isolation: Option<bool>,
+    voice_filter_af: Option<&str>,
     speed_rate: f32,
     change_audio_pitch: bool,
     stop: &AtomicBool,
@@ -525,24 +561,9 @@ fn run_clip_audio_reader(
         path,
         "-vn",
     ]);
-    let mut af_parts: Vec<String> = Vec::new();
-    if let Some(keep_vocal) = vocal_isolation {
-        af_parts.push(if keep_vocal {
-            "highpass=f=180,lowpass=f=3800,afftdn".to_owned()
-        } else {
-            "pan=stereo|c0=c0-c1|c1=c1-c0".to_owned()
-        });
-    }
-    if let Some(speed_af) = audio_speed_ffmpeg_filter(speed_rate, change_audio_pitch, 44_100) {
-        if change_audio_pitch {
-            // Normalize arbitrary source sample rates (e.g., 48 kHz) to 44.1 kHz before `asetrate`
-            // so pitch and tempo scale by the exact `speed_rate` ratio.
-            af_parts.push("aresample=44100".to_owned());
-        }
-        af_parts.push(speed_af);
-    }
-    if !af_parts.is_empty() {
-        let af = af_parts.join(",");
+    if let Some(af) =
+        build_clip_reader_audio_filter(vocal_isolation, voice_filter_af, speed_rate, change_audio_pitch)
+    {
         cmd.args(["-af", &af]);
     }
     let Ok(mut child) = cmd

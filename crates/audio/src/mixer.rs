@@ -19,6 +19,9 @@ pub struct TimelineAudioClipSpec {
     pub speed_rate: f32,
     /// When `true`, shifts audio pitch proportionally with `speed_rate` (`Change audio pitch`).
     pub change_audio_pitch: bool,
+    /// Optional real-time CapCut 10.0 `Audio > Voice changer > Voice filters` linear FFmpeg `-af`
+    /// chain (`None` for `Original` dry bypass).
+    pub voice_filter_af: Option<String>,
 }
 
 
