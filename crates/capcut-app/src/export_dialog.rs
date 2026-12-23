@@ -882,6 +882,11 @@ pub struct ExportClipBasicFx {
     pub ai_movement_distance: f32,
     pub inline_vf_filters: Vec<String>,
     pub inline_af_filters: Vec<String>,
+    /// Clip playback speed multiplier (`0.1..=100.0`, default `1.0`).
+    pub speed_rate: f32,
+    /// CapCut `SoundSpeedChangeSettingSubView.qml` `Change audio pitch` toggle (`false` preserves
+    /// pitch via `atempo`; `true` shifts pitch proportionally via `asetrate` + `aresample`).
+    pub change_audio_pitch: bool,
     /// Pre-rendered neural `Enhance voice` (`Kim_Vocal_2 + GTCRN`) 48 kHz WAV cache when ready
     /// on disk, ensuring Export audio matches live Timeline playback 1:1.
     pub enhanced_audio_path: Option<PathBuf>,
@@ -905,6 +910,8 @@ impl Default for ExportClipBasicFx {
             ai_movement_distance: 0.0,
             inline_vf_filters: Vec::new(),
             inline_af_filters: Vec::new(),
+            speed_rate: 1.0,
+            change_audio_pitch: false,
             enhanced_audio_path: None,
         }
     }
@@ -2209,6 +2216,11 @@ pub fn build_timeline_export_snapshot_for_clips(
             ai_movement_distance: bfx.ai_movement_distance,
             inline_vf_filters,
             inline_af_filters,
+            speed_rate: clip.meta.speed_rate.clamp(
+                capcut_core::editor::AUDIO_SPEED_MIN,
+                capcut_core::editor::AUDIO_SPEED_MAX,
+            ),
+            change_audio_pitch: clip.meta.audio_basic.change_audio_pitch,
             enhanced_audio_path,
         };
 
@@ -2333,6 +2345,13 @@ pub fn build_ffmpeg_video_args(
         }
         let in_idx = next_input_idx;
         next_input_idx += 1;
+        let clip_speed = snapshot.clip_basic_fx.get(idx).map_or(1.0_f32, |fx| {
+            fx.speed_rate.clamp(
+                capcut_core::editor::AUDIO_SPEED_MIN,
+                capcut_core::editor::AUDIO_SPEED_MAX,
+            )
+        });
+        let src_read_dur = (clip.duration_secs * f64::from(clip_speed)).max(0.05);
 
         if clip.kind == MediaAssetKind::Photo {
             // `-framerate 1` avoids decoding & scaling static photos at 25fps before overlay/fps,
@@ -2352,7 +2371,7 @@ pub fn build_ffmpeg_video_args(
                 "-ss".to_owned(),
                 format!("{:.4}", clip.trim_in_secs),
                 "-t".to_owned(),
-                format!("{:.4}", clip.duration_secs),
+                format!("{src_read_dur:.4}"),
                 "-i".to_owned(),
                 clip.path.to_string_lossy().into_owned(),
             ]);
@@ -2539,10 +2558,17 @@ pub fn build_ffmpeg_video_args(
                     bfx.blend_opacity.clamp(0.0, 1.0)
                 ));
             }
-            vf.push_str(&format!(
-                ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
-                clip.start_secs
-            ));
+            if (clip_speed - 1.0).abs() > 1e-3 && clip.kind == MediaAssetKind::Video {
+                vf.push_str(&format!(
+                    ",setpts=(PTS-STARTPTS)/{clip_speed:.5}+{:.4}/TB[vc{idx}]",
+                    clip.start_secs
+                ));
+            } else {
+                vf.push_str(&format!(
+                    ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
+                    clip.start_secs
+                ));
+            }
             filter_parts.push(vf);
 
             let next_v = format!("[vo{idx}]");
@@ -2608,6 +2634,14 @@ pub fn build_ffmpeg_video_args(
                 .filter(|fx| !fx.inline_af_filters.is_empty())
                 .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
                 .unwrap_or_default();
+            let change_pitch = snapshot
+                .clip_basic_fx
+                .get(idx)
+                .is_some_and(|fx| fx.change_audio_pitch);
+            let speed_af =
+                capcut_core::editor::audio_speed_ffmpeg_filter(clip_speed, change_pitch, 48_000)
+                    .map(|f| format!("{f},"))
+                    .unwrap_or_default();
             let audio_in_idx = if let Some(wav_path) = enh_wav {
                 let e_idx = next_input_idx;
                 next_input_idx += 1;
@@ -2615,7 +2649,7 @@ pub fn build_ffmpeg_video_args(
                     "-ss".to_owned(),
                     "0.0000".to_owned(),
                     "-t".to_owned(),
-                    format!("{:.4}", clip.duration_secs),
+                    format!("{src_read_dur:.4}"),
                     "-i".to_owned(),
                     wav_path.to_string_lossy().into_owned(),
                 ]);
@@ -2624,7 +2658,7 @@ pub fn build_ffmpeg_video_args(
                 in_idx
             };
             filter_parts.push(format!(
-                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
                 clip.volume_linear
             ));
             a_labels.push(alabel);
@@ -2887,6 +2921,13 @@ pub fn build_ffmpeg_audio_args(
         }
         let in_idx = next_input_idx;
         next_input_idx += 1;
+        let clip_speed = snapshot.clip_basic_fx.get(idx).map_or(1.0_f32, |fx| {
+            fx.speed_rate.clamp(
+                capcut_core::editor::AUDIO_SPEED_MIN,
+                capcut_core::editor::AUDIO_SPEED_MAX,
+            )
+        });
+        let src_read_dur = (clip.duration_secs * f64::from(clip_speed)).max(0.05);
         let enh_wav = snapshot
             .clip_basic_fx
             .get(idx)
@@ -2897,7 +2938,7 @@ pub fn build_ffmpeg_audio_args(
                 "-ss".to_owned(),
                 "0.0000".to_owned(),
                 "-t".to_owned(),
-                format!("{:.4}", clip.duration_secs),
+                format!("{src_read_dur:.4}"),
                 "-i".to_owned(),
                 wav_path.to_string_lossy().into_owned(),
             ]);
@@ -2906,7 +2947,7 @@ pub fn build_ffmpeg_audio_args(
                 "-ss".to_owned(),
                 format!("{:.4}", clip.trim_in_secs),
                 "-t".to_owned(),
-                format!("{:.4}", clip.duration_secs),
+                format!("{src_read_dur:.4}"),
                 "-i".to_owned(),
                 clip.path.to_string_lossy().into_owned(),
             ]);
@@ -2919,8 +2960,19 @@ pub fn build_ffmpeg_audio_args(
             .filter(|fx| !fx.inline_af_filters.is_empty())
             .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
             .unwrap_or_default();
+        let change_pitch = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .is_some_and(|fx| fx.change_audio_pitch);
+        let speed_af = capcut_core::editor::audio_speed_ffmpeg_filter(
+            clip_speed,
+            change_pitch,
+            sample_rate,
+        )
+        .map(|f| format!("{f},"))
+        .unwrap_or_default();
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);
@@ -2993,6 +3045,13 @@ pub fn build_ffmpeg_gif_args(
         }
         let in_idx = next_input_idx;
         next_input_idx += 1;
+        let clip_speed = snapshot.clip_basic_fx.get(idx).map_or(1.0_f32, |fx| {
+            fx.speed_rate.clamp(
+                capcut_core::editor::AUDIO_SPEED_MIN,
+                capcut_core::editor::AUDIO_SPEED_MAX,
+            )
+        });
+        let src_read_dur = (clip.duration_secs * f64::from(clip_speed)).max(0.05);
         if clip.kind == MediaAssetKind::Photo {
             args.extend([
                 "-framerate".to_owned(),
@@ -3009,7 +3068,7 @@ pub fn build_ffmpeg_gif_args(
                 "-ss".to_owned(),
                 format!("{:.4}", clip.trim_in_secs),
                 "-t".to_owned(),
-                format!("{:.4}", clip.duration_secs),
+                format!("{src_read_dur:.4}"),
                 "-i".to_owned(),
                 clip.path.to_string_lossy().into_owned(),
             ]);
@@ -3057,10 +3116,17 @@ pub fn build_ffmpeg_gif_args(
                 ",rotate={rad:.6}:c=none:ow=rotw({rad:.6}):oh=roth({rad:.6})"
             ));
         }
-        vf.push_str(&format!(
-            ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
-            clip.start_secs
-        ));
+        if (clip_speed - 1.0).abs() > 1e-3 && clip.kind == MediaAssetKind::Video {
+            vf.push_str(&format!(
+                ",setpts=(PTS-STARTPTS)/{clip_speed:.5}+{:.4}/TB[vc{idx}]",
+                clip.start_secs
+            ));
+        } else {
+            vf.push_str(&format!(
+                ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
+                clip.start_secs
+            ));
+        }
         filter_parts.push(vf);
 
         let x_expr = if ox >= 0 {
@@ -9323,6 +9389,139 @@ mod tests {
         }
         assert!(peak_l > 0.40 && peak_r > 0.40, "both channels must carry signal: L={peak_l}, R={peak_r}");
         assert!(max_diff < 1e-3, "Fill right with left must duplicate L into R identically, diff={max_diff}");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_audio_speed_export_ffmpeg_e2e_preserves_and_shifts_pitch() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("alur_speed_exp_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_wav = tmp_dir.join("tone_440_1s.wav");
+        let out_keep_pitch = tmp_dir.join("speed_2x_keep_pitch.wav");
+        let out_shift_pitch = tmp_dir.join("speed_2x_shift_pitch.wav");
+
+        // Synthesize 1.0s 48 kHz stereo WAV with pure 440 Hz sine wave.
+        let sr = 48_000_u32;
+        let frames = sr as usize;
+        let data_bytes = (frames * 4) as u32;
+        let mut wav_bytes = Vec::with_capacity(44 + data_bytes as usize);
+        wav_bytes.extend_from_slice(b"RIFF");
+        wav_bytes.extend_from_slice(&(36u32 + data_bytes).to_le_bytes());
+        wav_bytes.extend_from_slice(b"WAVEfmt ");
+        wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&sr.to_le_bytes());
+        wav_bytes.extend_from_slice(&(sr * 4).to_le_bytes());
+        wav_bytes.extend_from_slice(&4u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+        wav_bytes.extend_from_slice(b"data");
+        wav_bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames {
+            let t = (i as f64) / f64::from(sr);
+            let s = ((0.5 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()) * 32767.0).round()
+                as i16;
+            wav_bytes.extend_from_slice(&s.to_le_bytes());
+            wav_bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&src_wav, &wav_bytes).unwrap();
+
+        let measure_wav = |path: &Path| -> (f64, f64) {
+            let raw = std::fs::read(path).unwrap();
+            let out_sr = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]) as f64;
+            let data_pos = raw
+                .windows(4)
+                .position(|w| w == b"data")
+                .expect("WAV data chunk")
+                + 8;
+            let samples: Vec<f32> = raw[data_pos..]
+                .chunks_exact(4)
+                .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)
+                .collect();
+            let dur = (samples.len() as f64) / out_sr;
+            let start_i = ((0.10 * out_sr) as usize).min(samples.len());
+            let end_i = ((0.40 * out_sr) as usize).min(samples.len());
+            let mut crossings = 0_usize;
+            for w in samples[start_i..end_i].windows(2) {
+                if w[0] <= 0.0 && w[1] > 0.0 {
+                    crossings += 1;
+                }
+            }
+            let freq_hz = (crossings as f64) / ((end_i.saturating_sub(start_i)) as f64 / out_sr);
+            (dur, freq_hz)
+        };
+
+        let mut st = timeline::EditorWorkspaceState::new_project("AudioSpeedExport", "C:/Drafts");
+        let mid = st.add_imported_media(
+            src_wav.to_string_lossy().into_owned(),
+            "tone_440_1s.wav".to_owned(),
+            MediaAssetKind::Audio,
+            1.0,
+            0,
+            0,
+            0.0,
+            "08:00:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "08:00:01".to_owned(),
+        );
+
+        // 1. Speed 2.00x with `Change audio pitch` OFF -> duration ~0.50s, pitch preserved (~440 Hz).
+        assert!(st.set_selected_clip_speed_rate(2.0, true));
+        let snap_keep = build_timeline_export_snapshot(&st);
+        assert!(
+            (snap_keep.total_duration_secs - 0.5).abs() < 0.02,
+            "2x speed should halve timeline export duration, got {}",
+            snap_keep.total_duration_secs
+        );
+        let args_keep =
+            build_ffmpeg_audio_args(&snap_keep, ExportAudioFormat::Wav, &[true], &out_keep_pitch);
+        let st_keep = media::hidden_ffmpeg()
+            .args(&args_keep)
+            .status()
+            .expect("ffmpeg keep-pitch export");
+        assert!(st_keep.success(), "FFmpeg 2x keep-pitch export must succeed");
+        let (dur_keep, freq_keep) = measure_wav(&out_keep_pitch);
+        assert!(
+            (dur_keep - 0.50).abs() < 0.04,
+            "keep-pitch 2x duration should be ~0.50s, got {dur_keep:.3}s"
+        );
+        assert!(
+            (freq_keep - 440.0).abs() < 55.0,
+            "keep-pitch 2x frequency should stay ~440 Hz, got {freq_keep:.1} Hz"
+        );
+
+        // 2. Speed 2.00x with `Change audio pitch` ON -> duration ~0.50s, pitch doubled (~880 Hz).
+        assert!(st.set_selected_clip_change_audio_pitch(true));
+        let snap_shift = build_timeline_export_snapshot(&st);
+        let args_shift = build_ffmpeg_audio_args(
+            &snap_shift,
+            ExportAudioFormat::Wav,
+            &[true],
+            &out_shift_pitch,
+        );
+        let st_shift = media::hidden_ffmpeg()
+            .args(&args_shift)
+            .status()
+            .expect("ffmpeg shift-pitch export");
+        assert!(st_shift.success(), "FFmpeg 2x shift-pitch export must succeed");
+        let (dur_shift, freq_shift) = measure_wav(&out_shift_pitch);
+        assert!(
+            (dur_shift - 0.50).abs() < 0.04,
+            "shift-pitch 2x duration should be ~0.50s, got {dur_shift:.3}s"
+        );
+        assert!(
+            (freq_shift - 880.0).abs() < 45.0,
+            "shift-pitch 2x frequency should double to ~880 Hz, got {freq_shift:.1} Hz"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

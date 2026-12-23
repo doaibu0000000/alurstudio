@@ -269,6 +269,7 @@ pub fn show_video_inspector_panel(
         crate::inspector_speed::render_speed_inspector_tab(
             ui,
             body_rect,
+            state,
             panel_bg,
             editor_icons,
             cleartype_text,
