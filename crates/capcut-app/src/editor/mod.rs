@@ -933,6 +933,10 @@ pub struct EditorUiState {
         Option<mpsc::Sender<audio_translator_worker::AudioTranslatorAsyncEvent>>,
     pub audio_translator_rx:
         Option<mpsc::Receiver<audio_translator_worker::AudioTranslatorAsyncEvent>>,
+    /// CapCut 10.0 `"Credits will be consumed"` confirmation modal state (`f_090.png`).
+    pub audio_translator_confirm_open: bool,
+    /// Persistent `"Don't ask again"` toggle inside the `"Credits will be consumed"` dialog.
+    pub audio_translator_dont_ask_again: bool,
     /// Expiry timestamp for CapCut 10.0's floating white `"Translation completed"` toast (`f_115.png`).
     pub audio_translator_toast_until: Option<f64>,
     /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
@@ -1742,6 +1746,7 @@ pub fn show_editor_workspace(
         || ui_state.share_dialog_open
         || ui_state.pro_popup_open
         || ui_state.credits_usage_dialog_open
+        || ui_state.audio_translator_confirm_open
         || ui_state.media_ctx_menu.open
         || ui_state.tl_clip_ctx_menu.open
         || ui_state.paste_attrs_modal.open
@@ -1833,6 +1838,9 @@ pub fn show_editor_workspace(
             let enhance_voice_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
+            let audio_translator_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.audio_translator_progress.get(cid).copied());
             let audio_basic_before = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
@@ -1842,16 +1850,32 @@ pub fn show_editor_workspace(
                     c.meta.audio_basic.clone(),
                 )
             });
-            crate::inspector_audio::show_audio_inspector_panel(
+            let audio_fb = crate::inspector_audio::show_audio_inspector_panel(
                 ui,
                 rects.details,
                 state,
                 &mut ui_state.audio_inspector_scroll_y,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                audio_translator_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
+            if audio_fb.open_credits_usage {
+                ui_state.credits_usage_dialog_open = true;
+            }
+            if audio_fb.apply_audio_translator {
+                if ui_state.audio_translator_dont_ask_again {
+                    audio_translator_worker::start_audio_translator_for_selected_clips(
+                        ui.ctx(),
+                        state,
+                        ui_state,
+                        now_secs,
+                    );
+                } else {
+                    ui_state.audio_translator_confirm_open = true;
+                }
+            }
             let audio_basic_after = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
@@ -1863,12 +1887,23 @@ pub fn show_editor_workspace(
             });
             if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
-                let dsp_changed = audio_basic_before
-                    .as_ref()
-                    .map(|b| (b.2, b.3, b.4.enhance_voice_intensity))
-                    != audio_basic_after
-                        .as_ref()
-                        .map(|a| (a.2, a.3, a.4.enhance_voice_intensity));
+                let dsp_changed = audio_basic_before.as_ref().map(|b| {
+                    (
+                        b.2,
+                        b.3,
+                        b.4.enhance_voice_intensity,
+                        b.4.audio_translator_enabled,
+                        b.4.audio_translator_applied_target_idx,
+                    )
+                }) != audio_basic_after.as_ref().map(|a| {
+                    (
+                        a.2,
+                        a.3,
+                        a.4.enhance_voice_intensity,
+                        a.4.audio_translator_enabled,
+                        a.4.audio_translator_applied_target_idx,
+                    )
+                });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
@@ -1895,6 +1930,9 @@ pub fn show_editor_workspace(
             let enhance_voice_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
+            let audio_translator_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.audio_translator_progress.get(cid).copied());
             let audio_basic_before = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
@@ -1916,9 +1954,25 @@ pub fn show_editor_workspace(
                 auto_removal_phase,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                audio_translator_progress_pct,
                 editor_icons,
                 cleartype_text,
             );
+            if fb.audio.open_credits_usage {
+                ui_state.credits_usage_dialog_open = true;
+            }
+            if fb.audio.apply_audio_translator {
+                if ui_state.audio_translator_dont_ask_again {
+                    audio_translator_worker::start_audio_translator_for_selected_clips(
+                        ui.ctx(),
+                        state,
+                        ui_state,
+                        now_secs,
+                    );
+                } else {
+                    ui_state.audio_translator_confirm_open = true;
+                }
+            }
             let audio_basic_after = state.selected_timeline_clip().map(|c| {
                 (
                     c.volume_db,
@@ -1930,12 +1984,23 @@ pub fn show_editor_workspace(
             });
             if audio_basic_after != audio_basic_before {
                 sync_track_live_audio(state, ui_state);
-                let dsp_changed = audio_basic_before
-                    .as_ref()
-                    .map(|b| (b.2, b.3, b.4.enhance_voice_intensity))
-                    != audio_basic_after
-                        .as_ref()
-                        .map(|a| (a.2, a.3, a.4.enhance_voice_intensity));
+                let dsp_changed = audio_basic_before.as_ref().map(|b| {
+                    (
+                        b.2,
+                        b.3,
+                        b.4.enhance_voice_intensity,
+                        b.4.audio_translator_enabled,
+                        b.4.audio_translator_applied_target_idx,
+                    )
+                }) != audio_basic_after.as_ref().map(|a| {
+                    (
+                        a.2,
+                        a.3,
+                        a.4.enhance_voice_intensity,
+                        a.4.audio_translator_enabled,
+                        a.4.audio_translator_applied_target_idx,
+                    )
+                });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
@@ -2349,6 +2414,41 @@ pub fn show_editor_workspace(
     show_timeline_context_modals(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    if ui_state.audio_translator_confirm_open {
+        let est_cost = state
+            .selected_clip_audio_basic_snapshot()
+            .audio_translator_estimated_credits;
+        if let Some(confirmed) = crate::inspector_audio::show_audio_translator_credits_modal(
+            ui,
+            full,
+            est_cost,
+            state.credits_balance,
+            &mut ui_state.audio_translator_dont_ask_again,
+            cleartype_text,
+        ) {
+            ui_state.audio_translator_confirm_open = false;
+            if confirmed {
+                audio_translator_worker::start_audio_translator_for_selected_clips(
+                    ui.ctx(),
+                    state,
+                    ui_state,
+                    now_secs,
+                );
+            }
+        }
+    }
+    if let Some(until) = ui_state.audio_translator_toast_until {
+        if now_secs < until {
+            crate::inspector_audio::paint_audio_translator_completed_toast(
+                ui,
+                effective_timeline_rect,
+                cleartype_text,
+            );
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+        } else {
+            ui_state.audio_translator_toast_until = None;
+        }
+    }
     if let Some(msg) = project_inspector::show_select_source_frame_dialog(
         ui,
         full,

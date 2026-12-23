@@ -53,6 +53,7 @@ pub fn show_video_inspector_panel(
     auto_removal_phase: Option<::timeline::AutoRemovalPhase>,
     normalize_loudness_progress: Option<u8>,
     enhance_voice_progress: Option<f32>,
+    audio_translator_progress: Option<f32>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -247,13 +248,14 @@ pub fn show_video_inspector_panel(
     }
 
     if state.video_inspector_tab == VideoInspectorTab::Audio {
-        crate::inspector_audio::render_audio_inspector_tab(
+        feedback.audio = crate::inspector_audio::render_audio_inspector_tab(
             ui,
             body_rect,
             state,
             scroll_y,
             normalize_loudness_progress,
             enhance_voice_progress,
+            audio_translator_progress,
             panel_bg,
             editor_icons,
             cleartype_text,

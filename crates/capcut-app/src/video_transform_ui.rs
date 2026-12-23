@@ -73,6 +73,8 @@ pub struct VideoInspectorFeedback {
     pub toast: Option<&'static str>,
     /// Optional background processing or persistence action requested by `Video > Basic`.
     pub action: Option<VideoBasicAction>,
+    /// Optional signals emitted by the nested `Video > Audio` tab (`Audio translator` / credits).
+    pub audio: crate::inspector_audio::AudioInspectorFeedback,
 }
 
 /// CapCut 10.0 `VESlider` linear mapping for Scale (`1%..=500%` track; values `> 500%` pin at `1.0`).

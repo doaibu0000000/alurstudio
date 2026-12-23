@@ -1322,7 +1322,6 @@ pub(super) fn cancel_audio_translator_for_clip(ui_state: &mut EditorUiState, cli
 
 /// Launches background `Audio translator` dubbing jobs for all selected clips that have a valid
 /// target language selected (deducting credits up front just like CapCut 10.0 `f_100.png`!).
-#[allow(dead_code)]
 pub(super) fn start_audio_translator_for_selected_clips(
     ctx: &egui::Context,
     state: &mut EditorWorkspaceState,
