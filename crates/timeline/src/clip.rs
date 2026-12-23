@@ -1,8 +1,8 @@
 use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use capcut_core::editor::{
-    AudioFillChannelMode, ScalarKeyframe, TransformKeyframes, VideoBlendSettings,
-    VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel,
-    VideoTransform,
+    audio_speed_ffmpeg_filter, AudioFillChannelMode, ScalarKeyframe, TransformKeyframes,
+    VideoBlendSettings, VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel,
+    VideoStabilizeLevel, VideoTransform, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
 };
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
@@ -295,6 +295,9 @@ pub struct AudioBasicSettings {
     pub fill_channel_enabled: bool,
     /// `Audio > Basic > Fill channel` mode (`channelConfigIndex`: `None` / `Fill right with left` / `Fill left with right`).
     pub fill_channel_mode: AudioFillChannelMode,
+    /// `Audio > Speed > Change audio pitch` (`SoundSpeedChangeSettingSubView.qml` `baseViewModel.tone`):
+    /// `false` preserves original pitch (`atempo`), `true` shifts pitch proportionally with speed (`asetrate`).
+    pub change_audio_pitch: bool,
 }
 
 impl Default for AudioBasicSettings {
@@ -316,6 +319,7 @@ impl Default for AudioBasicSettings {
             audio_translator_applied_target_idx: None,
             fill_channel_enabled: false,
             fill_channel_mode: AudioFillChannelMode::None,
+            change_audio_pitch: false,
         }
     }
 }
@@ -915,6 +919,7 @@ impl ClipExtendedMeta {
                 audio_translator_applied_target_idx: None,
                 fill_channel_enabled: self.audio_basic.fill_channel_enabled,
                 fill_channel_mode: self.audio_basic.fill_channel_mode,
+                change_audio_pitch: self.audio_basic.change_audio_pitch,
             },
         }
     }
@@ -1223,10 +1228,36 @@ impl TimelineClip {
         }
         pts.last().map_or(1.0, |p| p.speed.clamp(0.1, 10.0))
     }
-    /// Active duration of the clip on the Timeline.
+    /// Unscaled source media span `[trim_in_secs, trim_out_secs]` at `1.00x` speed
+    /// (`SoundSpeedChangeSettingSubView.qml` `root.sourceDuration`).
+    #[must_use]
+    pub fn source_span_secs(&self) -> f64 {
+        (self.trim_out_secs - self.trim_in_secs).max(0.1)
+    }
+
+    /// Maximum legal speed multiplier keeping timeline clip duration `>= 0.1s`
+    /// (`SoundSpeedChangeSettingSubView.qml:111` `baseViewModel.multipleMax`).
+    #[must_use]
+    pub fn max_legal_speed_rate(&self) -> f32 {
+        let raw = (self.source_span_secs() / 0.1) as f32;
+        ((raw * 100.0).floor() / 100.0).clamp(1.0, AUDIO_SPEED_MAX)
+    }
+
+    /// Active duration of the clip on the Timeline (`source_span_secs / speed_rate`, min `0.1s`).
     #[must_use]
     pub fn duration_secs(&self) -> f64 {
-        (self.trim_out_secs - self.trim_in_secs).max(0.1)
+        let speed = f64::from(self.meta.speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX));
+        (self.source_span_secs() / speed).max(0.1)
+    }
+
+    /// Active FFmpeg `-af` audio speed filter for `Audio > Speed` at `sample_rate` Hz.
+    #[must_use]
+    pub fn active_audio_speed_filter(&self, sample_rate: u32) -> Option<String> {
+        audio_speed_ffmpeg_filter(
+            self.meta.speed_rate,
+            self.meta.audio_basic.change_audio_pitch,
+            sample_rate,
+        )
     }
 
     /// Timeline end timestamp (`start_secs + duration_secs`).

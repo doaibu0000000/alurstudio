@@ -794,7 +794,8 @@ impl EditorWorkspaceState {
             return false;
         }
         let split_offset = t - clip.start_secs;
-        let split_src = clip.trim_in_secs + split_offset;
+        let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+        let split_src = clip.trim_in_secs + split_offset * speed;
 
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
