@@ -2,7 +2,7 @@
 //! per-clip `Basic` group toggle, `Volume` (`-60..+20 dB`) with `KFTypeVolume` keyframes,
 //! `Fade in` / `Fade out` (`0..min(10s, clip_dur)`), `Normalize loudness` sync, and atomic Undo/Redo.
 
-use capcut_core::editor::ScalarKeyframe;
+use capcut_core::editor::{AudioFillChannelMode, ScalarKeyframe};
 
 use crate::clip::{
     snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, AUDIO_TRANSLATOR_SOURCE_LANGUAGES,
@@ -60,6 +60,11 @@ pub struct AudioBasicInspectorSnapshot {
     pub audio_translator_applied_target_idx: Option<usize>,
     pub audio_translator_estimated_credits: u32,
     pub audio_translator_allow_apply: bool,
+    /// `Audio > Basic > Fill channel` (`SoundEditSettingSubView.qml:1016-1091` `channelConfigGroup`).
+    pub fill_channel_enabled: bool,
+    pub fill_channel_mode: AudioFillChannelMode,
+    pub fill_channel_mixed: bool,
+    pub fill_channel_mode_mixed: bool,
 }
 
 impl Default for AudioBasicInspectorSnapshot {
@@ -92,6 +97,10 @@ impl Default for AudioBasicInspectorSnapshot {
             audio_translator_applied_target_idx: None,
             audio_translator_estimated_credits: 1,
             audio_translator_allow_apply: false,
+            fill_channel_enabled: false,
+            fill_channel_mode: AudioFillChannelMode::None,
+            fill_channel_mixed: false,
+            fill_channel_mode_mixed: false,
         }
     }
 }
@@ -158,6 +167,10 @@ impl EditorWorkspaceState {
         let mut at_any_off = false;
         let mut at_credits_sum: u32 = 0;
         let mut at_any_allow_apply = false;
+        let mut fc_any_on = false;
+        let mut fc_any_off = false;
+        let mut fc_first_mode: Option<AudioFillChannelMode> = None;
+        let mut fc_modes_differ = false;
         for cid in &sel_ids {
             if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
                 if c.quick_tools.reduce_noise {
@@ -184,6 +197,19 @@ impl EditorWorkspaceState {
                 if c.audio_translator_allow_apply() {
                     at_any_allow_apply = true;
                 }
+                if c.meta.audio_basic.fill_channel_enabled {
+                    fc_any_on = true;
+                    let m = c.meta.audio_basic.fill_channel_mode;
+                    if let Some(first) = fc_first_mode {
+                        if first != m {
+                            fc_modes_differ = true;
+                        }
+                    } else {
+                        fc_first_mode = Some(m);
+                    }
+                } else {
+                    fc_any_off = true;
+                }
             }
         }
         let reduce_noise_mixed = sel_ids.len() > 1 && rn_any_on && rn_any_off;
@@ -191,6 +217,9 @@ impl EditorWorkspaceState {
         let isolate_voice_mode_mixed =
             sel_ids.len() > 1 && !isolate_voice_mixed && iso_any_keep && iso_any_remove;
         let audio_translator_mixed = sel_ids.len() > 1 && at_any_on && at_any_off;
+        let fill_channel_mixed = sel_ids.len() > 1 && fc_any_on && fc_any_off;
+        let fill_channel_mode_mixed =
+            sel_ids.len() > 1 && (fill_channel_mixed || fc_modes_differ);
         AudioBasicInspectorSnapshot {
             has_clip: true,
             basic_enabled: ab.basic_enabled,
@@ -239,6 +268,14 @@ impl EditorWorkspaceState {
                 .filter(|&i| i < AUDIO_TRANSLATOR_TARGET_LANGUAGES.len()),
             audio_translator_estimated_credits: at_credits_sum.max(1),
             audio_translator_allow_apply: !audio_translator_mixed && at_any_allow_apply,
+            fill_channel_enabled: if fill_channel_mixed {
+                false
+            } else {
+                ab.fill_channel_enabled
+            },
+            fill_channel_mode: ab.fill_channel_mode,
+            fill_channel_mixed,
+            fill_channel_mode_mixed,
         }
     }
 
@@ -880,6 +917,84 @@ impl EditorWorkspaceState {
         }
         true
     }
+
+    /// Toggles `Audio > Basic > Fill channel` (`SoundEditSettingSubView.qml:1032`:
+    /// `channelConfigChecked = isMix || !checked`) across all selected unlocked clips atomically.
+    pub fn set_selected_clip_fill_channel_enabled(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.fill_channel_enabled != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.fill_channel_enabled = enabled;
+            }
+        }
+        true
+    }
+
+    /// Sets `Audio > Basic > Fill channel` mode (`None`, `Fill right with left`, `Fill left with right`;
+    /// `SoundEditSettingSubView.qml:1085`: `channelConfigIndex = selectedIndex`) atomically.
+    pub fn set_selected_clip_fill_channel_mode(&mut self, mode: AudioFillChannelMode) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.fill_channel_mode != mode
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.fill_channel_mode = mode;
+            }
+        }
+        true
+    }
+
+    /// Resets `Audio > Basic > Fill channel` back to `AudioFillChannelMode::None`
+    /// (`SoundEditSettingSubView.qml:1039`: `baseViewModel.resetChannelConfig()`).
+    pub fn reset_selected_clip_fill_channel(&mut self) -> bool {
+        self.set_selected_clip_fill_channel_mode(AudioFillChannelMode::None)
+    }
 }
 
 #[cfg(test)]
@@ -1288,5 +1403,81 @@ mod tests {
         assert!(st.undo_timeline());
         assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.vocal_isolation_keep);
         assert!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.vocal_isolation_keep);
+    }
+
+    #[test]
+    fn capcut_10_fill_channel_toggle_mode_mixed_reset_split_and_undo() {
+        let mut st = make_audio_workspace(20.0);
+        let mid = st.imported_media[0].id;
+        let c1 = st.timeline_clips[0].id;
+        let c2 = st
+            .add_media_to_timeline_on_track(
+                mid,
+                22.0,
+                1.0,
+                crate::track::audio_track_index(0),
+                0.0,
+                false,
+                "20:43:00".to_owned(),
+            )
+            .expect("second clip");
+        st.selected_timeline_clip_id = Some(c1);
+        st.selected_timeline_clip_ids.clear();
+
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.fill_channel_enabled);
+        assert_eq!(snap0.fill_channel_mode, AudioFillChannelMode::None);
+        assert!(!snap0.fill_channel_mixed);
+        assert!(!snap0.fill_channel_mode_mixed);
+        assert_eq!(
+            st.selected_timeline_clip().unwrap().effective_fill_channel_mode(),
+            AudioFillChannelMode::None
+        );
+
+        // Enable Fill channel and choose `Fill right with left`.
+        assert!(st.set_selected_clip_fill_channel_enabled(true));
+        assert!(st.set_selected_clip_fill_channel_mode(AudioFillChannelMode::FillRightWithLeft));
+        let clip_on = st.selected_timeline_clip().unwrap();
+        assert_eq!(clip_on.effective_fill_channel_mode(), AudioFillChannelMode::FillRightWithLeft);
+        assert_eq!(clip_on.active_fill_channel_filter(), Some("pan=stereo|c0=c0|c1=c0"));
+
+        // Split inheritance preserves fill_channel_enabled & fill_channel_mode cleanly.
+        let right_meta = clip_on.meta.clone_for_split();
+        assert!(right_meta.audio_basic.fill_channel_enabled);
+        assert_eq!(right_meta.audio_basic.fill_channel_mode, AudioFillChannelMode::FillRightWithLeft);
+
+        // Unchecking bypasses effective mode back to None while preserving selected dropdown mode.
+        assert!(st.set_selected_clip_fill_channel_enabled(false));
+        assert_eq!(
+            st.selected_timeline_clip().unwrap().effective_fill_channel_mode(),
+            AudioFillChannelMode::None
+        );
+        assert_eq!(st.selected_timeline_clip().unwrap().active_fill_channel_filter(), None);
+        assert!(st.set_selected_clip_fill_channel_enabled(true));
+
+        // Multi-select clip 1 (ON, FillRightWithLeft) + clip 2 (OFF) -> mixed!
+        st.selected_timeline_clip_ids = vec![c1, c2];
+        let snap_mix = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_mix.fill_channel_mixed);
+        assert!(!snap_mix.fill_channel_enabled);
+        assert!(snap_mix.fill_channel_mode_mixed);
+
+        // Turn ON across both clips -> c1=FillRightWithLeft, c2=None -> mode_mixed == true!
+        assert!(st.set_selected_clip_fill_channel_enabled(true));
+        let snap_mode_mix = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_mode_mix.fill_channel_enabled);
+        assert!(!snap_mode_mix.fill_channel_mixed);
+        assert!(snap_mode_mix.fill_channel_mode_mixed);
+
+        // Reset restores `AudioFillChannelMode::None` across all selected clips; Undo restores prior mode!
+        assert!(st.reset_selected_clip_fill_channel());
+        let snap_rst = st.selected_clip_audio_basic_snapshot();
+        assert_eq!(snap_rst.fill_channel_mode, AudioFillChannelMode::None);
+        assert!(!snap_rst.fill_channel_mode_mixed);
+        assert!(st.undo_timeline());
+        assert_eq!(
+            st.timeline_clips.iter().find(|c| c.id == c1).unwrap().meta.audio_basic.fill_channel_mode,
+            AudioFillChannelMode::FillRightWithLeft
+        );
     }
 }
