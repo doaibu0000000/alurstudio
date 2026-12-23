@@ -566,6 +566,7 @@ enum TaskCenterCancelTarget {
     EnhanceQuality(u64),
     AutoRemoval(u64),
     EnhanceVoice(u64),
+    IsolateVoice(u64),
     AudioTranslator(u64),
 }
 
@@ -882,6 +883,9 @@ fn show_player_task_center_header(
                             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_enhance_voice", cid))
                             }
+                            TaskCenterCancelTarget::IsolateVoice(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_isolate_voice", cid))
+                            }
                             TaskCenterCancelTarget::AudioTranslator(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_audio_translator", cid))
                             }
@@ -970,6 +974,9 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                 super::enhance_voice_worker::cancel_enhance_voice_for_clip(cid, state, ui_state);
             }
+            TaskCenterCancelTarget::IsolateVoice(cid) => {
+                super::isolate_voice_worker::cancel_isolate_voice_for_clip(cid, state, ui_state);
+            }
             TaskCenterCancelTarget::AudioTranslator(cid) => {
                 super::audio_translator_worker::cancel_audio_translator_for_clip(ui_state, cid);
             }
@@ -979,6 +986,7 @@ fn show_player_task_center_header(
             && ui_state.auto_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
             && ui_state.enhance_voice_progress.is_empty()
+            && ui_state.isolate_voice_progress.is_empty()
             && ui_state.audio_translator_progress.is_empty()
         {
             ui_state.task_center_popup_open = false;
@@ -1072,6 +1080,19 @@ pub(super) fn show_player_panel(
             tc_tasks.push(TaskCenterRunningEntry {
                 cancel: Some(TaskCenterCancelTarget::EnhanceVoice(cid)),
                 name: "Enhance voice".to_owned(),
+                pct: p,
+                desc: format!("{p:.1}%"),
+            });
+        }
+    }
+    let mut iso_ids: Vec<u64> = ui_state.isolate_voice_progress.keys().copied().collect();
+    iso_ids.sort_unstable();
+    for cid in iso_ids {
+        if let Some(&pct) = ui_state.isolate_voice_progress.get(&cid) {
+            let p = pct.clamp(0.0, 100.0);
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::IsolateVoice(cid)),
+                name: "Isolate voice".to_owned(),
                 pct: p,
                 desc: format!("{p:.1}%"),
             });

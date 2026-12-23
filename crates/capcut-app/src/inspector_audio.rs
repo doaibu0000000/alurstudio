@@ -480,6 +480,7 @@ pub fn show_audio_inspector_panel(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    isolate_voice_progress_pct: Option<f32>,
     audio_translator_progress_pct: Option<f32>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -585,6 +586,7 @@ pub fn show_audio_inspector_panel(
                 scroll_y,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                isolate_voice_progress_pct,
                 audio_translator_progress_pct,
                 true,
                 panel_bg,
@@ -631,6 +633,7 @@ pub fn render_audio_inspector_tab(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    isolate_voice_progress_pct: Option<f32>,
     audio_translator_progress_pct: Option<f32>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
@@ -712,6 +715,7 @@ pub fn render_audio_inspector_tab(
         scroll_y,
         normalize_progress_pct,
         enhance_voice_progress_pct,
+        isolate_voice_progress_pct,
         audio_translator_progress_pct,
         false,
         panel_bg,
@@ -729,6 +733,7 @@ fn render_audio_basic_scroll_body(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    isolate_voice_progress_pct: Option<f32>,
     audio_translator_progress_pct: Option<f32>,
     is_audio_clip: bool,
     panel_bg: Color32,
@@ -760,6 +765,12 @@ fn render_audio_basic_scroll_body(
     ui.ctx().data_mut(|d| d.insert_temp(vtrans_prev_on_id, snap.audio_translator_enabled));
     let vtrans_exp = ui.ctx().data(|d| d.get_temp::<bool>(vtrans_exp_id)).unwrap_or(false);
     let iso_exp_id = egui::Id::NULL.with("ed_audio_iso_exp");
+    let iso_prev_on_id = egui::Id::NULL.with("ed_audio_iso_prev_on");
+    let prev_iso_on = ui.ctx().data(|d| d.get_temp::<bool>(iso_prev_on_id)).unwrap_or(false);
+    if snap.isolate_voice && !prev_iso_on {
+        ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, true));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(iso_prev_on_id, snap.isolate_voice));
     let iso_exp = ui.ctx().data(|d| d.get_temp::<bool>(iso_exp_id)).unwrap_or(false);
     let fill_exp_id = egui::Id::NULL.with("ed_audio_fill_exp");
     let fill_exp = ui.ctx().data(|d| d.get_temp::<bool>(fill_exp_id)).unwrap_or(false);
@@ -774,11 +785,10 @@ fn render_audio_basic_scroll_body(
         + if basic_exp { 176.0 } else { 38.0 }
         + 86.0
         + if enhv_exp { 106.0 } else { 54.0 }
+        + if vtrans_exp { 48.0 + vtrans_body_h } else { 54.0 }
         + 55.0
-        + ((AUDIO_SECTIONS.len() - 2) as f32) * 46.0
-        + vtrans_body_h
-        + if iso_exp { 36.0 } else { 0.0 }
-        + if fill_exp { 36.0 } else { 0.0 }
+        + if iso_exp { 93.0 } else { 55.0 }
+        + if fill_exp { 80.0 } else { 46.0 }
         + 16.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
@@ -1388,6 +1398,125 @@ fn render_audio_basic_scroll_body(
                 }
                 continue;
             }
+            if idx == 3 {
+                // CapCut 10.0 `SoundEditSettingSubView.qml:794-872` (`vocalSeparationGroup` / `Isolate voice`):
+                // Exact pixel-audited divider-to-divider geometry (`media_1797986140287_400c2ab7.png`):
+                // top divider `sec_div_y`, `12×12` cyan checkbox centered at `row_cy = sec_div_y + 27.5`,
+                // `SemiBold` `"Isolate voice"` + purple `"Free"` badge `#877BF4` + caret `▲`/`▼`,
+                // right-aligned `"Isolating voice... XX.X%"` while running (`f_058.png`) or
+                // `"Not turned on for all clips"` when mixed, collapsed `55px`, expanded `93px`
+                // (`22px` full-width `VEComboBox` at `sec_div_y + 55.0` showing `Keep vocal` / `Remove vocal`).
+                let row_cy = (sec_div_y + 27.5).round();
+                let iso_snap = state.selected_clip_audio_basic_snapshot();
+                let prev_checked = iso_snap.isolate_voice;
+                let mut checked = prev_checked;
+                let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
+                paint_checkbox_hit(ui, "ed_audio_s_3", cr, scroll_rect, &mut checked);
+                if checked != prev_checked {
+                    let target_on = iso_snap.isolate_voice_mixed || checked;
+                    let _ = state.set_selected_clip_isolate_voice(target_on);
+                    if target_on {
+                        ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, true));
+                    }
+                }
+                let mut tx = (cr.max.x + 8.0).round();
+                let lw = cleartype_text.measure_width(
+                    ui,
+                    sec.label,
+                    11.5,
+                    CtWeight::SemiBold,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    panel_bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(tx, row_cy),
+                    sec.label,
+                    11.5,
+                    CtWeight::SemiBold,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    panel_bg,
+                );
+                tx += lw + 6.0;
+
+                let bfill = Color32::from_rgb(0x87, 0x7B, 0xF4);
+                let bw = cleartype_text.measure_width(ui, "Free", 9.5, CtWeight::SemiBold, Color32::WHITE, bfill) + 10.0;
+                let br = Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::new(bw.round(), 14.0));
+                ui.painter().rect_filled(br, CornerRadius::same(4), bfill);
+                cleartype_text.paint_center_w(ui, br.center().round(), "Free", 9.5, CtWeight::SemiBold, Color32::WHITE, bfill);
+                tx += br.width() + 5.0;
+
+                paint_caret(
+                    ui.painter(),
+                    Pos2::new((tx + 2.0).round(), row_cy),
+                    iso_exp,
+                    Color32::from_rgb(0x98, 0x98, 0xA0),
+                );
+                let header_end_x = tx + 10.0;
+
+                if iso_snap.isolate_voice_mixed {
+                    let mix_txt = "Not turned on for all clips";
+                    let mw = cleartype_text.measure_width(ui, mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                    let mx = (right_x - mw).max(header_end_x + 6.0).round();
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(mx, row_cy), mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                } else if let Some(pct) = isolate_voice_progress_pct {
+                    let proc_txt = format!("Isolating voice... {:.1}%", pct.clamp(0.0, 99.9));
+                    let pw = cleartype_text.measure_width(ui, &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                    let px = (right_x - pw).max(header_end_x + 6.0).round();
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(px, row_cy), &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                }
+
+                let fold_hit = Rect::from_min_max(
+                    Pos2::new(cr.max.x + 6.0, sec_div_y + 14.0),
+                    Pos2::new(header_end_x + 6.0, sec_div_y + 40.0),
+                )
+                .intersect(scroll_rect);
+                if fold_hit.is_positive() {
+                    let fr = ui.interact(fold_hit, egui::Id::NULL.with(("ed_audio_fold", 3usize)), Sense::click());
+                    if fr.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if fr.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, !iso_exp));
+                    }
+                }
+
+                if iso_exp {
+                    let iso_now = state.selected_clip_audio_basic_snapshot();
+                    let combo_enabled = iso_now.isolate_voice && !iso_now.isolate_voice_mixed;
+                    let iso_mode = usize::from(iso_now.isolate_voice_keep);
+                    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+                    let fg = if combo_enabled {
+                        text_primary
+                    } else {
+                        Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+                    };
+                    let combo_rect = Rect::from_min_size(
+                        Pos2::new(left_x, (sec_div_y + 55.0).round()),
+                        Vec2::new(content_w, 22.0),
+                    );
+                    if let Some(nm) = paint_capcut_combo(
+                        ui,
+                        "ed_audio_iso_cb",
+                        scroll_rect,
+                        combo_rect,
+                        combo_enabled,
+                        iso_mode,
+                        iso_now.isolate_voice_mode_mixed,
+                        &[0usize, 1],
+                        |i| if i == 0 { "Remove vocal" } else { "Keep vocal" },
+                        fg,
+                        text_primary,
+                        cleartype_text,
+                    ) {
+                        let _ = state.set_selected_clip_isolate_voice_keep(nm == 1);
+                    }
+                    y = sec_div_y + 93.0;
+                } else {
+                    y = sec_div_y + 55.0;
+                }
+                continue;
+            }
             let row_cy = (y + 23.0).round();
             let cid = egui::Id::NULL.with(("ed_audio_sec_chk", idx));
             let prev_checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
@@ -1499,7 +1628,7 @@ fn render_audio_basic_scroll_body(
                     }
                 }
             }
-            if idx == 3 || idx == 4 {
+            if idx == 4 {
                 let fold_hit = Rect::from_min_size(Pos2::new(cr.max.x + 6.0, y + 6.0), Vec2::new(140.0, 34.0)).intersect(scroll_rect);
                 if fold_hit.is_positive() {
                     let fr = ui.interact(fold_hit, egui::Id::NULL.with(("ed_audio_fold", idx)), Sense::click());
@@ -1507,30 +1636,11 @@ fn render_audio_basic_scroll_body(
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if fr.clicked() {
-                        if idx == 3 {
-                            ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, !iso_exp));
-                        } else {
-                            ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
-                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
                     }
                 }
             }
-            if idx == 3 && iso_exp {
-                y += 40.0;
-                let iso_mode_id = egui::Id::NULL.with("ed_audio_iso_mode");
-                let iso_mode = ui.ctx().data(|d| d.get_temp::<usize>(iso_mode_id)).unwrap_or(1usize);
-                let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
-                let fg = if checked {
-                    text_primary
-                } else {
-                    Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
-                };
-                let combo_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
-                if let Some(nm) = paint_capcut_combo(ui, "ed_audio_iso_cb", scroll_rect, combo_rect, checked, iso_mode, false, &[0usize, 1], |i| if i == 0 { "Remove vocal" } else { "Keep vocal" }, fg, text_primary, cleartype_text) {
-                    ui.ctx().data_mut(|d| d.insert_temp(iso_mode_id, nm));
-                }
-                y += 40.0;
-            } else if idx == 4 && fill_exp {
+            if idx == 4 && fill_exp {
                 y += 40.0;
                 let fill_mode_id = egui::Id::NULL.with("ed_audio_fill_mode");
                 let fill_mode = ui.ctx().data(|d| d.get_temp::<usize>(fill_mode_id)).unwrap_or(0usize);
@@ -3645,7 +3755,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3801,7 +3911,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3981,7 +4091,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, prog, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, prog, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -4108,7 +4218,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, enh_prog, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, enh_prog, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -4331,7 +4441,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -4451,6 +4561,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -4494,6 +4605,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -4519,6 +4631,7 @@ mod tests {
                 panel_rect,
                 &mut st,
                 &mut scroll_y,
+                None,
                 None,
                 None,
                 None,
@@ -4555,5 +4668,145 @@ mod tests {
         });
         out_m.textures_delta.clear();
         assert_eq!(decision, Some(true));
+    }
+
+    #[test]
+    fn capcut_10_isolate_voice_ui_93px_geometry_checkbox_auto_expand_and_progress() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("IsolateVoiceUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/iso_ui.wav".to_owned(),
+            "Extracted20261223-1".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            39.87,
+            0,
+            0,
+            0.0,
+            "07:20:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "07:20:01".to_owned(),
+        );
+        let mut scroll_y = 0.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 720.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 820.0));
+
+        let run_frame = |ctx: &egui::Context,
+                         st: &mut EditorWorkspaceState,
+                         scroll_y: &mut f32,
+                         iso_prog: Option<f32>,
+                         ct: &mut ClearTypeTextCache,
+                         t: f64,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = show_audio_inspector_panel(
+                    ui,
+                    panel_rect,
+                    st,
+                    scroll_y,
+                    None,
+                    None,
+                    iso_prog,
+                    None,
+                    &icons,
+                    ct,
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let div_col = Color32::from_rgb(0x37, 0x37, 0x37);
+        let div_ys = |shapes: &[egui::epaint::ClippedShape]| -> Vec<f32> {
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == div_col
+                            && (rs.rect.height() - 1.0).abs() <= 0.1
+                            && rs.rect.width() > 200.0 =>
+                    {
+                        Some(rs.rect.min.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Dividers: [0]=Normalize, [1]=Enhance voice, [2]=Audio translator, [3]=Reduce noise,
+        // [4]=Isolate voice, [5]=Fill channel.
+        let s0 = run_frame(&ctx, &mut st, &mut scroll_y, None, &mut ct, 0.0, vec![]);
+        let ys0 = div_ys(&s0);
+        assert!(ys0.len() >= 6, "expected >= 6 section dividers, got {}", ys0.len());
+        let iso_top = ys0[4];
+        let collapsed_h = ys0[5] - ys0[4];
+        assert!(
+            (collapsed_h - 55.0).abs() <= 1.0,
+            "Collapsed Isolate voice height must be 55px, got {collapsed_h}"
+        );
+
+        // Click checkbox at exact `row_cy = iso_top + 27.5` -> enables `vocal_isolation` & auto-expands to `93px`.
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let chk_pt = Pos2::new(left_x + 6.0, (iso_top + 27.5).round());
+        let _ = run_frame(&ctx, &mut st, &mut scroll_y, None, &mut ct, 0.05, vec![egui::Event::PointerMoved(chk_pt)]);
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            None,
+            &mut ct,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(chk_pt),
+                egui::Event::PointerButton {
+                    pos: chk_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut st,
+            &mut scroll_y,
+            None,
+            &mut ct,
+            0.15,
+            vec![
+                egui::Event::PointerMoved(chk_pt),
+                egui::Event::PointerButton {
+                    pos: chk_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let snap_on = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_on.isolate_voice, "clicking Isolate voice checkbox must enable it");
+        assert!(snap_on.isolate_voice_keep, "default Isolate voice mode must be Keep vocal");
+
+        // Next frame with live progress `11.7%`: expanded height must match CapCut 10.0 `93px`!
+        let s1 = run_frame(&ctx, &mut st, &mut scroll_y, Some(11.7), &mut ct, 0.20, vec![]);
+        let ys1 = div_ys(&s1);
+        assert!(ys1.len() >= 6);
+        let expanded_h = ys1[5] - ys1[4];
+        assert!(
+            (expanded_h - 93.0).abs() <= 1.0,
+            "Expanded Isolate voice height must match CapCut 93px (media_1797986140287_400c2ab7.png), got {expanded_h}"
+        );
     }
 }

@@ -2145,6 +2145,18 @@ pub fn build_timeline_export_snapshot_for_clips(
                 }
             }
         }
+        if enhanced_audio_path.is_none() && clip.quick_tools.vocal_isolation {
+            let stem_sig = clip.isolate_voice_stem_signature(&asset.path);
+            let cached_iso = crate::editor::isolate_voice_worker::isolate_voice_mode_cache_path(
+                stem_sig,
+                clip.quick_tools.vocal_isolation_keep,
+            );
+            if std::fs::metadata(&cached_iso).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                enhanced_audio_path = Some(cached_iso);
+            } else if let Some(iso_af) = clip.active_isolate_voice_fallback_filter() {
+                inline_af_filters.push(iso_af.to_owned());
+            }
+        }
         if enhanced_audio_path.is_none() && clip.quick_tools.reduce_noise {
             let rn_sig = clip.reduce_noise_signature(&asset.path);
             let cached_rn = crate::editor::reduce_noise_worker::reduce_noise_cache_path(rn_sig);
