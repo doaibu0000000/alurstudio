@@ -3,8 +3,8 @@
 //! `Fade in` / `Fade out` (`0..min(10s, clip_dur)`), `Normalize loudness` sync, and atomic Undo/Redo.
 
 use capcut_core::editor::{
-    voice_filter_by_id, AudioFillChannelMode, MediaAssetKind, ScalarKeyframe, AUDIO_SPEED_MAX,
-    AUDIO_SPEED_MIN,
+    speech_to_song_by_id, voice_character_by_id, voice_filter_by_id, AudioFillChannelMode,
+    MediaAssetKind, ScalarKeyframe, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
 };
 
 use crate::clip::{
@@ -1537,6 +1537,349 @@ impl EditorWorkspaceState {
         }
         true
     }
+
+    /// Read-only snapshot of the selected clip(s)' `Audio > Voice changer > Voice characters` state.
+    #[must_use]
+    pub fn selected_clip_voice_character_snapshot(&self) -> AudioVoiceFilterSnapshot {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let Some(primary) = self
+            .selected_timeline_clip()
+            .or_else(|| sel_ids.first().and_then(|id| self.timeline_clips.iter().find(|c| c.id == *id)))
+        else {
+            return AudioVoiceFilterSnapshot::default();
+        };
+        let primary_id = primary.meta.audio_basic.voice_character_id.clone();
+        let primary_p0 = primary.meta.audio_basic.voice_character_param0.clamp(0.0, 100.0);
+        let primary_p1 = primary.meta.audio_basic.voice_character_param1.clamp(0.0, 100.0);
+        let mut id_mixed = false;
+        let mut p0_mixed = false;
+        let mut p1_mixed = false;
+        for cid in &sel_ids {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.meta.audio_basic.voice_character_id != primary_id {
+                    id_mixed = true;
+                }
+                if (c.meta.audio_basic.voice_character_param0 - primary_p0).abs() > 0.5 {
+                    p0_mixed = true;
+                }
+                if (c.meta.audio_basic.voice_character_param1 - primary_p1).abs() > 0.5 {
+                    p1_mixed = true;
+                }
+            }
+        }
+        let selected_id = if id_mixed { None } else { primary_id };
+        let selected_title = selected_id
+            .as_deref()
+            .and_then(voice_character_by_id)
+            .filter(|p| !p.is_original())
+            .map(|p| p.title);
+        AudioVoiceFilterSnapshot {
+            has_clip: true,
+            selected_id,
+            selected_title,
+            id_mixed,
+            param0: primary_p0,
+            param1: primary_p1,
+            param0_mixed: p0_mixed,
+            param1_mixed: p1_mixed,
+            apply_to_all_enabled: self.all_unlocked_audio_bearing_clip_ids().len() > 1,
+        }
+    }
+
+    /// Selects a CapCut 10.0 `Voice characters` preset (`None` / `Some("original")` reverts to `Original`)
+    /// on the selected clip(s) (or all unlocked audio-bearing clips when `apply_to_all == true`).
+    pub fn set_selected_clip_voice_character(
+        &mut self,
+        char_id: Option<&str>,
+        apply_to_all: bool,
+    ) -> bool {
+        let normalized_id: Option<String> = match char_id {
+            None | Some("") | Some("original") => None,
+            Some(id) => {
+                let Some(preset) = voice_character_by_id(id) else {
+                    return false;
+                };
+                if preset.is_original() {
+                    None
+                } else {
+                    Some(preset.id.to_owned())
+                }
+            }
+        };
+        let (def_p0, def_p1) = normalized_id
+            .as_deref()
+            .and_then(voice_character_by_id)
+            .map_or((100.0, 100.0), |p| {
+                (p.default_param_pct(0), p.default_param_pct(1))
+            });
+        let targets = if apply_to_all {
+            self.all_unlocked_audio_bearing_clip_ids()
+        } else {
+            self.selected_timeline_clip_ids_effective()
+        };
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && (c.meta.audio_basic.voice_character_id != normalized_id
+                        || (c.meta.audio_basic.voice_character_param0 - def_p0).abs() > 0.5
+                        || (c.meta.audio_basic.voice_character_param1 - def_p1).abs() > 0.5)
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.voice_character_id = normalized_id.clone();
+                c.meta.audio_basic.voice_character_param0 = def_p0;
+                c.meta.audio_basic.voice_character_param1 = def_p1;
+            }
+        }
+        true
+    }
+
+    /// Updates Voice character slider slot `0` or `1` (`0.0..=100.0`, e.g. `Pitch`, `Timbre`, `Strength`).
+    pub fn set_selected_clip_voice_character_param(
+        &mut self,
+        slot: usize,
+        value_pct: f32,
+        apply_to_all: bool,
+        record_undo: bool,
+    ) -> bool {
+        if slot > 1 || !value_pct.is_finite() {
+            return false;
+        }
+        let clamped = value_pct.clamp(0.0, 100.0).round();
+        let targets = if apply_to_all {
+            self.all_unlocked_audio_bearing_clip_ids()
+        } else {
+            self.selected_timeline_clip_ids_effective()
+        };
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let cur = if slot == 0 {
+                    c.meta.audio_basic.voice_character_param0
+                } else {
+                    c.meta.audio_basic.voice_character_param1
+                };
+                if !self.is_track_locked(c.track_index) && (cur - clamped).abs() > 0.25 {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                if slot == 0 {
+                    c.meta.audio_basic.voice_character_param0 = clamped;
+                } else {
+                    c.meta.audio_basic.voice_character_param1 = clamped;
+                }
+            }
+        }
+        true
+    }
+
+    /// Resets Voice character slider slot `0` or `1` back to the active preset's CapCut default.
+    pub fn reset_selected_clip_voice_character_param(
+        &mut self,
+        slot: usize,
+        apply_to_all: bool,
+    ) -> bool {
+        let snap = self.selected_clip_voice_character_snapshot();
+        let default_v = snap
+            .selected_id
+            .as_deref()
+            .and_then(voice_character_by_id)
+            .map_or(100.0, |p| p.default_param_pct(slot));
+        self.set_selected_clip_voice_character_param(slot, default_v, apply_to_all, true)
+    }
+
+    /// Propagates the primary selected clip's `Voice characters` selection & params to all clips.
+    pub fn apply_selected_voice_character_to_all_clips(&mut self) -> bool {
+        let Some(primary) = self.selected_timeline_clip() else {
+            return false;
+        };
+        let cid_sel = primary.meta.audio_basic.voice_character_id.clone();
+        let p0 = primary.meta.audio_basic.voice_character_param0;
+        let p1 = primary.meta.audio_basic.voice_character_param1;
+        let targets = self.all_unlocked_audio_bearing_clip_ids();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.meta.audio_basic.voice_character_id != cid_sel
+                    || (c.meta.audio_basic.voice_character_param0 - p0).abs() > 0.25
+                    || (c.meta.audio_basic.voice_character_param1 - p1).abs() > 0.25
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.voice_character_id = cid_sel.clone();
+                c.meta.audio_basic.voice_character_param0 = p0;
+                c.meta.audio_basic.voice_character_param1 = p1;
+            }
+        }
+        true
+    }
+
+    /// Read-only snapshot of the selected clip(s)' `Audio > Voice changer > Speech to song` state.
+    #[must_use]
+    pub fn selected_clip_speech_to_song_snapshot(&self) -> AudioVoiceFilterSnapshot {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let Some(primary) = self
+            .selected_timeline_clip()
+            .or_else(|| sel_ids.first().and_then(|id| self.timeline_clips.iter().find(|c| c.id == *id)))
+        else {
+            return AudioVoiceFilterSnapshot::default();
+        };
+        let primary_id = primary.meta.audio_basic.speech_to_song_id.clone();
+        let mut id_mixed = false;
+        for cid in &sel_ids {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.meta.audio_basic.speech_to_song_id != primary_id {
+                    id_mixed = true;
+                }
+            }
+        }
+        let selected_id = if id_mixed { None } else { primary_id };
+        let selected_title = selected_id
+            .as_deref()
+            .and_then(speech_to_song_by_id)
+            .filter(|p| !p.is_original() && !p.title.is_empty())
+            .map(|p| p.title);
+        AudioVoiceFilterSnapshot {
+            has_clip: true,
+            selected_id,
+            selected_title,
+            id_mixed,
+            param0: 100.0,
+            param1: 100.0,
+            param0_mixed: false,
+            param1_mixed: false,
+            apply_to_all_enabled: self.all_unlocked_audio_bearing_clip_ids().len() > 1,
+        }
+    }
+
+    /// Selects a CapCut 10.0 `Speech to song` genre (`None` / `Some("original")` clears to `∅` None).
+    pub fn set_selected_clip_speech_to_song(
+        &mut self,
+        s2s_id: Option<&str>,
+        apply_to_all: bool,
+    ) -> bool {
+        let normalized_id: Option<String> = match s2s_id {
+            None | Some("") | Some("original") => None,
+            Some(id) => {
+                let Some(preset) = speech_to_song_by_id(id) else {
+                    return false;
+                };
+                if preset.is_original() {
+                    None
+                } else {
+                    Some(preset.id.to_owned())
+                }
+            }
+        };
+        let targets = if apply_to_all {
+            self.all_unlocked_audio_bearing_clip_ids()
+        } else {
+            self.selected_timeline_clip_ids_effective()
+        };
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.speech_to_song_id != normalized_id
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.speech_to_song_id = normalized_id.clone();
+            }
+        }
+        true
+    }
+
+    /// Propagates the primary selected clip's `Speech to song` genre to all unlocked audio-bearing clips.
+    pub fn apply_selected_speech_to_song_to_all_clips(&mut self) -> bool {
+        let Some(primary) = self.selected_timeline_clip() else {
+            return false;
+        };
+        let sid = primary.meta.audio_basic.speech_to_song_id.clone();
+        let targets = self.all_unlocked_audio_bearing_clip_ids();
+        if !targets.iter().any(|cid| {
+            self.timeline_clips
+                .iter()
+                .find(|c| c.id == *cid)
+                .is_some_and(|c| c.meta.audio_basic.speech_to_song_id != sid)
+        }) {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.speech_to_song_id = sid.clone();
+            }
+        }
+        true
+    }
 }
 
 /// Read-only snapshot of the selected Timeline clip(s)' `Audio > Voice changer > Voice filters`
@@ -2163,5 +2506,54 @@ mod tests {
         assert!(st.set_selected_clip_voice_filter(None, true));
         assert!(st.timeline_clips.iter().all(|c| c.active_voice_filter_title().is_none()));
         assert!(st.selected_timeline_clip().unwrap().active_voice_filter_ffmpeg(44_100).is_none());
+    }
+
+    #[test]
+    fn capcut_10_voice_character_and_speech_to_song_ops_split_apply_all_and_undo() {
+        use capcut_core::editor::{speech_to_song_by_title, voice_character_by_title};
+
+        let mut st = make_audio_workspace(24.0);
+
+        // 1. Select `Chipmunk` Voice character -> Pitch=50, Timbre=50, badge & unified DSP chain active.
+        let chip = voice_character_by_title("Chipmunk").expect("Chipmunk");
+        assert!(st.set_selected_clip_voice_character(Some(chip.id), false));
+        let snap_c = st.selected_clip_voice_character_snapshot();
+        assert_eq!(snap_c.selected_title, Some("Chipmunk"));
+        assert_eq!(snap_c.param0, 50.0);
+        assert_eq!(snap_c.param1, 50.0);
+        assert_eq!(
+            st.selected_timeline_clip().unwrap().active_voice_changer_badge_label().as_deref(),
+            Some("Voice characters Chipmunk")
+        );
+        assert!(st.selected_timeline_clip().unwrap().active_voice_changer_ffmpeg(44_100).is_some());
+
+        // Adjust Timbre -> 80, reset -> 50.
+        assert!(st.set_selected_clip_voice_character_param(1, 80.0, false, true));
+        assert_eq!(st.selected_clip_voice_character_snapshot().param1, 80.0);
+        assert!(st.reset_selected_clip_voice_character_param(1, false));
+        assert_eq!(st.selected_clip_voice_character_snapshot().param1, 50.0);
+
+        // 2. Select `Hip-Hop` Speech to song alongside split + Apply to all + Undo.
+        let hh = speech_to_song_by_title("Hip-Hop").expect("Hip-Hop");
+        assert!(st.set_selected_clip_speech_to_song(Some(hh.id), false));
+        assert_eq!(st.selected_clip_speech_to_song_snapshot().selected_title, Some("Hip-Hop"));
+
+        st.timeline_playhead_secs = 10.0;
+        assert!(st.split_selected_timeline_clip());
+        assert_eq!(st.timeline_clips.len(), 2);
+        assert_eq!(st.timeline_clips[1].active_voice_character_title(), Some("Chipmunk"));
+        assert_eq!(st.timeline_clips[1].active_speech_to_song_title(), Some("Hip-Hop"));
+
+        let jazz = speech_to_song_by_title("Jazz").expect("Jazz");
+        assert!(st.set_selected_clip_speech_to_song(Some(jazz.id), true));
+        assert!(st.timeline_clips.iter().all(|c| c.active_speech_to_song_title() == Some("Jazz")));
+        assert!(st.undo_timeline());
+        assert!(st.timeline_clips.iter().all(|c| c.active_speech_to_song_title() == Some("Hip-Hop")));
+
+        // Clear character & s2s back to Original / None.
+        assert!(st.set_selected_clip_voice_character(None, true));
+        assert!(st.set_selected_clip_speech_to_song(None, true));
+        assert!(st.selected_timeline_clip().unwrap().active_voice_changer_ffmpeg(44_100).is_none());
+        assert_eq!(st.selected_timeline_clip().unwrap().active_voice_changer_badge_label(), None);
     }
 }

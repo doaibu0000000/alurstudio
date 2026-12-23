@@ -1,9 +1,10 @@
 use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use capcut_core::editor::{
-    audio_speed_ffmpeg_filter, voice_filter_by_id, voice_filter_ffmpeg_chain, AudioFillChannelMode,
-    ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel,
-    VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
-    AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
+    audio_speed_ffmpeg_filter, speech_to_song_by_id, speech_to_song_ffmpeg_chain,
+    voice_character_by_id, voice_character_ffmpeg_chain, voice_filter_by_id,
+    voice_filter_ffmpeg_chain, AudioFillChannelMode, ScalarKeyframe, TransformKeyframes,
+    VideoBlendSettings, VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel,
+    VideoStabilizeLevel, VideoTransform, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
 };
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
@@ -305,6 +306,14 @@ pub struct AudioBasicSettings {
     pub voice_filter_param0: f32,
     /// Secondary Voice filter slider value (`0.0..=100.0`, e.g. `Noise`, `Strength`, `Amplitude`).
     pub voice_filter_param1: f32,
+    /// Active CapCut 10.0 `Audio > Voice changer > Voice characters` preset ID (`None` = `Original`).
+    pub voice_character_id: Option<String>,
+    /// Primary Voice character slider value (`0.0..=100.0`, e.g. `Pitch`, `Strength`).
+    pub voice_character_param0: f32,
+    /// Secondary Voice character slider value (`0.0..=100.0`, e.g. `Timbre`, `Noise`).
+    pub voice_character_param1: f32,
+    /// Active CapCut 10.0 `Audio > Voice changer > Speech to song` preset ID (`None` = `∅` None).
+    pub speech_to_song_id: Option<String>,
 }
 
 impl Default for AudioBasicSettings {
@@ -330,6 +339,10 @@ impl Default for AudioBasicSettings {
             voice_filter_id: None,
             voice_filter_param0: 100.0,
             voice_filter_param1: 100.0,
+            voice_character_id: None,
+            voice_character_param0: 100.0,
+            voice_character_param1: 100.0,
+            speech_to_song_id: None,
         }
     }
 }
@@ -933,6 +946,10 @@ impl ClipExtendedMeta {
                 voice_filter_id: self.audio_basic.voice_filter_id.clone(),
                 voice_filter_param0: self.audio_basic.voice_filter_param0,
                 voice_filter_param1: self.audio_basic.voice_filter_param1,
+                voice_character_id: self.audio_basic.voice_character_id.clone(),
+                voice_character_param0: self.audio_basic.voice_character_param0,
+                voice_character_param1: self.audio_basic.voice_character_param1,
+                speech_to_song_id: self.audio_basic.speech_to_song_id.clone(),
             },
         }
     }
@@ -1291,6 +1308,74 @@ impl TimelineClip {
             self.meta.audio_basic.voice_filter_param1,
             sample_rate,
         )
+    }
+
+    /// Display title of the active CapCut 10.0 `Voice characters` preset (`None` for `Original`).
+    #[must_use]
+    pub fn active_voice_character_title(&self) -> Option<&'static str> {
+        let id = self.meta.audio_basic.voice_character_id.as_deref()?;
+        let preset = voice_character_by_id(id)?;
+        (!preset.is_original()).then_some(preset.title)
+    }
+
+    /// Active FFmpeg `-af` Voice character chain at `sample_rate` Hz (`None` for `Original`).
+    #[must_use]
+    pub fn active_voice_character_ffmpeg(&self, sample_rate: u32) -> Option<String> {
+        let id = self.meta.audio_basic.voice_character_id.as_deref()?;
+        voice_character_ffmpeg_chain(
+            id,
+            self.meta.audio_basic.voice_character_param0,
+            self.meta.audio_basic.voice_character_param1,
+            sample_rate,
+        )
+    }
+
+    /// Display title of the active CapCut 10.0 `Speech to song` genre (`None` for `∅` None).
+    #[must_use]
+    pub fn active_speech_to_song_title(&self) -> Option<&'static str> {
+        let id = self.meta.audio_basic.speech_to_song_id.as_deref()?;
+        let preset = speech_to_song_by_id(id)?;
+        (!preset.is_original() && !preset.title.is_empty()).then_some(preset.title)
+    }
+
+    /// Active FFmpeg `-af` Speech to song chain at `sample_rate` Hz (`None` for `∅` None).
+    #[must_use]
+    pub fn active_speech_to_song_ffmpeg(&self, sample_rate: u32) -> Option<String> {
+        let id = self.meta.audio_basic.speech_to_song_id.as_deref()?;
+        speech_to_song_ffmpeg_chain(id, sample_rate)
+    }
+
+    /// Unified CapCut 10.0 `Audio > Voice changer` linear FFmpeg `-af` chain combining active
+    /// `Voice filters`, `Voice characters`, and `Speech to song` stages at `sample_rate` Hz.
+    #[must_use]
+    pub fn active_voice_changer_ffmpeg(&self, sample_rate: u32) -> Option<String> {
+        let mut stages: Vec<String> = Vec::new();
+        if let Some(vf) = self.active_voice_filter_ffmpeg(sample_rate) {
+            stages.push(vf);
+        }
+        if let Some(vc) = self.active_voice_character_ffmpeg(sample_rate) {
+            stages.push(vc);
+        }
+        if let Some(s2s) = self.active_speech_to_song_ffmpeg(sample_rate) {
+            stages.push(s2s);
+        }
+        (!stages.is_empty()).then(|| stages.join(","))
+    }
+
+    /// CapCut 10.0 `MainTimeLineSegmentAudio.qml:342-358` pill badge text for any active Voice
+    /// changer effect (`Voice filters <Title>` / `Voice characters <Title>` / `Speech to song <Title>`).
+    #[must_use]
+    pub fn active_voice_changer_badge_label(&self) -> Option<String> {
+        if let Some(t) = self.active_voice_filter_title() {
+            return Some(format!("Voice filters {t}"));
+        }
+        if let Some(t) = self.active_voice_character_title() {
+            return Some(format!("Voice characters {t}"));
+        }
+        if let Some(t) = self.active_speech_to_song_title() {
+            return Some(format!("Speech to song {t}"));
+        }
+        None
     }
 
     /// Timeline end timestamp (`start_secs + duration_secs`).
