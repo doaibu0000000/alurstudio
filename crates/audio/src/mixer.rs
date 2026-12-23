@@ -1,3 +1,5 @@
+use capcut_core::editor::AudioFillChannelMode;
+
 /// Audio stream specification for one audio-bearing Timeline clip (`Video` or `Audio`).
 #[derive(Clone, Debug)]
 pub struct TimelineAudioClipSpec {
@@ -11,6 +13,8 @@ pub struct TimelineAudioClipSpec {
     /// Optional real-time FFmpeg vocal isolation DSP (`None` = off, `Some(true)` = Keep vocal,
     /// `Some(false)` = Remove vocal).
     pub vocal_isolation: Option<bool>,
+    /// Real-time stereo channel duplication (`Audio > Basic > Fill channel`).
+    pub fill_channel: AudioFillChannelMode,
 }
 
 
@@ -46,12 +50,42 @@ pub fn mix_stereo_frames_into_bus(
     fade_in_rem: &mut usize,
     fade_in_total: usize,
 ) {
+    mix_stereo_frames_into_bus_with_fill(
+        frames,
+        from,
+        mix_l,
+        mix_r,
+        smoothed_gain,
+        target_gain,
+        gain_slew_alpha,
+        fade_in_rem,
+        fade_in_total,
+        AudioFillChannelMode::None,
+    );
+}
+
+/// Mixes decoded stereo `i16` frames into `(mix_l, mix_r)` with zero-latency real-time
+/// `AudioFillChannelMode` channel routing (`None`, `FillRightWithLeft`, `FillLeftWithRight`).
+#[allow(clippy::too_many_arguments)]
+pub fn mix_stereo_frames_into_bus_with_fill(
+    frames: &[(i16, i16)],
+    from: usize,
+    mix_l: &mut [f32],
+    mix_r: &mut [f32],
+    smoothed_gain: &mut f32,
+    target_gain: f32,
+    gain_slew_alpha: f32,
+    fade_in_rem: &mut usize,
+    fade_in_total: usize,
+    fill_channel: AudioFillChannelMode,
+) {
     let target_gain = target_gain.max(0.0);
     let max_n = frames
         .len()
         .min(mix_l.len().saturating_sub(from))
         .min(mix_r.len().saturating_sub(from));
-    for (offset, &(sl, sr)) in frames.iter().take(max_n).enumerate() {
+    for (offset, &(raw_l, raw_r)) in frames.iter().take(max_n).enumerate() {
+        let (sl, sr) = fill_channel.apply_stereo_i16(raw_l, raw_r);
         *smoothed_gain += (target_gain - *smoothed_gain) * gain_slew_alpha;
         if *smoothed_gain < 1e-6 && target_gain <= 1e-6 {
             *smoothed_gain = 0.0;
