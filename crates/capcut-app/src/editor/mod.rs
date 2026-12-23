@@ -1917,6 +1917,8 @@ pub fn show_editor_workspace(
                         b.6.enhance_voice_intensity,
                         b.6.audio_translator_enabled,
                         b.6.audio_translator_applied_target_idx,
+                        b.6.fill_channel_enabled,
+                        b.6.fill_channel_mode,
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
@@ -1927,6 +1929,8 @@ pub fn show_editor_workspace(
                         a.6.enhance_voice_intensity,
                         a.6.audio_translator_enabled,
                         a.6.audio_translator_applied_target_idx,
+                        a.6.fill_channel_enabled,
+                        a.6.fill_channel_mode,
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
@@ -2026,6 +2030,8 @@ pub fn show_editor_workspace(
                         b.6.enhance_voice_intensity,
                         b.6.audio_translator_enabled,
                         b.6.audio_translator_applied_target_idx,
+                        b.6.fill_channel_enabled,
+                        b.6.fill_channel_mode,
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
@@ -2036,6 +2042,8 @@ pub fn show_editor_workspace(
                         a.6.enhance_voice_intensity,
                         a.6.audio_translator_enabled,
                         a.6.audio_translator_applied_target_idx,
+                        a.6.fill_channel_enabled,
+                        a.6.fill_channel_mode,
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {

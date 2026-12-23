@@ -253,9 +253,11 @@ pub(crate) fn paint_capcut_combo<T: Copy + PartialEq>(
             egui::Area::new(egui::Id::NULL.with((id, "popup")))
                 .order(egui::Order::Debug)
                 .fixed_pos(popup_rect.min)
+                .constrain(false)
+                .interactable(true)
                 .show(ui.ctx(), |ui| {
                     let (resp_rect, _) =
-                        ui.allocate_exact_size(popup_rect.size(), Sense::click());
+                        ui.allocate_exact_size(popup_rect.size(), Sense::hover());
                     let shadow = egui::Shadow {
                         offset: [0, 4],
                         blur: 12,
