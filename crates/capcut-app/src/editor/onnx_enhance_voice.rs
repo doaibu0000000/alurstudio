@@ -1141,6 +1141,11 @@ pub(crate) fn merge_vocal_and_background_stems(
 }
 
 #[inline]
+pub(crate) fn soft_limit_audio_sample(x: f32) -> f32 {
+    soft_limit_sample(x)
+}
+
+#[inline]
 fn soft_limit_sample(x: f32) -> f32 {
     const KNEE: f32 = 0.90;
     const CEIL: f32 = 0.985;
@@ -1153,6 +1158,76 @@ fn soft_limit_sample(x: f32) -> f32 {
         let compressed = KNEE + span * (excess / span).tanh();
         compressed.copysign(x)
     }
+}
+
+/// Ensures cached 48 kHz stereo `(vocal_stem_wav, bg_stem_wav)` exist on disk using
+/// `Kim_Vocal_2.onnx` + `gtcrn_simple.onnx` (reusing existing stem cache instantaneously when
+/// already separated by `Enhance voice` or a previous `Audio translator` run).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ensure_vocal_and_bg_stems_for_dubbing<F>(
+    source_path: &Path,
+    trim_in_secs: f64,
+    duration_secs: f64,
+    vocal_stem_wav: &Path,
+    bg_stem_wav: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(f32),
+{
+    let stems_ready = std::fs::metadata(vocal_stem_wav).is_ok_and(|m| m.is_file() && m.len() > 44)
+        && std::fs::metadata(bg_stem_wav).is_ok_and(|m| m.is_file() && m.len() > 44);
+    if stems_ready {
+        on_progress(1.0);
+        return Ok(());
+    }
+    if let Some(parent) = vocal_stem_wav.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    on_progress(0.02);
+    let (dll, kim_model, gtcrn_model) =
+        ensure_enhance_voice_models_ready(cancel, |p| on_progress((p / 100.0) * 0.14))?;
+    let (orig_l, orig_r) =
+        decode_audio_f32_stereo(source_path, trim_in_secs, duration_secs, MDX_SR)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    on_progress(0.18);
+    let (vocal_raw_mono, bg_mono) = separate_vocals_kim_vocal_2(
+        &dll,
+        &kim_model,
+        &orig_l,
+        &orig_r,
+        cancel,
+        |frac| on_progress(0.18 + frac * 0.62),
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    let vocal_clean = denoise_dereverb_gtcrn(
+        &dll,
+        &gtcrn_model,
+        &vocal_raw_mono,
+        cancel,
+        |frac| on_progress(0.80 + frac * 0.12),
+    )
+    .unwrap_or(vocal_raw_mono);
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    let raw_v_tmp = vocal_stem_wav.with_extension("dub_raw44.wav");
+    let raw_b_tmp = bg_stem_wav.with_extension("dub_raw44.wav");
+    write_pcm16_wav_stereo(&raw_v_tmp, MDX_SR, &vocal_clean, &vocal_clean)?;
+    write_pcm16_wav_stereo(&raw_b_tmp, MDX_SR, &bg_mono, &bg_mono)?;
+    let master_res = apply_studio_vocal_master_ffmpeg(&raw_v_tmp, vocal_stem_wav);
+    let bg_res = resample_wav_to_48k_stereo(&raw_b_tmp, bg_stem_wav);
+    let _ = std::fs::remove_file(&raw_v_tmp);
+    let _ = std::fs::remove_file(&raw_b_tmp);
+    master_res?;
+    bg_res?;
+    on_progress(1.0);
+    Ok(())
 }
 
 /// Runs the full CapCut 10.0-matched 2-stem neural Enhance voice pipeline:
