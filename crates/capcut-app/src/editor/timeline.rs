@@ -6024,6 +6024,28 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
+                } else if let Some(vf_title) = clip
+                    .active_voice_filter_title()
+                    .filter(|_| tc_x < vis_head.max.x)
+                {
+                    // CapCut 10.0 `MainTimeLineSegmentAudio.qml:350` `needVoiceChangeSoundBadge`:
+                    // `"Voice filters <Title>"` rendered right beside the clip filename.
+                    let vf_txt = format!("Voice filters {vf_title}");
+                    let vw = cleartype_text.measure_width(ui, &vf_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let vpill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((vw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(vpill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(vpill.min.x + 2.0, vpill.center().y.round()),
+                        &vf_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
                 } else if !is_audio_only && tc_x + 24.0 < rect.max.x && tc_x < vis_head.max.x {
                     let tc_pill = Rect::from_min_size(
                         Pos2::new(tc_x, pill_y),
