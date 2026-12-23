@@ -1,7 +1,8 @@
 use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use capcut_core::editor::{
-    ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel,
-    VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
+    AudioFillChannelMode, ScalarKeyframe, TransformKeyframes, VideoBlendSettings,
+    VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel,
+    VideoTransform,
 };
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
@@ -290,6 +291,10 @@ pub struct AudioBasicSettings {
     pub audio_translator_lip_sync: bool,
     pub audio_translator_applied_source_idx: Option<usize>,
     pub audio_translator_applied_target_idx: Option<usize>,
+    /// `Audio > Basic > Fill channel` checkbox (`SoundEditSettingSubView.qml:1031` `channelConfigChecked`).
+    pub fill_channel_enabled: bool,
+    /// `Audio > Basic > Fill channel` mode (`channelConfigIndex`: `None` / `Fill right with left` / `Fill left with right`).
+    pub fill_channel_mode: AudioFillChannelMode,
 }
 
 impl Default for AudioBasicSettings {
@@ -309,6 +314,8 @@ impl Default for AudioBasicSettings {
             audio_translator_lip_sync: true,
             audio_translator_applied_source_idx: None,
             audio_translator_applied_target_idx: None,
+            fill_channel_enabled: false,
+            fill_channel_mode: AudioFillChannelMode::None,
         }
     }
 }
@@ -906,6 +913,8 @@ impl ClipExtendedMeta {
                 audio_translator_lip_sync: self.audio_basic.audio_translator_lip_sync,
                 audio_translator_applied_source_idx: None,
                 audio_translator_applied_target_idx: None,
+                fill_channel_enabled: self.audio_basic.fill_channel_enabled,
+                fill_channel_mode: self.audio_basic.fill_channel_mode,
             },
         }
     }
@@ -1499,6 +1508,24 @@ impl TimelineClip {
         } else {
             Some(ISOLATE_VOICE_REMOVE_FFMPEG_FALLBACK_AF)
         }
+    }
+
+    /// Effective CapCut 10.0 `Audio > Basic > Fill channel` stereo routing mode, returning
+    /// `AudioFillChannelMode::None` whenever the `Fill channel` checkbox is unchecked.
+    #[must_use]
+    pub const fn effective_fill_channel_mode(&self) -> AudioFillChannelMode {
+        if self.meta.audio_basic.fill_channel_enabled {
+            self.meta.audio_basic.fill_channel_mode
+        } else {
+            AudioFillChannelMode::None
+        }
+    }
+
+    /// Active FFmpeg `pan=stereo` filter string for Export when `Fill channel` is enabled
+    /// and set to `Fill right with left` or `Fill left with right`.
+    #[must_use]
+    pub const fn active_fill_channel_filter(&self) -> Option<&'static str> {
+        self.effective_fill_channel_mode().ffmpeg_pan_filter()
     }
 
     /// CapCut 10.0 `Audio translator` estimated credits for this clip (`round(dur * 2).max(1)`).
