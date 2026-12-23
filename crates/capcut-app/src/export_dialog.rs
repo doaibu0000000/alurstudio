@@ -2135,7 +2135,17 @@ pub fn build_timeline_export_snapshot_for_clips(
         let bfx = &clip.meta.basic_fx;
         let mut inline_af_filters: Vec<String> = Vec::new();
         let mut enhanced_audio_path: Option<PathBuf> = None;
-        if clip.quick_tools.reduce_noise {
+        if let Some(at_sig) = clip.audio_translator_signature(&asset.path) {
+            let cached_at =
+                crate::editor::audio_translator_worker::audio_translator_cache_path(at_sig);
+            if std::fs::metadata(&cached_at).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                enhanced_audio_path = Some(cached_at);
+                if let Some(rn_af) = clip.active_reduce_noise_filter() {
+                    inline_af_filters.push(rn_af.to_owned());
+                }
+            }
+        }
+        if enhanced_audio_path.is_none() && clip.quick_tools.reduce_noise {
             let rn_sig = clip.reduce_noise_signature(&asset.path);
             let cached_rn = crate::editor::reduce_noise_worker::reduce_noise_cache_path(rn_sig);
             if std::fs::metadata(&cached_rn).is_ok_and(|m| m.is_file() && m.len() > 44) {
