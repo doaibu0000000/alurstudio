@@ -43,6 +43,14 @@ pub struct AudioBasicInspectorSnapshot {
     /// `true` when multiple clips are selected and `reduce_noise` differs across them
     /// (`SoundEditSettingSubView.qml:768` `isMix` -> `"Not turned on for all clips"`).
     pub reduce_noise_mixed: bool,
+    /// `Audio > Basic > Isolate voice` (`SoundEditSettingSubView.qml:794` `vocalSeparationGroup`).
+    pub isolate_voice: bool,
+    /// `true` = `"Keep vocal"` (`pc_separate_voice_save`), `false` = `"Remove vocal"` (`pc_separate_sound_save`).
+    pub isolate_voice_keep: bool,
+    /// `true` when multiple clips are selected and `vocal_isolation` differs across them.
+    pub isolate_voice_mixed: bool,
+    /// `true` when multiple clips are selected with `Isolate voice` ON and different Keep/Remove modes.
+    pub isolate_voice_mode_mixed: bool,
     /// `Audio > Basic > Audio translator` / `Video translator` (`AITranslateGroup.qml`).
     pub audio_translator_enabled: bool,
     pub audio_translator_mixed: bool,
@@ -72,6 +80,10 @@ impl Default for AudioBasicInspectorSnapshot {
             enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
             reduce_noise: false,
             reduce_noise_mixed: false,
+            isolate_voice: false,
+            isolate_voice_keep: true,
+            isolate_voice_mixed: false,
+            isolate_voice_mode_mixed: false,
             audio_translator_enabled: false,
             audio_translator_mixed: false,
             audio_translator_source_idx: 0,
@@ -138,6 +150,10 @@ impl EditorWorkspaceState {
         let sel_ids = self.selected_timeline_clip_ids_effective();
         let mut rn_any_on = false;
         let mut rn_any_off = false;
+        let mut iso_any_on = false;
+        let mut iso_any_off = false;
+        let mut iso_any_keep = false;
+        let mut iso_any_remove = false;
         let mut at_any_on = false;
         let mut at_any_off = false;
         let mut at_credits_sum: u32 = 0;
@@ -148,6 +164,16 @@ impl EditorWorkspaceState {
                     rn_any_on = true;
                 } else {
                     rn_any_off = true;
+                }
+                if c.quick_tools.vocal_isolation {
+                    iso_any_on = true;
+                    if c.quick_tools.vocal_isolation_keep {
+                        iso_any_keep = true;
+                    } else {
+                        iso_any_remove = true;
+                    }
+                } else {
+                    iso_any_off = true;
                 }
                 if c.meta.audio_basic.audio_translator_enabled {
                     at_any_on = true;
@@ -161,6 +187,9 @@ impl EditorWorkspaceState {
             }
         }
         let reduce_noise_mixed = sel_ids.len() > 1 && rn_any_on && rn_any_off;
+        let isolate_voice_mixed = sel_ids.len() > 1 && iso_any_on && iso_any_off;
+        let isolate_voice_mode_mixed =
+            sel_ids.len() > 1 && !isolate_voice_mixed && iso_any_keep && iso_any_remove;
         let audio_translator_mixed = sel_ids.len() > 1 && at_any_on && at_any_off;
         AudioBasicInspectorSnapshot {
             has_clip: true,
@@ -184,6 +213,14 @@ impl EditorWorkspaceState {
                 clip.quick_tools.reduce_noise
             },
             reduce_noise_mixed,
+            isolate_voice: if isolate_voice_mixed {
+                false
+            } else {
+                clip.quick_tools.vocal_isolation
+            },
+            isolate_voice_keep: clip.quick_tools.vocal_isolation_keep,
+            isolate_voice_mixed,
+            isolate_voice_mode_mixed,
             audio_translator_enabled: if audio_translator_mixed {
                 false
             } else {
@@ -556,6 +593,80 @@ impl EditorWorkspaceState {
             }
             if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
                 c.quick_tools.reduce_noise = enabled;
+            }
+        }
+        true
+    }
+
+    /// Toggles `Audio > Basic > Isolate voice` (`SoundEditSettingSubView.qml:827`:
+    /// `vocalViewModel.trigger()`) across all selected unlocked clips in one undoable edit,
+    /// staying 100% synchronized with `quick_tools.vocal_isolation` used by the Timeline toolbar
+    /// and context menu.
+    pub fn set_selected_clip_isolate_voice(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index) && c.quick_tools.vocal_isolation != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.quick_tools.vocal_isolation = enabled;
+            }
+        }
+        true
+    }
+
+    /// Switches `Audio > Basic > Isolate voice` mode (`Keep vocal` when `keep == true`,
+    /// `Remove vocal` when `keep == false`; `SoundEditSettingSubView.qml:859` `setChoice`) across
+    /// all selected unlocked clips in one undoable edit.
+    pub fn set_selected_clip_isolate_voice_keep(&mut self, keep: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.quick_tools.vocal_isolation_keep != keep
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.quick_tools.vocal_isolation_keep = keep;
             }
         }
         true
@@ -1100,5 +1211,82 @@ mod tests {
         assert_eq!(snap_rst.audio_translator_applied_target_idx, None);
         assert!(st.undo_timeline());
         assert_eq!(st.selected_clip_audio_basic_snapshot().audio_translator_target_idx, Some(7));
+    }
+
+    #[test]
+    fn capcut_10_isolate_voice_toggle_mode_switch_mixed_signature_and_undo() {
+        let mut st = make_audio_workspace(39.87);
+        let mid = st.imported_media[0].id;
+        let c1 = st.timeline_clips[0].id;
+        let c2 = st
+            .add_media_to_timeline_on_track(
+                mid,
+                42.0,
+                1.0,
+                crate::track::audio_track_index(0),
+                0.0,
+                false,
+                "20:42:00".to_owned(),
+            )
+            .expect("second audio clip");
+        st.selected_timeline_clip_id = Some(c1);
+        st.selected_timeline_clip_ids.clear();
+
+        let snap0 = st.selected_clip_audio_basic_snapshot();
+        assert!(!snap0.isolate_voice);
+        assert!(snap0.isolate_voice_keep);
+        assert!(!snap0.isolate_voice_mixed);
+        assert!(!snap0.isolate_voice_mode_mixed);
+        assert!(st.selected_timeline_clip().unwrap().isolate_voice_signature("C:/a.wav").is_none());
+        assert!(st.selected_timeline_clip().unwrap().active_isolate_voice_fallback_filter().is_none());
+
+        // Check `Isolate voice` -> defaults to `Keep vocal` (`vocal_isolation_keep == true`).
+        assert!(st.set_selected_clip_isolate_voice(true));
+        let snap1 = st.selected_clip_audio_basic_snapshot();
+        assert!(snap1.isolate_voice);
+        assert!(snap1.isolate_voice_keep);
+        let clip_keep = st.selected_timeline_clip().unwrap();
+        let stem_sig_keep = clip_keep.isolate_voice_stem_signature("C:/a.wav");
+        let mode_sig_keep = clip_keep.isolate_voice_signature("C:/a.wav").expect("keep sig");
+        assert_eq!(
+            clip_keep.active_isolate_voice_fallback_filter(),
+            Some(crate::clip::ISOLATE_VOICE_KEEP_FFMPEG_FALLBACK_AF)
+        );
+
+        // Switch mode to `Remove vocal` -> stem signature stays IDENTICAL (instant stem cache reuse!)
+        // while mode signature switches cleanly.
+        assert!(st.set_selected_clip_isolate_voice_keep(false));
+        let clip_rem = st.selected_timeline_clip().unwrap();
+        assert!(!clip_rem.quick_tools.vocal_isolation_keep);
+        assert_eq!(clip_rem.isolate_voice_stem_signature("C:/a.wav"), stem_sig_keep);
+        let mode_sig_rem = clip_rem.isolate_voice_signature("C:/a.wav").expect("remove sig");
+        assert_ne!(mode_sig_keep, mode_sig_rem);
+        assert_eq!(
+            clip_rem.active_isolate_voice_fallback_filter(),
+            Some(crate::clip::ISOLATE_VOICE_REMOVE_FFMPEG_FALLBACK_AF)
+        );
+
+        // Multi-select clip 1 (ON, Remove) + clip 2 (OFF) -> `isolate_voice_mixed == true`.
+        st.selected_timeline_clip_ids = vec![c1, c2];
+        let snap_mix = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_mix.isolate_voice_mixed);
+        assert!(!snap_mix.isolate_voice);
+
+        // Turning ON applies to both clips; since c1=Remove and c2=Keep, `isolate_voice_mode_mixed == true`.
+        assert!(st.set_selected_clip_isolate_voice(true));
+        let snap_mode_mix = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_mode_mix.isolate_voice);
+        assert!(!snap_mode_mix.isolate_voice_mixed);
+        assert!(snap_mode_mix.isolate_voice_mode_mixed);
+
+        // Switching mode to Keep vocal unifies both clips and Undo restores per-clip prior state.
+        assert!(st.set_selected_clip_isolate_voice_keep(true));
+        let snap_unified = st.selected_clip_audio_basic_snapshot();
+        assert!(snap_unified.isolate_voice_keep);
+        assert!(!snap_unified.isolate_voice_mode_mixed);
+
+        assert!(st.undo_timeline());
+        assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.vocal_isolation_keep);
+        assert!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.vocal_isolation_keep);
     }
 }
