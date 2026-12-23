@@ -15,6 +15,10 @@ pub struct TimelineAudioClipSpec {
     pub vocal_isolation: Option<bool>,
     /// Real-time stereo channel duplication (`Audio > Basic > Fill channel`).
     pub fill_channel: AudioFillChannelMode,
+    /// Playback speed multiplier (`0.10..=100.00`, default `1.0`, `Audio > Speed`).
+    pub speed_rate: f32,
+    /// When `true`, shifts audio pitch proportionally with `speed_rate` (`Change audio pitch`).
+    pub change_audio_pitch: bool,
 }
 
 

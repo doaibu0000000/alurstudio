@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use capcut_core::editor::AudioFillChannelMode;
+use capcut_core::editor::{AudioFillChannelMode, audio_speed_ffmpeg_filter};
 use media::{ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, TIMELINE_PREWARM_SECS, hidden_ffmpeg};
 
 use crate::dsp::{
@@ -381,6 +381,8 @@ impl ActiveAudioClipStream {
         ));
         let r_path = spec.path.clone();
         let r_vocal_iso = spec.vocal_isolation;
+        let r_speed_rate = spec.speed_rate;
+        let r_change_pitch = spec.change_audio_pitch;
         let r_stop = Arc::clone(&stop);
         let r_child = child.clone();
         let r_queue = Arc::clone(&queue);
@@ -389,6 +391,8 @@ impl ActiveAudioClipStream {
                 &r_path,
                 src_seek_secs,
                 r_vocal_iso,
+                r_speed_rate,
+                r_change_pitch,
                 &r_stop,
                 &r_child,
                 &r_queue,
@@ -490,10 +494,13 @@ impl Drop for ActiveAudioClipStream {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 fn run_clip_audio_reader(
     path: &str,
     src_seek_secs: f64,
     vocal_isolation: Option<bool>,
+    speed_rate: f32,
+    change_audio_pitch: bool,
     stop: &AtomicBool,
     child_handle: &ChildHandle,
     queue: &(Mutex<ActiveAudioClipQueue>, Condvar),
@@ -518,13 +525,20 @@ fn run_clip_audio_reader(
         path,
         "-vn",
     ]);
+    let mut af_parts: Vec<String> = Vec::new();
     if let Some(keep_vocal) = vocal_isolation {
-        let af = if keep_vocal {
-            "highpass=f=180,lowpass=f=3800,afftdn"
+        af_parts.push(if keep_vocal {
+            "highpass=f=180,lowpass=f=3800,afftdn".to_owned()
         } else {
-            "pan=stereo|c0=c0-c1|c1=c1-c0"
-        };
-        cmd.args(["-af", af]);
+            "pan=stereo|c0=c0-c1|c1=c1-c0".to_owned()
+        });
+    }
+    if let Some(speed_af) = audio_speed_ffmpeg_filter(speed_rate, change_audio_pitch, 44_100) {
+        af_parts.push(speed_af);
+    }
+    if !af_parts.is_empty() {
+        let af = af_parts.join(",");
+        cmd.args(["-af", &af]);
     }
     let Ok(mut child) = cmd
         .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
@@ -710,8 +724,9 @@ pub fn run_timeline_audio_mixer_loop(
             }
             if bus_pos + prewarm_samples >= c_start {
                 let effective_start = bus_pos.max(c_start);
+                let speed = f64::from(spec.speed_rate.clamp(0.1, 100.0));
                 let src_seek = (spec.trim_in_secs
-                    + ((effective_start - c_start) as f64 / f64::from(SAMPLE_RATE)))
+                    + (((effective_start - c_start) as f64) / f64::from(SAMPLE_RATE)) * speed)
                     .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
                 let init_gain = gains_snap
                     .as_ref()

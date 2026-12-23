@@ -995,6 +995,99 @@ impl AudioFillChannelMode {
     }
 }
 
+/// CapCut 10.0 `SoundSpeedChangeSettingSubView.qml` speed bounds (`0.10x ..= 100.00x`).
+pub const AUDIO_SPEED_MIN: f32 = 0.1;
+pub const AUDIO_SPEED_MAX: f32 = 100.0;
+
+/// Builds the FFmpeg `-af` audio speed filter chain shared 1:1 by live playback (`44_100 Hz`)
+/// and Export (`48_000 Hz`) for CapCut 10.0 `Audio > Speed` (`SoundSpeedChangeSettingSubView.qml`):
+/// - Returns `None` when `speed_rate` is effectively `1.00x`.
+/// - When `change_audio_pitch == false` (default): preserves original pitch via cascaded
+///   `atempo` stages (`[0.5, 100.0]` per stage, cascading `0.5` factors down to `0.10x`).
+/// - When `change_audio_pitch == true`: shifts pitch proportionally with playback speed via
+///   `asetrate=<sr*speed>,aresample=<sr>` (cascading `atempo` only if `sr*speed` exceeds `384 kHz`).
+#[must_use]
+pub fn audio_speed_ffmpeg_filter(
+    speed_rate: f32,
+    change_audio_pitch: bool,
+    sample_rate: u32,
+) -> Option<String> {
+    let s = if speed_rate.is_finite() {
+        f64::from(speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX))
+    } else {
+        1.0
+    };
+    if (s - 1.0).abs() <= 1e-3 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut rem_tempo = s;
+    if change_audio_pitch {
+        let sr = f64::from(sample_rate.max(8_000));
+        let desired_sr = sr * s;
+        let clamped_sr = desired_sr.clamp(4_000.0, 384_000.0);
+        let pitch_ratio = clamped_sr / sr;
+        parts.push(format!("asetrate={:.1}", clamped_sr));
+        parts.push(format!("aresample={}", sample_rate.max(8_000)));
+        rem_tempo = s / pitch_ratio;
+    }
+    if (rem_tempo - 1.0).abs() > 1e-3 {
+        while rem_tempo < 0.5 - 1e-6 {
+            parts.push("atempo=0.5".to_owned());
+            rem_tempo /= 0.5;
+        }
+        while rem_tempo > 100.0 + 1e-6 {
+            parts.push("atempo=100.0".to_owned());
+            rem_tempo /= 100.0;
+        }
+        if (rem_tempo - 1.0).abs() > 1e-3 {
+            parts.push(format!("atempo={:.5}", rem_tempo.clamp(0.5, 100.0)));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
+#[cfg(test)]
+mod speed_filter_tests {
+    use super::*;
+
+    #[test]
+    fn audio_speed_ffmpeg_filter_preserves_or_shifts_pitch_cleanly() {
+        assert_eq!(audio_speed_ffmpeg_filter(1.0, false, 48_000), None);
+        assert_eq!(audio_speed_ffmpeg_filter(1.0, true, 48_000), None);
+
+        // Preserve pitch (`change_audio_pitch == false`): pure `atempo` cascade.
+        assert_eq!(
+            audio_speed_ffmpeg_filter(2.0, false, 48_000).as_deref(),
+            Some("atempo=2.00000")
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(0.5, false, 48_000).as_deref(),
+            Some("atempo=0.50000")
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(0.25, false, 48_000).as_deref(),
+            Some("atempo=0.5,atempo=0.50000")
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(0.1, false, 48_000).as_deref(),
+            Some("atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.80000")
+        );
+
+        // Shift pitch (`change_audio_pitch == true`): `asetrate` + `aresample` (plus extra `atempo` above 384 kHz).
+        assert_eq!(
+            audio_speed_ffmpeg_filter(2.0, true, 48_000).as_deref(),
+            Some("asetrate=96000.0,aresample=48000")
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(0.5, true, 44_100).as_deref(),
+            Some("asetrate=22050.0,aresample=44100")
+        );
+        let fast_pitch = audio_speed_ffmpeg_filter(20.0, true, 48_000).unwrap();
+        assert!(fast_pitch.starts_with("asetrate=384000.0,aresample=48000,atempo=2.5"));
+    }
+}
+
 /// Normalizes a local media file path for duplicate detection, matching CapCut 10.0
 /// `LocalMediaInfoGridViewModel::onSigImportFinished` (`VECreator.dll` `0x182d80b98` `QDir::cleanPath`
 /// + `0x180b8df20`) and `DraftStore::importMaterial` (`videoeditor.dll` `0x181331670`):

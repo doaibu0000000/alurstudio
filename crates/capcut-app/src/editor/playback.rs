@@ -677,6 +677,8 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 gain,
                 vocal_isolation,
                 fill_channel: clip.effective_fill_channel_mode(),
+                speed_rate: 1.0,
+                change_audio_pitch: false,
             })
         })
         .collect();
