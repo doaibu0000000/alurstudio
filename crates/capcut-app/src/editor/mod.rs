@@ -60,6 +60,7 @@ mod font_preview_wic;
 mod font_sync_win;
 pub(crate) mod audio_translator_worker;
 pub(crate) mod enhance_voice_worker;
+pub(crate) mod isolate_voice_worker;
 mod loudness_normalize_worker;
 mod onnx_enhance_voice;
 pub(crate) mod reduce_noise_worker;
@@ -921,6 +922,17 @@ pub struct EditorUiState {
     pub reduce_noise_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
     pub reduce_noise_tx: Option<mpsc::Sender<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
     pub reduce_noise_rx: Option<mpsc::Receiver<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
+    /// Live CapCut 10.0 `Audio > Basic > Isolate voice` processing progress (`0.0..=99.9%`).
+    pub isolate_voice_progress: HashMap<u64, f32>,
+    /// Cached isolated 48 kHz PCM WAV path keyed by `clip.isolate_voice_signature(&asset.path)`
+    /// (populated for BOTH `Keep vocal` and `Remove vocal` in a single neural separation pass).
+    pub isolate_voice_cache: HashMap<u64, std::path::PathBuf>,
+    /// Cached waveform peaks extracted from each `Isolate voice` WAV, keyed by `isolate_voice_signature`.
+    pub isolate_voice_waveforms: HashMap<u64, Vec<f32>>,
+    /// Active `(stem_sig, cancel_flag)` Isolate voice workers per `clip_id`.
+    pub isolate_voice_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    pub isolate_voice_tx: Option<mpsc::Sender<isolate_voice_worker::IsolateVoiceAsyncEvent>>,
+    pub isolate_voice_rx: Option<mpsc::Receiver<isolate_voice_worker::IsolateVoiceAsyncEvent>>,
     /// Live CapCut 10.0 `Audio > Basic > Audio translator` processing progress (`0.0..=99.9%`).
     pub audio_translator_progress: HashMap<u64, f32>,
     /// Cached dubbed 48 kHz PCM WAV path keyed by `clip.audio_translator_signature(&asset.path)`.
@@ -1725,6 +1737,7 @@ pub fn show_editor_workspace(
     let now_secs = ui.input(|i| i.time);
     enhance_voice_worker::sync_and_poll_enhance_voice(ui.ctx(), state, ui_state, now_secs);
     reduce_noise_worker::sync_and_poll_reduce_noise(ui.ctx(), state, ui_state);
+    isolate_voice_worker::sync_and_poll_isolate_voice(ui.ctx(), state, ui_state, now_secs);
     audio_translator_worker::poll_audio_translator(ui.ctx(), state, ui_state, now_secs);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
