@@ -2,7 +2,9 @@
 //! per-clip `Basic` group toggle, `Volume` (`-60..+20 dB`) with `KFTypeVolume` keyframes,
 //! `Fade in` / `Fade out` (`0..min(10s, clip_dur)`), `Normalize loudness` sync, and atomic Undo/Redo.
 
-use capcut_core::editor::{AudioFillChannelMode, ScalarKeyframe};
+use capcut_core::editor::{
+    AudioFillChannelMode, ScalarKeyframe, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
+};
 
 use crate::clip::{
     snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, AUDIO_TRANSLATOR_SOURCE_LANGUAGES,
@@ -103,6 +105,49 @@ impl Default for AudioBasicInspectorSnapshot {
             fill_channel_mode_mixed: false,
         }
     }
+}
+
+/// Read-only snapshot of the selected clip's `Audio > Speed` / `Video > Speed > Standard`
+/// state (`SoundSpeedChangeSettingSubView.qml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioSpeedInspectorSnapshot {
+    pub has_clip: bool,
+    pub speed_rate: f32,
+    pub speed_mixed: bool,
+    pub min_speed: f32,
+    pub max_speed: f32,
+    pub source_duration_secs: f64,
+    pub source_duration_mixed: bool,
+    pub target_duration_secs: f64,
+    pub target_duration_mixed: bool,
+    pub min_duration_secs: f64,
+    pub max_duration_secs: f64,
+    pub change_audio_pitch: bool,
+    pub change_audio_pitch_mixed: bool,
+}
+
+impl Default for AudioSpeedInspectorSnapshot {
+    fn default() -> Self {
+        Self {
+            has_clip: false,
+            speed_rate: 1.0,
+            speed_mixed: false,
+            min_speed: AUDIO_SPEED_MIN,
+            max_speed: AUDIO_SPEED_MAX,
+            source_duration_secs: 0.0,
+            source_duration_mixed: false,
+            target_duration_secs: 0.0,
+            target_duration_mixed: false,
+            min_duration_secs: 0.1,
+            max_duration_secs: 1.0,
+            change_audio_pitch: false,
+            change_audio_pitch_mixed: false,
+        }
+    }
+}
+
+fn round_hundredth(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
 }
 
 fn round_tenth(v: f32) -> f32 {
@@ -995,6 +1040,260 @@ impl EditorWorkspaceState {
     pub fn reset_selected_clip_fill_channel(&mut self) -> bool {
         self.set_selected_clip_fill_channel_mode(AudioFillChannelMode::None)
     }
+
+    /// Returns the selected clip's `Audio > Speed` / `Video > Speed > Standard` snapshot
+    /// (`SoundSpeedChangeSettingSubView.qml`).
+    #[must_use]
+    pub fn selected_clip_audio_speed_snapshot(&self) -> AudioSpeedInspectorSnapshot {
+        let Some(clip) = self.selected_timeline_clip() else {
+            return AudioSpeedInspectorSnapshot::default();
+        };
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let primary_speed = round_hundredth(clip.meta.speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX));
+        let primary_src = clip.source_span_secs();
+        let primary_dur = clip.duration_secs();
+        let primary_pitch = clip.meta.audio_basic.change_audio_pitch;
+
+        let mut speed_mixed = false;
+        let mut src_mixed = false;
+        let mut dur_mixed = false;
+        let mut pitch_mixed = false;
+        let mut max_speed = clip.max_legal_speed_rate();
+
+        for cid in &sel_ids {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let cs = round_hundredth(c.meta.speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX));
+                if (cs - primary_speed).abs() > 0.005 {
+                    speed_mixed = true;
+                }
+                if (c.source_span_secs() - primary_src).abs() > 0.05 {
+                    src_mixed = true;
+                }
+                if (c.duration_secs() - primary_dur).abs() > 0.05 {
+                    dur_mixed = true;
+                }
+                if c.meta.audio_basic.change_audio_pitch != primary_pitch {
+                    pitch_mixed = true;
+                }
+                max_speed = max_speed.min(c.max_legal_speed_rate());
+            }
+        }
+        let max_speed = max_speed.clamp(1.0, AUDIO_SPEED_MAX);
+        let min_duration_secs = (primary_src / f64::from(max_speed)).max(0.1);
+        let max_duration_secs = (primary_src / f64::from(AUDIO_SPEED_MIN)).max(min_duration_secs);
+
+        AudioSpeedInspectorSnapshot {
+            has_clip: true,
+            speed_rate: primary_speed,
+            speed_mixed,
+            min_speed: AUDIO_SPEED_MIN,
+            max_speed,
+            source_duration_secs: primary_src,
+            source_duration_mixed: src_mixed,
+            target_duration_secs: primary_dur,
+            target_duration_mixed: dur_mixed,
+            min_duration_secs,
+            max_duration_secs,
+            change_audio_pitch: if pitch_mixed { false } else { primary_pitch },
+            change_audio_pitch_mixed: pitch_mixed,
+        }
+    }
+
+    /// Sets playback speed (`0.10x ..= clip.max_legal_speed_rate()`) across all selected unlocked
+    /// clips (`SoundSpeedChangeSettingSubView.qml:155` `acceptSpeed`), automatically resizing
+    /// Timeline clip durations and compacting the main track when magnet is enabled.
+    pub fn set_selected_clip_speed_rate(&mut self, speed_rate: f32, record_undo: bool) -> bool {
+        if !speed_rate.is_finite() {
+            return false;
+        }
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let clamped = round_hundredth(
+                    speed_rate.clamp(AUDIO_SPEED_MIN, c.max_legal_speed_rate()),
+                );
+                if !self.is_track_locked(c.track_index)
+                    && (c.meta.speed_rate - clamped).abs() > 1e-4
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        let mut touched_main = false;
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                let clamped = round_hundredth(
+                    speed_rate.clamp(AUDIO_SPEED_MIN, c.max_legal_speed_rate()),
+                );
+                c.meta.speed_rate = clamped;
+                if c.track_index == 0 {
+                    touched_main = true;
+                }
+            }
+        }
+        if touched_main && self.timeline.main_track_magnet && !self.is_track_locked(0) {
+            self.compact_main_track();
+        }
+        true
+    }
+
+    /// Sets the selected clips' target Timeline duration (`SoundSpeedChangeSettingSubView.qml:277`
+    /// `acceptTargetDuration`), solving `speed_rate = source_span_secs / target_dur_secs`.
+    pub fn set_selected_clip_target_duration(
+        &mut self,
+        target_dur_secs: f64,
+        record_undo: bool,
+    ) -> bool {
+        if !target_dur_secs.is_finite() || target_dur_secs <= 0.0 {
+            return false;
+        }
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let raw_speed = (c.source_span_secs() / target_dur_secs.max(0.1)) as f32;
+                let clamped = round_hundredth(
+                    raw_speed.clamp(AUDIO_SPEED_MIN, c.max_legal_speed_rate()),
+                );
+                if !self.is_track_locked(c.track_index)
+                    && (c.meta.speed_rate - clamped).abs() > 1e-4
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        let mut touched_main = false;
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                let raw_speed = (c.source_span_secs() / target_dur_secs.max(0.1)) as f32;
+                c.meta.speed_rate = round_hundredth(
+                    raw_speed.clamp(AUDIO_SPEED_MIN, c.max_legal_speed_rate()),
+                );
+                if c.track_index == 0 {
+                    touched_main = true;
+                }
+            }
+        }
+        if touched_main && self.timeline.main_track_magnet && !self.is_track_locked(0) {
+            self.compact_main_track();
+        }
+        true
+    }
+
+    /// Toggles `Audio > Speed > Change audio pitch` (`SoundSpeedChangeSettingSubView.qml:350`:
+    /// `baseViewModel.tone = checked`) across all selected unlocked clips atomically.
+    pub fn set_selected_clip_change_audio_pitch(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && c.meta.audio_basic.change_audio_pitch != enabled
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.change_audio_pitch = enabled;
+            }
+        }
+        true
+    }
+
+    /// Resets `Audio > Speed` (`SoundSpeedChangeSettingSubView.qml:368` `resetChangeSpeed()`):
+    /// restores `speed_rate = 1.00x`, `change_audio_pitch = false`, and original clip duration in
+    /// one atomic undoable step.
+    pub fn reset_selected_clip_speed(&mut self) -> bool {
+        let targets = self.selected_timeline_clip_ids_effective();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && ((c.meta.speed_rate - 1.0).abs() > 1e-4
+                        || c.meta.audio_basic.change_audio_pitch)
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        let mut touched_main = false;
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.speed_rate = 1.0;
+                c.meta.audio_basic.change_audio_pitch = false;
+                if c.track_index == 0 {
+                    touched_main = true;
+                }
+            }
+        }
+        if touched_main && self.timeline.main_track_magnet && !self.is_track_locked(0) {
+            self.compact_main_track();
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1479,5 +1778,68 @@ mod tests {
             st.timeline_clips.iter().find(|c| c.id == c1).unwrap().meta.audio_basic.fill_channel_mode,
             AudioFillChannelMode::FillRightWithLeft
         );
+    }
+
+    #[test]
+    fn capcut_10_audio_speed_duration_pitch_split_mixed_reset_and_undo() {
+        let mut st = make_audio_workspace(39.9);
+        let snap0 = st.selected_clip_audio_speed_snapshot();
+        assert!(snap0.has_clip);
+        assert_eq!(snap0.speed_rate, 1.0);
+        assert!((snap0.source_duration_secs - 39.9).abs() < 1e-4);
+        assert!((snap0.target_duration_secs - 39.9).abs() < 1e-4);
+        assert!(!snap0.change_audio_pitch);
+        assert_eq!(st.selected_timeline_clip().unwrap().active_audio_speed_filter(48_000), None);
+
+        // 1. Set speed to 2.00x -> source span stays 39.9s, timeline duration halves to 19.95s!
+        assert!(st.set_selected_clip_speed_rate(2.0, true));
+        let snap2 = st.selected_clip_audio_speed_snapshot();
+        assert_eq!(snap2.speed_rate, 2.0);
+        assert!((snap2.source_duration_secs - 39.9).abs() < 1e-4);
+        assert!((snap2.target_duration_secs - 19.95).abs() < 1e-3);
+        assert!((st.selected_timeline_clip().unwrap().end_secs() - 19.95).abs() < 1e-3);
+        assert_eq!(
+            st.selected_timeline_clip().unwrap().active_audio_speed_filter(48_000).as_deref(),
+            Some("atempo=2.00000")
+        );
+
+        // 2. Toggle `Change audio pitch` ON -> switches FFmpeg filter to pitch-shifting `asetrate`.
+        assert!(st.set_selected_clip_change_audio_pitch(true));
+        assert!(st.selected_clip_audio_speed_snapshot().change_audio_pitch);
+        assert_eq!(
+            st.selected_timeline_clip().unwrap().active_audio_speed_filter(48_000).as_deref(),
+            Some("asetrate=96000.0,aresample=48000")
+        );
+
+        // 3. Split sped-up clip at playhead `t = 10.0s` -> source splits at `20.0s`, preserving speed & pitch!
+        st.timeline_playhead_secs = 10.0;
+        assert!(st.split_selected_timeline_clip());
+        assert_eq!(st.timeline_clips.len(), 2);
+        let left = &st.timeline_clips[0];
+        let right = &st.timeline_clips[1];
+        assert!((left.trim_out_secs - 20.0).abs() < 1e-3);
+        assert!((right.trim_in_secs - 20.0).abs() < 1e-3);
+        assert!((left.duration_secs() - 10.0).abs() < 1e-3);
+        assert!((right.duration_secs() - 9.95).abs() < 1e-3);
+        assert_eq!(right.meta.speed_rate, 2.0);
+        assert!(right.meta.audio_basic.change_audio_pitch);
+        assert!(st.undo_timeline());
+        assert_eq!(st.timeline_clips.len(), 1);
+
+        // 4. Setting target duration to `79.8s` solves `speed = 0.50x`.
+        assert!(st.set_selected_clip_target_duration(79.8, true));
+        let snap_half = st.selected_clip_audio_speed_snapshot();
+        assert_eq!(snap_half.speed_rate, 0.5);
+        assert!((snap_half.target_duration_secs - 79.8).abs() < 1e-2);
+
+        // 5. Reset restores `1.00x`, `39.9s`, and `change_audio_pitch = false` in one undoable step!
+        assert!(st.reset_selected_clip_speed());
+        let snap_rst = st.selected_clip_audio_speed_snapshot();
+        assert_eq!(snap_rst.speed_rate, 1.0);
+        assert!((snap_rst.target_duration_secs - 39.9).abs() < 1e-4);
+        assert!(!snap_rst.change_audio_pitch);
+        assert!(st.undo_timeline());
+        assert_eq!(st.selected_clip_audio_speed_snapshot().speed_rate, 0.5);
+        assert!(st.selected_clip_audio_speed_snapshot().change_audio_pitch);
     }
 }
