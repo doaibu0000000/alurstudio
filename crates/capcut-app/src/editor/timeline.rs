@@ -6024,14 +6024,13 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
-                } else if let Some(vf_title) = clip
-                    .active_voice_filter_title()
+                } else if let Some(vc_badge) = clip
+                    .active_voice_changer_badge_label()
                     .filter(|_| tc_x < vis_head.max.x)
                 {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml:350` `needVoiceChangeSoundBadge`:
-                    // `"Voice filters <Title>"` rendered right beside the clip filename.
-                    let vf_txt = format!("Voice filters {vf_title}");
-                    let vw = cleartype_text.measure_width(ui, &vf_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    // `"Voice filters <Title>"` / `"Voice characters <Title>"` / `"Speech to song <Title>"`.
+                    let vw = cleartype_text.measure_width(ui, &vc_badge, 10.0, CtWeight::Regular, fg, pill_bg);
                     let vpill = Rect::from_min_size(
                         Pos2::new(tc_x, pill_y),
                         Vec2::new((vw + 4.0).round(), pill_h),
@@ -6040,7 +6039,7 @@ pub(super) fn paint_timeline_clip(
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(vpill.min.x + 2.0, vpill.center().y.round()),
-                        &vf_txt,
+                        &vc_badge,
                         10.0,
                         CtWeight::Regular,
                         fg,

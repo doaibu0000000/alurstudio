@@ -2,196 +2,81 @@
 //! + `AudioEffectSettingSubView.qml`):
 //! - Audio clips (`audioStyle == true`): `VESettingPanelSubTabControl` (`Voice filters | Voice
 //!   characters | Speech to song`), `Apply to all` checkbox, live search box (`People are searching
-//!   Podcast`), divider, sticky `★ | All` pills + right `All [funnel]` (`All` / `Commercial`)
-//!   license dropdown, `Favorites` section (`No favorites yet` or starred cards) + hover star
-//!   button on every card, exact `62×62` 4-column `16px`-gap card grid backed by the 149-preset
-//!   `VOICE_FILTER_CATALOG`, and dynamic `#303030` bottom parameter slider drawer (`Strength`,
-//!   `Noise`, `Quantity`, `Frequency`, `Amplitude`, `Pitch`).
+//!   Podcast`, hidden on `Speech to song`), divider, sticky `★ | All` pills (hidden on `Speech to
+//!   song`) + right `All`/`Commercial [funnel]` license dropdown, per-tab independent `Favorites`
+//!   section (`No favorites yet` or starred cards) + hover star button on `Voice filters` & `Voice
+//!   characters` cards, exact `62×62` 4-column `16px`-gap card grid backed by the full REA-verified
+//!   catalogs (`VOICE_FILTER_CATALOG` 149 presets, `VOICE_CHARACTER_CATALOG` 151 presets,
+//!   `SPEECH_TO_SONG_CATALOG` 6 presets), and dynamic `#303030` bottom parameter slider drawer
+//!   (`Strength`, `Noise`, `Quantity`, `Frequency`, `Amplitude`, `Pitch`, `Timbre`).
 //! - Video clips (`audioStyle == false`): `SelectItems` pills + icon-only Commercial funnel button,
-//!   sharing the exact same real clip Voice filter domain ops, live playback DSP, and Export chain.
+//!   sharing the exact same real clip Voice changer domain ops, live playback DSP, Timeline badge,
+//!   and Export chain.
 
 use std::collections::HashSet;
 
 use capcut_core::editor::{
-    voice_filter_by_id, EditorPalette, VoiceFilterPreset, VOICE_FILTER_CATALOG,
+    voice_character_by_id, voice_filter_by_id, EditorPalette, VoiceFilterPreset,
+    SPEECH_TO_SONG_CATALOG, VOICE_CHARACTER_CATALOG, VOICE_FILTER_CATALOG,
 };
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{AudioVoiceFilterSnapshot, EditorWorkspaceState};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 
-#[derive(Clone, Copy, Debug)]
-struct LegacyVoiceCardSpec {
-    label: &'static str,
-    pro: bool,
-}
-
 const SUB_TAB_LABELS: [&str; 3] = ["Voice filters", "Voice characters", "Speech to song"];
 
-/// All 136 CapCut `Audio > Voice changer > Voice characters` cards.
-const VOICE_CHARACTER_CARDS: [LegacyVoiceCardSpec; 136] = [
-    LegacyVoiceCardSpec { label: "Original", pro: false },
-    LegacyVoiceCardSpec { label: "GingerBread", pro: true },
-    LegacyVoiceCardSpec { label: "Grandma Rong", pro: true },
-    LegacyVoiceCardSpec { label: "Yingzi", pro: true },
-    LegacyVoiceCardSpec { label: "Granny", pro: true },
-    LegacyVoiceCardSpec { label: "Little Maruko", pro: true },
-    LegacyVoiceCardSpec { label: "Crayon Xiaoni", pro: true },
-    LegacyVoiceCardSpec { label: "Flirty Female", pro: true },
-    LegacyVoiceCardSpec { label: "E·T", pro: true },
-    LegacyVoiceCardSpec { label: "Daiyu", pro: true },
-    LegacyVoiceCardSpec { label: "Yaya", pro: true },
-    LegacyVoiceCardSpec { label: "Trickster", pro: false },
-    LegacyVoiceCardSpec { label: "Chipmunk", pro: false },
-    LegacyVoiceCardSpec { label: "Radio Announer", pro: true },
-    LegacyVoiceCardSpec { label: "Daniel", pro: true },
-    LegacyVoiceCardSpec { label: "Zombie", pro: true },
-    LegacyVoiceCardSpec { label: "Jessie", pro: true },
-    LegacyVoiceCardSpec { label: "Elf", pro: true },
-    LegacyVoiceCardSpec { label: "Bestie", pro: true },
-    LegacyVoiceCardSpec { label: "Homer", pro: true },
-    LegacyVoiceCardSpec { label: "Young Girlboss", pro: true },
-    LegacyVoiceCardSpec { label: "Sweet Girl", pro: true },
-    LegacyVoiceCardSpec { label: "Elfy", pro: true },
-    LegacyVoiceCardSpec { label: "Caring Female", pro: true },
-    LegacyVoiceCardSpec { label: "Peaceful Female", pro: true },
-    LegacyVoiceCardSpec { label: "Energetic Female", pro: true },
-    LegacyVoiceCardSpec { label: "American Male", pro: true },
-    LegacyVoiceCardSpec { label: "John", pro: true },
-    LegacyVoiceCardSpec { label: "Sportscaster", pro: true },
-    LegacyVoiceCardSpec { label: "Postive Guy", pro: true },
-    LegacyVoiceCardSpec { label: "Santa", pro: true },
-    LegacyVoiceCardSpec { label: "Robot", pro: true },
-    LegacyVoiceCardSpec { label: "Commentary Male", pro: true },
-    LegacyVoiceCardSpec { label: "Giant", pro: true },
-    LegacyVoiceCardSpec { label: "Pierce G", pro: true },
-    LegacyVoiceCardSpec { label: "Ms. Gu", pro: true },
-    LegacyVoiceCardSpec { label: "Happy Kid", pro: true },
-    LegacyVoiceCardSpec { label: "Melodic Woman", pro: true },
-    LegacyVoiceCardSpec { label: "Serious Critic", pro: true },
-    LegacyVoiceCardSpec { label: "Knight", pro: true },
-    LegacyVoiceCardSpec { label: "Suave Gentleman", pro: true },
-    LegacyVoiceCardSpec { label: "Magnetic", pro: true },
-    LegacyVoiceCardSpec { label: "Mentor", pro: true },
-    LegacyVoiceCardSpec { label: "Nail Tech", pro: true },
-    LegacyVoiceCardSpec { label: "Soft Allure", pro: false },
-    LegacyVoiceCardSpec { label: "Noble Leader", pro: false },
-    LegacyVoiceCardSpec { label: "Vibrant Baritone", pro: true },
-    LegacyVoiceCardSpec { label: "Caleb", pro: true },
-    LegacyVoiceCardSpec { label: "Excited Male", pro: true },
-    LegacyVoiceCardSpec { label: "Sensitive male", pro: true },
-    LegacyVoiceCardSpec { label: "Dramarama", pro: true },
-    LegacyVoiceCardSpec { label: "Graceful Scholar", pro: true },
-    LegacyVoiceCardSpec { label: "Sad Doll", pro: true },
-    LegacyVoiceCardSpec { label: "Cunning Minister", pro: false },
-    LegacyVoiceCardSpec { label: "Cabin Guide", pro: false },
-    LegacyVoiceCardSpec { label: "Comedy Gil", pro: true },
-    LegacyVoiceCardSpec { label: "Doll", pro: true },
-    LegacyVoiceCardSpec { label: "Clown Comic", pro: true },
-    LegacyVoiceCardSpec { label: "Spill the Tea", pro: true },
-    LegacyVoiceCardSpec { label: "Buddha", pro: true },
-    LegacyVoiceCardSpec { label: "Grim Rock", pro: true },
-    LegacyVoiceCardSpec { label: "Holiday Twist", pro: true },
-    LegacyVoiceCardSpec { label: "Boman H", pro: true },
-    LegacyVoiceCardSpec { label: "Lingling", pro: true },
-    LegacyVoiceCardSpec { label: "Chill Girl", pro: true },
-    LegacyVoiceCardSpec { label: "Mumble", pro: true },
-    LegacyVoiceCardSpec { label: "Wukong", pro: true },
-    LegacyVoiceCardSpec { label: "Frosty", pro: true },
-    LegacyVoiceCardSpec { label: "Rick", pro: true },
-    LegacyVoiceCardSpec { label: "Sorrow", pro: true },
-    LegacyVoiceCardSpec { label: "Tipsy Lady", pro: true },
-    LegacyVoiceCardSpec { label: "Roar", pro: true },
-    LegacyVoiceCardSpec { label: "Pam", pro: true },
-    LegacyVoiceCardSpec { label: "Gordon Goose", pro: true },
-    LegacyVoiceCardSpec { label: "Psychic", pro: true },
-    LegacyVoiceCardSpec { label: "Manny Mouse", pro: true },
-    LegacyVoiceCardSpec { label: "Dark Lord", pro: true },
-    LegacyVoiceCardSpec { label: "Sage Leader", pro: true },
-    LegacyVoiceCardSpec { label: "Bouncer", pro: true },
-    LegacyVoiceCardSpec { label: "Gloria", pro: true },
-    LegacyVoiceCardSpec { label: "Gnome", pro: true },
-    LegacyVoiceCardSpec { label: "Mad Penguin", pro: true },
-    LegacyVoiceCardSpec { label: "Drag", pro: true },
-    LegacyVoiceCardSpec { label: "Timid Nerd", pro: false },
-    LegacyVoiceCardSpec { label: "Grumpy Rascal", pro: false },
-    LegacyVoiceCardSpec { label: "Leo", pro: true },
-    LegacyVoiceCardSpec { label: "Police officer", pro: true },
-    LegacyVoiceCardSpec { label: "Thriller Narrator", pro: false },
-    LegacyVoiceCardSpec { label: "Witch", pro: false },
-    LegacyVoiceCardSpec { label: "David", pro: true },
-    LegacyVoiceCardSpec { label: "Golden Monkey", pro: true },
-    LegacyVoiceCardSpec { label: "Kamile", pro: true },
-    LegacyVoiceCardSpec { label: "Dramatic Storyteller", pro: false },
-    LegacyVoiceCardSpec { label: "Queen", pro: false },
-    LegacyVoiceCardSpec { label: "Baby Squirrel", pro: false },
-    LegacyVoiceCardSpec { label: "Playful", pro: true },
-    LegacyVoiceCardSpec { label: "Werewolf", pro: true },
-    LegacyVoiceCardSpec { label: "Noble Chief", pro: false },
-    LegacyVoiceCardSpec { label: "Sports Anchor", pro: true },
-    LegacyVoiceCardSpec { label: "Tech Blogger", pro: true },
-    LegacyVoiceCardSpec { label: "Bianca", pro: true },
-    LegacyVoiceCardSpec { label: "Flirty Male", pro: true },
-    LegacyVoiceCardSpec { label: "Dainty", pro: false },
-    LegacyVoiceCardSpec { label: "Sweet Toddler", pro: false },
-    LegacyVoiceCardSpec { label: "ASMR", pro: true },
-    LegacyVoiceCardSpec { label: "Excited Female", pro: true },
-    LegacyVoiceCardSpec { label: "Freckled Lass", pro: false },
-    LegacyVoiceCardSpec { label: "Smart Boy", pro: true },
-    LegacyVoiceCardSpec { label: "Minion", pro: true },
-    LegacyVoiceCardSpec { label: "Naive Girl", pro: true },
-    LegacyVoiceCardSpec { label: "Ethereal Voice", pro: false },
-    LegacyVoiceCardSpec { label: "Graceful Empress", pro: false },
-    LegacyVoiceCardSpec { label: "Cozy Nana", pro: false },
-    LegacyVoiceCardSpec { label: "Distorted", pro: true },
-    LegacyVoiceCardSpec { label: "Mermaid", pro: true },
-    LegacyVoiceCardSpec { label: "Yonrou", pro: true },
-    LegacyVoiceCardSpec { label: "Tiny Teena", pro: true },
-    LegacyVoiceCardSpec { label: "Space Robot", pro: true },
-    LegacyVoiceCardSpec { label: "Old Hollywood", pro: true },
-    LegacyVoiceCardSpec { label: "Storyteller", pro: false },
-    LegacyVoiceCardSpec { label: "Sarcastic", pro: true },
-    LegacyVoiceCardSpec { label: "Cheerful", pro: false },
-    LegacyVoiceCardSpec { label: "Calm Male", pro: false },
-    LegacyVoiceCardSpec { label: "Warm Female", pro: false },
-    LegacyVoiceCardSpec { label: "Deep Narrator", pro: true },
-    LegacyVoiceCardSpec { label: "Anime Girl", pro: true },
-    LegacyVoiceCardSpec { label: "Anime Boy", pro: true },
-    LegacyVoiceCardSpec { label: "Pirate", pro: true },
-    LegacyVoiceCardSpec { label: "Wizard", pro: true },
-    LegacyVoiceCardSpec { label: "Alien", pro: true },
-    LegacyVoiceCardSpec { label: "Monster", pro: true },
-    LegacyVoiceCardSpec { label: "Vampire", pro: true },
-    LegacyVoiceCardSpec { label: "Ghost", pro: true },
-    LegacyVoiceCardSpec { label: "Baby", pro: true },
-    LegacyVoiceCardSpec { label: "Elder", pro: false },
-    LegacyVoiceCardSpec { label: "Uncle Nonchalant", pro: false },
-];
+fn tab_snapshot(state: &EditorWorkspaceState, active_cat: usize) -> AudioVoiceFilterSnapshot {
+    match active_cat {
+        0 => state.selected_clip_voice_filter_snapshot(),
+        1 => state.selected_clip_voice_character_snapshot(),
+        _ => state.selected_clip_speech_to_song_snapshot(),
+    }
+}
 
-/// All 6 CapCut `Audio > Voice changer > Speech to song` cards (`""` renders `∅` None).
-const SPEECH_TO_SONG_CARDS: [LegacyVoiceCardSpec; 6] = [
-    LegacyVoiceCardSpec { label: "", pro: false },
-    LegacyVoiceCardSpec { label: "R&B", pro: true },
-    LegacyVoiceCardSpec { label: "Hip-Hop", pro: true },
-    LegacyVoiceCardSpec { label: "Reggae", pro: true },
-    LegacyVoiceCardSpec { label: "Jazz", pro: true },
-    LegacyVoiceCardSpec { label: "Folk", pro: false },
-];
+fn tab_active_preset(
+    snap: &AudioVoiceFilterSnapshot,
+    active_cat: usize,
+) -> Option<&'static VoiceFilterPreset> {
+    let id = snap.selected_id.as_deref()?;
+    match active_cat {
+        0 => voice_filter_by_id(id).filter(|p| !p.is_original()),
+        1 => voice_character_by_id(id).filter(|p| !p.is_original()),
+        _ => None,
+    }
+}
+
+fn tab_catalog(active_cat: usize) -> &'static [VoiceFilterPreset] {
+    match active_cat {
+        0 => &VOICE_FILTER_CATALOG,
+        1 => &VOICE_CHARACTER_CATALOG,
+        _ => &SPEECH_TO_SONG_CATALOG,
+    }
+}
+
+fn tab_ids(active_cat: usize) -> (egui::Id, egui::Id, egui::Id, egui::Id) {
+    (
+        egui::Id::NULL.with(("ed_vc_scroll_y", active_cat)),
+        egui::Id::NULL.with(("ed_vc_sub_fav", active_cat)),
+        egui::Id::NULL.with(("ed_vc_filter_comm", active_cat)),
+        egui::Id::NULL.with(("ed_vc_favorite_ids", active_cat)),
+    )
+}
 
 /// Renders CapCut Desktop 10.0 `Audio > Voice changer` (`SoundAudioEffectsSettingSubView.qml` +
 /// `AudioEffectSettingSubView.qml`).
 ///
 /// - `is_audio_clip == true` (`audioStyle`): top segmented bar `Voice filters | Voice characters |
-///   Speech to song`, `Apply to all`, live search input (`People are searching Podcast`), divider,
-///   sticky `★ | All` + `All [funnel]` button, `Favorites` + `All` `62×62` grid, and bottom
-///   `#303030` parameter slider drawer (`Strength` / `Noise` / `Quantity` / `Frequency` / `Amplitude`
-///   / `Pitch`).
+///   Speech to song`, `Apply to all`, live search input (`People are searching Podcast`, hidden on
+///   `Speech to song`), divider, sticky `★ | All` + `All`/`Commercial [funnel]` button, `Favorites`
+///   + `All` `62×62` grid, and bottom `#303030` parameter slider drawer (`Strength` / `Noise` /
+///   `Quantity` / `Frequency` / `Amplitude` / `Pitch` / `Timbre`).
 /// - `is_audio_clip == false` (`Video > Audio > Voice changer`): `SelectItems` pills + icon-only
-///   Commercial funnel button, wired to the same clip Voice filter state.
+///   Commercial funnel button, wired to the same clip Voice changer state.
 #[allow(clippy::too_many_arguments)]
 pub fn render_voice_changer_inspector(
     ui: &mut egui::Ui,
@@ -207,60 +92,23 @@ pub fn render_voice_changer_inspector(
     let right_x = (rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
 
-    let scroll_id = egui::Id::NULL.with("ed_vc_scroll_y");
     let cat_id = egui::Id::NULL.with("ed_vc_cat");
-    let sub_fav_id = egui::Id::NULL.with("ed_vc_sub_fav");
     let apply_all_id = egui::Id::NULL.with("ed_vc_apply_all");
     let search_id = egui::Id::NULL.with("ed_vc_search_query");
     let filter_open_id = egui::Id::NULL.with("ed_vc_filter_open");
-    let filter_comm_id = egui::Id::NULL.with("ed_vc_filter_comm");
-    let fav_set_id = egui::Id::NULL.with("ed_vc_favorite_ids");
 
-    let mut vc_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
-    let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0);
-    let mut fav_pill_active = ui.ctx().data(|d| d.get_temp::<bool>(sub_fav_id)).unwrap_or(false);
+    let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0).min(2);
     let mut apply_all = ui.ctx().data(|d| d.get_temp::<bool>(apply_all_id)).unwrap_or(false);
     let mut search_query = ui
         .ctx()
         .data(|d| d.get_temp::<String>(search_id))
         .unwrap_or_default();
     let mut filter_open = ui.ctx().data(|d| d.get_temp::<bool>(filter_open_id)).unwrap_or(false);
-    let commercial_only = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(filter_comm_id))
-        .unwrap_or(false);
-    let mut favorite_ids = ui
-        .ctx()
-        .data(|d| d.get_temp::<HashSet<String>>(fav_set_id))
-        .unwrap_or_default();
 
-    let snap = state.selected_clip_voice_filter_snapshot();
-    if !snap.apply_to_all_enabled {
-        apply_all = false;
-    }
-
-    let active_preset: Option<&'static VoiceFilterPreset> = if active_cat == 0 {
-        snap.selected_id
-            .as_deref()
-            .and_then(voice_filter_by_id)
-            .filter(|p| !p.is_original())
-    } else {
-        None
-    };
-    let drawer_h = match active_preset.map(|p| p.params.len()).unwrap_or(0) {
-        0 => 0.0,
-        1 => 54.0,
-        _ => 96.0,
-    };
-    let drawer_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x, (rect.max.y - drawer_h).max(rect.min.y)),
-        rect.max,
-    );
     let body_top = rect.min.y;
-    let body_bottom = drawer_rect.min.y;
     let mut cur_y = (body_top + 12.0).round();
 
-    // --- 1. Top sub-tab bar (`VESettingPanelSubTabControl` for Audio clips, `SelectItems` for Video) ---
+    // --- 1. Top sub-tab bar (`VESettingPanelSubTabControl` for Audio clips) ---
     if is_audio_clip {
         let seg_rect = Rect::from_min_size(Pos2::new(left_x, cur_y), Vec2::new(content_w, 24.0));
         let seg_bg = Color32::from_rgb(0x1C, 0x1C, 0x1C);
@@ -303,21 +151,25 @@ pub fn render_voice_changer_inspector(
             );
             if resp.clicked() && active_cat != i {
                 active_cat = i;
-                vc_scroll_y = 0.0;
                 search_query.clear();
+                filter_open = false;
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(cat_id, active_cat);
-                    d.insert_temp(scroll_id, 0.0_f32);
                     d.insert_temp(search_id, search_query.clone());
+                    d.insert_temp(filter_open_id, false);
                 });
             }
         }
         cur_y += 24.0 + 12.0;
 
         // --- 2. `[ ] Apply to all` (`VECheckBox`, `SoundAudioEffectsSettingSubView.qml:170`) ---
+        let snap_for_apply = tab_snapshot(state, active_cat);
+        let apply_enabled = snap_for_apply.apply_to_all_enabled;
+        if !apply_enabled {
+            apply_all = false;
+        }
         let chk_cy = (cur_y + 7.0).round();
         let chk_rect = Rect::from_min_size(Pos2::new(left_x, (chk_cy - 6.0).round()), Vec2::splat(12.0));
-        let apply_enabled = snap.apply_to_all_enabled;
         if apply_enabled {
             let hit = Rect::from_min_max(
                 Pos2::new(left_x - 2.0, chk_cy - 9.0),
@@ -331,7 +183,11 @@ pub fn render_voice_changer_inspector(
                 apply_all = !apply_all;
                 ui.ctx().data_mut(|d| d.insert_temp(apply_all_id, apply_all));
                 if apply_all {
-                    let _ = state.apply_selected_voice_filter_to_all_clips();
+                    let _ = match active_cat {
+                        0 => state.apply_selected_voice_filter_to_all_clips(),
+                        1 => state.apply_selected_voice_character_to_all_clips(),
+                        _ => state.apply_selected_speech_to_song_to_all_clips(),
+                    };
                 }
             }
         }
@@ -370,6 +226,18 @@ pub fn render_voice_changer_inspector(
         );
         cur_y += 14.0 + 12.0;
     }
+
+    let (mut scroll_id, mut sub_fav_id, mut filter_comm_id, mut fav_set_id) = tab_ids(active_cat);
+    let mut vc_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+    let mut fav_pill_active = ui.ctx().data(|d| d.get_temp::<bool>(sub_fav_id)).unwrap_or(false);
+    let mut commercial_only = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(filter_comm_id))
+        .unwrap_or(false);
+    let mut favorite_ids = ui
+        .ctx()
+        .data(|d| d.get_temp::<HashSet<String>>(fav_set_id))
+        .unwrap_or_default();
 
     // --- 3. Search box (`MaterialCompositeSearchEdit`, hidden on `Speech to song`) ---
     if active_cat != 2 {
@@ -468,11 +336,7 @@ pub fn render_voice_changer_inspector(
     );
     cur_y += 13.0;
 
-    // --- 5. Fixed Filter Row: Left (`★ | All` on Audio, or `SelectItems` on Video) + Right (`All [funnel]`) ---
-    let searching = !search_query.trim().is_empty();
-    let has_fav_bar = active_cat != 2 && !searching;
-
-    // Commercial filter button (`CommercialFilterButton`: `All [funnel]` on Audio clips, icon-only on Video).
+    // --- 5. Fixed Filter Row: Left (`★ | All` on Audio, or `SelectItems` on Video) + Right (`All`/`Commercial [funnel]`) ---
     let comm_lbl = if commercial_only { "Commercial" } else { "All" };
     let comm_w = if is_audio_clip {
         let lw = cleartype_text.measure_width(
@@ -506,23 +370,16 @@ pub fn render_voice_changer_inspector(
         Color32::from_rgb(0x3B, 0x3B, 0x3B)
     };
     ui.painter().rect_filled(comm_btn, CornerRadius::same(4), f_bg);
-    let funnel_tint = if commercial_only {
-        rgb(EditorPalette::BRAND_CYAN)
-    } else {
-        Color32::from_rgb(0xE8, 0xE8, 0xEC)
-    };
     if is_audio_clip {
+        // Exact CapCut 10.0 appearance (`Commercial [funnel]` & `All [funnel]` keep crisp white
+        // text + white funnel icon on `#3B3B3B`).
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new((comm_btn.min.x + 8.0).round(), comm_btn.center().y.round()),
             comm_lbl,
             10.5,
             CtWeight::Regular,
-            if commercial_only {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_PRIMARY)
-            },
+            rgb(EditorPalette::TEXT_PRIMARY),
             f_bg,
         );
         ui.painter().image(
@@ -532,32 +389,24 @@ pub fn render_voice_changer_inspector(
                 Vec2::splat(13.0),
             ),
             uv,
-            funnel_tint,
+            Color32::from_rgb(0xE8, 0xE8, 0xEC),
         );
     } else {
+        let icon_tint = if commercial_only {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0xE8, 0xE8, 0xEC)
+        };
         ui.painter().image(
             editor_icons.filter_funnel_bars.id(),
             Rect::from_center_size(comm_btn.center().round(), Vec2::splat(14.0)),
             uv,
-            funnel_tint,
+            icon_tint,
         );
     }
 
-    if is_audio_clip {
-        if has_fav_bar {
-            paint_star_and_all_pills(
-                ui,
-                left_x,
-                cur_y,
-                &mut fav_pill_active,
-                &mut vc_scroll_y,
-                sub_fav_id,
-                scroll_id,
-                cleartype_text,
-            );
-        }
-        cur_y += 24.0 + 10.0;
-    } else {
+    let filter_row_y = cur_y;
+    if !is_audio_clip {
         // Video clip `SelectItems` pills (`Voice filters`, `Voice characters`, `Speech to song`).
         let mut px = left_x;
         let max_px = (comm_btn.min.x - 8.0).max(left_x + 80.0);
@@ -582,11 +431,25 @@ pub fn render_voice_changer_inspector(
             }
             if r.clicked() && active_cat != i {
                 active_cat = i;
-                vc_scroll_y = 0.0;
+                search_query.clear();
+                filter_open = false;
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(cat_id, active_cat);
-                    d.insert_temp(scroll_id, 0.0_f32);
+                    d.insert_temp(search_id, search_query.clone());
+                    d.insert_temp(filter_open_id, false);
                 });
+                let (sid, sfid, fcid, fsid) = tab_ids(active_cat);
+                scroll_id = sid;
+                sub_fav_id = sfid;
+                filter_comm_id = fcid;
+                fav_set_id = fsid;
+                vc_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+                fav_pill_active = ui.ctx().data(|d| d.get_temp::<bool>(sub_fav_id)).unwrap_or(false);
+                commercial_only = ui.ctx().data(|d| d.get_temp::<bool>(filter_comm_id)).unwrap_or(false);
+                favorite_ids = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<HashSet<String>>(fav_set_id))
+                    .unwrap_or_default();
             }
             let active = active_cat == i;
             let bg = if active {
@@ -613,11 +476,29 @@ pub fn render_voice_changer_inspector(
         cur_y += 32.0;
     }
 
-    // --- 6. Scrollable Card Viewport (`VECollectionView`, `62×62`, `16px` gap) ---
-    let grid_viewport = Rect::from_min_max(
-        Pos2::new(rect.min.x, cur_y),
-        Pos2::new(rect.max.x, body_bottom.max(cur_y)),
+    let snap = tab_snapshot(state, active_cat);
+    if !snap.apply_to_all_enabled {
+        apply_all = false;
+    }
+    let active_preset = tab_active_preset(&snap, active_cat);
+    let drawer_h = match active_preset.map(|p| p.params.len()).unwrap_or(0) {
+        0 => 0.0,
+        1 => 54.0,
+        _ => 96.0,
+    };
+    let drawer_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x, (rect.max.y - drawer_h).max(rect.min.y)),
+        rect.max,
     );
+    let body_bottom = drawer_rect.min.y;
+
+    let q_low = if active_cat == 2 {
+        String::new()
+    } else {
+        search_query.trim().to_ascii_lowercase()
+    };
+    let searching = !q_low.is_empty();
+    let has_fav_bar = active_cat != 2 && !searching;
 
     // Exact CapCut 10.0 `AudioEffectSettingSubView.qml:29-32` card metrics: `62×62`, `16px` gap
     // (scales gracefully only if the panel is resized narrower than 320px).
@@ -631,31 +512,24 @@ pub fn render_voice_changer_inspector(
         (cw, cw, g, 12.0_f32)
     };
 
-    let q_low = search_query.trim().to_ascii_lowercase();
-
-    // Build filtered Voice filters slice (tab 0).
-    let filtered_vf: Vec<&'static VoiceFilterPreset> = if active_cat == 0 {
-        VOICE_FILTER_CATALOG
-            .iter()
-            .filter(|p| {
-                if commercial_only && !p.commercial {
+    let filtered_items: Vec<&'static VoiceFilterPreset> = tab_catalog(active_cat)
+        .iter()
+        .filter(|p| {
+            if commercial_only && !p.commercial {
+                return false;
+            }
+            if !q_low.is_empty() {
+                if p.is_original() {
                     return false;
                 }
-                if !q_low.is_empty() {
-                    if p.is_original() {
-                        return false;
-                    }
-                    return p.title.to_ascii_lowercase().contains(&q_low);
-                }
-                true
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+                return p.title.to_ascii_lowercase().contains(&q_low);
+            }
+            true
+        })
+        .collect();
 
-    let fav_vf: Vec<&'static VoiceFilterPreset> = if active_cat == 0 && has_fav_bar {
-        filtered_vf
+    let fav_items: Vec<&'static VoiceFilterPreset> = if has_fav_bar {
+        filtered_items
             .iter()
             .copied()
             .filter(|p| !p.is_original() && favorite_ids.contains(p.id))
@@ -664,36 +538,50 @@ pub fn render_voice_changer_inspector(
         Vec::new()
     };
 
-    let filtered_legacy: Vec<(usize, LegacyVoiceCardSpec)> = match active_cat {
-        1 => VOICE_CHARACTER_CARDS
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, c)| q_low.is_empty() || c.label.to_ascii_lowercase().contains(&q_low))
-            .collect(),
-        2 => SPEECH_TO_SONG_CARDS.iter().copied().enumerate().collect(),
-        _ => Vec::new(),
-    };
-
     // Compute total scrollable height.
     let fav_section_h = if has_fav_bar {
-        if fav_vf.is_empty() {
-            88.0 // `Favorites` title + centered `No favorites yet` (exact Screenshot 1 height)
+        if fav_items.is_empty() {
+            88.0 // `Favorites` title + centered `No favorites yet`
         } else {
-            let f_rows = fav_vf.len().div_ceil(cols);
+            let f_rows = fav_items.len().div_ceil(cols);
             22.0 + (f_rows as f32) * card_h + ((f_rows.saturating_sub(1)) as f32) * row_gap + 18.0
         }
     } else {
         0.0
     };
-    let all_hdr_h = if has_fav_bar { 22.0 } else { 4.0 };
-    let main_count = if active_cat == 0 {
-        filtered_vf.len()
+
+    if is_audio_clip {
+        if has_fav_bar {
+            paint_star_and_all_pills(
+                ui,
+                left_x,
+                filter_row_y,
+                fav_section_h,
+                &mut fav_pill_active,
+                &mut vc_scroll_y,
+                sub_fav_id,
+                scroll_id,
+                cleartype_text,
+            );
+        }
+        cur_y = filter_row_y + 24.0 + 10.0;
+    }
+
+    // --- 6. Scrollable Card Viewport (`VECollectionView`, `62×62`, `16px` gap) ---
+    let grid_viewport = Rect::from_min_max(
+        Pos2::new(rect.min.x, cur_y),
+        Pos2::new(rect.max.x, body_bottom.max(cur_y)),
+    );
+
+    let all_hdr_h = if has_fav_bar {
+        22.0
+    } else if active_cat == 2 {
+        8.0
     } else {
-        filtered_legacy.len()
+        4.0
     };
-    let main_rows = main_count.div_ceil(cols);
-    let main_grid_h = if main_count == 0 {
+    let main_rows = filtered_items.len().div_ceil(cols);
+    let main_grid_h = if filtered_items.is_empty() {
         72.0
     } else {
         (main_rows as f32) * card_h + ((main_rows.saturating_sub(1)) as f32) * row_gap + 20.0
@@ -711,14 +599,12 @@ pub fn render_voice_changer_inspector(
     ui.ctx().data_mut(|d| d.insert_temp(scroll_id, vc_scroll_y));
 
     let mut fav_changed = false;
-    let legacy_sel_id = egui::Id::NULL.with(("ed_vc_legacy_sel", active_cat));
-    let mut legacy_sel = ui.ctx().data(|d| d.get_temp::<usize>(legacy_sel_id)).unwrap_or(0);
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_viewport), |ui| {
         ui.set_clip_rect(grid_viewport);
         let mut y = (grid_viewport.min.y + 4.0 - vc_scroll_y).round();
 
-        // Favorites section (visible when not searching & not Speech to song).
+        // Favorites section (visible on `Voice filters` & `Voice characters` when not searching).
         if has_fav_bar {
             cleartype_text.paint_left_center_w(
                 ui,
@@ -730,7 +616,7 @@ pub fn render_voice_changer_inspector(
                 panel_bg,
             );
             y += 22.0;
-            if fav_vf.is_empty() {
+            if fav_items.is_empty() {
                 cleartype_text.paint_center_w(
                     ui,
                     Pos2::new(grid_viewport.center().x.round(), (y + 26.0).round()),
@@ -742,7 +628,7 @@ pub fn render_voice_changer_inspector(
                 );
                 y += 66.0;
             } else {
-                for (i, preset) in fav_vf.iter().enumerate() {
+                for (i, preset) in fav_items.iter().enumerate() {
                     let row = i / cols;
                     let col = i % cols;
                     let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
@@ -752,13 +638,15 @@ pub fn render_voice_changer_inspector(
                     }
                     let card = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
                     let is_sel = snap.selected_id.as_deref() == Some(preset.id);
-                    paint_voice_filter_card(
+                    paint_voice_changer_card(
                         ui,
                         card,
                         grid_viewport,
-                        ("ed_vc_fav_card", i),
+                        ("ed_vc_fav_card", active_cat, i),
+                        active_cat,
                         preset,
                         is_sel,
+                        true,
                         true,
                         state,
                         apply_all,
@@ -769,7 +657,7 @@ pub fn render_voice_changer_inspector(
                         uv,
                     );
                 }
-                let f_rows = fav_vf.len().div_ceil(cols);
+                let f_rows = fav_items.len().div_ceil(cols);
                 y += (f_rows as f32) * card_h + ((f_rows.saturating_sub(1)) as f32) * row_gap + 18.0;
             }
 
@@ -783,56 +671,24 @@ pub fn render_voice_changer_inspector(
                 panel_bg,
             );
             y += 22.0;
+        } else if active_cat == 2 {
+            y += 8.0;
         }
 
         // Main 4-column grid.
-        if active_cat == 0 {
-            if filtered_vf.is_empty() {
-                cleartype_text.paint_center_w(
-                    ui,
-                    Pos2::new(grid_viewport.center().x.round(), (y + 32.0).round()),
-                    "No results found",
-                    11.0,
-                    CtWeight::Regular,
-                    Color32::from_rgb(0x88, 0x88, 0x8E),
-                    panel_bg,
-                );
-            } else {
-                for (i, preset) in filtered_vf.iter().enumerate() {
-                    let row = i / cols;
-                    let col = i % cols;
-                    let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
-                    let cy = (y + (row as f32) * (card_h + row_gap)).round();
-                    if cy + card_h < grid_viewport.min.y - 8.0 || cy > grid_viewport.max.y + 8.0 {
-                        continue;
-                    }
-                    let card = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
-                    let is_sel = if preset.is_original() {
-                        snap.selected_id.is_none() && !snap.id_mixed
-                    } else {
-                        snap.selected_id.as_deref() == Some(preset.id)
-                    };
-                    let is_fav = favorite_ids.contains(preset.id);
-                    paint_voice_filter_card(
-                        ui,
-                        card,
-                        grid_viewport,
-                        ("ed_vc_all_card", i),
-                        preset,
-                        is_sel,
-                        is_fav,
-                        state,
-                        apply_all,
-                        &mut favorite_ids,
-                        &mut fav_changed,
-                        editor_icons,
-                        cleartype_text,
-                        uv,
-                    );
-                }
-            }
+        if filtered_items.is_empty() {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(grid_viewport.center().x.round(), (y + 32.0).round()),
+                "No results found",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x88, 0x88, 0x8E),
+                panel_bg,
+            );
         } else {
-            for (i, (orig_idx, item)) in filtered_legacy.iter().enumerate() {
+            let allow_favorite = active_cat != 2;
+            for (i, preset) in filtered_items.iter().enumerate() {
                 let row = i / cols;
                 let col = i % cols;
                 let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
@@ -841,56 +697,30 @@ pub fn render_voice_changer_inspector(
                     continue;
                 }
                 let card = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
-                let hit = card.intersect(grid_viewport);
-                let hovered = if hit.is_positive() {
-                    let r = ui.interact(hit, egui::Id::NULL.with(("ed_vc_lcard", active_cat, i)), Sense::click());
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if r.clicked() {
-                        legacy_sel = *orig_idx;
-                        ui.ctx().data_mut(|d| d.insert_temp(legacy_sel_id, legacy_sel));
-                    }
-                    r.hovered()
+                let is_sel = if preset.is_original() {
+                    snap.selected_id.is_none() && !snap.id_mixed
                 } else {
-                    false
+                    snap.selected_id.as_deref() == Some(preset.id)
                 };
-                let is_sel = legacy_sel == *orig_idx;
-                let bg = if hovered && !is_sel {
-                    Color32::from_rgb(0x46, 0x46, 0x4A)
-                } else {
-                    Color32::from_rgb(0x3B, 0x3B, 0x3B)
-                };
-                ui.painter().rect_filled(card, CornerRadius::same(7), bg);
-                if is_sel {
-                    ui.painter().rect_stroke(
-                        card,
-                        CornerRadius::same(7),
-                        Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
-                        StrokeKind::Inside,
-                    );
-                }
-                if item.pro {
-                    ui.painter().image(
-                        editor_icons.proj_vip_diamond.id(),
-                        Rect::from_min_size(Pos2::new(card.min.x + 5.0, card.min.y + 4.0), Vec2::splat(13.0)),
-                        uv,
-                        Color32::WHITE,
-                    );
-                }
-                if item.label.is_empty() {
-                    let cc = card.center();
-                    let rad = 10.5;
-                    let stroke = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
-                    ui.painter().circle_stroke(cc, rad, stroke);
-                    let d = rad * std::f32::consts::FRAC_1_SQRT_2;
-                    ui.painter().line_segment(
-                        [Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)],
-                        stroke,
-                    );
-                } else {
-                    paint_card_title_two_lines(ui, cleartype_text, card, item.label, bg);
-                }
+                let is_fav = allow_favorite && favorite_ids.contains(preset.id);
+                paint_voice_changer_card(
+                    ui,
+                    card,
+                    grid_viewport,
+                    ("ed_vc_all_card", active_cat, i),
+                    active_cat,
+                    preset,
+                    is_sel,
+                    is_fav,
+                    allow_favorite,
+                    state,
+                    apply_all,
+                    &mut favorite_ids,
+                    &mut fav_changed,
+                    editor_icons,
+                    cleartype_text,
+                    uv,
+                );
             }
         }
 
@@ -916,9 +746,10 @@ pub fn render_voice_changer_inspector(
     // --- 7. Bottom `#303030` Parameter Slider Drawer (`AudioEffectSettingSubView.qml:189`) ---
     if let Some(preset) = active_preset {
         if !preset.params.is_empty() && drawer_rect.height() >= 40.0 {
-            render_voice_filter_param_drawer(
+            render_voice_changer_param_drawer(
                 ui,
                 drawer_rect,
+                active_cat,
                 preset,
                 state,
                 apply_all,
@@ -1023,6 +854,7 @@ fn paint_star_and_all_pills(
     ui: &mut egui::Ui,
     left_x: f32,
     y: f32,
+    all_scroll_offset: f32,
     fav_pill_active: &mut bool,
     vc_scroll_y: &mut f32,
     sub_fav_id: egui::Id,
@@ -1066,10 +898,10 @@ fn paint_star_and_all_pills(
     }
     if a_resp.clicked() {
         *fav_pill_active = false;
-        *vc_scroll_y = 88.0;
+        *vc_scroll_y = all_scroll_offset;
         ui.ctx().data_mut(|d| {
             d.insert_temp(sub_fav_id, false);
-            d.insert_temp(scroll_id, 88.0_f32);
+            d.insert_temp(scroll_id, all_scroll_offset);
         });
     }
     let all_bg = if !*fav_pill_active {
@@ -1090,14 +922,16 @@ fn paint_star_and_all_pills(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_voice_filter_card(
+fn paint_voice_changer_card(
     ui: &mut egui::Ui,
     card: Rect,
     viewport: Rect,
-    id_salt: (&str, usize),
+    id_salt: (&str, usize, usize),
+    active_cat: usize,
     preset: &'static VoiceFilterPreset,
     is_sel: bool,
     is_fav: bool,
+    allow_favorite: bool,
     state: &mut EditorWorkspaceState,
     apply_all: bool,
     favorite_ids: &mut HashSet<String>,
@@ -1112,12 +946,16 @@ fn paint_voice_filter_card(
         Pos2::new(card.max.x - 11.0, card.max.y - 11.0),
         Vec2::splat(16.0),
     );
-    let show_star = !preset.is_original() && (pointer_in_card || is_fav);
+    let show_star = allow_favorite && !preset.is_original() && (pointer_in_card || is_fav);
     let mut star_clicked = false;
     if show_star {
         let sh = star_btn_rect.intersect(viewport);
         if sh.is_positive() {
-            let sr = ui.interact(sh, egui::Id::NULL.with((id_salt.0, "star", id_salt.1)), Sense::click());
+            let sr = ui.interact(
+                sh,
+                egui::Id::NULL.with((id_salt.0, "star", id_salt.1, id_salt.2)),
+                Sense::click(),
+            );
             if sr.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -1144,7 +982,11 @@ fn paint_voice_filter_card(
             } else {
                 Some(preset.id)
             };
-            let _ = state.set_selected_clip_voice_filter(target, apply_all);
+            let _ = match active_cat {
+                0 => state.set_selected_clip_voice_filter(target, apply_all),
+                1 => state.set_selected_clip_voice_character(target, apply_all),
+                _ => state.set_selected_clip_speech_to_song(target, apply_all),
+            };
         }
         r.hovered() || pointer_in_card
     } else {
@@ -1175,7 +1017,20 @@ fn paint_voice_filter_card(
         );
     }
 
-    paint_card_title_two_lines(ui, cleartype_text, card, preset.title, bg);
+    if active_cat == 2 && preset.is_original() {
+        // Exact CapCut 10.0 `Speech to song` None card (`∅` circle-slash icon).
+        let cc = card.center();
+        let rad = 11.0;
+        let stroke = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+        ui.painter().circle_stroke(cc, rad, stroke);
+        let d = rad * std::f32::consts::FRAC_1_SQRT_2;
+        ui.painter().line_segment(
+            [Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)],
+            stroke,
+        );
+    } else {
+        paint_card_title_two_lines(ui, cleartype_text, card, preset.title, bg);
+    }
 
     // Exact CapCut 10.0 hover/favorite star pill in bottom-right corner (`media_1797991338380_50372c47.png`).
     if show_star {
@@ -1190,9 +1045,10 @@ fn paint_voice_filter_card(
     }
 }
 
-fn render_voice_filter_param_drawer(
+fn render_voice_changer_param_drawer(
     ui: &mut egui::Ui,
     drawer_rect: Rect,
+    active_cat: usize,
     preset: &'static VoiceFilterPreset,
     state: &mut EditorWorkspaceState,
     apply_all: bool,
@@ -1209,10 +1065,10 @@ fn render_voice_filter_param_drawer(
     let right_x = (drawer_rect.max.x - 12.0).round();
     let box_w = 72.0;
     let box_h = 22.0;
-    let drag_undo_id = egui::Id::NULL.with("ed_vc_param_drag_undo");
+    let drag_undo_id = egui::Id::NULL.with(("ed_vc_param_drag_undo", active_cat));
 
     for (slot, spec) in preset.params.iter().take(2).enumerate() {
-        let snap = state.selected_clip_voice_filter_snapshot();
+        let snap = tab_snapshot(state, active_cat);
         let val = if slot == 0 { snap.param0 } else { snap.param1 }.clamp(0.0, 100.0);
         let is_mix = if slot == 0 {
             snap.param0_mixed
@@ -1221,9 +1077,16 @@ fn render_voice_filter_param_drawer(
         };
         let row_top = (drawer_rect.min.y + 6.0 + (slot as f32) * 42.0).round();
         let lbl_rect = Rect::from_min_size(Pos2::new(left_x, row_top), Vec2::new(96.0, 16.0));
-        let lr = ui.interact(lbl_rect, egui::Id::NULL.with(("ed_vc_plbl", slot)), Sense::click());
+        let lr = ui.interact(
+            lbl_rect,
+            egui::Id::NULL.with(("ed_vc_plbl", active_cat, slot)),
+            Sense::click(),
+        );
         if lr.double_clicked() {
-            let _ = state.reset_selected_clip_voice_filter_param(slot, apply_all);
+            let _ = match active_cat {
+                0 => state.reset_selected_clip_voice_filter_param(slot, apply_all),
+                _ => state.reset_selected_clip_voice_character_param(slot, apply_all),
+            };
         }
         cleartype_text.paint_left_center_w(
             ui,
@@ -1244,7 +1107,11 @@ fn render_voice_filter_param_drawer(
             Pos2::new(track_min - 4.0, cy - 10.0),
             Pos2::new(track_max + 4.0, cy + 10.0),
         );
-        let r = ui.interact(hit, egui::Id::NULL.with(("ed_vc_pslider", slot)), Sense::click_and_drag());
+        let r = ui.interact(
+            hit,
+            egui::Id::NULL.with(("ed_vc_pslider", active_cat, slot)),
+            Sense::click_and_drag(),
+        );
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1256,7 +1123,11 @@ fn render_voice_filter_param_drawer(
             let next_v = (t * 100.0).round();
             let already = ui.ctx().data(|d| d.get_temp::<bool>(drag_undo_id)).unwrap_or(false);
             let rec = r.clicked() || !already;
-            if state.set_selected_clip_voice_filter_param(slot, next_v, apply_all, rec) && rec {
+            let changed = match active_cat {
+                0 => state.set_selected_clip_voice_filter_param(slot, next_v, apply_all, rec),
+                _ => state.set_selected_clip_voice_character_param(slot, next_v, apply_all, rec),
+            };
+            if changed && rec {
                 ui.ctx().data_mut(|d| d.insert_temp(drag_undo_id, true));
             }
         }
@@ -1264,7 +1135,7 @@ fn render_voice_filter_param_drawer(
             ui.ctx().data_mut(|d| d.insert_temp(drag_undo_id, false));
         }
 
-        let after_snap = state.selected_clip_voice_filter_snapshot();
+        let after_snap = tab_snapshot(state, active_cat);
         let cur_v = if slot == 0 {
             after_snap.param0
         } else {
@@ -1304,7 +1175,11 @@ fn render_voice_filter_param_drawer(
             rgb(EditorPalette::TEXT_PRIMARY),
             val_bg,
         );
-        let sr = ui.interact(step_r, egui::Id::NULL.with(("ed_vc_pstep", slot)), Sense::click());
+        let sr = ui.interact(
+            step_r,
+            egui::Id::NULL.with(("ed_vc_pstep", active_cat, slot)),
+            Sense::click(),
+        );
         let s_bg = if sr.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             Color32::from_rgb(0x4A, 0x4A, 0x50)
@@ -1324,7 +1199,11 @@ fn render_voice_filter_param_drawer(
             let dir = sr
                 .interact_pointer_pos()
                 .map_or(1.0_f32, |p| if p.y < step_r.center().y { 1.0 } else { -1.0 });
-            let _ = state.set_selected_clip_voice_filter_param(slot, (val + dir).clamp(0.0, 100.0), apply_all, true);
+            let next_v = (val + dir).clamp(0.0, 100.0);
+            let _ = match active_cat {
+                0 => state.set_selected_clip_voice_filter_param(slot, next_v, apply_all, true),
+                _ => state.set_selected_clip_voice_character_param(slot, next_v, apply_all, true),
+            };
         }
     }
 }
@@ -1477,6 +1356,57 @@ mod tests {
     use super::*;
     use capcut_core::editor::MediaAssetKind;
 
+    fn click_point(
+        ctx: &egui::Context,
+        st: &mut EditorWorkspaceState,
+        ct: &mut ClearTypeTextCache,
+        icons: &EditorIconTextures,
+        body_rect: Rect,
+        screen: Rect,
+        panel_bg: Color32,
+        uv: Rect,
+        t0: f64,
+        pt: Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut run_frame = |t: f64, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                render_voice_changer_inspector(ui, body_rect, st, true, panel_bg, icons, ct, uv);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let _ = run_frame(t0, vec![egui::Event::PointerMoved(pt)]);
+        let _ = run_frame(
+            t0 + 0.05,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            t0 + 0.10,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(t0 + 0.15, vec![])
+    }
+
     #[test]
     fn capcut_10_voice_changer_ui_card_click_param_drawer_and_commercial_filter() {
         let ctx = egui::Context::default();
@@ -1508,15 +1438,10 @@ mod tests {
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let panel_bg = rgb(EditorPalette::PANEL_BG);
 
-        let run = |ctx: &egui::Context,
-                   st: &mut EditorWorkspaceState,
-                   ct: &mut ClearTypeTextCache,
-                   t: f64,
-                   events: Vec<egui::Event>| {
+        let run_idle = |ctx: &egui::Context, st: &mut EditorWorkspaceState, ct: &mut ClearTypeTextCache, t: f64| {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(screen);
             raw.time = Some(t);
-            raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
                 render_voice_changer_inspector(ui, body_rect, st, true, panel_bg, &icons, ct, uv);
             });
@@ -1524,22 +1449,26 @@ mod tests {
             out.shapes
         };
 
-        // 1. Initial frame: Original selected (cyan border on 62x62 card), NO bottom #303030 drawer.
-        let s0 = run(&ctx, &mut st, &mut ct, 0.0, vec![]);
-        let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
-        let cards_62: Vec<Rect> = s0
-            .iter()
-            .filter_map(|cs| match &cs.shape {
-                egui::Shape::Rect(rs)
-                    if rs.fill == card_bg
-                        && (rs.rect.width() - 62.0).abs() <= 0.5
-                        && (rs.rect.height() - 62.0).abs() <= 0.5 =>
-                {
-                    Some(rs.rect)
-                }
-                _ => None,
-            })
-            .collect();
+        let find_cards = |shapes: &[egui::epaint::ClippedShape]| -> Vec<Rect> {
+            let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == card_bg
+                            && (rs.rect.width() - 62.0).abs() <= 0.5
+                            && (rs.rect.height() - 62.0).abs() <= 0.5 =>
+                    {
+                        Some(rs.rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. Initial frame (`Voice filters`): Original selected, 62x62 cards with 16px gap, NO drawer.
+        let s0 = run_idle(&ctx, &mut st, &mut ct, 0.0);
+        let cards_62 = find_cards(&s0);
         assert!(cards_62.len() >= 8, "expected >= 8 visible 62x62 cards, got {}", cards_62.len());
         assert!(
             ((cards_62[1].min.x - cards_62[0].max.x) - 16.0).abs() <= 0.5,
@@ -1547,86 +1476,22 @@ mod tests {
             cards_62[1].min.x - cards_62[0].max.x
         );
         let drawer_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-        let has_drawer_0 = s0.iter().any(|cs| {
-            matches!(&cs.shape, egui::Shape::Rect(rs) if rs.fill == drawer_bg && rs.rect.width() > 300.0 && (rs.rect.height() - 54.0).abs() <= 1.0)
-        });
-        assert!(!has_drawer_0, "Original selection must hide parameter slider drawer");
+        assert!(
+            !s0.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(rs) if rs.fill == drawer_bg && rs.rect.width() > 300.0)),
+            "Original selection must hide parameter slider drawer"
+        );
 
-        // 2. Click card #1 (`Full Voice`) -> selects `Full Voice` and reveals 54px `#303030` Strength drawer!
-        let click_pt = cards_62[1].center();
-        let _ = run(&ctx, &mut st, &mut ct, 0.05, vec![egui::Event::PointerMoved(click_pt)]);
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.10,
-            vec![
-                egui::Event::PointerMoved(click_pt),
-                egui::Event::PointerButton {
-                    pos: click_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.15,
-            vec![
-                egui::Event::PointerMoved(click_pt),
-                egui::Event::PointerButton {
-                    pos: click_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        // 2. Click card #1 (`Full Voice`) -> reveals 54px `#303030` Strength drawer!
+        let s1 = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 0.05, cards_62[1].center());
         assert_eq!(st.selected_clip_voice_filter_snapshot().selected_title, Some("Full Voice"));
+        assert!(
+            s1.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(rs) if rs.fill == drawer_bg && rs.rect.width() > 300.0 && (rs.rect.height() - 54.0).abs() <= 1.0)),
+            "selecting Full Voice must reveal 54px #303030 Strength drawer"
+        );
 
-        let s1 = run(&ctx, &mut st, &mut ct, 0.20, vec![]);
-        let has_drawer_1 = s1.iter().any(|cs| {
-            matches!(&cs.shape, egui::Shape::Rect(rs) if rs.fill == drawer_bg && rs.rect.width() > 300.0 && (rs.rect.height() - 54.0).abs() <= 1.0)
-        });
-        assert!(has_drawer_1, "selecting Full Voice must reveal 54px #303030 Strength drawer");
-
-        // 3. Click `All [funnel]` button -> opens 132x84 `#303030` popup; clicking `Commercial` switches mode!
+        // 3. Click `All [funnel]` button -> opens 132x84 `#303030` popup -> click `Commercial`!
         let comm_btn_pt = Pos2::new(body_rect.max.x - 24.0, body_rect.min.y + 12.0 + 36.0 + 26.0 + 36.0 + 13.0 + 12.0);
-        let _ = run(&ctx, &mut st, &mut ct, 0.25, vec![egui::Event::PointerMoved(comm_btn_pt)]);
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.30,
-            vec![
-                egui::Event::PointerMoved(comm_btn_pt),
-                egui::Event::PointerButton {
-                    pos: comm_btn_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.35,
-            vec![
-                egui::Event::PointerMoved(comm_btn_pt),
-                egui::Event::PointerButton {
-                    pos: comm_btn_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let s_pop = run(&ctx, &mut st, &mut ct, 0.40, vec![]);
+        let s_pop = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 0.25, comm_btn_pt);
         let popup_r = s_pop
             .iter()
             .find_map(|cs| match &cs.shape {
@@ -1640,43 +1505,44 @@ mod tests {
                 _ => None,
             })
             .expect("Commercial filter popup (132x84 #303030) must open");
-
-        // Click `Commercial` row (row 1) -> switches filter cleanly without closing/swallowing!
         let comm_row_pt = Pos2::new(popup_r.center().x, popup_r.min.y + 8.0 + 34.0 + 17.0);
-        let _ = run(&ctx, &mut st, &mut ct, 0.45, vec![egui::Event::PointerMoved(comm_row_pt)]);
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.50,
-            vec![
-                egui::Event::PointerMoved(comm_row_pt),
-                egui::Event::PointerButton {
-                    pos: comm_row_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let _ = run(
-            &ctx,
-            &mut st,
-            &mut ct,
-            0.55,
-            vec![
-                egui::Event::PointerMoved(comm_row_pt),
-                egui::Event::PointerButton {
-                    pos: comm_row_pt,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        let _ = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 0.45, comm_row_pt);
         assert!(
-            ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with("ed_vc_filter_comm")).unwrap_or(false)),
-            "clicking Commercial row in popup must activate Commercial license filter"
+            ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(("ed_vc_filter_comm", 0_usize))).unwrap_or(false)),
+            "clicking Commercial row must activate Commercial filter for Voice filters tab"
         );
+
+        // 4. Switch to `Voice characters` sub-tab -> independent filter starts at All, then enable Commercial & click `Chipmunk` (index 9)!
+        let left_x = body_rect.min.x + 12.0;
+        let content_w = body_rect.width() - 24.0;
+        let vc_tab_pt = Pos2::new(left_x + content_w * 0.50, body_rect.min.y + 24.0);
+        let _ = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 0.65, vc_tab_pt);
+        assert!(
+            !ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(("ed_vc_filter_comm", 1_usize))).unwrap_or(false)),
+            "Voice characters tab must maintain independent license filter state"
+        );
+        // Enable Commercial on Voice characters tab: row 2 col 1 (index 9) is `Chipmunk` (2-slider Pitch/Timbre -> 96px drawer).
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(("ed_vc_filter_comm", 1_usize)), true));
+        let s_vc = run_idle(&ctx, &mut st, &mut ct, 0.85);
+        let vc_cards = find_cards(&s_vc);
+        assert!(vc_cards.len() >= 10, "expected >= 10 visible Voice character cards, got {}", vc_cards.len());
+        let s_chip = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 0.90, vc_cards[9].center());
+        assert_eq!(st.selected_clip_voice_character_snapshot().selected_title, Some("Chipmunk"));
+        assert!(
+            s_chip.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(rs) if rs.fill == drawer_bg && rs.rect.width() > 300.0 && (rs.rect.height() - 96.0).abs() <= 1.0)),
+            "selecting Chipmunk must reveal 96px 2-slider Pitch/Timbre #303030 drawer"
+        );
+
+        // 5. Switch to `Speech to song` sub-tab -> exactly 6 cards (`∅`, `Hip-Hop`, `Reggae`, `Jazz`, `R&B`, `Folk`), NO search box!
+        let s2s_tab_pt = Pos2::new(left_x + content_w * 0.85, body_rect.min.y + 24.0);
+        let s_s2s = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 1.10, s2s_tab_pt);
+        let s2s_cards = find_cards(&s_s2s);
+        assert_eq!(s2s_cards.len(), 6, "Speech to song All view must show exactly 6 cards");
+        let _ = click_point(&ctx, &mut st, &mut ct, &icons, body_rect, screen, panel_bg, uv, 1.30, s2s_cards[1].center());
+        assert_eq!(st.selected_clip_speech_to_song_snapshot().selected_title, Some("Hip-Hop"));
+        // Commercial filter on Speech to song hides `Folk` (5 cards remain).
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(("ed_vc_filter_comm", 2_usize)), true));
+        let s_s2s_comm = run_idle(&ctx, &mut st, &mut ct, 1.50);
+        assert_eq!(find_cards(&s_s2s_comm).len(), 5, "Speech to song Commercial view must hide Folk (5 cards)");
     }
 }
