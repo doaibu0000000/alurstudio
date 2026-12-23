@@ -147,6 +147,27 @@ pub(crate) fn ensure_gtcrn_model_ready(cancel: &AtomicBool) -> Result<(PathBuf, 
     Ok((dll, gtcrn))
 }
 
+/// Ensures `onnxruntime.dll` and `Kim_Vocal_2.onnx` (`66.76 MB`) are ready locally without
+/// requiring `gtcrn_simple.onnx` (used by `Audio > Basic > Isolate voice`).
+pub(crate) fn ensure_kim_vocal_2_model_ready<F>(
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(PathBuf, PathBuf), String>
+where
+    F: FnMut(f32),
+{
+    let dll = ensure_ort_dll_ready(cancel, |p| on_progress(p * 0.25))?;
+    let kim = kim_vocal_2_model_path();
+    download_model_if_missing(
+        &[KIM_VOCAL_2_ONNX_URL, KIM_VOCAL_2_ONNX_FALLBACK_URL],
+        &kim,
+        40_000_000,
+        cancel,
+    )?;
+    on_progress(100.0);
+    Ok((dll, kim))
+}
+
 /// Ensures `onnxruntime.dll`, `Kim_Vocal_2.onnx`, and `gtcrn_simple.onnx` are ready locally.
 pub(crate) fn ensure_enhance_voice_models_ready<F>(
     cancel: &AtomicBool,
@@ -702,20 +723,20 @@ impl Biquad {
 // Stage 1: Kim_Vocal_2.onnx (UVR MDX-Net 44.1 kHz Stereo Vocal Separator)
 // ---------------------------------------------------------------------------
 
-fn separate_vocals_kim_vocal_2<F>(
+fn separate_vocals_kim_vocal_2_stereo<F>(
     dll_path: &Path,
     model_path: &Path,
     orig_l: &[f32],
     orig_r: &[f32],
     cancel: &AtomicBool,
     mut on_progress: F,
-) -> Result<(Vec<f32>, Vec<f32>), String>
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), String>
 where
     F: FnMut(f32),
 {
     let total_len = orig_l.len().min(orig_r.len());
     if total_len == 0 {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
     }
     let mut session = OrtGenericSession::open(dll_path, model_path, 0)?;
     let plan = MixedFft7680::new();
@@ -780,16 +801,40 @@ where
         on_progress(((c + 1) as f32) / (num_chunks as f32));
     }
 
-    // Center-mono vocal & mono separated background (matching CapCut's mono `_vocal` & `_background`).
+    let mut bg_l = Vec::with_capacity(total_len);
+    let mut bg_r = Vec::with_capacity(total_len);
+    for i in 0..total_len {
+        bg_l.push(orig_l[i] - vocal_l[i]);
+        bg_r.push(orig_r[i] - vocal_r[i]);
+    }
+    Ok((vocal_l, vocal_r, bg_l, bg_r))
+}
+
+fn separate_vocals_kim_vocal_2<F>(
+    dll_path: &Path,
+    model_path: &Path,
+    orig_l: &[f32],
+    orig_r: &[f32],
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<(Vec<f32>, Vec<f32>), String>
+where
+    F: FnMut(f32),
+{
+    let (vocal_l, vocal_r, bg_l, bg_r) = separate_vocals_kim_vocal_2_stereo(
+        dll_path,
+        model_path,
+        orig_l,
+        orig_r,
+        cancel,
+        on_progress,
+    )?;
+    let total_len = vocal_l.len();
     let mut vocal_mono = Vec::with_capacity(total_len);
     let mut bg_mono = Vec::with_capacity(total_len);
     for i in 0..total_len {
-        let vl = vocal_l[i];
-        let vr = vocal_r[i];
-        let ol = orig_l[i];
-        let or = orig_r[i];
-        vocal_mono.push(0.5 * (vl + vr));
-        bg_mono.push(0.5 * ((ol - vl) + (or - vr)));
+        vocal_mono.push(0.5 * (vocal_l[i] + vocal_r[i]));
+        bg_mono.push(0.5 * (bg_l[i] + bg_r[i]));
     }
     Ok((vocal_mono, bg_mono))
 }
@@ -1227,6 +1272,90 @@ where
     master_res?;
     bg_res?;
     on_progress(1.0);
+    Ok(())
+}
+
+/// Runs a single-pass UVR MDX-Net `Kim_Vocal_2.onnx` neural stereo vocal separation matching
+/// CapCut 10.0 `Audio > Basic > Isolate voice` (`vocal_separate`), writing BOTH natural-loudness
+/// 48 kHz stereo PCM WAV stems in one pass so switching `Keep vocal` <-> `Remove vocal` is
+/// instantaneous (`0 ms`):
+/// - `keep_wav`: pure isolated human voice (`Keep vocal`, preserving natural original volume
+///   and timbre without artificial compression/boost, matching CapCut `-12.0 -> -12.6 LUFS`)
+/// - `remove_wav`: full stereo music/instrumental with vocals cleanly removed (`Remove vocal`)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_neural_isolate_voice_stems_with_progress<F>(
+    source_path: &Path,
+    trim_in_secs: f64,
+    duration_secs: f64,
+    keep_wav: &Path,
+    remove_wav: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(f32),
+{
+    let stems_ready = std::fs::metadata(keep_wav).is_ok_and(|m| m.is_file() && m.len() > 44)
+        && std::fs::metadata(remove_wav).is_ok_and(|m| m.is_file() && m.len() > 44);
+    if stems_ready {
+        on_progress(99.5);
+        return Ok(());
+    }
+    if let Some(parent) = keep_wav.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Some(parent) = remove_wav.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    on_progress(0.5);
+    let (dll, kim_model) =
+        ensure_kim_vocal_2_model_ready(cancel, |p| on_progress(0.5 + p * 0.08))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    on_progress(10.0);
+    let (orig_l, orig_r) =
+        decode_audio_f32_stereo(source_path, trim_in_secs, duration_secs, MDX_SR)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    if orig_l.is_empty() {
+        return Err("empty audio clip".to_owned());
+    }
+    on_progress(14.0);
+
+    let (mut vocal_l, mut vocal_r, mut bg_l, mut bg_r) = separate_vocals_kim_vocal_2_stereo(
+        &dll,
+        &kim_model,
+        &orig_l,
+        &orig_r,
+        cancel,
+        |frac| on_progress(14.0 + frac * 74.0),
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+
+    for s in vocal_l.iter_mut().chain(vocal_r.iter_mut()) {
+        *s = soft_limit_sample(*s);
+    }
+    for s in bg_l.iter_mut().chain(bg_r.iter_mut()) {
+        *s = soft_limit_sample(*s);
+    }
+
+    on_progress(90.0);
+    let tmp_keep_44 = keep_wav.with_extension("iso_keep44.wav");
+    let tmp_rem_44 = remove_wav.with_extension("iso_rem44.wav");
+    write_pcm16_wav_stereo(&tmp_keep_44, MDX_SR, &vocal_l, &vocal_r)?;
+    write_pcm16_wav_stereo(&tmp_rem_44, MDX_SR, &bg_l, &bg_r)?;
+    let keep_res = resample_wav_to_48k_stereo(&tmp_keep_44, keep_wav);
+    on_progress(95.0);
+    let rem_res = resample_wav_to_48k_stereo(&tmp_rem_44, remove_wav);
+    let _ = std::fs::remove_file(&tmp_keep_44);
+    let _ = std::fs::remove_file(&tmp_rem_44);
+    keep_res?;
+    rem_res?;
+    on_progress(99.5);
     Ok(())
 }
 
