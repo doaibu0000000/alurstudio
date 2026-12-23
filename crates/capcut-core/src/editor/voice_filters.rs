@@ -12,6 +12,7 @@ pub enum VoiceFilterParamKind {
     Frequency,
     Amplitude,
     Pitch,
+    Timbre,
 }
 
 /// Single slider specification for a CapCut 10.0 Voice filter (`0..=100`).
@@ -1428,7 +1429,7 @@ pub fn voice_filter_by_title(title: &str) -> Option<&'static VoiceFilterPreset> 
 /// plus optional `freq_scale` (`Tremble` Frequency), `amp_scale` (`Tremble` Amplitude), and
 /// `echo_scale` (`Echo` Quantity). Keeps the output strictly linear so it splices cleanly into
 /// both live playback `-af` and Export `-filter_complex`.
-fn scale_linear_af_chain(
+pub(super) fn scale_linear_af_chain(
     af_chain: &str,
     wet: f32,
     freq_override: Option<f32>,
@@ -1568,6 +1569,7 @@ pub fn voice_filter_ffmpeg_chain(
             VoiceFilterParamKind::Noise => {
                 noise_pct = Some(raw);
             }
+            VoiceFilterParamKind::Timbre => {}
         }
     }
 
