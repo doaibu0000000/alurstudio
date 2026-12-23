@@ -1,8 +1,9 @@
 use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use capcut_core::editor::{
-    audio_speed_ffmpeg_filter, AudioFillChannelMode, ScalarKeyframe, TransformKeyframes,
-    VideoBlendSettings, VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel,
-    VideoStabilizeLevel, VideoTransform, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
+    audio_speed_ffmpeg_filter, voice_filter_by_id, voice_filter_ffmpeg_chain, AudioFillChannelMode,
+    ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel,
+    VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
+    AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
 };
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
@@ -298,6 +299,12 @@ pub struct AudioBasicSettings {
     /// `Audio > Speed > Change audio pitch` (`SoundSpeedChangeSettingSubView.qml` `baseViewModel.tone`):
     /// `false` preserves original pitch (`atempo`), `true` shifts pitch proportionally with speed (`asetrate`).
     pub change_audio_pitch: bool,
+    /// Active CapCut 10.0 `Audio > Voice changer > Voice filters` preset ID (`None` = `Original`).
+    pub voice_filter_id: Option<String>,
+    /// Primary Voice filter slider value (`0.0..=100.0`, e.g. `Strength`, `Pitch`, `Quantity`, `Frequency`).
+    pub voice_filter_param0: f32,
+    /// Secondary Voice filter slider value (`0.0..=100.0`, e.g. `Noise`, `Strength`, `Amplitude`).
+    pub voice_filter_param1: f32,
 }
 
 impl Default for AudioBasicSettings {
@@ -320,6 +327,9 @@ impl Default for AudioBasicSettings {
             fill_channel_enabled: false,
             fill_channel_mode: AudioFillChannelMode::None,
             change_audio_pitch: false,
+            voice_filter_id: None,
+            voice_filter_param0: 100.0,
+            voice_filter_param1: 100.0,
         }
     }
 }
@@ -920,6 +930,9 @@ impl ClipExtendedMeta {
                 fill_channel_enabled: self.audio_basic.fill_channel_enabled,
                 fill_channel_mode: self.audio_basic.fill_channel_mode,
                 change_audio_pitch: self.audio_basic.change_audio_pitch,
+                voice_filter_id: self.audio_basic.voice_filter_id.clone(),
+                voice_filter_param0: self.audio_basic.voice_filter_param0,
+                voice_filter_param1: self.audio_basic.voice_filter_param1,
             },
         }
     }
@@ -1256,6 +1269,26 @@ impl TimelineClip {
         audio_speed_ffmpeg_filter(
             self.meta.speed_rate,
             self.meta.audio_basic.change_audio_pitch,
+            sample_rate,
+        )
+    }
+
+    /// Display title of the active CapCut 10.0 `Voice filters` effect (`None` for `Original`).
+    #[must_use]
+    pub fn active_voice_filter_title(&self) -> Option<&'static str> {
+        let id = self.meta.audio_basic.voice_filter_id.as_deref()?;
+        let preset = voice_filter_by_id(id)?;
+        (!preset.is_original()).then_some(preset.title)
+    }
+
+    /// Active FFmpeg `-af` Voice filter chain at `sample_rate` Hz (`None` for `Original` or `0%` Strength).
+    #[must_use]
+    pub fn active_voice_filter_ffmpeg(&self, sample_rate: u32) -> Option<String> {
+        let id = self.meta.audio_basic.voice_filter_id.as_deref()?;
+        voice_filter_ffmpeg_chain(
+            id,
+            self.meta.audio_basic.voice_filter_param0,
+            self.meta.audio_basic.voice_filter_param1,
             sample_rate,
         )
     }
