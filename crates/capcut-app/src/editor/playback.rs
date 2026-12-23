@@ -676,7 +676,7 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 trim_out_secs,
                 gain,
                 vocal_isolation,
-                fill_channel: capcut_core::editor::AudioFillChannelMode::None,
+                fill_channel: clip.effective_fill_channel_mode(),
             })
         })
         .collect();

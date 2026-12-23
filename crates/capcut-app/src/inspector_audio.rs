@@ -5,7 +5,9 @@
 //! scrollable `Audio > Voice changer` layout (`Apply to all`, search box, category pills,
 //! sticky `★ | All` bar, `Favorites` empty state, and 4-column `All` voice filter grid).
 
-use capcut_core::editor::{AudioInspectorTab, EditorLayoutMetrics, EditorPalette};
+use capcut_core::editor::{
+    AudioFillChannelMode, AudioInspectorTab, EditorLayoutMetrics, EditorPalette,
+};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -48,6 +50,8 @@ const AUDIO_SUB_TABS: [&str; 2] = ["Basic", "Voice changer"];
 /// CapCut 10.0 `VECreator.dll` `pc_voice_improve_pro` tooltip (`SoundEditSettingSubView.qml:501`).
 const ENHANCE_VOICE_HELP_HINT: &str =
     "Automatically remove echoes, popping sounds, mouth clicks, and other noises, enhancing the voice to studio quality.";
+/// CapCut 10.0 `en.po` `fill_voiced_side_to_silent` tooltip (`SoundEditSettingSubView.qml:1025`).
+const FILL_CHANNEL_HELP_HINT: &str = "Fill one channel with the audio from the other channel.";
 
 const AUDIO_SECTIONS: [AudioSectionSpec; 5] = [
     AudioSectionSpec { label: "Enhance voice", has_help: true, badge: AudioBadge::Pro, has_caret: true, right: AudioRight::ResetMuted },
@@ -773,6 +777,12 @@ fn render_audio_basic_scroll_body(
     ui.ctx().data_mut(|d| d.insert_temp(iso_prev_on_id, snap.isolate_voice));
     let iso_exp = ui.ctx().data(|d| d.get_temp::<bool>(iso_exp_id)).unwrap_or(false);
     let fill_exp_id = egui::Id::NULL.with("ed_audio_fill_exp");
+    let fill_prev_on_id = egui::Id::NULL.with("ed_audio_fill_prev_on");
+    let prev_fill_on = ui.ctx().data(|d| d.get_temp::<bool>(fill_prev_on_id)).unwrap_or(false);
+    if snap.fill_channel_enabled && !prev_fill_on {
+        ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, true));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(fill_prev_on_id, snap.fill_channel_enabled));
     let fill_exp = ui.ctx().data(|d| d.get_temp::<bool>(fill_exp_id)).unwrap_or(false);
     let vtrans_body_h = if !vtrans_exp {
         0.0
@@ -788,7 +798,7 @@ fn render_audio_basic_scroll_body(
         + if vtrans_exp { 48.0 + vtrans_body_h } else { 54.0 }
         + 55.0
         + if iso_exp { 93.0 } else { 55.0 }
-        + if fill_exp { 80.0 } else { 46.0 }
+        + if fill_exp { 93.0 } else { 55.0 }
         + 16.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
@@ -1517,148 +1527,191 @@ fn render_audio_basic_scroll_body(
                 }
                 continue;
             }
-            let row_cy = (y + 23.0).round();
-            let cid = egui::Id::NULL.with(("ed_audio_sec_chk", idx));
-            let prev_checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
+            // CapCut 10.0 `SoundEditSettingSubView.qml:1016-1091` (`channelConfigGroup` / `Fill channel`):
+            // Exact pixel-audited divider-to-divider geometry (`media_1797987517248_f6a4755e.png` &
+            // `media_1797987531313_7be2da0c.png`): top divider `sec_div_y`, `12×12` cyan checkbox
+            // centered at `row_cy = sec_div_y + 27.5`, `SemiBold` `"Fill channel"` + `?` help icon
+            // (`"Fill one channel with the audio from the other channel."`) + caret `▲`/`▼`,
+            // right-aligned `18×18` `Reset (↺)` `8px` left of `32px` disabled `< ◇ >` cluster,
+            // collapsed `55px`, expanded `93px` (`22px` full-width `VEComboBox` at `sec_div_y + 55.0`
+            // listing `None` / `Fill right with left` / `Fill left with right`).
+            let _spec_meta_check = (sec.has_help, sec.badge, sec.has_caret, sec.right);
+            let row_cy = (sec_div_y + 27.5).round();
+            let fc_snap = state.selected_clip_audio_basic_snapshot();
+            let prev_checked = fc_snap.fill_channel_enabled;
             let mut checked = prev_checked;
             let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
-            paint_checkbox_hit(ui, &format!("ed_audio_s_{idx}"), cr, scroll_rect, &mut checked);
-            ui.ctx().data_mut(|d| d.insert_temp(cid, checked));
-            if idx == 1 && checked && !prev_checked {
-                ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, true));
-            }
-            if idx == 3 && checked && !prev_checked {
-                ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, true));
-            }
-            if idx == 4 && checked && !prev_checked {
-                ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, true));
+            paint_checkbox_hit(ui, "ed_audio_s_4", cr, scroll_rect, &mut checked);
+            if checked != prev_checked {
+                let target_on = fc_snap.fill_channel_mixed || checked;
+                let _ = state.set_selected_clip_fill_channel_enabled(target_on);
+                if target_on {
+                    ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, true));
+                }
             }
 
-            let sec_label = if idx == 1 && is_audio_clip {
-                "Audio translator"
-            } else {
-                sec.label
-            };
             let mut tx = (cr.max.x + 8.0).round();
-            let lw = cleartype_text.measure_width(ui, sec_label, 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
-            cleartype_text.paint_left_center_w(ui, Pos2::new(tx, row_cy), sec_label, 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+            let lw = cleartype_text.measure_width(
+                ui,
+                sec.label,
+                11.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                panel_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, row_cy),
+                sec.label,
+                11.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                panel_bg,
+            );
+            let title_end_x = tx + lw;
             tx += lw + 6.0;
 
-            if sec.has_help && !(idx == 1 && is_audio_clip) {
+            let mut help_r = Rect::NOTHING;
+            if sec.has_help {
+                help_r = Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 5.5).round()), Vec2::splat(11.0));
+                let help_hit = help_r.expand(2.0).intersect(scroll_rect);
+                let help_hovered = if help_hit.is_positive() {
+                    ui.interact(help_hit, egui::Id::NULL.with("ed_audio_fill_help"), Sense::hover())
+                        .on_hover_text(FILL_CHANNEL_HELP_HINT)
+                        .hovered()
+                } else {
+                    false
+                };
                 ui.painter().image(
                     editor_icons.help_tip.id(),
-                    Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 5.0).round()), Vec2::splat(10.0)),
+                    help_r,
                     uv,
-                    Color32::from_rgb(0x88, 0x88, 0x90),
+                    if help_hovered {
+                        Color32::from_rgb(0xCC, 0xCC, 0xD2)
+                    } else {
+                        Color32::from_rgb(0x88, 0x88, 0x90)
+                    },
                 );
                 tx += 15.0;
             }
-            match sec.badge {
-                AudioBadge::None => {}
-                AudioBadge::Pro => {
-                    ui.painter().image(
-                        editor_icons.proj_vip_diamond.id(),
-                        Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::splat(14.0)),
-                        uv,
-                        Color32::WHITE,
-                    );
-                    tx += 18.0;
-                }
-                AudioBadge::Free => {
-                    let bfill = Color32::from_rgb(0x87, 0x7B, 0xF4);
-                    let bw = cleartype_text.measure_width(ui, "Free", 9.5, CtWeight::SemiBold, Color32::WHITE, bfill) + 10.0;
-                    let br = Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::new(bw.round(), 14.0));
-                    ui.painter().rect_filled(br, CornerRadius::same(4), bfill);
-                    cleartype_text.paint_center_w(ui, br.center().round(), "Free", 9.5, CtWeight::SemiBold, Color32::WHITE, bfill);
-                    tx += br.width() + 5.0;
-                }
-            }
             if sec.has_caret {
-                let is_exp = (idx == 1 && vtrans_exp) || (idx == 3 && iso_exp) || (idx == 4 && fill_exp);
-                paint_caret(ui.painter(), Pos2::new((tx + 2.0).round(), row_cy), is_exp, Color32::from_rgb(0x98, 0x98, 0xA0));
+                paint_caret(
+                    ui.painter(),
+                    Pos2::new((tx + 2.0).round(), row_cy),
+                    fill_exp,
+                    Color32::from_rgb(0x98, 0x98, 0xA0),
+                );
             }
-            match sec.right {
-                AudioRight::None => {}
-                AudioRight::ResetMuted => {
-                    let rr = Rect::from_min_size(Pos2::new((right_x - 18.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                    let rhit = rr.intersect(scroll_rect);
-                    let rresp = if rhit.is_positive() {
-                        Some(ui.interact(rhit, egui::Id::NULL.with(("ed_audio_sec_rst", idx)), Sense::click()).on_hover_text("Reset"))
-                    } else {
-                        None
-                    };
-                    let tint = if rresp.as_ref().is_some_and(egui::Response::hovered) {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::WHITE
-                    } else if checked {
-                        Color32::from_rgb(0xDC, 0xDC, 0xE2)
-                    } else {
-                        Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
-                    };
-                    ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
-                    if rresp.is_some_and(|r| r.clicked()) && idx == 1 {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::NULL.with("ed_audio_vt_src"), 0usize);
-                            d.insert_temp(egui::Id::NULL.with("ed_audio_vt_tgt"), None::<usize>);
-                            d.insert_temp(egui::Id::NULL.with("ed_audio_vt_ls"), true);
-                        });
-                    }
-                }
-                AudioRight::ResetAndKeyframe => {
-                    let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-                    paint_keyframe_cluster(ui.painter(), kfr);
-                    let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                    let rhit = rr.intersect(scroll_rect);
-                    let rresp = if rhit.is_positive() {
-                        Some(ui.interact(rhit, egui::Id::NULL.with(("ed_audio_sec_rst_kf", idx)), Sense::click()).on_hover_text("Reset"))
-                    } else {
-                        None
-                    };
-                    let tint = if rresp.as_ref().is_some_and(egui::Response::hovered) {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::WHITE
-                    } else if checked {
-                        Color32::from_rgb(0xDC, 0xDC, 0xE2)
-                    } else {
-                        Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
-                    };
-                    ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
-                    if idx == 4 && rresp.is_some_and(|r| r.clicked()) {
-                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_audio_fill_mode"), 0usize));
-                    }
-                }
+            let header_end_x = tx + 10.0;
+
+            // Right cluster (`alignKeyFrame: true` + `useReset: true`):
+            // Disabled `< ◇ >` (`32px`) at `right_x` + `8px` gap + `18×18` Reset (`↺`).
+            let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
+            let _ = paint_audio_keyframe_cluster(
+                ui,
+                "ed_audio_fill_kf_disabled",
+                kfr,
+                scroll_rect,
+                false,
+                AudioVolumeKfStatus::default(),
+            );
+            let reset_enabled = checked && !fc_snap.fill_channel_mixed;
+            let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 8.0 - 18.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+            let rhit = rr.intersect(scroll_rect);
+            let rresp = if rhit.is_positive() {
+                Some(
+                    ui.interact(
+                        rhit,
+                        egui::Id::NULL.with(("ed_audio_sec_rst_kf", 4usize)),
+                        if reset_enabled { Sense::click() } else { Sense::hover() },
+                    )
+                    .on_hover_text("Reset"),
+                )
+            } else {
+                None
+            };
+            let rtint = if reset_enabled && rresp.as_ref().is_some_and(egui::Response::hovered) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::WHITE
+            } else if reset_enabled {
+                Color32::from_rgb(0xDC, 0xDC, 0xE2)
+            } else {
+                Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
+            };
+            ui.painter().image(editor_icons.insp_reset.id(), rr, uv, rtint);
+            if reset_enabled && rresp.is_some_and(|r| r.clicked()) {
+                let _ = state.reset_selected_clip_fill_channel();
             }
-            if idx == 4 {
-                let fold_hit = Rect::from_min_size(Pos2::new(cr.max.x + 6.0, y + 6.0), Vec2::new(140.0, 34.0)).intersect(scroll_rect);
-                if fold_hit.is_positive() {
-                    let fr = ui.interact(fold_hit, egui::Id::NULL.with(("ed_audio_fold", idx)), Sense::click());
-                    if fr.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if fr.clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
-                    }
-                }
+
+            if fc_snap.fill_channel_mixed {
+                let mix_txt = "Not turned on for all clips";
+                let mw = cleartype_text.measure_width(ui, mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                let mx = (rr.min.x - 8.0 - mw).max(header_end_x + 6.0).round();
+                cleartype_text.paint_left_center_w(ui, Pos2::new(mx, row_cy), mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
             }
-            if idx == 4 && fill_exp {
-                y += 40.0;
-                let fill_mode_id = egui::Id::NULL.with("ed_audio_fill_mode");
-                let fill_mode = ui.ctx().data(|d| d.get_temp::<usize>(fill_mode_id)).unwrap_or(0usize);
+
+            // Click title or caret (excluding `?` help icon) to fold/unfold.
+            let fold_left = Rect::from_min_max(
+                Pos2::new(cr.max.x + 6.0, sec_div_y + 14.0),
+                Pos2::new(title_end_x + 4.0, sec_div_y + 40.0),
+            )
+            .intersect(scroll_rect);
+            let fold_right = Rect::from_min_max(
+                Pos2::new(help_r.max.x + 3.0, sec_div_y + 14.0),
+                Pos2::new(header_end_x + 6.0, sec_div_y + 40.0),
+            )
+            .intersect(scroll_rect);
+            let mut fold_clicked = false;
+            if fold_left.is_positive() {
+                let fr = ui.interact(fold_left, egui::Id::NULL.with("ed_audio_fold_fill_l"), Sense::click());
+                if fr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                fold_clicked |= fr.clicked();
+            }
+            if fold_right.is_positive() {
+                let fr = ui.interact(fold_right, egui::Id::NULL.with("ed_audio_fold_fill_r"), Sense::click());
+                if fr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                fold_clicked |= fr.clicked();
+            }
+            if fold_clicked {
+                ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
+            }
+
+            if fill_exp {
+                let fc_now = state.selected_clip_audio_basic_snapshot();
+                let combo_enabled = fc_now.fill_channel_enabled && !fc_now.fill_channel_mixed;
                 let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
-                let fg = if checked {
+                let fg = if combo_enabled {
                     text_primary
                 } else {
-                    Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+                    Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 77)
                 };
-                let combo_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
-                if let Some(nm) = paint_capcut_combo(ui, "ed_audio_fill_cb", scroll_rect, combo_rect, checked, fill_mode, false, &[0usize, 1, 2], |i| match i {
-                    0 => "None", 1 => "Fill right with left", _ => "Fill left with right"
-                }, fg, text_primary, cleartype_text) {
-                    ui.ctx().data_mut(|d| d.insert_temp(fill_mode_id, nm));
+                let combo_rect = Rect::from_min_size(
+                    Pos2::new(left_x, (sec_div_y + 55.0).round()),
+                    Vec2::new(content_w, 22.0),
+                );
+                if let Some(nm) = paint_capcut_combo(
+                    ui,
+                    "ed_audio_fill_cb",
+                    scroll_rect,
+                    combo_rect,
+                    combo_enabled,
+                    fc_now.fill_channel_mode,
+                    fc_now.fill_channel_mode_mixed,
+                    &AudioFillChannelMode::ALL,
+                    AudioFillChannelMode::label,
+                    fg,
+                    text_primary,
+                    cleartype_text,
+                ) {
+                    let _ = state.set_selected_clip_fill_channel_mode(nm);
                 }
-                y += 40.0;
+                y = sec_div_y + 93.0;
             } else {
-                y += 46.0;
+                y = sec_div_y + 55.0;
             }
         }
 
@@ -3654,22 +3707,6 @@ fn paint_caret(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) 
     painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
-fn paint_keyframe_cluster(painter: &egui::Painter, rect: Rect) {
-    let cy = rect.center().y.round();
-    let cx = rect.center().x.round();
-    let stroke = Stroke::new(1.1, Color32::from_rgb(0x64, 0x64, 0x6C));
-    painter.line_segment([Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)], stroke);
-    painter.line_segment([Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)], stroke);
-    let d = 3.8;
-    let ds = Stroke::new(1.2, Color32::from_rgb(0xA4, 0xA4, 0xAE));
-    let pts = [Pos2::new(cx, cy - d), Pos2::new(cx + d, cy), Pos2::new(cx, cy + d), Pos2::new(cx - d, cy)];
-    for i in 0..4 {
-        painter.line_segment([pts[i], pts[(i + 1) % 4]], ds);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4807,6 +4844,171 @@ mod tests {
         assert!(
             (expanded_h - 93.0).abs() <= 1.0,
             "Expanded Isolate voice height must match CapCut 93px (media_1797986140287_400c2ab7.png), got {expanded_h}"
+        );
+    }
+
+    #[test]
+    fn capcut_10_fill_channel_ui_93px_geometry_dropdown_reset_and_undo() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("FillChannelUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/fill_ui.wav".to_owned(),
+            "Extracted20261223-1".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            25.0,
+            0,
+            0,
+            0.0,
+            "07:55:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "07:55:01".to_owned(),
+        );
+        let mut scroll_y = 140.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 620.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 820.0));
+
+        let run_frame = |ctx: &egui::Context,
+                         st: &mut EditorWorkspaceState,
+                         scroll_y: &mut f32,
+                         ct: &mut ClearTypeTextCache,
+                         t: f64,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = show_audio_inspector_panel(
+                    ui,
+                    panel_rect,
+                    st,
+                    scroll_y,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &icons,
+                    ct,
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let click_at = |ctx: &egui::Context,
+                        st: &mut EditorWorkspaceState,
+                        scroll_y: &mut f32,
+                        ct: &mut ClearTypeTextCache,
+                        pt: Pos2,
+                        t: f64| {
+            let _ = run_frame(ctx, st, scroll_y, ct, t, vec![egui::Event::PointerMoved(pt)]);
+            let _ = run_frame(
+                ctx,
+                st,
+                scroll_y,
+                ct,
+                t + 0.02,
+                vec![
+                    egui::Event::PointerMoved(pt),
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_frame(
+                ctx,
+                st,
+                scroll_y,
+                ct,
+                t + 0.04,
+                vec![
+                    egui::Event::PointerMoved(pt),
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+        };
+
+        let div_col = Color32::from_rgb(0x37, 0x37, 0x37);
+        let div_ys = |shapes: &[egui::epaint::ClippedShape]| -> Vec<f32> {
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == div_col
+                            && (rs.rect.height() - 1.0).abs() <= 0.1
+                            && rs.rect.width() > 200.0 =>
+                    {
+                        Some(rs.rect.min.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. Prime frame & locate Fill channel top divider (`ys[5]`).
+        let s0 = run_frame(&ctx, &mut st, &mut scroll_y, &mut ct, 0.0, vec![]);
+        let ys0 = div_ys(&s0);
+        assert!(ys0.len() >= 6, "expected >= 6 dividers, got {}", ys0.len());
+        let fc_top = ys0[5];
+
+        // 2. Click checkbox at `row_cy = fc_top + 27.5` -> enables Fill channel & auto-expands 22px combo at `fc_top + 55.0`.
+        let left_x = (panel_rect.min.x + 12.0).round();
+        let right_x = (panel_rect.max.x - 12.0).round();
+        let chk_pt = Pos2::new(left_x + 6.0, (fc_top + 27.5).round());
+        let _ = click_at(&ctx, &mut st, &mut scroll_y, &mut ct, chk_pt, 0.10);
+        assert!(st.selected_clip_audio_basic_snapshot().fill_channel_enabled);
+
+        // Render frame so expanded combo button registers, verify exact `22px` height at `fc_top + 55`.
+        let _ = run_frame(&ctx, &mut st, &mut scroll_y, &mut ct, 0.20, vec![]);
+        let combo_rect = ctx
+            .read_response(egui::Id::NULL.with(("ed_audio_fill_cb", "btn")))
+            .expect("Fill channel combo button must register after auto-expand")
+            .rect;
+        assert!((combo_rect.height() - 22.0).abs() <= 1.0, "combo height must be 22px, got {}", combo_rect.height());
+        assert!((combo_rect.min.y - (fc_top + 55.0).round()).abs() <= 1.0);
+
+        // 3. Open combo popup and pick item 1 (`Fill right with left`).
+        let _ = click_at(&ctx, &mut st, &mut scroll_y, &mut ct, combo_rect.center(), 0.30);
+        let _ = run_frame(&ctx, &mut st, &mut scroll_y, &mut ct, 0.38, vec![]);
+        let item1_rect = ctx
+            .read_response(egui::Id::NULL.with(("ed_audio_fill_cb", "item", 1usize)))
+            .expect("Fill right with left dropdown item must render in popup")
+            .rect;
+        assert!((item1_rect.height() - 32.0).abs() <= 1.0, "dropdown row height must match CapCut 32px");
+        let _ = click_at(&ctx, &mut st, &mut scroll_y, &mut ct, item1_rect.center(), 0.45);
+        assert_eq!(
+            st.selected_clip_audio_basic_snapshot().fill_channel_mode,
+            AudioFillChannelMode::FillRightWithLeft
+        );
+
+        // 4. Click Reset (`↺`, `8px` left of `32px` keyframe cluster) -> restores `None`, Undo restores `FillRightWithLeft`.
+        let reset_pt = Pos2::new((right_x - 32.0 - 8.0 - 9.0).round(), (fc_top + 27.5).round());
+        let _ = click_at(&ctx, &mut st, &mut scroll_y, &mut ct, reset_pt, 0.60);
+        assert_eq!(
+            st.selected_clip_audio_basic_snapshot().fill_channel_mode,
+            AudioFillChannelMode::None
+        );
+        assert!(st.undo_timeline());
+        assert_eq!(
+            st.selected_clip_audio_basic_snapshot().fill_channel_mode,
+            AudioFillChannelMode::FillRightWithLeft
         );
     }
 }

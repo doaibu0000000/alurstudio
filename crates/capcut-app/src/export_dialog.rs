@@ -2186,6 +2186,9 @@ pub fn build_timeline_export_snapshot_for_clips(
                 inline_af_filters.push(enh_af);
             }
         }
+        if let Some(fill_af) = clip.active_fill_channel_filter() {
+            inline_af_filters.push(fill_af.to_owned());
+        }
         let export_fx = ExportClipBasicFx {
             blend_mode: eff_blend.effective_mode(),
             blend_opacity: eff_blend.effective_opacity(),
@@ -2599,7 +2602,13 @@ pub fn build_ffmpeg_video_args(
                 .get(idx)
                 .and_then(|fx| fx.enhanced_audio_path.as_ref())
                 .filter(|p| p.is_file());
-            let (audio_in_idx, af_extra) = if let Some(wav_path) = enh_wav {
+            let af_extra = snapshot
+                .clip_basic_fx
+                .get(idx)
+                .filter(|fx| !fx.inline_af_filters.is_empty())
+                .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
+                .unwrap_or_default();
+            let audio_in_idx = if let Some(wav_path) = enh_wav {
                 let e_idx = next_input_idx;
                 next_input_idx += 1;
                 args.extend([
@@ -2610,15 +2619,9 @@ pub fn build_ffmpeg_video_args(
                     "-i".to_owned(),
                     wav_path.to_string_lossy().into_owned(),
                 ]);
-                (e_idx, String::new())
+                e_idx
             } else {
-                let af = snapshot
-                    .clip_basic_fx
-                    .get(idx)
-                    .filter(|fx| !fx.inline_af_filters.is_empty())
-                    .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
-                    .unwrap_or_default();
-                (in_idx, af)
+                in_idx
             };
             filter_parts.push(format!(
                 "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
@@ -2910,16 +2913,12 @@ pub fn build_ffmpeg_audio_args(
         }
         let delay_ms = (clip.start_secs * 1000.0).round().max(0.0) as u64;
         let alabel = format!("[ac{idx}]");
-        let af_extra = if enh_wav.is_some() {
-            String::new()
-        } else {
-            snapshot
-                .clip_basic_fx
-                .get(idx)
-                .filter(|fx| !fx.inline_af_filters.is_empty())
-                .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
-                .unwrap_or_default()
-        };
+        let af_extra = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .filter(|fx| !fx.inline_af_filters.is_empty())
+            .map(|fx| format!("{},", fx.inline_af_filters.join(",")))
+            .unwrap_or_default();
         filter_parts.push(format!(
             "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
@@ -9229,6 +9228,101 @@ mod tests {
         // Video + Captions exports into `<dir>/<title>` subfolder (`export_with_dir == true`).
         cap_dlg.settings.video_enabled = true;
         assert!(cap_dlg.settings.export_with_dir());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_fill_channel_export_ffmpeg_e2e_fills_silent_channel_cleanly() {
+        use capcut_core::editor::AudioFillChannelMode;
+
+        let tmp_dir = std::env::temp_dir().join(format!("alur_fill_exp_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_wav = tmp_dir.join("left_only.wav");
+        let out_wav = tmp_dir.join("filled_rwl.wav");
+
+        // Synthesize 0.5s stereo WAV with 440 Hz tone ONLY on Left channel (Right channel silent).
+        let sr = 48_000_u32;
+        let frames = (sr / 2) as usize;
+        let data_bytes = (frames * 4) as u32;
+        let mut wav_bytes = Vec::with_capacity(44 + data_bytes as usize);
+        wav_bytes.extend_from_slice(b"RIFF");
+        wav_bytes.extend_from_slice(&(36u32 + data_bytes).to_le_bytes());
+        wav_bytes.extend_from_slice(b"WAVEfmt ");
+        wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&sr.to_le_bytes());
+        wav_bytes.extend_from_slice(&(sr * 4).to_le_bytes());
+        wav_bytes.extend_from_slice(&4u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+        wav_bytes.extend_from_slice(b"data");
+        wav_bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames {
+            let t = (i as f64) / f64::from(sr);
+            let l_s = ((0.5 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()) * 32767.0).round() as i16;
+            wav_bytes.extend_from_slice(&l_s.to_le_bytes());
+            wav_bytes.extend_from_slice(&0i16.to_le_bytes());
+        }
+        std::fs::write(&src_wav, &wav_bytes).unwrap();
+
+        let mut st = timeline::EditorWorkspaceState::new_project("FillChannelExport", "C:/Drafts");
+        let mid = st.add_imported_media(
+            src_wav.to_string_lossy().into_owned(),
+            "left_only.wav".to_owned(),
+            MediaAssetKind::Audio,
+            0.5,
+            0,
+            0,
+            0.0,
+            "08:00:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "08:00:01".to_owned(),
+        );
+        assert!(st.set_selected_clip_fill_channel_enabled(true));
+        assert!(st.set_selected_clip_fill_channel_mode(AudioFillChannelMode::FillRightWithLeft));
+
+        let snap = build_timeline_export_snapshot(&st);
+        assert!(
+            snap.clip_basic_fx[0]
+                .inline_af_filters
+                .iter()
+                .any(|f| f == "pan=stereo|c0=c0|c1=c0"),
+            "export snapshot must include Fill right with left pan filter"
+        );
+
+        let args = build_ffmpeg_audio_args(&snap, ExportAudioFormat::Wav, &[true], &out_wav);
+        let status = media::hidden_ffmpeg()
+            .args(&args)
+            .status()
+            .expect("ffmpeg audio export");
+        assert!(status.success(), "FFmpeg Fill channel audio export must succeed");
+
+        let raw_out = std::fs::read(&out_wav).unwrap();
+        let data_pos = raw_out
+            .windows(4)
+            .position(|w| w == b"data")
+            .expect("exported WAV must contain data chunk")
+            + 8;
+        let mut peak_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        let mut max_diff = 0.0_f32;
+        for c in raw_out[data_pos..].chunks_exact(4) {
+            let lv = f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0;
+            let rv = f32::from(i16::from_le_bytes([c[2], c[3]])) / 32768.0;
+            peak_l = peak_l.max(lv.abs());
+            peak_r = peak_r.max(rv.abs());
+            max_diff = max_diff.max((lv - rv).abs());
+        }
+        assert!(peak_l > 0.40 && peak_r > 0.40, "both channels must carry signal: L={peak_l}, R={peak_r}");
+        assert!(max_diff < 1e-3, "Fill right with left must duplicate L into R identically, diff={max_diff}");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
