@@ -887,6 +887,12 @@ pub struct ExportClipBasicFx {
     /// CapCut `SoundSpeedChangeSettingSubView.qml` `Change audio pitch` toggle (`false` preserves
     /// pitch via `atempo`; `true` shifts pitch proportionally via `asetrate` + `aresample`).
     pub change_audio_pitch: bool,
+    /// Active CapCut 10.0 `Audio > Voice changer > Voice filters` preset ID (`None` = `Original`).
+    pub voice_filter_id: Option<String>,
+    /// Primary Voice filter slider (`0.0..=100.0`).
+    pub voice_filter_param0: f32,
+    /// Secondary Voice filter slider (`0.0..=100.0`).
+    pub voice_filter_param1: f32,
     /// Pre-rendered neural `Enhance voice` (`Kim_Vocal_2 + GTCRN`) 48 kHz WAV cache when ready
     /// on disk, ensuring Export audio matches live Timeline playback 1:1.
     pub enhanced_audio_path: Option<PathBuf>,
@@ -912,6 +918,9 @@ impl Default for ExportClipBasicFx {
             inline_af_filters: Vec::new(),
             speed_rate: 1.0,
             change_audio_pitch: false,
+            voice_filter_id: None,
+            voice_filter_param0: 100.0,
+            voice_filter_param1: 100.0,
             enhanced_audio_path: None,
         }
     }
@@ -2221,6 +2230,9 @@ pub fn build_timeline_export_snapshot_for_clips(
                 capcut_core::editor::AUDIO_SPEED_MAX,
             ),
             change_audio_pitch: clip.meta.audio_basic.change_audio_pitch,
+            voice_filter_id: clip.meta.audio_basic.voice_filter_id.clone(),
+            voice_filter_param0: clip.meta.audio_basic.voice_filter_param0,
+            voice_filter_param1: clip.meta.audio_basic.voice_filter_param1,
             enhanced_audio_path,
         };
 
@@ -2638,6 +2650,20 @@ pub fn build_ffmpeg_video_args(
                 .clip_basic_fx
                 .get(idx)
                 .is_some_and(|fx| fx.change_audio_pitch);
+            let voice_af = snapshot
+                .clip_basic_fx
+                .get(idx)
+                .and_then(|fx| {
+                    let id = fx.voice_filter_id.as_deref()?;
+                    capcut_core::editor::voice_filter_ffmpeg_chain(
+                        id,
+                        fx.voice_filter_param0,
+                        fx.voice_filter_param1,
+                        48_000,
+                    )
+                })
+                .map(|f| format!("{f},"))
+                .unwrap_or_default();
             let speed_af =
                 capcut_core::editor::audio_speed_ffmpeg_filter(clip_speed, change_pitch, 48_000)
                     .map(|f| format!("{f},"))
@@ -2658,7 +2684,7 @@ pub fn build_ffmpeg_video_args(
                 in_idx
             };
             filter_parts.push(format!(
-                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
                 clip.volume_linear
             ));
             a_labels.push(alabel);
@@ -2964,6 +2990,20 @@ pub fn build_ffmpeg_audio_args(
             .clip_basic_fx
             .get(idx)
             .is_some_and(|fx| fx.change_audio_pitch);
+        let voice_af = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .and_then(|fx| {
+                let id = fx.voice_filter_id.as_deref()?;
+                capcut_core::editor::voice_filter_ffmpeg_chain(
+                    id,
+                    fx.voice_filter_param0,
+                    fx.voice_filter_param1,
+                    sample_rate,
+                )
+            })
+            .map(|f| format!("{f},"))
+            .unwrap_or_default();
         let speed_af = capcut_core::editor::audio_speed_ffmpeg_filter(
             clip_speed,
             change_pitch,
@@ -2972,7 +3012,7 @@ pub fn build_ffmpeg_audio_args(
         .map(|f| format!("{f},"))
         .unwrap_or_default();
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);
@@ -9522,6 +9562,108 @@ mod tests {
             (freq_shift - 880.0).abs() < 45.0,
             "shift-pitch 2x frequency should double to ~880 Hz, got {freq_shift:.1} Hz"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_voice_filter_export_ffmpeg_e2e_transforms_audio_cleanly() {
+        use capcut_core::editor::voice_filter_by_title;
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("alur_vf_exp_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_wav = tmp_dir.join("stereo_440_05s.wav");
+        let out_left_ear = tmp_dir.join("left_ear.wav");
+        let out_echo = tmp_dir.join("echo.wav");
+
+        // Synthesize 0.5s 48 kHz balanced stereo WAV with 440 Hz tone on BOTH L & R.
+        let sr = 48_000_u32;
+        let frames = (sr / 2) as usize;
+        let data_bytes = (frames * 4) as u32;
+        let mut wav_bytes = Vec::with_capacity(44 + data_bytes as usize);
+        wav_bytes.extend_from_slice(b"RIFF");
+        wav_bytes.extend_from_slice(&(36u32 + data_bytes).to_le_bytes());
+        wav_bytes.extend_from_slice(b"WAVEfmt ");
+        wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&sr.to_le_bytes());
+        wav_bytes.extend_from_slice(&(sr * 4).to_le_bytes());
+        wav_bytes.extend_from_slice(&4u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+        wav_bytes.extend_from_slice(b"data");
+        wav_bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..frames {
+            let t = (i as f64) / f64::from(sr);
+            let s = ((0.5 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()) * 32767.0).round()
+                as i16;
+            wav_bytes.extend_from_slice(&s.to_le_bytes());
+            wav_bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&src_wav, &wav_bytes).unwrap();
+
+        let mut st = timeline::EditorWorkspaceState::new_project("VoiceFilterExport", "C:/Drafts");
+        let mid = st.add_imported_media(
+            src_wav.to_string_lossy().into_owned(),
+            "stereo_440_05s.wav".to_owned(),
+            MediaAssetKind::Audio,
+            0.5,
+            0,
+            0,
+            0.0,
+            "09:20:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "09:20:01".to_owned(),
+        );
+
+        // 1. Apply CapCut `Left Ear` Voice filter -> exported WAV must keep signal on L and silence R!
+        let left_ear = voice_filter_by_title("Left Ear").expect("Left Ear preset");
+        assert!(st.set_selected_clip_voice_filter(Some(left_ear.id), false));
+        let snap_le = build_timeline_export_snapshot(&st);
+        let args_le =
+            build_ffmpeg_audio_args(&snap_le, ExportAudioFormat::Wav, &[true], &out_left_ear);
+        let status_le = media::hidden_ffmpeg()
+            .args(&args_le)
+            .status()
+            .expect("ffmpeg Left Ear export");
+        assert!(status_le.success(), "FFmpeg Left Ear export must succeed");
+
+        let raw_le = std::fs::read(&out_left_ear).unwrap();
+        let data_pos = raw_le
+            .windows(4)
+            .position(|w| w == b"data")
+            .expect("WAV data chunk")
+            + 8;
+        let mut peak_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        for c in raw_le[data_pos..].chunks_exact(4) {
+            peak_l = peak_l.max((f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0).abs());
+            peak_r = peak_r.max((f32::from(i16::from_le_bytes([c[2], c[3]])) / 32768.0).abs());
+        }
+        assert!(
+            peak_l > 0.35 && peak_r < 0.01,
+            "Left Ear export must route audio exclusively to Left channel (L={peak_l}, R={peak_r})"
+        );
+
+        // 2. Apply CapCut `Echo` Voice filter -> exports cleanly with real audio energy.
+        let echo = voice_filter_by_title("Echo").expect("Echo preset");
+        assert!(st.set_selected_clip_voice_filter(Some(echo.id), false));
+        let snap_ec = build_timeline_export_snapshot(&st);
+        let args_ec = build_ffmpeg_audio_args(&snap_ec, ExportAudioFormat::Wav, &[true], &out_echo);
+        let status_ec = media::hidden_ffmpeg()
+            .args(&args_ec)
+            .status()
+            .expect("ffmpeg Echo export");
+        assert!(status_ec.success(), "FFmpeg Echo export must succeed");
+        assert!(std::fs::metadata(&out_echo).unwrap().len() > 10_000);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

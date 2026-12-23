@@ -1912,31 +1912,45 @@ pub fn show_editor_workspace(
                 sync_track_live_audio(state, ui_state);
                 let dsp_changed = audio_basic_before.as_ref().map(|b| {
                     (
-                        b.2,
-                        b.3,
-                        b.4,
-                        b.5,
-                        b.6.to_bits(),
-                        b.7.enhance_voice_intensity,
-                        b.7.audio_translator_enabled,
-                        b.7.audio_translator_applied_target_idx,
-                        b.7.fill_channel_enabled,
-                        b.7.fill_channel_mode,
-                        b.7.change_audio_pitch,
+                        (
+                            b.2,
+                            b.3,
+                            b.4,
+                            b.5,
+                            b.6.to_bits(),
+                            b.7.enhance_voice_intensity,
+                            b.7.audio_translator_enabled,
+                            b.7.audio_translator_applied_target_idx,
+                        ),
+                        (
+                            b.7.fill_channel_enabled,
+                            b.7.fill_channel_mode,
+                            b.7.change_audio_pitch,
+                            b.7.voice_filter_id.as_deref(),
+                            b.7.voice_filter_param0.to_bits(),
+                            b.7.voice_filter_param1.to_bits(),
+                        ),
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
-                        a.2,
-                        a.3,
-                        a.4,
-                        a.5,
-                        a.6.to_bits(),
-                        a.7.enhance_voice_intensity,
-                        a.7.audio_translator_enabled,
-                        a.7.audio_translator_applied_target_idx,
-                        a.7.fill_channel_enabled,
-                        a.7.fill_channel_mode,
-                        a.7.change_audio_pitch,
+                        (
+                            a.2,
+                            a.3,
+                            a.4,
+                            a.5,
+                            a.6.to_bits(),
+                            a.7.enhance_voice_intensity,
+                            a.7.audio_translator_enabled,
+                            a.7.audio_translator_applied_target_idx,
+                        ),
+                        (
+                            a.7.fill_channel_enabled,
+                            a.7.fill_channel_mode,
+                            a.7.change_audio_pitch,
+                            a.7.voice_filter_id.as_deref(),
+                            a.7.voice_filter_param0.to_bits(),
+                            a.7.voice_filter_param1.to_bits(),
+                        ),
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
@@ -2031,31 +2045,45 @@ pub fn show_editor_workspace(
                 sync_track_live_audio(state, ui_state);
                 let dsp_changed = audio_basic_before.as_ref().map(|b| {
                     (
-                        b.2,
-                        b.3,
-                        b.4,
-                        b.5,
-                        b.6.to_bits(),
-                        b.7.enhance_voice_intensity,
-                        b.7.audio_translator_enabled,
-                        b.7.audio_translator_applied_target_idx,
-                        b.7.fill_channel_enabled,
-                        b.7.fill_channel_mode,
-                        b.7.change_audio_pitch,
+                        (
+                            b.2,
+                            b.3,
+                            b.4,
+                            b.5,
+                            b.6.to_bits(),
+                            b.7.enhance_voice_intensity,
+                            b.7.audio_translator_enabled,
+                            b.7.audio_translator_applied_target_idx,
+                        ),
+                        (
+                            b.7.fill_channel_enabled,
+                            b.7.fill_channel_mode,
+                            b.7.change_audio_pitch,
+                            b.7.voice_filter_id.as_deref(),
+                            b.7.voice_filter_param0.to_bits(),
+                            b.7.voice_filter_param1.to_bits(),
+                        ),
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
-                        a.2,
-                        a.3,
-                        a.4,
-                        a.5,
-                        a.6.to_bits(),
-                        a.7.enhance_voice_intensity,
-                        a.7.audio_translator_enabled,
-                        a.7.audio_translator_applied_target_idx,
-                        a.7.fill_channel_enabled,
-                        a.7.fill_channel_mode,
-                        a.7.change_audio_pitch,
+                        (
+                            a.2,
+                            a.3,
+                            a.4,
+                            a.5,
+                            a.6.to_bits(),
+                            a.7.enhance_voice_intensity,
+                            a.7.audio_translator_enabled,
+                            a.7.audio_translator_applied_target_idx,
+                        ),
+                        (
+                            a.7.fill_channel_enabled,
+                            a.7.fill_channel_mode,
+                            a.7.change_audio_pitch,
+                            a.7.voice_filter_id.as_deref(),
+                            a.7.voice_filter_param0.to_bits(),
+                            a.7.voice_filter_param1.to_bits(),
+                        ),
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
