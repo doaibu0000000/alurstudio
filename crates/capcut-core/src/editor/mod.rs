@@ -4,11 +4,13 @@
 mod navigation;
 mod palette;
 mod project;
+mod voice_characters;
 mod voice_filters;
 
 pub use navigation::*;
 pub use palette::*;
 pub use project::*;
+pub use voice_characters::*;
 pub use voice_filters::*;
 
 #[cfg(test)]
