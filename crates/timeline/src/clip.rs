@@ -50,6 +50,13 @@ pub fn snap_enhance_voice_intensity(raw: f32) -> u8 {
 /// fallback for `Audio > Basic > Reduce noise` (`CCAudioNoiseFilter`), used only when the local
 /// neural `gtcrn_simple.onnx` denoiser is unavailable offline.
 pub const REDUCE_NOISE_FFMPEG_FALLBACK_AF: &str = "highpass=f=55,afftdn=nr=18:nf=-38:tn=1";
+/// Offline FFmpeg fallback filter for `Audio > Basic > Isolate voice` (`Keep vocal`) used ONLY
+/// when the local neural `Kim_Vocal_2.onnx` stem separator is unavailable offline.
+pub const ISOLATE_VOICE_KEEP_FFMPEG_FALLBACK_AF: &str =
+    "highpass=f=85,lowpass=f=9000,afftdn=nr=12:nf=-38:tn=1";
+/// Offline FFmpeg fallback filter for `Audio > Basic > Isolate voice` (`Remove vocal`) used ONLY
+/// when the local neural `Kim_Vocal_2.onnx` stem separator is unavailable offline.
+pub const ISOLATE_VOICE_REMOVE_FFMPEG_FALLBACK_AF: &str = "stereotools=mlev=0.05:slev=1.25";
 
 /// One CapCut 10.0 `Audio translator` / `Video translator` language entry (`AITranslateGroup.qml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1433,6 +1440,64 @@ impl TimelineClip {
             Some(REDUCE_NOISE_FFMPEG_FALLBACK_AF)
         } else {
             None
+        }
+    }
+
+    /// Stable FNV-1a cache key for the mode-independent dual-stem neural vocal separation
+    /// (`Kim_Vocal_2.onnx`: `Keep vocal` + `Remove vocal` extracted in a single pass), keyed by
+    /// `(asset_path, trim_in, trim_out)` so switching between `Keep vocal` and `Remove vocal`
+    /// hits disk cache instantaneously.
+    #[must_use]
+    pub fn isolate_voice_stem_signature(&self, asset_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"iso_stem_v1");
+        mix(&mut h, asset_path.as_bytes());
+        let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
+        let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
+        mix(&mut h, &trim_in_ms.to_le_bytes());
+        mix(&mut h, &trim_out_ms.to_le_bytes());
+        h
+    }
+
+    /// Stable FNV-1a cache key for the clip's active `Audio > Basic > Isolate voice` mode
+    /// (`Keep vocal` vs `Remove vocal`), returning `None` when `quick_tools.vocal_isolation`
+    /// is unchecked.
+    #[must_use]
+    pub fn isolate_voice_signature(&self, asset_path: &str) -> Option<u64> {
+        if !self.quick_tools.vocal_isolation {
+            return None;
+        }
+        let stem_sig = self.isolate_voice_stem_signature(asset_path);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"iso_mode_v1");
+        mix(&mut h, &stem_sig.to_le_bytes());
+        mix(&mut h, &[u8::from(self.quick_tools.vocal_isolation_keep)]);
+        Some(h)
+    }
+
+    /// Returns the offline FFmpeg fallback filter for `Isolate voice` when `vocal_isolation`
+    /// is enabled (used only when local neural `Kim_Vocal_2.onnx` separation is unavailable).
+    #[must_use]
+    pub const fn active_isolate_voice_fallback_filter(&self) -> Option<&'static str> {
+        if !self.quick_tools.vocal_isolation {
+            return None;
+        }
+        if self.quick_tools.vocal_isolation_keep {
+            Some(ISOLATE_VOICE_KEEP_FFMPEG_FALLBACK_AF)
+        } else {
+            Some(ISOLATE_VOICE_REMOVE_FFMPEG_FALLBACK_AF)
         }
     }
 
