@@ -78,6 +78,29 @@ pub(crate) fn isolate_voice_stem_paths(stem_sig: u64) -> (PathBuf, PathBuf) {
     )
 }
 
+/// Deterministic cached WAV path for one `Isolate voice` mode (`Keep vocal` vs `Remove vocal`).
+#[must_use]
+pub(crate) fn isolate_voice_mode_cache_path(stem_sig: u64, keep: bool) -> PathBuf {
+    let (keep_wav, remove_wav) = isolate_voice_stem_paths(stem_sig);
+    if keep { keep_wav } else { remove_wav }
+}
+
+/// Cancels any active `Isolate voice` job for `clip_id` and disables `vocal_isolation` cleanly
+/// (invoked by the Player Task Center `[x]` cancel button).
+pub(crate) fn cancel_isolate_voice_for_clip(
+    clip_id: u64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
+    if let Some((_, flag)) = ui_state.isolate_voice_in_flight.remove(&clip_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.isolate_voice_progress.remove(&clip_id);
+    if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
+        c.quick_tools.vocal_isolation = false;
+    }
+}
+
 fn is_valid_cached_wav(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 44)
 }
@@ -521,6 +544,80 @@ mod tests {
         assert!(lk.len() > 40_000 && lr.len() > 40_000);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn isolate_voice_playback_substitution_cancel_and_export_parity() {
+        let mut st = EditorWorkspaceState::new_project("IsoPlaybackExport", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/iso_src_unique_test.wav".to_owned(),
+            "Extracted20261223-1".to_owned(),
+            MediaAssetKind::Audio,
+            10.0,
+            0,
+            0,
+            0.0,
+            "07:25:00".to_owned(),
+        );
+        let cid = st
+            .add_media_to_timeline_on_track(
+                mid,
+                0.0,
+                1.0,
+                timeline::track::audio_track_index(0),
+                0.0,
+                false,
+                "07:25:01".to_owned(),
+            )
+            .expect("audio clip");
+        assert!(st.set_selected_clip_isolate_voice(true));
+
+        let clip = st.selected_timeline_clip().unwrap();
+        let stem_sig = clip.isolate_voice_stem_signature("C:/tmp/iso_src_unique_test.wav");
+        let keep_sig = clip
+            .isolate_voice_signature("C:/tmp/iso_src_unique_test.wav")
+            .expect("keep sig");
+        let keep_wav = isolate_voice_mode_cache_path(stem_sig, true);
+        let remove_wav = isolate_voice_mode_cache_path(stem_sig, false);
+        write_pcm16_wav_stereo(&keep_wav, 48_000, &vec![0.25; 480], &vec![0.25; 480]).unwrap();
+        write_pcm16_wav_stereo(&remove_wav, 48_000, &vec![0.10; 480], &vec![0.10; 480]).unwrap();
+
+        let mut ui_st = EditorUiState::default();
+        ui_st.isolate_voice_cache.insert(keep_sig, keep_wav.clone());
+
+        // 1. Live playback substitutes cached neural Keep vocal WAV and clears legacy fallback flag.
+        let specs_keep = super::super::playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+        assert_eq!(specs_keep.len(), 1);
+        assert_eq!(specs_keep[0].path, keep_wav.to_string_lossy());
+        assert_eq!(
+            specs_keep[0].vocal_isolation, None,
+            "cached neural WAV must bypass legacy mid/side fallback"
+        );
+
+        // 2. Switching to Remove vocal hits disk cache immediately (`iso_<stem>_remove.wav`).
+        assert!(st.set_selected_clip_isolate_voice_keep(false));
+        let specs_rem = super::super::playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+        assert_eq!(specs_rem[0].path, remove_wav.to_string_lossy());
+        assert_eq!(specs_rem[0].vocal_isolation, None);
+
+        // 3. Export snapshot mounts the exact same cached neural Remove vocal WAV.
+        let exp = crate::export_dialog::build_timeline_export_snapshot(&st);
+        assert_eq!(exp.clips.len(), 1);
+        assert_eq!(exp.clip_basic_fx[0].enhanced_audio_path.as_deref(), Some(remove_wav.as_path()));
+
+        // 4. Task Center cancel clears progress, cancels flag, and unchecks clip vocal_isolation.
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        ui_st
+            .isolate_voice_in_flight
+            .insert(cid, (stem_sig, Arc::clone(&cancel_flag)));
+        ui_st.isolate_voice_progress.insert(cid, 33.4);
+        cancel_isolate_voice_for_clip(cid, &mut st, &mut ui_st);
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(ui_st.isolate_voice_progress.is_empty());
+        assert!(!st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation);
+
+        let _ = std::fs::remove_file(&keep_wav);
+        let _ = std::fs::remove_file(&remove_wav);
     }
 
     #[test]

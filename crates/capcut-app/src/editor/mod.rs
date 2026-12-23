@@ -1851,6 +1851,9 @@ pub fn show_editor_workspace(
             let enhance_voice_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
+            let isolate_voice_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.isolate_voice_progress.get(cid).copied());
             let audio_translator_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.audio_translator_progress.get(cid).copied());
@@ -1860,6 +1863,8 @@ pub fn show_editor_workspace(
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
                     c.quick_tools.reduce_noise,
+                    c.quick_tools.vocal_isolation,
+                    c.quick_tools.vocal_isolation_keep,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1870,6 +1875,7 @@ pub fn show_editor_workspace(
                 &mut ui_state.audio_inspector_scroll_y,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                isolate_voice_progress_pct,
                 audio_translator_progress_pct,
                 editor_icons,
                 cleartype_text,
@@ -1895,6 +1901,8 @@ pub fn show_editor_workspace(
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
                     c.quick_tools.reduce_noise,
+                    c.quick_tools.vocal_isolation,
+                    c.quick_tools.vocal_isolation_keep,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1904,17 +1912,21 @@ pub fn show_editor_workspace(
                     (
                         b.2,
                         b.3,
-                        b.4.enhance_voice_intensity,
-                        b.4.audio_translator_enabled,
-                        b.4.audio_translator_applied_target_idx,
+                        b.4,
+                        b.5,
+                        b.6.enhance_voice_intensity,
+                        b.6.audio_translator_enabled,
+                        b.6.audio_translator_applied_target_idx,
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
                         a.2,
                         a.3,
-                        a.4.enhance_voice_intensity,
-                        a.4.audio_translator_enabled,
-                        a.4.audio_translator_applied_target_idx,
+                        a.4,
+                        a.5,
+                        a.6.enhance_voice_intensity,
+                        a.6.audio_translator_enabled,
+                        a.6.audio_translator_applied_target_idx,
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {
@@ -1943,6 +1955,9 @@ pub fn show_editor_workspace(
             let enhance_voice_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied());
+            let isolate_voice_progress_pct = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.isolate_voice_progress.get(cid).copied());
             let audio_translator_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.audio_translator_progress.get(cid).copied());
@@ -1952,6 +1967,8 @@ pub fn show_editor_workspace(
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
                     c.quick_tools.reduce_noise,
+                    c.quick_tools.vocal_isolation,
+                    c.quick_tools.vocal_isolation_keep,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -1967,6 +1984,7 @@ pub fn show_editor_workspace(
                 auto_removal_phase,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                isolate_voice_progress_pct,
                 audio_translator_progress_pct,
                 editor_icons,
                 cleartype_text,
@@ -1992,6 +2010,8 @@ pub fn show_editor_workspace(
                     c.quick_tools.normalize_loudness,
                     c.quick_tools.enhance_voice,
                     c.quick_tools.reduce_noise,
+                    c.quick_tools.vocal_isolation,
+                    c.quick_tools.vocal_isolation_keep,
                     c.meta.audio_basic.clone(),
                 )
             });
@@ -2001,17 +2021,21 @@ pub fn show_editor_workspace(
                     (
                         b.2,
                         b.3,
-                        b.4.enhance_voice_intensity,
-                        b.4.audio_translator_enabled,
-                        b.4.audio_translator_applied_target_idx,
+                        b.4,
+                        b.5,
+                        b.6.enhance_voice_intensity,
+                        b.6.audio_translator_enabled,
+                        b.6.audio_translator_applied_target_idx,
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
                         a.2,
                         a.3,
-                        a.4.enhance_voice_intensity,
-                        a.4.audio_translator_enabled,
-                        a.4.audio_translator_applied_target_idx,
+                        a.4,
+                        a.5,
+                        a.6.enhance_voice_intensity,
+                        a.6.audio_translator_enabled,
+                        a.6.audio_translator_applied_target_idx,
                     )
                 });
                 if dsp_changed && state.is_playing && ui_state.timeline_playback.is_some() {

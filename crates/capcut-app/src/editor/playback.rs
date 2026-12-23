@@ -597,13 +597,13 @@ pub(super) fn build_timeline_audio_specs_with_ui(
             } else {
                 clip.effective_audio_gain_at(state.timeline_playhead_secs)
             };
-            let vocal_isolation = clip
+            let mut vocal_isolation = clip
                 .quick_tools
                 .vocal_isolation
                 .then_some(clip.quick_tools.vocal_isolation_keep);
             let processed_wav: Option<std::path::PathBuf> =
                 if let Some(at_sig) = clip.audio_translator_signature(&asset.path) {
-                    ui_state
+                    let at_wav = ui_state
                         .and_then(|ui| {
                             ui.audio_translator_cache
                                 .get(&at_sig)
@@ -614,7 +614,33 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                             let disk =
                                 super::audio_translator_worker::audio_translator_cache_path(at_sig);
                             disk.is_file().then_some(disk)
+                        });
+                    if at_wav.is_some() {
+                        vocal_isolation = None;
+                    }
+                    at_wav
+                } else if let Some(iso_sig) = clip.isolate_voice_signature(&asset.path) {
+                    let iso_wav = ui_state
+                        .and_then(|ui| {
+                            ui.isolate_voice_cache
+                                .get(&iso_sig)
+                                .filter(|p| p.is_file())
+                                .cloned()
                         })
+                        .or_else(|| {
+                            let stem_sig = clip.isolate_voice_stem_signature(&asset.path);
+                            let disk = super::isolate_voice_worker::isolate_voice_mode_cache_path(
+                                stem_sig,
+                                clip.quick_tools.vocal_isolation_keep,
+                            );
+                            disk.is_file().then_some(disk)
+                        });
+                    if iso_wav.is_some() {
+                        // Cached neural `Kim_Vocal_2.onnx` stem is already cleanly separated;
+                        // bypass the legacy mid/side fallback filter to avoid double processing.
+                        vocal_isolation = None;
+                    }
+                    iso_wav
                 } else {
                     ui_state.and_then(|ui| {
                         if clip.quick_tools.reduce_noise {

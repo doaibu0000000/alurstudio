@@ -628,9 +628,12 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::VocalIsolation => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.vocal_isolation = !q.vocal_isolation;
-                });
+                let next = !state.selected_clip_audio_basic_snapshot().isolate_voice;
+                if state.set_selected_clip_isolate_voice(next) {
+                    if state.is_playing && ui_state.timeline_playback.is_some() {
+                        super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
+                }
             }
             TimelineLeftItem::Separator => {}
         }
@@ -5956,6 +5959,29 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
+                } else if let Some(&iso_pct) = ui_state
+                    .isolate_voice_progress
+                    .get(&clip.id)
+                    .filter(|_| tc_x < vis_head.max.x)
+                {
+                    // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_058.png`):
+                    // `"Isolating voice... 11.7%"` rendered immediately right of the clip filename.
+                    let iso_txt = format!("Isolating voice... {:.1}%", iso_pct.clamp(0.0, 99.9));
+                    let iw = cleartype_text.measure_width(ui, &iso_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let ipill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((iw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(ipill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(ipill.min.x + 2.0, ipill.center().y.round()),
+                        &iso_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
                 } else if let Some(&enh_pct) = ui_state
                     .enhance_voice_progress
                     .get(&clip.id)
@@ -6089,6 +6115,14 @@ pub(super) fn paint_timeline_clip(
                         .audio_translator_waveforms
                         .get(&at_sig)
                         .filter(|p| !p.is_empty())
+                })
+                .or_else(|| {
+                    clip.isolate_voice_signature(&asset.path).and_then(|iso_sig| {
+                        ui_state
+                            .isolate_voice_waveforms
+                            .get(&iso_sig)
+                            .filter(|p| !p.is_empty())
+                    })
                 })
                 .or_else(|| {
                     if clip.quick_tools.reduce_noise {
