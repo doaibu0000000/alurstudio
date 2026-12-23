@@ -3,7 +3,8 @@
 //! `Fade in` / `Fade out` (`0..min(10s, clip_dur)`), `Normalize loudness` sync, and atomic Undo/Redo.
 
 use capcut_core::editor::{
-    AudioFillChannelMode, ScalarKeyframe, AUDIO_SPEED_MAX, AUDIO_SPEED_MIN,
+    voice_filter_by_id, AudioFillChannelMode, MediaAssetKind, ScalarKeyframe, AUDIO_SPEED_MAX,
+    AUDIO_SPEED_MIN,
 };
 
 use crate::clip::{
@@ -1294,6 +1295,279 @@ impl EditorWorkspaceState {
         }
         true
     }
+
+    /// Collects all unlocked audio-bearing clip IDs (`Audio` or `Video`) for `Apply to all`.
+    fn all_unlocked_audio_bearing_clip_ids(&self) -> Vec<u64> {
+        self.timeline_clips
+            .iter()
+            .filter(|c| {
+                !self.is_track_locked(c.track_index)
+                    && self.media_by_id(c.media_id).is_some_and(|a| {
+                        matches!(a.kind, MediaAssetKind::Audio | MediaAssetKind::Video)
+                    })
+            })
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Read-only snapshot of the selected clip(s)' `Audio > Voice changer > Voice filters` state.
+    #[must_use]
+    pub fn selected_clip_voice_filter_snapshot(&self) -> AudioVoiceFilterSnapshot {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let Some(primary) = self
+            .selected_timeline_clip()
+            .or_else(|| sel_ids.first().and_then(|id| self.timeline_clips.iter().find(|c| c.id == *id)))
+        else {
+            return AudioVoiceFilterSnapshot::default();
+        };
+        let primary_id = primary.meta.audio_basic.voice_filter_id.clone();
+        let primary_p0 = primary.meta.audio_basic.voice_filter_param0.clamp(0.0, 100.0);
+        let primary_p1 = primary.meta.audio_basic.voice_filter_param1.clamp(0.0, 100.0);
+        let mut id_mixed = false;
+        let mut p0_mixed = false;
+        let mut p1_mixed = false;
+        for cid in &sel_ids {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.meta.audio_basic.voice_filter_id != primary_id {
+                    id_mixed = true;
+                }
+                if (c.meta.audio_basic.voice_filter_param0 - primary_p0).abs() > 0.5 {
+                    p0_mixed = true;
+                }
+                if (c.meta.audio_basic.voice_filter_param1 - primary_p1).abs() > 0.5 {
+                    p1_mixed = true;
+                }
+            }
+        }
+        let selected_id = if id_mixed { None } else { primary_id };
+        let selected_title = selected_id
+            .as_deref()
+            .and_then(voice_filter_by_id)
+            .filter(|p| !p.is_original())
+            .map(|p| p.title);
+        AudioVoiceFilterSnapshot {
+            has_clip: true,
+            selected_id,
+            selected_title,
+            id_mixed,
+            param0: primary_p0,
+            param1: primary_p1,
+            param0_mixed: p0_mixed,
+            param1_mixed: p1_mixed,
+            apply_to_all_enabled: self.all_unlocked_audio_bearing_clip_ids().len() > 1,
+        }
+    }
+
+    /// Selects a CapCut 10.0 `Voice filters` preset (`None` / `Some("original")` reverts to `Original`)
+    /// on the selected clip(s) — or all unlocked audio-bearing clips when `apply_to_all == true` —
+    /// resetting parameter sliders to that preset's exact CapCut defaults in one undoable step.
+    pub fn set_selected_clip_voice_filter(
+        &mut self,
+        filter_id: Option<&str>,
+        apply_to_all: bool,
+    ) -> bool {
+        let normalized_id: Option<String> = match filter_id {
+            None | Some("") | Some("original") => None,
+            Some(id) => {
+                let Some(preset) = voice_filter_by_id(id) else {
+                    return false;
+                };
+                if preset.is_original() {
+                    None
+                } else {
+                    Some(preset.id.to_owned())
+                }
+            }
+        };
+        let (def_p0, def_p1) = normalized_id
+            .as_deref()
+            .and_then(voice_filter_by_id)
+            .map_or((100.0, 100.0), |p| {
+                (p.default_param_pct(0), p.default_param_pct(1))
+            });
+        let targets = if apply_to_all {
+            self.all_unlocked_audio_bearing_clip_ids()
+        } else {
+            self.selected_timeline_clip_ids_effective()
+        };
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if !self.is_track_locked(c.track_index)
+                    && (c.meta.audio_basic.voice_filter_id != normalized_id
+                        || (c.meta.audio_basic.voice_filter_param0 - def_p0).abs() > 0.5
+                        || (c.meta.audio_basic.voice_filter_param1 - def_p1).abs() > 0.5)
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.voice_filter_id = normalized_id.clone();
+                c.meta.audio_basic.voice_filter_param0 = def_p0;
+                c.meta.audio_basic.voice_filter_param1 = def_p1;
+            }
+        }
+        true
+    }
+
+    /// Updates Voice filter slider slot `0` or `1` (`0.0..=100.0`) on selected clip(s) (or all
+    /// unlocked audio-bearing clips when `apply_to_all == true`).
+    pub fn set_selected_clip_voice_filter_param(
+        &mut self,
+        slot: usize,
+        value_pct: f32,
+        apply_to_all: bool,
+        record_undo: bool,
+    ) -> bool {
+        if slot > 1 || !value_pct.is_finite() {
+            return false;
+        }
+        let clamped = value_pct.clamp(0.0, 100.0).round();
+        let targets = if apply_to_all {
+            self.all_unlocked_audio_bearing_clip_ids()
+        } else {
+            self.selected_timeline_clip_ids_effective()
+        };
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                let cur = if slot == 0 {
+                    c.meta.audio_basic.voice_filter_param0
+                } else {
+                    c.meta.audio_basic.voice_filter_param1
+                };
+                if !self.is_track_locked(c.track_index) && (cur - clamped).abs() > 0.25 {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        for cid in targets {
+            let locked = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| self.is_track_locked(c.track_index));
+            if locked {
+                continue;
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                if slot == 0 {
+                    c.meta.audio_basic.voice_filter_param0 = clamped;
+                } else {
+                    c.meta.audio_basic.voice_filter_param1 = clamped;
+                }
+            }
+        }
+        true
+    }
+
+    /// Resets Voice filter slider slot `0` or `1` back to the active preset's CapCut default
+    /// (double-clicking the slider label in `AudioEffectSettingSubView.qml:234`).
+    pub fn reset_selected_clip_voice_filter_param(
+        &mut self,
+        slot: usize,
+        apply_to_all: bool,
+    ) -> bool {
+        let snap = self.selected_clip_voice_filter_snapshot();
+        let default_v = snap
+            .selected_id
+            .as_deref()
+            .and_then(voice_filter_by_id)
+            .map_or(100.0, |p| p.default_param_pct(slot));
+        self.set_selected_clip_voice_filter_param(slot, default_v, apply_to_all, true)
+    }
+
+    /// Propagates the primary selected clip's current Voice filter and parameter values to all
+    /// unlocked audio-bearing clips (`SoundAudioEffectsSettingSubView.qml:194` `Apply to all`).
+    pub fn apply_selected_voice_filter_to_all_clips(&mut self) -> bool {
+        let Some(primary) = self.selected_timeline_clip() else {
+            return false;
+        };
+        let fid = primary.meta.audio_basic.voice_filter_id.clone();
+        let p0 = primary.meta.audio_basic.voice_filter_param0;
+        let p1 = primary.meta.audio_basic.voice_filter_param1;
+        let targets = self.all_unlocked_audio_bearing_clip_ids();
+        let mut any_change = false;
+        for cid in &targets {
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == *cid) {
+                if c.meta.audio_basic.voice_filter_id != fid
+                    || (c.meta.audio_basic.voice_filter_param0 - p0).abs() > 0.25
+                    || (c.meta.audio_basic.voice_filter_param1 - p1).abs() > 0.25
+                {
+                    any_change = true;
+                    break;
+                }
+            }
+        }
+        if !any_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for cid in targets {
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
+                c.meta.audio_basic.voice_filter_id = fid.clone();
+                c.meta.audio_basic.voice_filter_param0 = p0;
+                c.meta.audio_basic.voice_filter_param1 = p1;
+            }
+        }
+        true
+    }
+}
+
+/// Read-only snapshot of the selected Timeline clip(s)' `Audio > Voice changer > Voice filters`
+/// state (`SoundAudioEffectsSettingSubView.qml` + `AudioEffectSettingSubView.qml`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioVoiceFilterSnapshot {
+    pub has_clip: bool,
+    pub selected_id: Option<String>,
+    pub selected_title: Option<&'static str>,
+    pub id_mixed: bool,
+    pub param0: f32,
+    pub param1: f32,
+    pub param0_mixed: bool,
+    pub param1_mixed: bool,
+    pub apply_to_all_enabled: bool,
+}
+
+impl Default for AudioVoiceFilterSnapshot {
+    fn default() -> Self {
+        Self {
+            has_clip: false,
+            selected_id: None,
+            selected_title: None,
+            id_mixed: false,
+            param0: 100.0,
+            param1: 100.0,
+            param0_mixed: false,
+            param1_mixed: false,
+            apply_to_all_enabled: false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1841,5 +2115,53 @@ mod tests {
         assert!(st.undo_timeline());
         assert_eq!(st.selected_clip_audio_speed_snapshot().speed_rate, 0.5);
         assert!(st.selected_clip_audio_speed_snapshot().change_audio_pitch);
+    }
+
+    #[test]
+    fn capcut_10_voice_filter_selection_params_apply_to_all_split_and_undo() {
+        use capcut_core::editor::voice_filter_by_title;
+
+        let mut st = make_audio_workspace(20.0);
+        let snap0 = st.selected_clip_voice_filter_snapshot();
+        assert!(snap0.has_clip);
+        assert_eq!(snap0.selected_id, None);
+        assert_eq!(snap0.selected_title, None);
+        assert!(!snap0.apply_to_all_enabled);
+
+        // 1. Select `Echo` -> defaults to CapCut `Quantity=80`, `Strength=76`, and emits FFmpeg filter.
+        let echo = voice_filter_by_title("Echo").expect("Echo preset");
+        assert!(st.set_selected_clip_voice_filter(Some(echo.id), false));
+        let snap_e = st.selected_clip_voice_filter_snapshot();
+        assert_eq!(snap_e.selected_id.as_deref(), Some(echo.id));
+        assert_eq!(snap_e.selected_title, Some("Echo"));
+        assert_eq!(snap_e.param0, 80.0);
+        assert_eq!(snap_e.param1, 76.0);
+        assert_eq!(st.selected_timeline_clip().unwrap().active_voice_filter_title(), Some("Echo"));
+        assert!(st.selected_timeline_clip().unwrap().active_voice_filter_ffmpeg(44_100).is_some());
+
+        // 2. Edit parameter slot 1 (`Strength`) -> 40%, then double-click reset restores 76%.
+        assert!(st.set_selected_clip_voice_filter_param(1, 40.0, false, true));
+        assert_eq!(st.selected_clip_voice_filter_snapshot().param1, 40.0);
+        assert!(st.reset_selected_clip_voice_filter_param(1, false));
+        assert_eq!(st.selected_clip_voice_filter_snapshot().param1, 76.0);
+
+        // 3. Split clip -> both halves inherit `Echo` and exact param values!
+        st.timeline_playhead_secs = 8.0;
+        assert!(st.split_selected_timeline_clip());
+        assert_eq!(st.timeline_clips.len(), 2);
+        assert_eq!(st.timeline_clips[1].active_voice_filter_title(), Some("Echo"));
+        assert!(st.selected_clip_voice_filter_snapshot().apply_to_all_enabled);
+
+        // 4. Select `Left Ear` with `Apply to all = true` -> updates BOTH clips atomically; Undo reverts both!
+        let left_ear = voice_filter_by_title("Left Ear").expect("Left Ear preset");
+        assert!(st.set_selected_clip_voice_filter(Some(left_ear.id), true));
+        assert!(st.timeline_clips.iter().all(|c| c.active_voice_filter_title() == Some("Left Ear")));
+        assert!(st.undo_timeline());
+        assert!(st.timeline_clips.iter().all(|c| c.active_voice_filter_title() == Some("Echo")));
+
+        // 5. Revert to `Original` (`None`) clears filter & badge cleanly.
+        assert!(st.set_selected_clip_voice_filter(None, true));
+        assert!(st.timeline_clips.iter().all(|c| c.active_voice_filter_title().is_none()));
+        assert!(st.selected_timeline_clip().unwrap().active_voice_filter_ffmpeg(44_100).is_none());
     }
 }
