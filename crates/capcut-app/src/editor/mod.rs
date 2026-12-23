@@ -1930,6 +1930,12 @@ pub fn show_editor_workspace(
                             b.7.voice_filter_param0.to_bits(),
                             b.7.voice_filter_param1.to_bits(),
                         ),
+                        (
+                            b.7.voice_character_id.as_deref(),
+                            b.7.voice_character_param0.to_bits(),
+                            b.7.voice_character_param1.to_bits(),
+                            b.7.speech_to_song_id.as_deref(),
+                        ),
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
@@ -1950,6 +1956,12 @@ pub fn show_editor_workspace(
                             a.7.voice_filter_id.as_deref(),
                             a.7.voice_filter_param0.to_bits(),
                             a.7.voice_filter_param1.to_bits(),
+                        ),
+                        (
+                            a.7.voice_character_id.as_deref(),
+                            a.7.voice_character_param0.to_bits(),
+                            a.7.voice_character_param1.to_bits(),
+                            a.7.speech_to_song_id.as_deref(),
                         ),
                     )
                 });
@@ -2063,6 +2075,12 @@ pub fn show_editor_workspace(
                             b.7.voice_filter_param0.to_bits(),
                             b.7.voice_filter_param1.to_bits(),
                         ),
+                        (
+                            b.7.voice_character_id.as_deref(),
+                            b.7.voice_character_param0.to_bits(),
+                            b.7.voice_character_param1.to_bits(),
+                            b.7.speech_to_song_id.as_deref(),
+                        ),
                     )
                 }) != audio_basic_after.as_ref().map(|a| {
                     (
@@ -2083,6 +2101,12 @@ pub fn show_editor_workspace(
                             a.7.voice_filter_id.as_deref(),
                             a.7.voice_filter_param0.to_bits(),
                             a.7.voice_filter_param1.to_bits(),
+                        ),
+                        (
+                            a.7.voice_character_id.as_deref(),
+                            a.7.voice_character_param0.to_bits(),
+                            a.7.voice_character_param1.to_bits(),
+                            a.7.speech_to_song_id.as_deref(),
                         ),
                     )
                 });

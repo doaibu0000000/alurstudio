@@ -887,12 +887,12 @@ pub struct ExportClipBasicFx {
     /// CapCut `SoundSpeedChangeSettingSubView.qml` `Change audio pitch` toggle (`false` preserves
     /// pitch via `atempo`; `true` shifts pitch proportionally via `asetrate` + `aresample`).
     pub change_audio_pitch: bool,
-    /// Active CapCut 10.0 `Audio > Voice changer > Voice filters` preset ID (`None` = `Original`).
-    pub voice_filter_id: Option<String>,
-    /// Primary Voice filter slider (`0.0..=100.0`).
-    pub voice_filter_param0: f32,
-    /// Secondary Voice filter slider (`0.0..=100.0`).
-    pub voice_filter_param1: f32,
+    /// Active CapCut 10.0 `Audio > Voice changer` (Voice filters / Voice characters /
+    /// Speech to song) FFmpeg filter chain compiled for 48 kHz Video export.
+    pub voice_changer_af_48k: Option<String>,
+    /// Active CapCut 10.0 `Audio > Voice changer` FFmpeg filter chain compiled for
+    /// 44.1 kHz standalone Audio export.
+    pub voice_changer_af_44k: Option<String>,
     /// Pre-rendered neural `Enhance voice` (`Kim_Vocal_2 + GTCRN`) 48 kHz WAV cache when ready
     /// on disk, ensuring Export audio matches live Timeline playback 1:1.
     pub enhanced_audio_path: Option<PathBuf>,
@@ -918,9 +918,8 @@ impl Default for ExportClipBasicFx {
             inline_af_filters: Vec::new(),
             speed_rate: 1.0,
             change_audio_pitch: false,
-            voice_filter_id: None,
-            voice_filter_param0: 100.0,
-            voice_filter_param1: 100.0,
+            voice_changer_af_48k: None,
+            voice_changer_af_44k: None,
             enhanced_audio_path: None,
         }
     }
@@ -2230,9 +2229,8 @@ pub fn build_timeline_export_snapshot_for_clips(
                 capcut_core::editor::AUDIO_SPEED_MAX,
             ),
             change_audio_pitch: clip.meta.audio_basic.change_audio_pitch,
-            voice_filter_id: clip.meta.audio_basic.voice_filter_id.clone(),
-            voice_filter_param0: clip.meta.audio_basic.voice_filter_param0,
-            voice_filter_param1: clip.meta.audio_basic.voice_filter_param1,
+            voice_changer_af_48k: clip.active_voice_changer_ffmpeg(48_000),
+            voice_changer_af_44k: clip.active_voice_changer_ffmpeg(44_100),
             enhanced_audio_path,
         };
 
@@ -2653,15 +2651,7 @@ pub fn build_ffmpeg_video_args(
             let voice_af = snapshot
                 .clip_basic_fx
                 .get(idx)
-                .and_then(|fx| {
-                    let id = fx.voice_filter_id.as_deref()?;
-                    capcut_core::editor::voice_filter_ffmpeg_chain(
-                        id,
-                        fx.voice_filter_param0,
-                        fx.voice_filter_param1,
-                        48_000,
-                    )
-                })
+                .and_then(|fx| fx.voice_changer_af_48k.as_deref())
                 .map(|f| format!("{f},"))
                 .unwrap_or_default();
             let speed_af =
@@ -2994,13 +2984,11 @@ pub fn build_ffmpeg_audio_args(
             .clip_basic_fx
             .get(idx)
             .and_then(|fx| {
-                let id = fx.voice_filter_id.as_deref()?;
-                capcut_core::editor::voice_filter_ffmpeg_chain(
-                    id,
-                    fx.voice_filter_param0,
-                    fx.voice_filter_param1,
-                    sample_rate,
-                )
+                if sample_rate >= 48_000 {
+                    fx.voice_changer_af_48k.as_deref()
+                } else {
+                    fx.voice_changer_af_44k.as_deref()
+                }
             })
             .map(|f| format!("{f},"))
             .unwrap_or_default();
@@ -9664,6 +9652,55 @@ mod tests {
             .expect("ffmpeg Echo export");
         assert!(status_ec.success(), "FFmpeg Echo export must succeed");
         assert!(std::fs::metadata(&out_echo).unwrap().len() > 10_000);
+
+        // 3. Apply CapCut `Chipmunk` Voice character -> shifts 440 Hz tone up near ~660 Hz (`1.5x`) cleanly!
+        let out_chipmunk = tmp_dir.join("chipmunk.wav");
+        let chipmunk = capcut_core::editor::voice_character_by_title("Chipmunk")
+            .expect("Chipmunk Voice character preset");
+        assert!(st.set_selected_clip_voice_character(Some(chipmunk.id), false));
+        let snap_ch = build_timeline_export_snapshot(&st);
+        let args_ch =
+            build_ffmpeg_audio_args(&snap_ch, ExportAudioFormat::Wav, &[true], &out_chipmunk);
+        let status_ch = media::hidden_ffmpeg()
+            .args(&args_ch)
+            .status()
+            .expect("ffmpeg Chipmunk export");
+        assert!(status_ch.success(), "FFmpeg Chipmunk export must succeed");
+        let raw_ch = std::fs::read(&out_chipmunk).unwrap();
+        let ch_data_pos = raw_ch
+            .windows(4)
+            .position(|w| w == b"data")
+            .expect("Chipmunk WAV data chunk")
+            + 8;
+        let ch_samples: Vec<f32> = raw_ch[ch_data_pos..]
+            .chunks_exact(4)
+            .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)
+            .collect();
+        let mid_slice = &ch_samples[ch_samples.len() / 4..(ch_samples.len() * 3) / 4];
+        let zc = mid_slice
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
+        let est_hz = (zc as f64) / ((mid_slice.len() as f64) / 44_100.0);
+        assert!(
+            est_hz > 560.0 && est_hz < 820.0,
+            "Chipmunk export must pitch-shift 440 Hz tone up near ~660 Hz, got {est_hz:.1} Hz"
+        );
+
+        // 4. Apply CapCut `Hip-Hop` Speech to song -> exports cleanly with real audio energy.
+        let out_hiphop = tmp_dir.join("hiphop.wav");
+        let hiphop = capcut_core::editor::speech_to_song_by_title("Hip-Hop")
+            .expect("Hip-Hop Speech to song preset");
+        assert!(st.set_selected_clip_speech_to_song(Some(hiphop.id), false));
+        let snap_hh = build_timeline_export_snapshot(&st);
+        let args_hh =
+            build_ffmpeg_audio_args(&snap_hh, ExportAudioFormat::Wav, &[true], &out_hiphop);
+        let status_hh = media::hidden_ffmpeg()
+            .args(&args_hh)
+            .status()
+            .expect("ffmpeg Hip-Hop export");
+        assert!(status_hh.success(), "FFmpeg Hip-Hop export must succeed");
+        assert!(std::fs::metadata(&out_hiphop).unwrap().len() > 10_000);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
