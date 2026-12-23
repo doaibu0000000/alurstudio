@@ -534,6 +534,11 @@ fn run_clip_audio_reader(
         });
     }
     if let Some(speed_af) = audio_speed_ffmpeg_filter(speed_rate, change_audio_pitch, 44_100) {
+        if change_audio_pitch {
+            // Normalize arbitrary source sample rates (e.g., 48 kHz) to 44.1 kHz before `asetrate`
+            // so pitch and tempo scale by the exact `speed_rate` ratio.
+            af_parts.push("aresample=44100".to_owned());
+        }
         af_parts.push(speed_af);
     }
     if !af_parts.is_empty() {

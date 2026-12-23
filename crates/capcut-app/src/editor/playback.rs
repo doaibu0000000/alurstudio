@@ -662,7 +662,7 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 (
                     wav_path.to_string_lossy().into_owned(),
                     0.0,
-                    clip.duration_secs(),
+                    clip.source_span_secs(),
                 )
             } else {
                 (asset.path.clone(), clip.trim_in_secs, clip.trim_out_secs)
@@ -677,8 +677,8 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                 gain,
                 vocal_isolation,
                 fill_channel: clip.effective_fill_channel_mode(),
-                speed_rate: 1.0,
-                change_audio_pitch: false,
+                speed_rate: clip.meta.speed_rate,
+                change_audio_pitch: clip.meta.audio_basic.change_audio_pitch,
             })
         })
         .collect();

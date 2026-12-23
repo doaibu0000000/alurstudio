@@ -615,13 +615,12 @@ pub fn show_audio_inspector_panel(
             AudioInspectorFeedback::default()
         }
         AudioInspectorTab::Speed => {
-            crate::inspector_speed::render_speed_inspector_tab(
+            crate::inspector_speed::render_audio_speed_inspector_tab(
                 ui,
                 body_rect,
+                state,
                 panel_bg,
-                editor_icons,
                 cleartype_text,
-                uv,
             );
             AudioInspectorFeedback::default()
         }

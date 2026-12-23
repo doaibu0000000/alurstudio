@@ -6156,8 +6156,9 @@ pub(super) fn paint_timeline_clip(
                         .map(|p| (p, false))
                 });
             if let Some((peaks, peaks_are_clip_trimmed)) = peaks_source {
+                let speed_scale = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
                 let wave_span_secs = if peaks_are_clip_trimmed {
-                    clip.duration_secs().max(0.1)
+                    clip.source_span_secs()
                 } else {
                     dur_src
                 };
@@ -6198,8 +6199,8 @@ pub(super) fn paint_timeline_clip(
                 let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
                 let mut wave_mesh = egui::Mesh::default();
                 while dx < dx_end {
-                    let t0 = wave_start_secs + f64::from(dx / safe_pps);
-                    let t1 = wave_start_secs + f64::from((dx + 2.0) / safe_pps);
+                    let t0 = wave_start_secs + f64::from(dx / safe_pps) * speed_scale;
+                    let t1 = wave_start_secs + f64::from((dx + 2.0) / safe_pps) * speed_scale;
                     let f0 = (t0 / wave_span_secs).clamp(0.0, 0.999999);
                     let f1 = (t1 / wave_span_secs).clamp(f0, 1.0);
                     let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
