@@ -58,6 +58,7 @@ mod text_effects_catalog_win;
 mod font_catalog;
 mod font_preview_wic;
 mod font_sync_win;
+pub(crate) mod audio_translator_worker;
 pub(crate) mod enhance_voice_worker;
 mod loudness_normalize_worker;
 mod onnx_enhance_voice;
@@ -920,6 +921,20 @@ pub struct EditorUiState {
     pub reduce_noise_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
     pub reduce_noise_tx: Option<mpsc::Sender<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
     pub reduce_noise_rx: Option<mpsc::Receiver<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
+    /// Live CapCut 10.0 `Audio > Basic > Audio translator` processing progress (`0.0..=99.9%`).
+    pub audio_translator_progress: HashMap<u64, f32>,
+    /// Cached dubbed 48 kHz PCM WAV path keyed by `clip.audio_translator_signature(&asset.path)`.
+    pub audio_translator_cache: HashMap<u64, std::path::PathBuf>,
+    /// Cached waveform peaks extracted from each dubbed WAV, keyed by `audio_translator_signature`.
+    pub audio_translator_waveforms: HashMap<u64, Vec<f32>>,
+    /// Active `(sig, cancel_flag)` Audio translator workers per `clip_id`.
+    pub audio_translator_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    pub audio_translator_tx:
+        Option<mpsc::Sender<audio_translator_worker::AudioTranslatorAsyncEvent>>,
+    pub audio_translator_rx:
+        Option<mpsc::Receiver<audio_translator_worker::AudioTranslatorAsyncEvent>>,
+    /// Expiry timestamp for CapCut 10.0's floating white `"Translation completed"` toast (`f_115.png`).
+    pub audio_translator_toast_until: Option<f64>,
     /// Last seen per-clip `auto_removal_signature` for automatic still/scrub invalidation.
     pub timeline_clip_rmbg_sigs: HashMap<u64, Option<u64>>,
     /// Snapshot of `state.current_remove_bg_stroke_style()` synced every frame for cache lookups.
@@ -1706,6 +1721,7 @@ pub fn show_editor_workspace(
     let now_secs = ui.input(|i| i.time);
     enhance_voice_worker::sync_and_poll_enhance_voice(ui.ctx(), state, ui_state, now_secs);
     reduce_noise_worker::sync_and_poll_reduce_noise(ui.ctx(), state, ui_state);
+    audio_translator_worker::poll_audio_translator(ui.ctx(), state, ui_state, now_secs);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
