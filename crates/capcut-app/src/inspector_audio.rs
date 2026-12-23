@@ -10,9 +10,9 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, AudioVolumeKfStatus,
-    ENHANCE_VOICE_DEFAULT_INTENSITY, ENHANCE_VOICE_STEP, EditorWorkspaceState, VOLUME_DB_MAX,
-    VOLUME_DB_MIN,
+    snap_enhance_voice_intensity, AUDIO_FADE_MAX_SECS, AUDIO_TRANSLATOR_SOURCE_LANGUAGES,
+    AUDIO_TRANSLATOR_TARGET_LANGUAGES, AudioVolumeKfStatus, ENHANCE_VOICE_DEFAULT_INTENSITY,
+    ENHANCE_VOICE_STEP, EditorWorkspaceState, VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
 use crate::app::rgb;
@@ -460,6 +460,15 @@ const SPEECH_TO_SONG_CARDS: [VoiceFilterSpec; 6] = [
     VoiceFilterSpec { label: "Folk", pro: false, download: false },
 ];
 
+/// Side-effect signals emitted by the `Audio` inspector back to the editor shell.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AudioInspectorFeedback {
+    /// User clicked the enabled `Apply` button under `Audio translator` / `Video translator`.
+    pub apply_audio_translator: bool,
+    /// User clicked `"Credits left N >"` inside `Audio translator` / `Video translator`.
+    pub open_credits_usage: bool,
+}
+
 /// Renders CapCut 10.0's standalone Audio Clip Inspector (`DraftInspectorAudio.qml`:
 /// 3 top-level header tabs `Basic | Voice changer | Speed`, matching `f_126`, `f_130`, `f_202`),
 /// shown automatically in Panel 2 whenever a Timeline Audio clip is selected.
@@ -471,9 +480,10 @@ pub fn show_audio_inspector_panel(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    audio_translator_progress_pct: Option<f32>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
-) {
+) -> AudioInspectorFeedback {
     let header_h = EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let r = EditorLayoutMetrics::PANEL_RADIUS;
     let header_bg = rgb(EditorPalette::PANEL_HEADER_BG);
@@ -575,12 +585,13 @@ pub fn show_audio_inspector_panel(
                 scroll_y,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
+                audio_translator_progress_pct,
                 true,
                 panel_bg,
                 editor_icons,
                 cleartype_text,
                 uv,
-            );
+            )
         }
         AudioInspectorTab::VoiceChanger => {
             let scroll_rect = Rect::from_min_max(
@@ -595,6 +606,7 @@ pub fn show_audio_inspector_panel(
                 cleartype_text,
                 uv,
             );
+            AudioInspectorFeedback::default()
         }
         AudioInspectorTab::Speed => {
             crate::inspector_speed::render_speed_inspector_tab(
@@ -605,6 +617,7 @@ pub fn show_audio_inspector_panel(
                 cleartype_text,
                 uv,
             );
+            AudioInspectorFeedback::default()
         }
     }
 }
@@ -618,11 +631,12 @@ pub fn render_audio_inspector_tab(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    audio_translator_progress_pct: Option<f32>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
-) {
+) -> AudioInspectorFeedback {
     // --- Sub-tab segmented pill bar: `Basic | Voice changer` ---
     let sub_id = egui::Id::NULL.with("ed_ainsp_sub_tab");
     let mut active_sub = ui.ctx().data(|d| d.get_temp::<usize>(sub_id)).unwrap_or(0);
@@ -688,7 +702,7 @@ pub fn render_audio_inspector_tab(
 
     if active_sub != 0 {
         render_voice_changer_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
-        return;
+        return AudioInspectorFeedback::default();
     }
 
     render_audio_basic_scroll_body(
@@ -698,12 +712,13 @@ pub fn render_audio_inspector_tab(
         scroll_y,
         normalize_progress_pct,
         enhance_voice_progress_pct,
+        audio_translator_progress_pct,
         false,
         panel_bg,
         editor_icons,
         cleartype_text,
         uv,
-    );
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -714,12 +729,14 @@ fn render_audio_basic_scroll_body(
     scroll_y: &mut f32,
     normalize_progress_pct: Option<u8>,
     enhance_voice_progress_pct: Option<f32>,
+    audio_translator_progress_pct: Option<f32>,
     is_audio_clip: bool,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
-) {
+) -> AudioInspectorFeedback {
+    let mut feedback = AudioInspectorFeedback::default();
     // --- `Audio > Basic` scrollable content (`SoundEditSettingSubView.qml` + `PanelSettingsGroup.qml`) ---
     let basic_exp_id = egui::Id::NULL.with("ed_audio_basic_exp");
     let mut basic_exp = ui.ctx().data(|d| d.get_temp::<bool>(basic_exp_id)).unwrap_or(true);
@@ -735,18 +752,31 @@ fn render_audio_basic_scroll_body(
     ui.ctx().data_mut(|d| d.insert_temp(enhv_prev_on_id, snap.enhance_voice));
     let enhv_exp = ui.ctx().data(|d| d.get_temp::<bool>(enhv_exp_id)).unwrap_or(false);
     let vtrans_exp_id = egui::Id::NULL.with("ed_audio_vtrans_exp");
+    let vtrans_prev_on_id = egui::Id::NULL.with("ed_audio_vtrans_prev_on");
+    let prev_vtrans_on = ui.ctx().data(|d| d.get_temp::<bool>(vtrans_prev_on_id)).unwrap_or(false);
+    if snap.audio_translator_enabled && !prev_vtrans_on {
+        ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, true));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(vtrans_prev_on_id, snap.audio_translator_enabled));
     let vtrans_exp = ui.ctx().data(|d| d.get_temp::<bool>(vtrans_exp_id)).unwrap_or(false);
     let iso_exp_id = egui::Id::NULL.with("ed_audio_iso_exp");
     let iso_exp = ui.ctx().data(|d| d.get_temp::<bool>(iso_exp_id)).unwrap_or(false);
     let fill_exp_id = egui::Id::NULL.with("ed_audio_fill_exp");
     let fill_exp = ui.ctx().data(|d| d.get_temp::<bool>(fill_exp_id)).unwrap_or(false);
+    let vtrans_body_h = if !vtrans_exp {
+        0.0
+    } else if is_audio_clip {
+        152.0
+    } else {
+        186.0
+    };
     let total_h = 16.0
         + if basic_exp { 176.0 } else { 38.0 }
         + 86.0
         + if enhv_exp { 106.0 } else { 54.0 }
         + 55.0
         + ((AUDIO_SECTIONS.len() - 2) as f32) * 46.0
-        + if vtrans_exp { 172.0 } else { 0.0 }
+        + vtrans_body_h
         + if iso_exp { 36.0 } else { 0.0 }
         + if fill_exp { 36.0 } else { 0.0 }
         + 16.0;
@@ -1194,6 +1224,170 @@ fn render_audio_basic_scroll_body(
                 y = sec_div_y + 55.0;
                 continue;
             }
+            if idx == 1 {
+                // CapCut 10.0 `AITranslateGroup.qml` (`Audio translator` on Audio clips,
+                // `Video translator` on Video clips; verified `f_075`, `f_080`, `f_084`, `f_100`, `f_115`).
+                let row_cy = (sec_div_y + 27.0).round();
+                let at_snap = state.selected_clip_audio_basic_snapshot();
+                let prev_checked = at_snap.audio_translator_enabled;
+                let mut checked = prev_checked;
+                let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
+                paint_checkbox_hit(ui, "ed_audio_s_1", cr, scroll_rect, &mut checked);
+                if checked != prev_checked {
+                    let target_on = at_snap.audio_translator_mixed || checked;
+                    let _ = state.set_selected_clip_audio_translator_enabled(target_on);
+                    if target_on {
+                        ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, true));
+                    }
+                }
+
+                let sec_label = if is_audio_clip {
+                    "Audio translator"
+                } else {
+                    "Video translator"
+                };
+                let mut tx = (cr.max.x + 8.0).round();
+                let lw = cleartype_text.measure_width(ui, sec_label, 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(tx, row_cy), sec_label, 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+                let title_end_x = tx + lw;
+                tx += lw + 6.0;
+
+                // `AITranslateGroup.qml:26`: `useHelp: aiTranslateViewModel.isAudio ? false : true`
+                let mut help_r = Rect::NOTHING;
+                if !is_audio_clip {
+                    help_r = Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 5.5).round()), Vec2::splat(11.0));
+                    let help_hit = help_r.expand(2.0).intersect(scroll_rect);
+                    let help_hovered = if help_hit.is_positive() {
+                        ui.interact(help_hit, egui::Id::NULL.with("ed_audio_vtrans_help"), Sense::hover())
+                            .on_hover_text("Translate speech in your video to another language")
+                            .hovered()
+                    } else {
+                        false
+                    };
+                    ui.painter().image(
+                        editor_icons.help_tip.id(),
+                        help_r,
+                        uv,
+                        if help_hovered {
+                            Color32::from_rgb(0xCC, 0xCC, 0xD2)
+                        } else {
+                            Color32::from_rgb(0x88, 0x88, 0x90)
+                        },
+                    );
+                    tx += 16.0;
+                }
+
+                // Pro diamond badge (`proj_vip_diamond`).
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::splat(14.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                tx += 18.0;
+
+                // Expand/collapse caret (`▲` when expanded, `▼` when collapsed).
+                paint_caret(ui.painter(), Pos2::new((tx + 2.0).round(), row_cy), vtrans_exp, Color32::from_rgb(0x98, 0x98, 0xA0));
+                let header_end_x = tx + 10.0;
+
+                // Right side (`AITranslateGroup.qml:25,35-38`):
+                // While running (`audio_translator_progress_pct`), show `"Translate your media... XX.X %"`
+                // and hide the `Reset` icon (`f_100.png`); when idle/done, show `18×18` `Reset` (`f_115.png`).
+                if let Some(pct) = audio_translator_progress_pct {
+                    let proc_txt = format!("Translate your media... {:.1} %", pct.clamp(0.0, 99.9));
+                    let pw = cleartype_text.measure_width(ui, &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                    let px = (right_x - pw).max(header_end_x + 6.0).round();
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(px, row_cy), &proc_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                } else if at_snap.audio_translator_mixed {
+                    let mix_txt = "Not turned on for all clips";
+                    let mw = cleartype_text.measure_width(ui, mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                    let mx = (right_x - mw).max(header_end_x + 6.0).round();
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(mx, row_cy), mix_txt, 11.0, CtWeight::Regular, desc_fg, panel_bg);
+                } else {
+                    let rr = Rect::from_min_size(Pos2::new((right_x - 18.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+                    let rhit = rr.intersect(scroll_rect);
+                    let rresp = if rhit.is_positive() {
+                        Some(
+                            ui.interact(
+                                rhit,
+                                egui::Id::NULL.with(("ed_audio_sec_rst", 1usize)),
+                                if checked { Sense::click() } else { Sense::hover() },
+                            )
+                            .on_hover_text("Reset"),
+                        )
+                    } else {
+                        None
+                    };
+                    let rtint = if checked && rresp.as_ref().is_some_and(egui::Response::hovered) {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::WHITE
+                    } else if checked {
+                        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
+                    };
+                    ui.painter().image(editor_icons.insp_reset.id(), rr, uv, rtint);
+                    if checked && rresp.is_some_and(|r| r.clicked()) {
+                        let _ = state.reset_selected_clip_audio_translator();
+                    }
+                }
+
+                // Click title/diamond/caret (excluding `?` help icon) to fold/unfold.
+                let fold_left = Rect::from_min_max(
+                    Pos2::new(cr.max.x + 6.0, sec_div_y + 14.0),
+                    Pos2::new(if is_audio_clip { header_end_x + 6.0 } else { title_end_x + 4.0 }, sec_div_y + 40.0),
+                )
+                .intersect(scroll_rect);
+                let mut fold_clicked = false;
+                if fold_left.is_positive() {
+                    let fr = ui.interact(fold_left, egui::Id::NULL.with("ed_audio_fold_vtrans_l"), Sense::click());
+                    if fr.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    fold_clicked |= fr.clicked();
+                }
+                if !is_audio_clip {
+                    let fold_right = Rect::from_min_max(
+                        Pos2::new(help_r.max.x + 3.0, sec_div_y + 14.0),
+                        Pos2::new(header_end_x + 6.0, sec_div_y + 40.0),
+                    )
+                    .intersect(scroll_rect);
+                    if fold_right.is_positive() {
+                        let fr = ui.interact(fold_right, egui::Id::NULL.with("ed_audio_fold_vtrans_r"), Sense::click());
+                        if fr.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        fold_clicked |= fr.clicked();
+                    }
+                }
+                if fold_clicked {
+                    ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, !vtrans_exp));
+                }
+
+                if vtrans_exp {
+                    y = sec_div_y + 48.0;
+                    let body_fb = render_video_translator_body(
+                        ui,
+                        scroll_rect,
+                        state,
+                        is_audio_clip,
+                        audio_translator_progress_pct.is_some(),
+                        left_x,
+                        right_x,
+                        content_w,
+                        &mut y,
+                        panel_bg,
+                        editor_icons,
+                        cleartype_text,
+                        uv,
+                    );
+                    feedback.apply_audio_translator |= body_fb.apply_audio_translator;
+                    feedback.open_credits_usage |= body_fb.open_credits_usage;
+                } else {
+                    y = sec_div_y + 54.0;
+                }
+                continue;
+            }
             let row_cy = (y + 23.0).round();
             let cid = egui::Id::NULL.with(("ed_audio_sec_chk", idx));
             let prev_checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
@@ -1305,7 +1499,7 @@ fn render_audio_basic_scroll_body(
                     }
                 }
             }
-            if idx == 1 || idx == 3 || idx == 4 {
+            if idx == 3 || idx == 4 {
                 let fold_hit = Rect::from_min_size(Pos2::new(cr.max.x + 6.0, y + 6.0), Vec2::new(140.0, 34.0)).intersect(scroll_rect);
                 if fold_hit.is_positive() {
                     let fr = ui.interact(fold_hit, egui::Id::NULL.with(("ed_audio_fold", idx)), Sense::click());
@@ -1313,9 +1507,7 @@ fn render_audio_basic_scroll_body(
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if fr.clicked() {
-                        if idx == 1 {
-                            ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, !vtrans_exp));
-                        } else if idx == 3 {
+                        if idx == 3 {
                             ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, !iso_exp));
                         } else {
                             ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
@@ -1323,10 +1515,7 @@ fn render_audio_basic_scroll_body(
                     }
                 }
             }
-            if idx == 1 && vtrans_exp {
-                y += 40.0;
-                render_video_translator_body(ui, scroll_rect, left_x, right_x, content_w, &mut y, panel_bg, editor_icons, cleartype_text, uv, checked);
-            } else if idx == 3 && iso_exp {
+            if idx == 3 && iso_exp {
                 y += 40.0;
                 let iso_mode_id = egui::Id::NULL.with("ed_audio_iso_mode");
                 let iso_mode = ui.ctx().data(|d| d.get_temp::<usize>(iso_mode_id)).unwrap_or(1usize);
@@ -1377,29 +1566,16 @@ fn render_audio_basic_scroll_body(
             );
         }
     });
+    feedback
 }
-
-const VIDEO_TRANSLATOR_LANGUAGES: [&str; 99] = [
-    "Detect source language", "Afrikaans", "Amharic", "Arabic", "Armenian", "Assamese",
-    "Asturian", "Azerbaijani", "Belarusian", "Bengali", "Bosnian", "Bulgarian", "Burmese",
-    "Cantonese", "Catalan", "Cebuano", "Chinese", "Chichewa", "Croatian", "Czech", "Danish",
-    "Dutch", "English", "Estonian", "Finnish", "Filipino", "Fulah", "French", "Ganda",
-    "German", "Georgian", "Greek", "Galician", "Gujarati", "Hausa", "Hebrew", "Hindi",
-    "Hungarian", "Icelandic", "Indonesian", "Igbo", "Irish", "Italian", "Japanese",
-    "Javanese", "Kabuverdianu", "Kannada", "Kazakh", "Khmer", "Korean", "Kurdish", "Kyrgyz",
-    "Luxembourgish", "Lao", "Lingala", "Lithuanian", "Luo", "Latvian", "Macedonian",
-    "Malayalam", "Mongolian", "Māori", "Marathi", "Malay", "Maltese", "Nepali", "Norwegian",
-    "Northern Sotho", "Occitan", "Odia", "Punjabi", "Persian", "Polish", "Pashto",
-    "Portuguese (Brazil)", "Romanian", "Russian", "Sindhi", "Shona", "Somali", "Serbian",
-    "Slovak", "Slovenian", "Swahili", "Swedish", "Tamil", "Tajik", "Telugu", "Thai",
-    "Turkish", "Ukrainian", "Umbundu", "Urdu", "Uzbek", "Vietnamese", "Welsh", "Wolof",
-    "Xhosa", "Zulu",
-];
 
 #[allow(clippy::too_many_arguments)]
 fn render_video_translator_body(
     ui: &mut egui::Ui,
     scroll_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    is_audio_clip: bool,
+    is_running: bool,
     left_x: f32,
     right_x: f32,
     content_w: f32,
@@ -1408,8 +1584,10 @@ fn render_video_translator_body(
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
-    enabled: bool,
-) {
+) -> AudioInspectorFeedback {
+    let mut feedback = AudioInspectorFeedback::default();
+    let snap = state.selected_clip_audio_basic_snapshot();
+    let enabled = snap.audio_translator_enabled && !snap.audio_translator_mixed;
     let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
     let fg = if enabled {
         text_primary
@@ -1418,22 +1596,37 @@ fn render_video_translator_body(
     };
     let muted_fg = Color32::from_rgb(0x88, 0x88, 0x90);
 
-    let src_id = egui::Id::NULL.with("ed_audio_vt_src");
-    let tgt_id = egui::Id::NULL.with("ed_audio_vt_tgt");
-    let ls_id = egui::Id::NULL.with("ed_audio_vt_ls");
-    let mut src_idx = ui.ctx().data(|d| d.get_temp::<usize>(src_id)).unwrap_or(0usize);
-    let mut tgt_idx = ui.ctx().data(|d| d.get_temp::<Option<usize>>(tgt_id)).flatten();
-    let mut lip_sync = ui.ctx().data(|d| d.get_temp::<bool>(ls_id)).unwrap_or(true);
+    let src_idx = snap
+        .audio_translator_source_idx
+        .min(AUDIO_TRANSLATOR_SOURCE_LANGUAGES.len() - 1);
+    let tgt_idx = snap.audio_translator_target_idx;
+    let lip_sync = snap.audio_translator_lip_sync;
 
-    // --- 1. `Language` + inline `Detect source language ∨` ---
-    let r1_cy = (*y + 11.0).round();
+    // --- 1. `Language` (`85px`) + borderless `Detect source language ∨` (`AITranslateGroup.qml:126-184`) ---
+    let r1_cy = (*y + 10.0).round();
+    let lbl_rect = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(85.0, 20.0)).intersect(scroll_rect);
+    if enabled && lbl_rect.is_positive() {
+        let lr = ui
+            .interact(lbl_rect, egui::Id::NULL.with("ed_audio_vt_lang_lbl"), Sense::click())
+            .on_hover_text("Language");
+        if lr.double_clicked() {
+            let _ = state.set_selected_clip_audio_translator_target(None);
+        }
+    }
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r1_cy), "Language", 11.0, CtWeight::Regular, fg, panel_bg);
-    let src_rect = Rect::from_min_size(Pos2::new(left_x + 76.0, *y), Vec2::new((right_x - left_x - 76.0).max(120.0), 22.0));
+
+    let src_rect = Rect::from_min_size(
+        Pos2::new((left_x + 88.0).round(), *y),
+        Vec2::new((right_x - left_x - 88.0).max(116.0), 20.0),
+    );
     let src_open_id = egui::Id::NULL.with("ed_audio_vt_src_open");
-    let mut src_open = enabled && ui.ctx().data(|d| d.get_temp::<bool>(src_open_id)).unwrap_or(false);
+    let mut src_open = enabled && !is_running && ui.ctx().data(|d| d.get_temp::<bool>(src_open_id)).unwrap_or(false);
     let shit = src_rect.intersect(scroll_rect);
-    let sresp = if enabled && shit.is_positive() {
-        Some(ui.interact(shit, egui::Id::NULL.with("ed_audio_vt_src_btn"), Sense::click()))
+    let sresp = if enabled && !is_running && shit.is_positive() {
+        Some(
+            ui.interact(shit, egui::Id::NULL.with("ed_audio_vt_src_btn"), Sense::click())
+                .on_hover_text("Original language"),
+        )
     } else {
         None
     };
@@ -1444,37 +1637,53 @@ fn render_video_translator_body(
         src_open = !src_open;
         ui.ctx().data_mut(|d| d.insert_temp(src_open_id, src_open));
     }
-    let src_lbl = VIDEO_TRANSLATOR_LANGUAGES[src_idx.min(VIDEO_TRANSLATOR_LANGUAGES.len() - 1)];
+    let src_lbl = AUDIO_TRANSLATOR_SOURCE_LANGUAGES[src_idx].name;
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(src_rect.min.x + 8.0, r1_cy),
+        Pos2::new(src_rect.min.x + 2.0, r1_cy),
         src_lbl,
         11.0,
         CtWeight::Regular,
         if src_idx == 0 { muted_fg } else { fg },
         panel_bg,
     );
-    let scx = src_rect.max.x - 10.0;
-    let cst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xC6));
+    let scx = right_x - 8.0;
+    let cst = Stroke::new(
+        1.3,
+        if enabled {
+            Color32::from_rgb(0xC0, 0xC0, 0xC6)
+        } else {
+            Color32::from_rgba_unmultiplied(0xC0, 0xC0, 0xC6, 90)
+        },
+    );
     if src_open {
         ui.painter().line_segment([Pos2::new(scx - 3.2, r1_cy + 1.5), Pos2::new(scx, r1_cy - 1.8)], cst);
         ui.painter().line_segment([Pos2::new(scx, r1_cy - 1.8), Pos2::new(scx + 3.2, r1_cy + 1.5)], cst);
-        if let Some(picked) = paint_lang_scroll_popup(ui, "ed_audio_vt_src_pop", src_rect, src_open_id, 0, Some(src_idx), text_primary, cleartype_text) {
-            src_idx = picked;
-            ui.ctx().data_mut(|d| d.insert_temp(src_id, src_idx));
+        let src_names: Vec<&str> = AUDIO_TRANSLATOR_SOURCE_LANGUAGES.iter().map(|s| s.name).collect();
+        if let Some(picked) = paint_lang_scroll_popup(
+            ui,
+            "ed_audio_vt_src_pop",
+            src_rect,
+            src_open_id,
+            &src_names,
+            Some(src_idx),
+            text_primary,
+            cleartype_text,
+        ) {
+            let _ = state.set_selected_clip_audio_translator_source(picked);
         }
     } else {
         ui.painter().line_segment([Pos2::new(scx - 3.2, r1_cy - 1.5), Pos2::new(scx, r1_cy + 1.8)], cst);
         ui.painter().line_segment([Pos2::new(scx, r1_cy + 1.8), Pos2::new(scx + 3.2, r1_cy - 1.5)], cst);
     }
-    *y += 30.0;
+    *y += 32.0;
 
-    // --- 2. Full-width `Select target language` combo ---
-    let tgt_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
+    // --- 2. Full-width `Select target language` / `Translate to <Lang>` combo (`28px`, `f_080`/`f_084`) ---
+    let tgt_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 28.0));
     let tgt_open_id = egui::Id::NULL.with("ed_audio_vt_tgt_open");
-    let mut tgt_open = enabled && ui.ctx().data(|d| d.get_temp::<bool>(tgt_open_id)).unwrap_or(false);
+    let mut tgt_open = enabled && !is_running && ui.ctx().data(|d| d.get_temp::<bool>(tgt_open_id)).unwrap_or(false);
     let thit = tgt_rect.intersect(scroll_rect);
-    let tresp = if enabled && thit.is_positive() {
+    let tresp = if enabled && !is_running && thit.is_positive() {
         Some(ui.interact(thit, egui::Id::NULL.with("ed_audio_vt_tgt_btn"), Sense::click()))
     } else {
         None
@@ -1492,7 +1701,14 @@ fn render_video_translator_body(
         Color32::from_rgb(0x33, 0x33, 0x37)
     };
     ui.painter().rect_filled(tgt_rect, CornerRadius::same(4), tbg);
-    let tgt_lbl = tgt_idx.map_or("Select target language", |i| VIDEO_TRANSLATOR_LANGUAGES[i.min(VIDEO_TRANSLATOR_LANGUAGES.len() - 1)]);
+    let tgt_owned: String;
+    let tgt_lbl: &str = match tgt_idx.and_then(|i| AUDIO_TRANSLATOR_TARGET_LANGUAGES.get(i)) {
+        Some(spec) => {
+            tgt_owned = format!("Translate to {}", spec.name);
+            &tgt_owned
+        }
+        None => "Select target language",
+    };
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(tgt_rect.min.x + 10.0, tgt_rect.center().y.round()),
@@ -1506,73 +1722,328 @@ fn render_video_translator_body(
     if tgt_open {
         ui.painter().line_segment([Pos2::new(scx - 3.2, tcy + 1.5), Pos2::new(scx, tcy - 1.8)], cst);
         ui.painter().line_segment([Pos2::new(scx, tcy - 1.8), Pos2::new(scx + 3.2, tcy + 1.5)], cst);
-        if let Some(picked) = paint_lang_scroll_popup(ui, "ed_audio_vt_tgt_pop", tgt_rect, tgt_open_id, 1, tgt_idx, text_primary, cleartype_text) {
-            tgt_idx = Some(picked);
-            ui.ctx().data_mut(|d| d.insert_temp(tgt_id, tgt_idx));
+        let tgt_names: Vec<&str> = AUDIO_TRANSLATOR_TARGET_LANGUAGES.iter().map(|s| s.name).collect();
+        if let Some(picked) = paint_lang_scroll_popup(
+            ui,
+            "ed_audio_vt_tgt_pop",
+            tgt_rect,
+            tgt_open_id,
+            &tgt_names,
+            tgt_idx,
+            text_primary,
+            cleartype_text,
+        ) {
+            let _ = state.set_selected_clip_audio_translator_target(Some(picked));
         }
     } else {
         ui.painter().line_segment([Pos2::new(scx - 3.2, tcy - 1.5), Pos2::new(scx, tcy + 1.8)], cst);
         ui.painter().line_segment([Pos2::new(scx, tcy + 1.8), Pos2::new(scx + 3.2, tcy - 1.5)], cst);
     }
-    *y += 38.0;
+    *y += 42.0;
 
-    // --- 3. `Lip sync ?` toggle ---
-    let ls_cy = (*y + 10.0).round();
-    let lsw = cleartype_text.measure_width(ui, "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
-    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ls_cy), "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
-    ui.painter().image(editor_icons.help_tip.id(), Rect::from_min_size(Pos2::new((left_x + lsw + 5.0).round(), (ls_cy - 5.0).round()), Vec2::splat(10.0)), uv, muted_fg);
-    let sw_r = Rect::from_min_size(Pos2::new((right_x - 30.0).round(), (ls_cy - 8.0).round()), Vec2::new(30.0, 16.0));
-    let swhit = sw_r.intersect(scroll_rect);
-    let swresp = if enabled && swhit.is_positive() {
-        Some(ui.interact(swhit, egui::Id::NULL.with("ed_audio_vt_ls_sw"), Sense::click()))
-    } else {
-        None
-    };
-    if swresp.as_ref().is_some_and(egui::Response::hovered) {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    // --- 3. `Lip sync ?` switch (ONLY on Video clips per `AITranslateGroup.qml:273`) ---
+    if !is_audio_clip {
+        let ls_cy = (*y + 10.0).round();
+        let lsw = cleartype_text.measure_width(ui, "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ls_cy), "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
+        let help_r = Rect::from_min_size(Pos2::new((left_x + lsw + 5.0).round(), (ls_cy - 5.0).round()), Vec2::splat(10.0));
+        let hhit = help_r.expand(2.0).intersect(scroll_rect);
+        if hhit.is_positive() {
+            let _ = ui
+                .interact(hhit, egui::Id::NULL.with("ed_audio_vt_ls_help"), Sense::hover())
+                .on_hover_text("You can turn off lip sync if there's no face in your video");
+        }
+        ui.painter().image(editor_icons.help_tip.id(), help_r, uv, muted_fg);
+        let sw_r = Rect::from_min_size(Pos2::new((right_x - 30.0).round(), (ls_cy - 8.0).round()), Vec2::new(30.0, 16.0));
+        let swhit = sw_r.intersect(scroll_rect);
+        let swresp = if enabled && !is_running && swhit.is_positive() {
+            Some(ui.interact(swhit, egui::Id::NULL.with("ed_audio_vt_ls_sw"), Sense::click()))
+        } else {
+            None
+        };
+        if swresp.as_ref().is_some_and(egui::Response::hovered) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().rect_filled(
+            sw_r,
+            CornerRadius::same(8),
+            if lip_sync { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x4A, 0x4A, 0x50) },
+        );
+        ui.painter().circle_filled(
+            Pos2::new(if lip_sync { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y),
+            5.5,
+            Color32::WHITE,
+        );
+        if swresp.is_some_and(|r| r.clicked()) {
+            let _ = state.set_selected_clip_audio_translator_lip_sync(!lip_sync);
+        }
+        *y += 34.0;
     }
-    ui.painter().rect_filled(sw_r, CornerRadius::same(8), if lip_sync { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x4A, 0x4A, 0x50) });
-    ui.painter().circle_filled(Pos2::new(if lip_sync { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y), 5.5, Color32::WHITE);
-    if swresp.is_some_and(|r| r.clicked()) {
-        lip_sync = !lip_sync;
-        ui.ctx().data_mut(|d| d.insert_temp(ls_id, lip_sync));
-    }
-    *y += 30.0;
 
-    // --- 4. Credits row: `Estimated credits needed ✦ 0 69 ⓘ` ... `Credits left 500 >` ---
-    let cred_cy = (*y + 10.0).round();
+    // --- 4. Credits bar (`AITranslateGroup.qml:319-330`, `f_084`/`f_100`/`f_115`):
+    //        `Estimated credits needed ✦ <N> (i)` ... `Credits left <M> >` ---
+    let cred_cy = (*y + 7.0).round();
     let est = "Estimated credits needed";
     let est_w = cleartype_text.measure_width(ui, est, 11.0, CtWeight::Regular, fg, panel_bg);
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cred_cy), est, 11.0, CtWeight::Regular, fg, panel_bg);
     let sp_x = (left_x + est_w + 10.0).round();
     paint_four_point_sparkle(ui.painter(), Pos2::new(sp_x, cred_cy), 4.5, rgb(EditorPalette::BRAND_CYAN));
-    cleartype_text.paint_left_center_w(ui, Pos2::new(sp_x + 8.0, cred_cy), "0", 11.0, CtWeight::Regular, fg, panel_bg);
-    let ox = sp_x + 20.0;
-    cleartype_text.paint_left_center_w(ui, Pos2::new(ox, cred_cy), "69", 11.0, CtWeight::Regular, Color32::from_rgb(0x78, 0x78, 0x80), panel_bg);
-    ui.painter().line_segment([Pos2::new(ox - 1.0, cred_cy), Pos2::new(ox + 13.0, cred_cy)], Stroke::new(1.0, Color32::from_rgb(0x78, 0x78, 0x80)));
-    ui.painter().image(editor_icons.help_tip.id(), Rect::from_min_size(Pos2::new(ox + 18.0, (cred_cy - 5.0).round()), Vec2::splat(10.0)), uv, muted_fg);
+    let cost_str = snap.audio_translator_estimated_credits.to_string();
+    let cost_w = cleartype_text.measure_width(ui, &cost_str, 11.0, CtWeight::Regular, fg, panel_bg);
+    cleartype_text.paint_left_center_w(ui, Pos2::new(sp_x + 8.0, cred_cy), &cost_str, 11.0, CtWeight::Regular, fg, panel_bg);
+    let info_r = Rect::from_min_size(Pos2::new((sp_x + 12.0 + cost_w).round(), (cred_cy - 5.0).round()), Vec2::splat(10.0));
+    let info_hit = info_r.expand(2.0).intersect(scroll_rect);
+    if info_hit.is_positive() {
+        let _ = ui
+            .interact(info_hit, egui::Id::NULL.with("ed_audio_vt_cred_info"), Sense::hover())
+            .on_hover_text("2 credits per second of audio");
+    }
+    ui.painter().image(editor_icons.help_tip.id(), info_r, uv, muted_fg);
 
-    let cr_txt = "Credits left 500 >";
-    let cr_w = cleartype_text.measure_width(ui, cr_txt, 11.0, CtWeight::Regular, muted_fg, panel_bg);
-    cleartype_text.paint_left_center_w(ui, Pos2::new((right_x - cr_w).round(), cred_cy), cr_txt, 11.0, CtWeight::Regular, muted_fg, panel_bg);
-    *y += 26.0;
+    let cr_txt = format!("Credits left {} >", state.credits_balance);
+    let cr_w = cleartype_text.measure_width(ui, &cr_txt, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+    let cr_rect = Rect::from_min_size(Pos2::new((right_x - cr_w).round(), (cred_cy - 8.0).round()), Vec2::new(cr_w, 16.0));
+    let cr_hit = cr_rect.intersect(scroll_rect);
+    let cr_resp = if cr_hit.is_positive() {
+        Some(ui.interact(cr_hit, egui::Id::NULL.with("ed_audio_vt_cred_left"), Sense::click()))
+    } else {
+        None
+    };
+    let cr_fg = if cr_resp.as_ref().is_some_and(egui::Response::hovered) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        text_primary
+    } else {
+        muted_fg
+    };
+    cleartype_text.paint_left_center_w(ui, Pos2::new(cr_rect.min.x, cred_cy), &cr_txt, 11.0, CtWeight::Regular, cr_fg, panel_bg);
+    if cr_resp.is_some_and(|r| r.clicked()) {
+        feedback.open_credits_usage = true;
+    }
+    *y += 28.0;
 
-    // --- 5. `Apply` button ---
-    let btn_w = 76.0;
-    let btn_r = Rect::from_min_size(Pos2::new((right_x - btn_w).round(), y.round()), Vec2::new(btn_w, 26.0));
-    let can_apply = enabled && tgt_idx.is_some();
-    let bbg = if can_apply { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x2C, 0x2C, 0x32) };
+    // --- 5. `Apply` button (`AITranslateGroup.qml:398-420`, `72×24`, bright cyan when ready,
+    //        muted teal while running/applied per `f_084`/`f_100`/`f_115`) ---
+    let btn_w = 72.0;
+    let btn_h = 24.0;
+    let btn_r = Rect::from_min_size(Pos2::new((right_x - btn_w).round(), y.round()), Vec2::new(btn_w, btn_h));
+    let can_apply = enabled && snap.audio_translator_allow_apply && !is_running;
+    let bhit = btn_r.intersect(scroll_rect);
+    let bresp = if can_apply && bhit.is_positive() {
+        Some(ui.interact(bhit, egui::Id::NULL.with("ed_audio_vt_apply_btn"), Sense::click()))
+    } else {
+        None
+    };
+    let bbg = if can_apply {
+        if bresp.as_ref().is_some_and(egui::Response::hovered) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x18, 0xD2, 0xDE)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        }
+    } else if enabled {
+        Color32::from_rgb(0x1B, 0x3D, 0x41)
+    } else {
+        Color32::from_rgb(0x2C, 0x2C, 0x32)
+    };
+    let bfg = if can_apply {
+        Color32::from_rgb(0x10, 0x10, 0x12)
+    } else if enabled {
+        Color32::from_rgb(0x52, 0x7A, 0x7E)
+    } else {
+        Color32::from_rgb(0x64, 0x64, 0x6C)
+    };
     ui.painter().rect_filled(btn_r, CornerRadius::same(4), bbg);
-    cleartype_text.paint_center_w(
-        ui,
-        btn_r.center(),
-        "Apply",
-        11.0,
-        CtWeight::Medium,
-        if can_apply { Color32::from_rgb(0x10, 0x10, 0x12) } else { Color32::from_rgb(0x64, 0x64, 0x6C) },
-        bbg,
+    cleartype_text.paint_center_w(ui, btn_r.center(), "Apply", 11.0, CtWeight::Medium, bfg, bbg);
+    if bresp.is_some_and(|r| r.clicked()) {
+        feedback.apply_audio_translator = true;
+    }
+    *y += 38.0;
+    feedback
+}
+
+/// Renders CapCut 10.0's `"Credits will be consumed"` confirmation modal (`f_090.png`) before
+/// starting `Audio translator` / `Video translator`. Returns `Some(true)` on Apply, `Some(false)`
+/// on Cancel/Escape, and `None` while still open.
+pub fn show_audio_translator_credits_modal(
+    ui: &mut egui::Ui,
+    full_rect: Rect,
+    credits_needed: u32,
+    credits_left: u32,
+    dont_ask_again: &mut bool,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> Option<bool> {
+    let mut decision = None;
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+    egui::Area::new(egui::Id::NULL.with("ed_audio_vt_credits_modal"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(full_rect.min)
+        .show(ui.ctx(), |ui| {
+            let (bg_rect, _) = ui.allocate_exact_size(full_rect.size(), Sense::click());
+            ui.painter().rect_filled(
+                bg_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            );
+
+            let dlg_w = 332.0;
+            let dlg_h = 158.0;
+            let dlg_rect = Rect::from_center_size(full_rect.center().round(), Vec2::new(dlg_w, dlg_h));
+            let dlg_bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+            ui.painter().rect_filled(
+                dlg_rect.translate(Vec2::new(0.0, 6.0)),
+                CornerRadius::same(10),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+            );
+            ui.painter().rect_filled(dlg_rect, CornerRadius::same(8), dlg_bg);
+            ui.painter().rect_stroke(
+                dlg_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)),
+                eframe::egui::StrokeKind::Inside,
+            );
+
+            let pad_x = dlg_rect.min.x + 20.0;
+            let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+            let muted = Color32::from_rgb(0x9E, 0x9E, 0xA6);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(pad_x, dlg_rect.min.y + 30.0),
+                "Credits will be consumed",
+                15.0,
+                CtWeight::SemiBold,
+                text_primary,
+                dlg_bg,
+            );
+
+            // Exact CapCut 10.0 `f_090.png` copy wrapped neatly inside dialog width.
+            let body = format!(
+                "Applying  will consume {credits_needed} credit.You have {credits_left} credit left."
+            );
+            let (l1, l2) = wrap_two_lines(ui, cleartype_text, &body, 11.5, dlg_w - 40.0, dlg_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(pad_x, dlg_rect.min.y + 58.0),
+                &l1,
+                11.5,
+                CtWeight::Regular,
+                muted,
+                dlg_bg,
+            );
+            if let Some(second) = l2 {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(pad_x, dlg_rect.min.y + 74.0),
+                    &second,
+                    11.5,
+                    CtWeight::Regular,
+                    muted,
+                    dlg_bg,
+                );
+            }
+
+            // Bottom row: `[ ] Don't ask again` ... `[Apply]` `[Cancel]`
+            let row_cy = (dlg_rect.max.y - 30.0).round();
+            let chk_r = Rect::from_min_size(Pos2::new(pad_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
+            let chk_hit = Rect::from_min_size(Pos2::new(pad_x - 2.0, row_cy - 10.0), Vec2::new(124.0, 20.0));
+            let cresp = ui.interact(chk_hit, egui::Id::NULL.with("ed_audio_vt_dont_ask"), Sense::click());
+            if cresp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if cresp.clicked() {
+                *dont_ask_again = !*dont_ask_again;
+            }
+            if *dont_ask_again {
+                ui.painter().rect_filled(chk_r, CornerRadius::same(2), rgb(EditorPalette::BRAND_CYAN));
+                let st = Stroke::new(1.5, Color32::from_rgb(0x10, 0x10, 0x12));
+                ui.painter().line_segment([Pos2::new(chk_r.min.x + 2.8, chk_r.center().y), Pos2::new(chk_r.min.x + 5.2, chk_r.max.y - 3.0)], st);
+                ui.painter().line_segment([Pos2::new(chk_r.min.x + 5.2, chk_r.max.y - 3.0), Pos2::new(chk_r.max.x - 2.6, chk_r.min.y + 3.0)], st);
+            } else {
+                ui.painter().rect_filled(chk_r, CornerRadius::same(2), Color32::from_rgb(0x3B, 0x3B, 0x42));
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(chk_r.max.x + 7.0, row_cy),
+                "Don't ask again",
+                11.5,
+                CtWeight::Regular,
+                text_primary,
+                dlg_bg,
+            );
+
+            let btn_w = 76.0;
+            let btn_h = 28.0;
+            let cancel_r = Rect::from_min_size(
+                Pos2::new(dlg_rect.max.x - 20.0 - btn_w, (row_cy - btn_h * 0.5).round()),
+                Vec2::new(btn_w, btn_h),
+            );
+            let apply_r = Rect::from_min_size(
+                Pos2::new(cancel_r.min.x - 8.0 - btn_w, cancel_r.min.y),
+                Vec2::new(btn_w, btn_h),
+            );
+
+            let aresp = ui.interact(apply_r, egui::Id::NULL.with("ed_audio_vt_modal_apply"), Sense::click());
+            let abg = if aresp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x18, 0xD2, 0xDE)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(apply_r, CornerRadius::same(5), abg);
+            cleartype_text.paint_center_w(ui, apply_r.center(), "Apply", 11.5, CtWeight::Medium, Color32::from_rgb(0x10, 0x10, 0x12), abg);
+
+            let kresp = ui.interact(cancel_r, egui::Id::NULL.with("ed_audio_vt_modal_cancel"), Sense::click());
+            let kbg = if kresp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x4A, 0x4A, 0x52)
+            } else {
+                Color32::from_rgb(0x3C, 0x3C, 0x42)
+            };
+            ui.painter().rect_filled(cancel_r, CornerRadius::same(5), kbg);
+            cleartype_text.paint_center_w(ui, cancel_r.center(), "Cancel", 11.5, CtWeight::Medium, text_primary, kbg);
+
+            if aresp.clicked() || enter {
+                decision = Some(true);
+            } else if kresp.clicked() || esc {
+                decision = Some(false);
+            }
+        });
+    decision
+}
+
+/// Paints CapCut 10.0's floating white `"Translation completed"` toast capsule (`f_115.png`)
+/// centered above the Timeline workspace.
+pub fn paint_audio_translator_completed_toast(
+    ui: &mut egui::Ui,
+    timeline_rect: Rect,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let label = "Translation completed";
+    let pill_bg = Color32::WHITE;
+    let pill_fg = Color32::from_rgb(0x18, 0x18, 0x1C);
+    let tw = cleartype_text.measure_width(ui, label, 12.0, CtWeight::Medium, pill_fg, pill_bg);
+    let pill_w = (tw + 36.0).round();
+    let pill_h = 34.0;
+    let center = Pos2::new(
+        timeline_rect.center().x.round(),
+        (timeline_rect.min.y + 84.0).round(),
     );
-    *y += 40.0;
+    let pill_r = Rect::from_center_size(center, Vec2::new(pill_w, pill_h));
+    egui::Area::new(egui::Id::NULL.with("ed_audio_vt_done_toast"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pill_r.min)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(pill_r.size(), Sense::hover());
+            ui.painter().rect_filled(
+                rect.translate(Vec2::new(0.0, 4.0)),
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 68),
+            );
+            ui.painter().rect_filled(rect, CornerRadius::same(8), pill_bg);
+            cleartype_text.paint_center_w(ui, rect.center(), label, 12.0, CtWeight::Medium, pill_fg, pill_bg);
+        });
 }
 
 fn paint_lang_scroll_popup(
@@ -1580,7 +2051,7 @@ fn paint_lang_scroll_popup(
     id: &str,
     anchor: Rect,
     open_id: egui::Id,
-    start_idx: usize,
+    items: &[&str],
     selected: Option<usize>,
     text_primary: Color32,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1588,7 +2059,7 @@ fn paint_lang_scroll_popup(
     let mut picked = None;
     let screen = ui.ctx().content_rect();
     let pw = anchor.width().max(200.0);
-    let ph = 316.0;
+    let ph = ((items.len() as f32) * 30.0 + 14.0).min(316.0);
     let py = if anchor.max.y + 4.0 + ph <= screen.max.y - 8.0 {
         anchor.max.y + 4.0
     } else {
@@ -1615,7 +2086,7 @@ fn paint_lang_scroll_popup(
             let inner = rect.shrink2(Vec2::new(4.0, 6.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                 egui::ScrollArea::vertical().max_height(inner.height()).show(ui, |ui| {
-                    for (idx, &lang) in VIDEO_TRANSLATOR_LANGUAGES.iter().enumerate().skip(start_idx) {
+                    for (idx, &lang) in items.iter().enumerate() {
                         let (ir, iresp) = ui.allocate_exact_size(Vec2::new(inner.width() - 8.0, 30.0), Sense::click());
                         let ibg = if iresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3174,7 +3645,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3330,7 +3801,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3510,7 +3981,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, prog, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, prog, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3637,7 +4108,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, enh_prog, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, enh_prog, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3860,7 +4331,7 @@ mod tests {
             raw.time = Some(t);
             raw.events = events;
             let mut out = ctx.run_ui(raw, |ui| {
-                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, &icons, ct);
+                show_audio_inspector_panel(ui, panel_rect, st, scroll_y, None, None, None, &icons, ct);
             });
             out.textures_delta.clear();
             out.shapes
@@ -3932,5 +4403,157 @@ mod tests {
             st.selected_clip_audio_basic_snapshot().reduce_noise,
             "clicking Reduce noise checkbox must enable reduce_noise on selected clip"
         );
+    }
+
+    #[test]
+    fn capcut_10_audio_translator_ui_apply_credits_modal_and_toast() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("AudioTranslatorUi", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "C:/tmp/saham.wav".to_owned(),
+            "Extracted20261223-1".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            46.7,
+            0,
+            0,
+            0.0,
+            "06:40:00".to_owned(),
+        );
+        let _ = st.add_media_to_timeline_on_track(
+            mid,
+            0.0,
+            1.0,
+            timeline::track::audio_track_index(0),
+            0.0,
+            false,
+            "06:40:01".to_owned(),
+        );
+        assert!(st.set_selected_clip_audio_translator_enabled(true));
+        assert!(st.set_selected_clip_audio_translator_target(Some(0))); // Arabic
+
+        let mut scroll_y = 200.0_f32;
+        let panel_rect = Rect::from_min_size(Pos2::new(488.0, 44.0), Vec2::new(368.0, 620.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 760.0));
+
+        // 1. Render Audio translator expanded with Arabic target -> bright cyan Apply rect rendered.
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(0.0);
+        let mut fb_idle = AudioInspectorFeedback::default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            fb_idle = show_audio_inspector_panel(
+                ui,
+                panel_rect,
+                &mut st,
+                &mut scroll_y,
+                None,
+                None,
+                None,
+                &icons,
+                &mut ct,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!fb_idle.apply_audio_translator);
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        let apply_rect = out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(rs)
+                    if rs.fill == cyan && (rs.rect.width() - 72.0).abs() <= 1.0 && (rs.rect.height() - 24.0).abs() <= 1.0 =>
+                {
+                    Some(rs.rect)
+                }
+                _ => None,
+            })
+            .expect("enabled Apply button (72x24 cyan) must render when target language is selected");
+
+        // 2. Click enabled Apply button -> emits `apply_audio_translator = true`.
+        let click_pt = apply_rect.center();
+        let mut raw_p = egui::RawInput::default();
+        raw_p.screen_rect = Some(screen);
+        raw_p.time = Some(0.05);
+        raw_p.events = vec![
+            egui::Event::PointerMoved(click_pt),
+            egui::Event::PointerButton {
+                pos: click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut out_p = ctx.run_ui(raw_p, |ui| {
+            let _ = show_audio_inspector_panel(
+                ui,
+                panel_rect,
+                &mut st,
+                &mut scroll_y,
+                None,
+                None,
+                None,
+                &icons,
+                &mut ct,
+            );
+        });
+        out_p.textures_delta.clear();
+
+        let mut raw_r = egui::RawInput::default();
+        raw_r.screen_rect = Some(screen);
+        raw_r.time = Some(0.10);
+        raw_r.events = vec![
+            egui::Event::PointerMoved(click_pt),
+            egui::Event::PointerButton {
+                pos: click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut fb_clicked = AudioInspectorFeedback::default();
+        let mut out_r = ctx.run_ui(raw_r, |ui| {
+            fb_clicked = show_audio_inspector_panel(
+                ui,
+                panel_rect,
+                &mut st,
+                &mut scroll_y,
+                None,
+                None,
+                None,
+                &icons,
+                &mut ct,
+            );
+        });
+        out_r.textures_delta.clear();
+        assert!(
+            fb_clicked.apply_audio_translator,
+            "clicking Apply button must trigger apply_audio_translator feedback"
+        );
+
+        // 3. Credits confirmation modal accepts Enter -> `Some(true)`, and completed white toast renders cleanly.
+        let mut dont_ask = false;
+        let mut decision = None;
+        let mut raw_m = egui::RawInput::default();
+        raw_m.screen_rect = Some(screen);
+        raw_m.time = Some(0.20);
+        raw_m.events = vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let mut out_m = ctx.run_ui(raw_m, |ui| {
+            decision = show_audio_translator_credits_modal(ui, screen, 93, 500, &mut dont_ask, &mut ct);
+            paint_audio_translator_completed_toast(
+                ui,
+                Rect::from_min_max(Pos2::new(0.0, 420.0), Pos2::new(900.0, 760.0)),
+                &mut ct,
+            );
+        });
+        out_m.textures_delta.clear();
+        assert_eq!(decision, Some(true));
     }
 }
