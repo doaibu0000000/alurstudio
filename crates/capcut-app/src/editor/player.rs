@@ -566,6 +566,7 @@ enum TaskCenterCancelTarget {
     EnhanceQuality(u64),
     AutoRemoval(u64),
     EnhanceVoice(u64),
+    AudioTranslator(u64),
 }
 
 /// One live background row shown in CapCut 10.0 `TaskCenterPanel.qml`.
@@ -881,6 +882,9 @@ fn show_player_task_center_header(
                             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_enhance_voice", cid))
                             }
+                            TaskCenterCancelTarget::AudioTranslator(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_audio_translator", cid))
+                            }
                         };
                         let close_resp = ui
                             .interact(close_rect.expand(4.0), btn_id, Sense::click())
@@ -966,12 +970,16 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                 super::enhance_voice_worker::cancel_enhance_voice_for_clip(cid, state, ui_state);
             }
+            TaskCenterCancelTarget::AudioTranslator(cid) => {
+                super::audio_translator_worker::cancel_audio_translator_for_clip(ui_state, cid);
+            }
         }
         if ui_state.stabilize_progress_pct.is_empty()
             && ui_state.enhance_quality_progress.is_empty()
             && ui_state.auto_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
             && ui_state.enhance_voice_progress.is_empty()
+            && ui_state.audio_translator_progress.is_empty()
         {
             ui_state.task_center_popup_open = false;
         }
@@ -1064,6 +1072,19 @@ pub(super) fn show_player_panel(
             tc_tasks.push(TaskCenterRunningEntry {
                 cancel: Some(TaskCenterCancelTarget::EnhanceVoice(cid)),
                 name: "Enhance voice".to_owned(),
+                pct: p,
+                desc: format!("{p:.1}%"),
+            });
+        }
+    }
+    let mut at_ids: Vec<u64> = ui_state.audio_translator_progress.keys().copied().collect();
+    at_ids.sort_unstable();
+    for cid in at_ids {
+        if let Some(&pct) = ui_state.audio_translator_progress.get(&cid) {
+            let p = pct.clamp(0.0, 100.0);
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::AudioTranslator(cid)),
+                name: "Audio translator".to_owned(),
                 pct: p,
                 desc: format!("{p:.1}%"),
             });

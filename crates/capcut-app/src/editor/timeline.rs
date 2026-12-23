@@ -5897,6 +5897,29 @@ pub(super) fn paint_timeline_clip(
                     }
                 }
             }
+            // CapCut 10.0 `VECreator.dll` (`0x9478c5e`, `f_115.png`): when `Audio translator`
+            // has completed on this clip, render target language pill (e.g. `"Arabic"`) directly
+            // BEFORE (left of) the clip filename pill.
+            if let Some(lang_lbl) = clip.audio_translator_applied_target_label() {
+                if cursor_x < vis_head.max.x {
+                    let lw = cleartype_text.measure_width(ui, lang_lbl, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let lang_pill = Rect::from_min_size(
+                        Pos2::new(cursor_x, pill_y),
+                        Vec2::new((lw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(lang_pill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(lang_pill.min.x + 2.0, lang_pill.center().y.round()),
+                        lang_lbl,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    cursor_x = (lang_pill.max.x + 4.0).round();
+                }
+            }
             if cursor_x < vis_head.max.x {
                 // `MainTimeLineSegmentIconLabel.qml` L26, L80 (`spacing: 2`, `width: implicitWidth + 4`).
                 let name_pill = Rect::from_min_size(
@@ -5914,7 +5937,26 @@ pub(super) fn paint_timeline_clip(
                     pill_bg,
                 );
                 let tc_x = (name_pill.max.x + 4.0).round();
-                if let Some(&enh_pct) = ui_state
+                if ui_state.audio_translator_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
+                    // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_100.png`):
+                    // `"Applying Audio translator..."` rendered immediately right of the clip filename.
+                    let at_txt = "Applying Audio translator...";
+                    let aw = cleartype_text.measure_width(ui, at_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let apill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((aw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(apill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(apill.min.x + 2.0, apill.center().y.round()),
+                        at_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                } else if let Some(&enh_pct) = ui_state
                     .enhance_voice_progress
                     .get(&clip.id)
                     .filter(|_| tc_x < vis_head.max.x)
@@ -6040,26 +6082,36 @@ pub(super) fn paint_timeline_clip(
             // then overlays the curved black `QEasingCurve::OutQuad` (`0.80` alpha) fade mask on top.
             let dynamic_vol_kf = ab.basic_enabled && !ab.volume_keyframes.is_empty();
             let constant_gain = clip.effective_waveform_gain_at(clip.start_secs);
-            let processed_peaks = if clip.quick_tools.reduce_noise {
-                let rn_sig = clip.reduce_noise_signature(&asset.path);
-                ui_state
-                    .reduce_noise_waveforms
-                    .get(&rn_sig)
-                    .filter(|p| !p.is_empty())
-            } else {
-                None
-            }
-            .or_else(|| {
-                if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
-                    let sig = clip.enhance_voice_signature(&asset.path);
+            let processed_peaks = clip
+                .audio_translator_signature(&asset.path)
+                .and_then(|at_sig| {
                     ui_state
-                        .enhance_voice_waveforms
-                        .get(&sig)
+                        .audio_translator_waveforms
+                        .get(&at_sig)
                         .filter(|p| !p.is_empty())
-                } else {
-                    None
-                }
-            });
+                })
+                .or_else(|| {
+                    if clip.quick_tools.reduce_noise {
+                        let rn_sig = clip.reduce_noise_signature(&asset.path);
+                        ui_state
+                            .reduce_noise_waveforms
+                            .get(&rn_sig)
+                            .filter(|p| !p.is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if clip.quick_tools.enhance_voice && clip.active_enhance_voice_filter().is_some() {
+                        let sig = clip.enhance_voice_signature(&asset.path);
+                        ui_state
+                            .enhance_voice_waveforms
+                            .get(&sig)
+                            .filter(|p| !p.is_empty())
+                    } else {
+                        None
+                    }
+                });
             let peaks_source = processed_peaks
                 .map(|p| (p, true))
                 .or_else(|| {
