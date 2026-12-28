@@ -33825,6 +33825,7 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
                 win,
                 30.0,
                 30.0,
+                None,
                 &mut st,
                 &mut ui_st,
                 &mut ct,
@@ -33926,6 +33927,7 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
             win,
             30.0,
             30.0,
+            None,
             &mut st,
             &mut ui_st,
             &mut ct,
@@ -34038,6 +34040,71 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
         "Dragging ruler marker must NEVER move the committed white playhead"
     );
 
+    // Release primary drag, then verify TimeMarkEditDialog Row 2 horizontal drag scrubs timecode
+    // live while keeping dialog `anchor_pin` rock-steady (`v2_21` -> `v2_22`) and NOT showing a
+    // stray yellow Preview Axis!
+    let mut drag_rel_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    drag_rel_in.events.push(egui::Event::PointerButton {
+        pos: dragged_pt,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_dr = ctx.run_ui(drag_rel_in, |ui| {
+        marker_ui::update_active_marker_drag(ui, 30.0, &mut st, &mut ui_st);
+    });
+    out_dr.textures_delta.clear();
+
+    let fixed_anchor = Pos2::new(490.0, ruler_clip.max.y - 11.0);
+    ui_st.marker_ui.open_edit_dialog(&st, ruler_mid, fixed_anchor, 30.0);
+    // Dialog top-left is `(490 - 175 = 315, fixed_anchor.y - 160)`; Row 2 sits at `y = dlg_y + 46..68`.
+    let dlg_x = 315.0;
+    let dlg_y = (fixed_anchor.y - 160.0).round();
+    let row2_pt = Pos2::new(dlg_x + 120.0, dlg_y + 57.0);
+    let mut r2_press = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    r2_press.events.push(egui::Event::PointerMoved(row2_pt));
+    r2_press.events.push(egui::Event::PointerButton {
+        pos: row2_pt,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_r2p = ctx.run_ui(r2_press, |ui| {
+        marker_ui::show_marker_floating_overlays(ui, win, 30.0, 30.0, None, &mut st, &mut ui_st, &mut ct);
+    });
+    out_r2p.textures_delta.clear();
+
+    let mut r2_drag = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    r2_drag
+        .events
+        .push(egui::Event::PointerMoved(Pos2::new(row2_pt.x + 30.0, row2_pt.y)));
+    let mut out_r2d = ctx.run_ui(r2_drag, |ui| {
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(ui, ruler_clip, 160.0, 30.0, 30.0, &mut st, &mut ui_st);
+        marker_ui::show_marker_floating_overlays(ui, win, 30.0, 30.0, None, &mut st, &mut ui_st, &mut ct);
+    });
+    out_r2d.textures_delta.clear();
+    let dlg_after = ui_st
+        .marker_ui
+        .edit_dialog
+        .as_ref()
+        .expect("TimeMarkEditDialog must stay open during Row 2 horizontal drag");
+    assert_eq!(
+        dlg_after.anchor_pin, fixed_anchor,
+        "TimeMarkEditDialog must NOT slide away under cursor while scrubbing Row 2"
+    );
+    assert_eq!(dlg_after.time_buf, "00:00:12:00");
+    assert!(ui_st.marker_ui.active_drag_preview_secs().is_none());
+
     // Also render right-click clip marker context menu cleanly.
     ui_st.marker_ui.close_popups();
     ui_st.marker_ui.context_menu = Some(marker_ui::MarkerContextMenuState {
@@ -34058,6 +34125,7 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
                 win,
                 30.0,
                 30.0,
+                None,
                 &mut st,
                 &mut ui_st,
                 &mut ct,

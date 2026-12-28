@@ -1990,6 +1990,7 @@ pub(super) fn show_timeline_panel(
         ui.ctx().content_rect(),
         px_per_sec,
         f64::from(timeline_fps),
+        Some(&editor_icons.cursor_split_h),
         state,
         ui_state,
         cleartype_text,

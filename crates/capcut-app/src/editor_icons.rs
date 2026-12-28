@@ -332,6 +332,7 @@ pub struct EditorIconTextures {
     pub cursor_drag_copy: egui::CustomCursorImage,
     pub cursor_drag_forbidden: egui::CustomCursorImage,
     pub cursor_split_cut: egui::CustomCursorImage,
+    pub cursor_split_h: egui::CustomCursorImage,
     pub cursor_select_leftward: egui::CustomCursorImage,
     pub cursor_select_rightward: egui::CustomCursorImage,
 }
@@ -718,6 +719,8 @@ impl EditorIconTextures {
             // - Select leftward (`ForwardSelect`): `forwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(4, 8)`.
             // - Select rightward (`BackwardSelect`): `backwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(19, 8)`.
             cursor_split_cut: build_custom_cursor(21.0, 21.0, 21, 21, 0.0, 8.0, ppp, false, OPS_CURSOR_SPLIT_CUT),
+            // CapCut 10.1 `TimeMarkEditDialog.qml:209` (`cursorShape: Qt.SplitHCursor`, `←||→` double-bar):
+            cursor_split_h: build_split_h_cursor(ppp),
             cursor_select_leftward: build_custom_cursor(24.0, 24.0, 24, 24, 4.0, 8.0, ppp, false, OPS_CURSOR_SELECT_LEFTWARD),
             cursor_select_rightward: build_custom_cursor(24.0, 24.0, 24, 24, 19.0, 8.0, ppp, false, OPS_CURSOR_SELECT_RIGHTWARD),
         }
@@ -1092,6 +1095,58 @@ fn stamp_drag_copy_plus_badge(rgba: &mut [u8], w: usize, h: usize, arrow_max_x: 
             let off = ((by + ly) * w + (bx + lx)) * 4;
             rgba[off..off + 4].copy_from_slice(&px);
         }
+    }
+}
+
+/// Builds the exact CapCut `10.1` / Qt `Qt.SplitHCursor` (`←||→` `23×19` double-vertical-bar
+/// horizontal scrub cursor verified 1:1 from `TimeMarkEditDialog.qml:209` & `v2_18_time_edit.png`).
+fn build_split_h_cursor(ppp: f32) -> egui::CustomCursorImage {
+    const ROWS: [&str; 19] = [
+        "         .....         ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "    ..   .#.#.   ..    ",
+        "   .#.   .#.#.   .#.   ",
+        "  .##.   .#.#.   .##.  ",
+        " .###.....#.#.....###. ",
+        ".##########.##########.",
+        " .###.....#.#.....###. ",
+        "  .##.   .#.#.   .##.  ",
+        "   .#.   .#.#.   .#.   ",
+        "    ..   .#.#.   ..    ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "         .#.#.         ",
+        "         .....         ",
+    ];
+    let scale = ppp.round().clamp(1.0, 3.0) as usize;
+    let base_w = 23usize;
+    let base_h = ROWS.len();
+    let w = base_w * scale;
+    let h = base_h * scale;
+    let mut rgba = vec![0u8; w * h * 4];
+    for (by, row) in ROWS.iter().enumerate() {
+        for (bx, ch) in row.bytes().enumerate() {
+            let px = match ch {
+                b'#' => [0xFF, 0xFF, 0xFF, 0xFF],
+                b'.' => [0x00, 0x00, 0x00, 0xFF],
+                _ => continue,
+            };
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let off = ((by * scale + dy) * w + (bx * scale + dx)) * 4;
+                    rgba[off..off + 4].copy_from_slice(&px);
+                }
+            }
+        }
+    }
+    egui::CustomCursorImage {
+        rgba: rgba.into(),
+        size: [w as u16, h as u16],
+        hotspot: [(11 * scale) as u16, (9 * scale) as u16],
     }
 }
 
