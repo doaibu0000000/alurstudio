@@ -146,6 +146,7 @@ pub struct EditorIconTextures {
     pub tl_split: TextureHandle,
     pub tl_delete: TextureHandle,
     pub tl_marker: TextureHandle,
+    #[allow(dead_code)]
     pub tl_marker_delete: TextureHandle,
     pub tl_crop: TextureHandle,
     pub tl_more_actions: TextureHandle,

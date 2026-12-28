@@ -33745,6 +33745,22 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
     st.clear_timeline_selection();
     st.timeline_playhead_secs = 9.0;
     let ruler_mid = st.add_timeline_marker(true);
+    assert_eq!(
+        st.timeline_markers
+            .iter()
+            .find(|m| m.id == clip_mid)
+            .unwrap()
+            .title,
+        "Marker 01"
+    );
+    assert_eq!(
+        st.timeline_markers
+            .iter()
+            .find(|m| m.id == ruler_mid)
+            .unwrap()
+            .title,
+        "Marker 02"
+    );
 
     let ctx = egui::Context::default();
     let mut ct = ClearTypeTextCache::default();
@@ -33752,14 +33768,17 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
     let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
     let ruler_clip = Rect::from_min_size(Pos2::new(160.0, 620.0), Vec2::new(1240.0, 27.0));
     let tracks_clip = Rect::from_min_size(Pos2::new(160.0, 647.0), Vec2::new(1240.0, 200.0));
-    let tl_panel = Rect::from_min_size(Pos2::new(0.0, 580.0), Vec2::new(1440.0, 320.0));
 
     // Open CapCut `TimeMarkEditDialog.qml` (`350x150+6`) & hover tooltip and render headlessly.
     ui_st
         .marker_ui
         .open_edit_dialog(&st, ruler_mid, Pos2::new(420.0, 636.0), 30.0);
     assert!(ui_st.marker_ui.is_modal_open());
-    ui_st.marker_ui.hovered_tooltip = Some((Pos2::new(300.0, 630.0), "Marker 1\n00:00:04:00".to_owned()));
+    assert!(ui_st.marker_ui.active_drag_preview_secs().is_none());
+    ui_st.marker_ui.hovered_tooltip = Some((
+        Pos2::new(300.0, 630.0),
+        "Marker 01\n00:00:04:00".to_owned(),
+    ));
     ui_st
         .marker_ui
         .visible_clip_anchors
@@ -33771,20 +33790,19 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
             ..Default::default()
         },
         |ui| {
-            marker_ui::paint_and_interact_ruler_markers(
+            marker_ui::interact_ruler_markers(
                 ui,
                 ruler_clip,
-                tl_panel,
                 160.0,
                 30.0,
                 30.0,
                 &mut st,
                 &mut ui_st,
             );
+            marker_ui::paint_queued_ruler_markers(ui, &mut ui_st);
             marker_ui::paint_and_interact_clip_markers(
                 ui,
                 tracks_clip,
-                tl_panel,
                 160.0,
                 30.0,
                 30.0,

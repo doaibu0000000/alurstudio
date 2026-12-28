@@ -226,11 +226,14 @@ pub(super) fn show_timeline_panel(
                     "Delete(D)",
                 ),
                 TimelineLeftItem::Marker => {
-                    if marker_at_playhead {
-                        (&editor_icons.tl_marker_delete, false, has_any_clips, "Delete marker(M)")
+                    // Live CapCut `10.1` (`b_11_8.png`, `b_12_4.png`): toolbar icon stays the clean
+                    // hollow white shield while tooltip switches between `Add marker(M)` & `Delete marker(M)`.
+                    let tip = if marker_at_playhead {
+                        "Delete marker(M)"
                     } else {
-                        (&editor_icons.tl_marker, false, has_any_clips, "Add marker(M)")
-                    }
+                        "Add marker(M)"
+                    };
+                    (&editor_icons.tl_marker, false, has_any_clips, tip)
                 }
                 TimelineLeftItem::Crop => (&editor_icons.tl_crop, false, has_sel_clip, "Crop"),
                 TimelineLeftItem::MoreActions => {
@@ -476,11 +479,7 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::Marker => {
-                let added = state.toggle_timeline_marker_at_playhead();
-                ui_state.show_toast(
-                    if added { "Marker added" } else { "Marker deleted" },
-                    now,
-                );
+                let _ = state.toggle_timeline_marker_at_playhead();
             }
             TimelineLeftItem::Crop => {
                 if let Some(c) = state.selected_timeline_clip().cloned()
@@ -1408,14 +1407,15 @@ pub(super) fn show_timeline_panel(
             }
         }
         // Interactive CapCut 10.1 Ruler Markers (`TimelineTimeMarkItem.qml`, `fromSegment: false`).
+        // Hit-testing runs here so pins consume clicks before ruler scrub; pins paint right AFTER
+        // the white playhead stem (`f13_after_add.png` exact Z-order).
         let ruler_marker_clip = Rect::from_min_max(
             Pos2::new(tl_canvas.header_divider.max.x, tb_rect.max.y),
             Pos2::new(rect.max.x - 4.0, tb_rect.max.y + RULER_HEIGHT_EXPANDED),
         );
-        marker_ui::paint_and_interact_ruler_markers(
+        marker_ui::interact_ruler_markers(
             ui,
             ruler_marker_clip,
-            rect,
             origin_x,
             px_per_sec,
             f64::from(timeline_fps),
@@ -1453,7 +1453,6 @@ pub(super) fn show_timeline_panel(
         marker_ui::paint_and_interact_clip_markers(
             ui,
             tracks_marker_clip,
-            rect,
             origin_x,
             px_per_sec,
             f64::from(timeline_fps),
@@ -1602,14 +1601,32 @@ pub(super) fn show_timeline_panel(
         ui_state.timeline_preview_axis_suppressed = false;
         ui_state.timeline_preview_axis_last_pos = None;
     }
-    let preview_axis_allowed = state.timeline.preview_axis
+    let marker_drag_preview = ui_state.marker_ui.active_drag_preview_secs();
+    let preview_axis_blocked_for_non_marker = ui_state.media_click_over_popup
+        || ui_state.marker_ui.is_modal_open()
+        || fold_hovered
+        || ui_state.trimming_clip.is_some()
+        || ui_state.trimming_caption.is_some()
+        || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.dragging_fade_clip.is_some()
+        || ui_state.dragging_timeline_clip.is_some()
+        || ui_state.dragging_timeline_caption.is_some()
+        || ui_state.timeline_marquee.is_some()
+        || ui_state.directional_group_drag.as_ref().is_some_and(|d| d.active)
+        || dragging_media.is_some()
+        || dragging_text_label.is_some();
+    let preview_axis_allowed = (state.timeline.preview_axis || marker_drag_preview.is_some())
         && show_ruler
         && state.has_any_timeline_content()
         && !state.is_playing
-        && !scrub_blocked
+        && !preview_axis_blocked_for_non_marker
         && !ui_state.playhead_scrubbing
         && state.selected_media_id.is_none();
-    let preview_hover_pt = if preview_axis_allowed && pointer_in_preview_zone {
+    let preview_hover_pt = if let Some(mt) = marker_drag_preview {
+        // Exact CapCut `f10_drag_preview.png`: golden `#D4A500` preview axis tracks dragged marker live!
+        let mx = (origin_x + (mt as f32) * px_per_sec).clamp(preview_axis_left, preview_axis_right);
+        Some(Pos2::new(mx, tl_canvas.playhead_head.center().y))
+    } else if preview_axis_allowed && pointer_in_preview_zone {
         let (next_sup, next_pos) = resolve_preview_axis_suppression(
             ui_state.timeline_preview_axis_suppressed,
             ui_state.timeline_preview_axis_last_pos,
@@ -1738,6 +1755,11 @@ pub(super) fn show_timeline_panel(
         });
     } else {
         ui_state.playhead_hover_cursor_active = false;
+    }
+
+    // Paint Ruler Marker pins cleanly IN FRONT OF the white playhead stem (`f13_after_add.png`).
+    if show_ruler {
+        marker_ui::paint_queued_ruler_markers(ui, ui_state);
     }
 
     // CapCut 10.0 `MainTimeLine.qml:1660-1787` Preview Axis (`MainTimeLineAxis`):

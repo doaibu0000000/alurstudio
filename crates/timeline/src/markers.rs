@@ -185,10 +185,10 @@ impl EditorWorkspaceState {
         self.marker_redo_stack.clear();
     }
 
-    /// Computes CapCut `VECreator.dll` `0x28d8ef6` (`(?<=^%1)\d+$` with `pc_timeline_mark_tag` = `"Marker %1"`)
-    /// next unique auto-numbered marker title (`"Marker 1"`, `"Marker 2"`, ...).
+    /// Computes CapCut `10.1.0.4336` (`VECreator.dll` `0x28d8ef6` + verified live recording
+    /// `Marker 08` -> `Marker 09` -> `Marker 10`) monotonic 2-digit zero-padded auto-title.
     #[must_use]
-    pub fn next_auto_marker_title(&self) -> String {
+    pub fn next_auto_marker_title(&mut self) -> String {
         let mut max_n: u64 = 0;
         for m in &self.timeline_markers {
             if let Some(suffix) = m.title.strip_prefix("Marker ")
@@ -199,7 +199,9 @@ impl EditorWorkspaceState {
                 max_n = max_n.max(v);
             }
         }
-        format!("Marker {}", max_n + 1)
+        let next = self.next_marker_number.max(max_n + 1);
+        self.next_marker_number = next + 1;
+        format!("Marker {next:02}")
     }
 
     /// Returns the contiguous sorted slice of all Timeline Ruler markers (`clip_id == None`) in O(log N).
