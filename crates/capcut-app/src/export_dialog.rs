@@ -40,12 +40,13 @@ mod finish_ui;
 mod prefs_store;
 
 pub use fast_pipeline::{
-    build_video_export_plan_fast, compute_video_export_signature, ExportHwCapabilities,
+    build_video_export_plan_fast, cached_hw_capabilities, compute_video_export_signature,
+    warm_hw_encoder_probe_async, ExportHwCapabilities, HwVideoEncoder,
 };
 #[cfg(test)]
 pub use fast_pipeline::{
     build_ffmpeg_video_args_fast, encoder_target_bitrate_kbps, is_direct_single_video_fast_path,
-    probe_source_media_cached, ExportSpeedTier, HwVideoEncoder,
+    probe_source_media_cached, ExportSpeedTier,
 };
 pub use prefs_store::{
     apply_persisted_prefs_on_open, sync_prefs_from_settings, ExportPersistedPrefs,
@@ -2133,10 +2134,12 @@ pub fn build_timeline_export_snapshot_for_clips(
                     }
                 }
                 if q.enhance_quality {
-                    inline_vf_filters.push(
-                        ::timeline::enhance_quality_level_params(q.enhance_quality_level)
-                            .ffmpeg_vf_chain(),
-                    );
+                    let params = ::timeline::enhance_quality_level_params(q.enhance_quality_level);
+                    inline_vf_filters.push(if is_photo {
+                        params.ffmpeg_vf_chain()
+                    } else {
+                        params.ffmpeg_fast_video_vf_chain()
+                    });
                 }
                 if q.reduce_image_noise {
                     inline_vf_filters.push(

@@ -465,7 +465,6 @@ impl HwVideoEncoder {
 }
 
 static HW_CAPS_CELL: OnceLock<ExportHwCapabilities> = OnceLock::new();
-#[cfg(not(test))]
 static HW_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn probe_single_hw_encoder(encoder_name: &str) -> bool {
@@ -515,21 +514,28 @@ fn probe_hw_capabilities_blocking() -> ExportHwCapabilities {
 
 /// Kicks off non-blocking background hardware encoder detection once per process so the UI thread
 /// never stalls on FFmpeg/GPU probing.
-#[cfg(not(test))]
 pub fn warm_hw_encoder_probe_async() {
-    if HW_CAPS_CELL.get().is_some()
-        || HW_PROBE_STARTED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+    #[cfg(test)]
     {
+        let _ = &HW_PROBE_STARTED;
         return;
     }
-    let _ = std::thread::Builder::new()
-        .name("alur-hw-enc-probe".to_owned())
-        .spawn(|| {
-            let caps = probe_hw_capabilities_blocking();
-            let _ = HW_CAPS_CELL.set(caps);
-        });
+    #[cfg(not(test))]
+    {
+        if HW_CAPS_CELL.get().is_some()
+            || HW_PROBE_STARTED
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("alur-hw-enc-probe".to_owned())
+            .spawn(|| {
+                let caps = probe_hw_capabilities_blocking();
+                let _ = HW_CAPS_CELL.set(caps);
+            });
+    }
 }
 
 /// Returns already-probed hardware encoder capabilities immediately, or probes once if needed.
@@ -539,7 +545,6 @@ pub fn get_or_probe_hw_capabilities() -> ExportHwCapabilities {
 }
 
 /// Returns already-probed hardware encoder capabilities without blocking if still probing.
-#[cfg(not(test))]
 #[must_use]
 pub fn cached_hw_capabilities() -> ExportHwCapabilities {
     HW_CAPS_CELL.get().copied().unwrap_or_default()
