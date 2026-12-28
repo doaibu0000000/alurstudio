@@ -1360,6 +1360,11 @@ pub(super) fn show_timeline_panel(
         Pos2::new(origin_x.max(tl_canvas.header_divider.max.x), tb_rect.max.y),
         Pos2::new(rect.max.x - 4.0, tl_canvas.header_divider.min.y),
     );
+    // Exact CapCut 10.1 `timelineRuler` bounds (`tb_rect.max.y .. header_divider.min.y` = `27px`).
+    let ruler_marker_clip = Rect::from_min_max(
+        Pos2::new(tl_canvas.header_divider.max.x, tb_rect.max.y),
+        Pos2::new(rect.max.x - 4.0, tl_canvas.header_divider.min.y),
+    );
     if show_ruler {
         paint_timeline_ruler(
             ui,
@@ -1406,27 +1411,13 @@ pub(super) fn show_timeline_panel(
                     .rect_filled(pr, CornerRadius::ZERO, Color32::from_rgb(0x29, 0xCC, 0x7A));
             }
         }
-        // Interactive CapCut 10.1 Ruler Markers (`TimelineTimeMarkItem.qml`, `fromSegment: false`).
-        // Hit-testing runs here so pins consume clicks before ruler scrub; pins paint right AFTER
-        // the white playhead stem (`f13_after_add.png` exact Z-order).
-        let ruler_marker_clip = Rect::from_min_max(
-            Pos2::new(tl_canvas.header_divider.max.x, tb_rect.max.y),
-            Pos2::new(rect.max.x - 4.0, tb_rect.max.y + RULER_HEIGHT_EXPANDED),
-        );
-        marker_ui::interact_ruler_markers(
-            ui,
-            ruler_marker_clip,
-            origin_x,
-            px_per_sec,
-            f64::from(timeline_fps),
-            state,
-            ui_state,
-        );
+        // Register ruler background widget (`z = 0`) BEFORE clips, playhead, and markers (`z = 21`)
+        // so CapCut Ruler Marker pins always win pointer hit-testing cleanly.
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
     ui_state.marker_ui.visible_clip_anchors.clear();
     let (over_any_clip, track_header_tip, cutting_axis_clip_band) = if has_track_content {
-        let content_res = show_main_track_content(
+        show_main_track_content(
             ui,
             rect,
             &tl_canvas,
@@ -1444,22 +1435,7 @@ pub(super) fn show_timeline_panel(
             },
             tl_pointer,
             fold_hovered,
-        );
-        // Interactive CapCut 10.1 Clip-Attached Markers (`TimelineTimeMarkItem.qml`, `fromSegment: true`).
-        let tracks_marker_clip = Rect::from_min_max(
-            Pos2::new(tl_canvas.header_divider.max.x, tl_canvas.header_divider.min.y),
-            Pos2::new(rect.max.x - 4.0, rect.max.y - 10.0),
-        );
-        marker_ui::paint_and_interact_clip_markers(
-            ui,
-            tracks_marker_clip,
-            origin_x,
-            px_per_sec,
-            f64::from(timeline_fps),
-            state,
-            ui_state,
-        );
-        content_res
+        )
     } else {
         ui_state.timeline_marquee = None;
         ui_state.directional_group_drag = None;
@@ -1506,13 +1482,26 @@ pub(super) fn show_timeline_panel(
         Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
         Pos2::new(rect.max.x, tl_canvas.playhead_stem.max.y),
     );
+    // Continue active ruler/clip marker drag BEFORE computing playhead scrub & preview axis for
+    // 0-frame-lag golden `#D4A500` Preview Axis tracking (`f10_drag_preview.png`).
+    marker_ui::update_active_marker_drag(ui, px_per_sec, state, ui_state);
+    // O(log N) pre-scrub check: hovering, pressing, right-clicking, or dragging ANY Ruler or Clip
+    // marker pin immediately blocks playhead scrub & `←|→` cursor — even directly on the playhead.
+    let pointer_over_marker = marker_ui::is_pointer_over_visible_marker(
+        pointer_pos,
+        show_ruler.then_some(ruler_marker_clip),
+        origin_x,
+        px_per_sec,
+        state,
+        ui_state,
+    );
     let in_head = pointer_pos.is_some_and(|p| cur_head.intersect(playhead_clip).contains(p));
     let in_stem = show_ruler
         && !over_any_clip
         && pointer_pos.is_some_and(|p| cur_stem_hit.intersect(playhead_clip).contains(p));
     let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
     let scrub_blocked = ui_state.media_click_over_popup
-        || ui_state.marker_ui.consumed_pointer_this_frame
+        || pointer_over_marker
         || ui_state.marker_ui.is_modal_open()
         || fold_hovered
         || ui_state.trimming_clip.is_some()
@@ -1757,9 +1746,36 @@ pub(super) fn show_timeline_panel(
         ui_state.playhead_hover_cursor_active = false;
     }
 
-    // Paint Ruler Marker pins cleanly IN FRONT OF the white playhead stem (`f13_after_add.png`).
+    // CapCut 10.1 Timeline & Clip Markers (`TimelineTimeMarkItem.qml`, `segmentMarkZ = 21`):
+    // Rendered & interacted AFTER `ed_tl_ruler`, clips, AND `ed_tl_playhead`/`ed_tl_playhead_stem`
+    // so BOTH Ruler Markers (top) and Clip Markers (below) paint in front of the white stem AND
+    // hold the highest pointer hit-test priority (hover, click, right-click, double-click, drag).
+    marker_ui::begin_marker_frame(ui_state);
+    if has_track_content {
+        let tracks_marker_clip = Rect::from_min_max(
+            Pos2::new(tl_canvas.header_divider.max.x, tl_canvas.header_divider.min.y),
+            Pos2::new(rect.max.x - 4.0, rect.max.y - 10.0),
+        );
+        marker_ui::paint_and_interact_clip_markers(
+            ui,
+            tracks_marker_clip,
+            origin_x,
+            px_per_sec,
+            f64::from(timeline_fps),
+            state,
+            ui_state,
+        );
+    }
     if show_ruler {
-        marker_ui::paint_queued_ruler_markers(ui, ui_state);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_marker_clip,
+            origin_x,
+            px_per_sec,
+            f64::from(timeline_fps),
+            state,
+            ui_state,
+        );
     }
 
     // CapCut 10.0 `MainTimeLine.qml:1660-1787` Preview Axis (`MainTimeLineAxis`):
