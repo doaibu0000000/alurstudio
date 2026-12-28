@@ -1406,47 +1406,7 @@ pub(super) fn show_title_bar(
         ui_state.layout_menu_open = false;
     }
 
-    // Auto-saved indicator (`Auto saved: HH:MM:SS`) next to `Menu v` after importing media.
-    let mut left_cluster_end_x = menu_rect.max.x;
-    if let Some(ref saved_hms) = state.auto_saved_time {
-        let chk_center = Pos2::new((menu_rect.max.x + 18.0).round(), cy);
-        ui.painter()
-            .circle_filled(chk_center, 6.0, rgb(EditorPalette::BRAND_CYAN));
-        ui.painter().line_segment(
-            [
-                Pos2::new(chk_center.x - 2.6, chk_center.y + 0.1),
-                Pos2::new(chk_center.x - 0.7, chk_center.y + 2.1),
-            ],
-            Stroke::new(1.3, Color32::from_rgb(0x18, 0x1A, 0x1D)),
-        );
-        ui.painter().line_segment(
-            [
-                Pos2::new(chk_center.x - 0.7, chk_center.y + 2.1),
-                Pos2::new(chk_center.x + 2.9, chk_center.y - 2.0),
-            ],
-            Stroke::new(1.3, Color32::from_rgb(0x18, 0x1A, 0x1D)),
-        );
-        let saved_label = format!("Auto saved: {saved_hms}");
-        let saved_x = (chk_center.x + 10.0).round();
-        let saved_w = cleartype_text.measure_width(
-            ui,
-            &saved_label,
-            10.5,
-            CtWeight::Regular,
-            Color32::from_rgb(0x8A, 0x8C, 0x92),
-            bg,
-        );
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(saved_x, cy),
-            &saved_label,
-            10.5,
-            CtWeight::Regular,
-            Color32::from_rgb(0x8A, 0x8C, 0x92),
-            bg,
-        );
-        left_cluster_end_x = saved_x + saved_w;
-    }
+    let left_cluster_end_x = menu_rect.max.x;
 
     // --- RIGHT CLUSTER: [Layout v] [Shortcuts] [Pro] [+ 500] [Share] [Export] | [-] [□] [×] ---
     // Rendered before the center title so the title pill & rename box know exact collision-free bounds.
@@ -3590,7 +3550,7 @@ pub(super) fn show_modify_dialog(
 }
 
 /// Computes the maximum symmetric width around `titlebar_rect.center().x` that never collides
-/// with the left cluster (`Menu v` / `Auto saved:`) or the right cluster (`Layout v`..`Close`).
+/// with the left cluster (`Menu v`) or the right cluster (`Layout v`..`Close`).
 pub(super) fn compute_titlebar_center_max_width(
     titlebar_rect: Rect,
     left_cluster_end_x: f32,
