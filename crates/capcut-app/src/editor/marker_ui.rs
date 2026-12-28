@@ -47,8 +47,10 @@ pub struct MarkerEditDialogState {
     pub color_idx: u8,
     pub select_all_title_once: bool,
     pub focus_title_once: bool,
-    pub editing_time: bool,
-    pub time_drag: Option<(f32, f64, f64)>,
+    pub focus_time_once: bool,
+    pub select_all_time_once: bool,
+    /// Active Row 2 horizontal drag scrub `(press_x, press_orig_tl_secs, moved_over_thresh)`.
+    pub time_drag: Option<(f32, f64, bool)>,
     pub undo_snapshot: Vec<TimelineMarker>,
     pub just_opened: bool,
 }
@@ -72,19 +74,14 @@ impl TimelineMarkerUiState {
         self.edit_dialog.is_some() || self.context_menu.is_some()
     }
 
-    /// Returns the live preview-axis timestamp (`#D4A500`) driven by an active marker drag so
-    /// CapCut scrubs the Player live WITHOUT moving the committed white playhead (`f10_drag_preview.png`).
+    /// Returns the live preview-axis timestamp (`#D4A500`) driven by an active ruler/clip marker
+    /// drag so CapCut scrubs the Player live WITHOUT moving the committed white playhead (`f10_drag_preview.png`).
     #[must_use]
     pub fn active_drag_preview_secs(&self) -> Option<f64> {
         if let Some(ref d) = self.drag
             && d.over_threshold
         {
             return Some(d.current_tl_secs);
-        }
-        if let Some(ref e) = self.edit_dialog
-            && let Some((_, _, cur_t)) = e.time_drag
-        {
-            return Some(cur_t);
         }
         None
     }
@@ -116,7 +113,8 @@ impl TimelineMarkerUiState {
             color_idx: m.color_idx,
             select_all_title_once: !m.edited_title,
             focus_title_once: true,
-            editing_time: false,
+            focus_time_once: false,
+            select_all_time_once: false,
             time_drag: None,
             undo_snapshot: state.timeline_markers.clone(),
             just_opened: true,
@@ -466,15 +464,10 @@ fn paint_and_interact_single_marker(
         ui.ctx().request_repaint();
     }
 
-    // Keep open edit dialog anchored to the pin's live screen position when scrolling/zooming.
-    if let Some(ref mut dlg) = ui_state.marker_ui.edit_dialog
-        && dlg.marker_id == marker_id
-    {
-        dlg.anchor_pin = Pos2::new(tip.x, tip.y - pin_h);
-    }
-
     // Live CapCut `f10_drag_preview.png`: while dragging past threshold, the golden `#D4A500`
     // Preview Axis represents the dragged position cleanly without drawing a double pin on top.
+    // Note (`v2_21` -> `v2_22`): do NOT overwrite `edit_dialog.anchor_pin` per frame so the open
+    // `TimeMarkEditDialog` stays rock-steady while scrubbing Row 2 timecode!
     if !dragging_over_thresh {
         paint_capcut_marker_pin(painter, tip, pin_w, pin_h, fill, stroke);
     }
@@ -538,18 +531,29 @@ pub(super) fn update_active_marker_drag(
 
 /// Renders all floating CapCut `10.1.0.4336` Marker overlays (below-pin hover tooltip,
 /// right-click `LVMenu`, and `350×(150+6)` `TimeMarkEditDialog.qml` popover).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_marker_floating_overlays(
     ui: &mut egui::Ui,
     parent_rect: Rect,
     px_per_sec: f32,
     fps: f64,
+    split_h_cursor: Option<&egui::CustomCursorImage>,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     show_marker_hover_tooltip(ui, parent_rect, ui_state, cleartype_text);
     show_marker_context_menu(ui, parent_rect, fps, state, ui_state, cleartype_text);
-    show_marker_edit_dialog(ui, parent_rect, px_per_sec, fps, state, ui_state, cleartype_text);
+    show_marker_edit_dialog(
+        ui,
+        parent_rect,
+        px_per_sec,
+        fps,
+        split_h_cursor,
+        state,
+        ui_state,
+        cleartype_text,
+    );
 }
 
 fn show_marker_hover_tooltip(
@@ -565,8 +569,20 @@ fn show_marker_hover_tooltip(
     if lines.is_empty() {
         return;
     }
-    let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(10);
-    let w = ((max_chars as f32) * 6.5 + 18.0).clamp(84.0, 260.0).round();
+    let bg = Color32::from_rgb(0x18, 0x18, 0x1A);
+    // Exact CapCut `v2_26_long_tooltip.png`: measure actual ClearType advance width so even a
+    // full 40-character marker title fits on ONE crisp unwrapped line with exact 8px L/R padding.
+    let mut max_text_w: f32 = 0.0;
+    for (idx, line) in lines.iter().enumerate() {
+        let fg = if idx == 0 {
+            Color32::from_rgb(0xD8, 0xD8, 0xDE)
+        } else {
+            Color32::from_rgb(0xC2, 0xC2, 0xCA)
+        };
+        let lw = cleartype_text.measure_width(ui, line, 11.0, CtWeight::Regular, fg, bg);
+        max_text_w = max_text_w.max(lw);
+    }
+    let w = (max_text_w + 16.0).clamp(84.0, 420.0).ceil();
     let h = (lines.len() as f32 * 15.0 + 10.0).round();
     let pos = Pos2::new(
         (anchor_below.x - w * 0.5)
@@ -577,7 +593,6 @@ fn show_marker_hover_tooltip(
             .clamp(parent_rect.min.y + 6.0, (parent_rect.max.y - h - 6.0).max(parent_rect.min.y))
             .round(),
     );
-    let bg = Color32::from_rgb(0x18, 0x18, 0x1A);
     egui::Area::new(egui::Id::NULL.with("ed_tl_marker_tooltip"))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos)
@@ -739,14 +754,71 @@ fn show_marker_context_menu(
     }
 }
 
+/// Builds a CapCut `TimeMarkEditDialog.qml:147-149` single-line `LayoutJob` where unselected text
+/// renders in `#EAEAEF` (`White0_Text_Primary`) and actively selected text renders in dark `#18181A`
+/// (`Indigo0`) on top of the bright `#E2E2E6` selection highlight (`v2_04`, `v2_12`).
+fn layout_marker_input_text(
+    ctx: &egui::Context,
+    te_id: egui::Id,
+    text: &str,
+    font: FontId,
+    normal_fg: Color32,
+    selected_fg: Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let normal_fmt = egui::TextFormat::simple(font.clone(), normal_fg);
+    let sel_fmt = egui::TextFormat::simple(font, selected_fg);
+
+    let sel_range = if ctx.memory(|m| m.has_focus(te_id)) {
+        egui::TextEdit::load_state(ctx, te_id)
+            .and_then(|st| st.cursor.char_range())
+            .map(|r| {
+                let [a, b] = r.sorted_cursors();
+                let lo: usize = a.index.into();
+                let hi: usize = b.index.into();
+                (lo, hi)
+            })
+            .filter(|(a, b)| a < b)
+    } else {
+        None
+    };
+
+    if let Some((lo_ch, hi_ch)) = sel_range {
+        let mut lo_b = text.len();
+        let mut hi_b = text.len();
+        for (ci, (bi, _)) in text.char_indices().enumerate() {
+            if ci == lo_ch {
+                lo_b = bi;
+            }
+            if ci == hi_ch {
+                hi_b = bi;
+                break;
+            }
+        }
+        if lo_b > 0 {
+            job.append(&text[..lo_b], 0.0, normal_fmt.clone());
+        }
+        if hi_b > lo_b {
+            job.append(&text[lo_b..hi_b], 0.0, sel_fmt);
+        }
+        if hi_b < text.len() {
+            job.append(&text[hi_b..], 0.0, normal_fmt);
+        }
+    } else {
+        job.append(text, 0.0, normal_fmt);
+    }
+    job
+}
+
 /// Renders CapCut `10.1.0.4336` `TimeMarkEditDialog.qml` (`350 × 150 + 6px` downward triangle,
-/// verified against `f05_dialog_cyan.png`, `f07_dialog_orange.png`, `b_09_2.png`).
+/// verified pixel-for-pixel against `v2_04..v2_22` & `TimeMarkEditDialog.qml`).
 #[allow(clippy::too_many_arguments)]
 fn show_marker_edit_dialog(
     ui: &mut egui::Ui,
     parent_rect: Rect,
     px_per_sec: f32,
     fps: f64,
+    split_h_cursor: Option<&egui::CustomCursorImage>,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
@@ -771,17 +843,20 @@ fn show_marker_edit_dialog(
         return;
     }
 
-    // Exact `TimeMarkEditDialog.qml` geometry (`width: 350, height: 150 + triangleHeight(6)`).
+    // Exact `TimeMarkEditDialog.qml` + `v2_04_dialog_open.png` measured pixel tokens.
     const W: f32 = 350.0;
     const CARD_H: f32 = 150.0;
     const TRI_H: f32 = 6.0;
     const TRI_W: f32 = 13.0;
-    const COL_BG: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1C);
-    const COL_BORDER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x32);
+    const COL_BG: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+    const COL_BORDER: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
     const COL_INPUT: Color32 = Color32::from_rgb(0x32, 0x32, 0x36);
     const COL_TEXT: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEF);
-    const COL_CYAN: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
+    const COL_SEL_BG: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE6);
+    const COL_SEL_FG: Color32 = Color32::from_rgb(0x18, 0x18, 0x1A);
+    const COL_CYAN: Color32 = Color32::from_rgb(0x00, 0xC0, 0xCD);
     const COL_CYAN_HOVER: Color32 = Color32::from_rgb(0x22, 0xCE, 0xD8);
+    const COL_DELETE: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
 
     let min_x = parent_rect.min.x + 8.0;
     let max_x = (parent_rect.max.x - W - 8.0).max(min_x);
@@ -845,26 +920,37 @@ fn show_marker_edit_dialog(
                 Stroke::new(1.0, COL_BORDER),
             );
 
-            // --- Row 1: Marker Title Input (`24px` height, `#323236`, white selection highlight `f05`) ---
+            // --- Row 1: Marker Title Input (`columnRect1`: `topMargin: 16`, `height: 22`, `v2_04`/`v2_16`) ---
             let r1 = Rect::from_min_size(
-                Pos2::new(card_r.min.x + 16.0, card_r.min.y + 15.0),
-                Vec2::new(W - 32.0, 24.0),
+                Pos2::new(card_r.min.x + 16.0, card_r.min.y + 16.0),
+                Vec2::new(W - 32.0, 22.0),
             );
             ui.painter()
                 .rect_filled(r1, CornerRadius::same(4), COL_INPUT);
             let title_id = egui::Id::NULL.with(("ed_mark_title_edit", dlg.marker_id));
+            let title_font = FontId::new(11.0, FontFamily::Proportional);
             let mut title_ui =
-                ui.new_child(egui::UiBuilder::new().max_rect(r1.shrink2(Vec2::new(6.0, 3.0))));
-            // Exact `TimeMarkEditDialog.qml:148-149`: white selection fill + dark selected text (`f05`).
-            title_ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0xEA, 0xEA, 0xEF);
-            title_ui.visuals_mut().selection.stroke =
-                Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x1A));
+                ui.new_child(egui::UiBuilder::new().max_rect(r1.shrink2(Vec2::new(6.0, 2.0))));
+            title_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            title_ui.visuals_mut().selection.stroke = Stroke::NONE;
+            title_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
+            let title_ctx = ui.ctx().clone();
+            let mut title_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = layout_marker_input_text(
+                    &title_ctx,
+                    title_id,
+                    buf.as_str(),
+                    title_font.clone(),
+                    COL_TEXT,
+                    COL_SEL_FG,
+                );
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
             let title_resp = title_ui.add(
                 egui::TextEdit::singleline(&mut dlg.title_buf)
                     .id(title_id)
                     .frame(egui::Frame::NONE)
-                    .font(FontId::new(11.5, FontFamily::Proportional))
-                    .text_color(COL_TEXT)
+                    .layouter(&mut title_layouter)
                     .desired_width(r1.width() - 12.0),
             );
             if dlg.focus_title_once {
@@ -886,107 +972,158 @@ fn show_marker_edit_dialog(
                 let _ = state.update_marker_title(dlg.marker_id, &dlg.title_buf, false);
             }
 
-            // --- Row 2: Draggable & Editable SMPTE Timecode (`8px` gap, `24px` height) ---
+            // --- Row 2: Unified Draggable & Editable SMPTE Timecode (`columnRect2`: `height: 22`, `v2_18..v2_22`) ---
+            // Matches `TimeMarkEditDialog.qml:168-246`: ALWAYS editable with bright cyan caret `|`
+            // when focused, ALWAYS shows CapCut's `Qt.SplitHCursor` (`←||→`) on hover/drag, dragging
+            // horizontally anywhere on Row 2 scrubs timecode & marker pin live while keeping dialog steady!
             let r2 = Rect::from_min_size(
                 Pos2::new(card_r.min.x + 16.0, r1.max.y + 8.0),
-                Vec2::new(W - 32.0, 24.0),
+                Vec2::new(W - 32.0, 22.0),
             );
             ui.painter()
                 .rect_filled(r2, CornerRadius::same(4), COL_INPUT);
             let time_id = egui::Id::NULL.with(("ed_mark_time_edit", dlg.marker_id));
+            let time_font = FontId::new(11.0, FontFamily::Proportional);
 
-            if dlg.editing_time {
-                let mut time_ui =
-                    ui.new_child(egui::UiBuilder::new().max_rect(r2.shrink2(Vec2::new(6.0, 3.0))));
-                time_ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0xEA, 0xEA, 0xEF);
-                time_ui.visuals_mut().selection.stroke =
-                    Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x1A));
-                let tr = time_ui.add(
-                    egui::TextEdit::singleline(&mut dlg.time_buf)
-                        .id(time_id)
-                        .frame(egui::Frame::NONE)
-                        .font(FontId::new(11.5, FontFamily::Proportional))
-                        .text_color(COL_TEXT)
-                        .desired_width(r2.width() - 12.0),
-                );
-                tr.request_focus();
-                if tr.changed() {
-                    dlg.time_buf = dlg
-                        .time_buf
-                        .chars()
-                        .filter(|c| c.is_ascii_digit() || *c == ':')
-                        .take(12)
-                        .collect();
+            let (ptr_pos, primary_pressed, primary_down) = ui.input(|i| {
+                (
+                    i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_down(),
+                )
+            });
+            let ptr_in_r2 = ptr_pos.is_some_and(|p| r2.contains(p));
+
+            // Start horizontal scrub tracking immediately on primary press inside Row 2 (`onPressed`).
+            if primary_pressed && ptr_in_r2 && dlg.time_drag.is_none() {
+                let cur_t = state
+                    .timeline_markers
+                    .iter()
+                    .find(|m| m.id == dlg.marker_id)
+                    .and_then(|m| state.marker_timeline_secs(m))
+                    .unwrap_or(0.0);
+                if let Some(p) = ptr_pos {
+                    dlg.time_drag = Some((p.x, cur_t, false));
                 }
-                if enter_pressed || tr.lost_focus() {
-                    if let Some(parsed) = parse_marker_smpte(&dlg.time_buf, fps)
-                        && let Some(clamped) =
-                            state.move_marker_to_timeline_secs(dlg.marker_id, parsed, false)
-                    {
-                        dlg.time_buf = format_marker_smpte(clamped, fps);
-                        ui_state.preview_axis_hover_secs = Some(clamped);
-                    }
-                    dlg.editing_time = false;
-                }
-            } else {
-                let tc_resp = ui.interact(
-                    r2,
-                    egui::Id::NULL.with(("ed_mark_time_drag", dlg.marker_id)),
-                    Sense::click_and_drag(),
-                );
-                if tc_resp.hovered() || dlg.time_drag.is_some() {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                }
-                if tc_resp.double_clicked() || tc_resp.clicked() {
-                    dlg.editing_time = true;
-                    dlg.time_drag = None;
-                } else if tc_resp.drag_started()
-                    && let Some(p) = ui.input(|i| i.pointer.interact_pos())
-                {
-                    let cur_t = state
-                        .timeline_markers
-                        .iter()
-                        .find(|m| m.id == dlg.marker_id)
-                        .and_then(|m| state.marker_timeline_secs(m))
-                        .unwrap_or(0.0);
-                    dlg.time_drag = Some((p.x, cur_t, cur_t));
-                }
-                if let Some((start_x, start_t, _)) = dlg.time_drag {
-                    if ui.input(|i| i.pointer.primary_down()) {
-                        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            }
+
+            // Process active Row 2 horizontal drag scrub (`onPositionChanged` / `onReleased`).
+            if let Some((start_x, start_t, mut moved)) = dlg.time_drag {
+                if primary_down {
+                    if let Some(p) = ptr_pos {
+                        let dx = p.x - start_x;
+                        if dx.abs() > 2.0 {
+                            moved = true;
+                        }
+                        if moved {
+                            // Unfocus during active drag (`pathEdit2.focus = false`) so TextEdit
+                            // does not paint a text drag-selection box while scrubbing!
+                            ui.memory_mut(|m| {
+                                m.surrender_focus(time_id);
+                                m.surrender_focus(title_id);
+                            });
                             let new_t = (start_t
-                                + f64::from(p.x - start_x) / f64::from(px_per_sec.max(10.0)))
+                                + f64::from(dx) / f64::from(px_per_sec.max(10.0)))
                             .max(0.0);
                             if let Some(clamped) =
                                 state.move_marker_to_timeline_secs(dlg.marker_id, new_t, false)
                             {
                                 dlg.time_buf = format_marker_smpte(clamped, fps);
-                                dlg.time_drag = Some((start_x, start_t, clamped));
-                                ui_state.preview_axis_hover_secs = Some(clamped);
                                 ui.ctx().request_repaint();
                             }
                         }
-                    } else {
-                        dlg.time_drag = None;
+                    }
+                    dlg.time_drag = Some((start_x, start_t, moved));
+                } else {
+                    // `onReleased`: after a horizontal drag scrub, focus `pathEdit2` ONCE so
+                    // cyan caret `|` sits cleanly at end (`v2_19`). Normal clicks already let
+                    // `TextEdit` place the caret right where clicked!
+                    dlg.time_drag = None;
+                    if moved {
+                        dlg.focus_time_once = true;
                     }
                 }
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(r2.min.x + 8.0, r2.center().y),
-                    &dlg.time_buf,
-                    11.5,
-                    CtWeight::Regular,
-                    COL_TEXT,
-                    COL_INPUT,
-                );
             }
 
-            // --- Row 3: 5 Exact CapCut Shield Color Swatches (`f05`, `f07`, `TimeMarkEditDialog.qml:264`) ---
+            let scrubbing_time = dlg.time_drag.is_some_and(|(_, _, moved)| moved);
+            let mut time_ui =
+                ui.new_child(egui::UiBuilder::new().max_rect(r2.shrink2(Vec2::new(6.0, 2.0))));
+            time_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            time_ui.visuals_mut().selection.stroke = Stroke::NONE;
+            time_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
+            let time_ctx = ui.ctx().clone();
+            let mut time_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = layout_marker_input_text(
+                    &time_ctx,
+                    time_id,
+                    buf.as_str(),
+                    time_font.clone(),
+                    COL_TEXT,
+                    COL_SEL_FG,
+                );
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let tr = time_ui.add(
+                egui::TextEdit::singleline(&mut dlg.time_buf)
+                    .id(time_id)
+                    .frame(egui::Frame::NONE)
+                    .interactive(!scrubbing_time)
+                    .layouter(&mut time_layouter)
+                    .desired_width(r2.width() - 12.0),
+            );
+            if tr.double_clicked() {
+                dlg.select_all_time_once = true;
+                dlg.focus_time_once = true;
+            }
+            if dlg.focus_time_once {
+                dlg.focus_time_once = false;
+                tr.request_focus();
+                if let Some(mut st_te) = egui::TextEdit::load_state(ui.ctx(), time_id) {
+                    let len = dlg.time_buf.chars().count();
+                    let range = if dlg.select_all_time_once {
+                        dlg.select_all_time_once = false;
+                        egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )
+                    } else {
+                        egui::text::CCursorRange::one(egui::text::CCursor::new(len))
+                    };
+                    st_te.cursor.set_char_range(Some(range));
+                    st_te.store(ui.ctx(), time_id);
+                }
+            }
+            if tr.changed() {
+                dlg.time_buf = dlg
+                    .time_buf
+                    .chars()
+                    .filter(|c| c.is_ascii_digit() || *c == ':')
+                    .take(12)
+                    .collect();
+            }
+            if tr.lost_focus() && dlg.time_drag.is_none() {
+                if let Some(parsed) = parse_marker_smpte(&dlg.time_buf, fps)
+                    && let Some(clamped) =
+                        state.move_marker_to_timeline_secs(dlg.marker_id, parsed, false)
+                {
+                    dlg.time_buf = format_marker_smpte(clamped, fps);
+                }
+            }
+            // Override TextEdit's I-beam with exact CapCut `Qt.SplitHCursor` (`←||→`, `v2_16..v2_22`).
+            if ptr_in_r2 || dlg.time_drag.is_some() {
+                if let Some(cur) = split_h_cursor {
+                    ui.ctx().set_cursor_image(Some(cur.clone()));
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
+                }
+            }
+
+            // --- Row 3: 5 Exact CapCut Shield Color Swatches (`TimeMarkEditDialog.qml:260-264`, `v2_04`/`v2_05`) ---
             let r3_y = r2.max.y + 8.0;
-            let swatch_start_x = card_r.min.x + 16.0 + 104.0;
+            let swatch_start_x = card_r.min.x + 16.0 + 115.0;
             for idx in 0..CAPCUT_MARKER_COLORS_RGB.len() {
                 let sr = Rect::from_min_size(
-                    Pos2::new(swatch_start_x + (idx as f32) * 22.0, r3_y + 3.0),
+                    Pos2::new(swatch_start_x + (idx as f32) * 22.0, r3_y + 6.0),
                     Vec2::splat(22.0),
                 );
                 let sresp = ui.interact(
@@ -1002,7 +1139,7 @@ fn show_marker_edit_dialog(
                 };
                 let tip = Pos2::new(sr.center().x, sr.center().y + sh * 0.5);
                 let st = if selected {
-                    Stroke::new(1.5, Color32::WHITE)
+                    Stroke::new(1.25, Color32::WHITE)
                 } else {
                     Stroke::NONE
                 };
@@ -1013,8 +1150,8 @@ fn show_marker_edit_dialog(
                 }
             }
 
-            // --- Row 4: Right-Aligned `Done` & `Delete` (`72×24`, `radius: 5`, `f05`/`f07`/`b_09_2`) ---
-            let btn_y = card_r.max.y - 16.0 - 24.0;
+            // --- Row 4: Right-Aligned `Done` & `Delete` (`72×24`, `radius: 5`, `y = +114`, `v2_04`/`v2_05`) ---
+            let btn_y = r3_y + 22.0 + 16.0;
             let del_r = Rect::from_min_size(
                 Pos2::new(card_r.max.x - 16.0 - 72.0, btn_y),
                 Vec2::new(72.0, 24.0),
@@ -1052,12 +1189,12 @@ fn show_marker_edit_dialog(
             let del_resp =
                 ui.interact(del_r, egui::Id::NULL.with("ed_mark_del_btn"), Sense::click());
             let del_bg = if del_resp.is_pointer_button_down_on() {
-                Color32::from_rgb(0x29, 0x29, 0x2D)
+                Color32::from_rgb(0x2D, 0x2D, 0x31)
             } else if del_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x52, 0x52, 0x5A)
+                Color32::from_rgb(0x5C, 0x5C, 0x62)
             } else {
-                Color32::from_rgb(0x46, 0x46, 0x4C)
+                COL_DELETE
             };
             ui.painter()
                 .rect_filled(del_r, CornerRadius::same(5), del_bg);
