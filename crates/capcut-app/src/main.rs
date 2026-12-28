@@ -4,6 +4,7 @@ mod app;
 mod cleartype_text;
 mod cloud_space;
 mod cover_selector;
+mod crash_log;
 mod editor;
 mod editor_icons;
 mod export_dialog;
@@ -106,6 +107,8 @@ fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
 }
 
 fn main() -> eframe::Result {
+    crash_log::install_crash_hooks();
+
     #[cfg(target_os = "windows")]
     set_windows_app_user_model_id(APP_ID);
 
@@ -139,9 +142,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         APP_NAME,
         native_options,
         Box::new(|cc| Ok(Box::new(app::AlurStudioApp::new(cc)))),
-    )
+    );
+    if let Err(ref err) = res {
+        crash_log::log_fatal_error("eframe::run_native", &err.to_string());
+    }
+    res
 }
