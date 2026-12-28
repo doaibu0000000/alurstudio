@@ -56,6 +56,12 @@ pub struct ClearTypeTextCache {
     entries: HashMap<CacheKey, CachedLabel>,
 }
 
+/// Pre-warms Windows DirectWrite COM factory & `Inter` font faces off the main thread at startup.
+pub fn prewarm_directwrite() {
+    #[cfg(target_os = "windows")]
+    win_dwrite::prewarm();
+}
+
 impl ClearTypeTextCache {
     /// Paints a smooth Medium-weight (`500`) left-centered label at `pos`.
     pub fn paint_left_center(
@@ -1019,96 +1025,39 @@ mod win_dwrite {
         pub cap_height_logical: f32,
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn rasterize_dwrite_label(
-        text: &str,
-        pixel_size: f32,
-        weight: CtWeight,
-        tabular_digits: bool,
-        ppp: f32,
-        fill: TextFill,
-        pos_rel: Pos2,
-        sample_bg: &dyn Fn(f32, f32) -> Color32,
-    ) -> Option<RasterizedLabel> {
-        let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        if codepoints.is_empty() {
-            return None;
-        }
-        let (_, has_med, has_semi) = ensure_inter_fonts_registered();
-        // DirectWrite ink measurements show CapCut's `CapCutSansText` is optically ~100 weight
-        // units heavier than `Inter` at 10–12px (`CapCutSansText-Regular` 400 ≈ `Inter-Medium`
-        // 500; `CapCutSansText-Medium` 500 ≈ `Inter-SemiBold` 600; `CapCutSansText-Bold` 700 ≈
-        // `Inter-SemiBold` with `DWRITE_FONT_SIMULATIONS_BOLD`).
-        let (face_str, gdi_weight, simulate_bold) = match weight {
-            CtWeight::Regular => (if has_med { "Inter Medium" } else { "Segoe UI" }, 500_i32, false),
-            CtWeight::Medium | CtWeight::SemiBold => (
-                if has_semi {
-                    "Inter SemiBold"
-                } else {
-                    "Segoe UI Semibold"
-                },
-                600_i32,
-                false,
-            ),
-            CtWeight::Bold => (
-                if has_semi {
-                    "Inter SemiBold"
-                } else {
-                    "Segoe UI"
-                },
-                if has_semi { 600_i32 } else { 700_i32 },
-                has_semi,
-            ),
-        };
-        let face = encode_wide_nul(face_str);
-        // Scale Inter (capHeight 0.728 em) to match CapCut's REA-measured capHeight (0.705 em).
-        const CAP_HEIGHT_MATCH_SCALE: f32 = 0.705 / 0.728;
-        let em_size = (pixel_size * CAP_HEIGHT_MATCH_SCALE).max(6.0);
+    struct DWriteCachedFace {
+        face: *mut c_void,
+        metrics: DWriteFontMetrics,
+    }
 
-        const DWRITE_FACTORY_TYPE_SHARED: u32 = 0;
-        const DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC: u32 = 5;
-        const DWRITE_MEASURING_MODE_NATURAL: u32 = 0;
-        const DWRITE_GRID_FIT_MODE_DISABLED: u32 = 1;
-        const DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE: u32 = 0;
-        const DWRITE_TEXTURE_CLEARTYPE_3X1: u32 = 1;
+    struct DWriteCachedResources {
+        factory: *mut c_void,
+        has_factory2: bool,
+        regular: Option<DWriteCachedFace>,
+        medium: Option<DWriteCachedFace>,
+        bold: Option<DWriteCachedFace>,
+    }
+
+    // SAFETY: `IDWriteFactory2` (shared) and `IDWriteFontFace` are immutable, free-threaded COM
+    // objects valid for process lifetime per Microsoft DirectWrite thread-safety specification.
+    unsafe impl Send for DWriteCachedResources {}
+    unsafe impl Sync for DWriteCachedResources {}
+
+    static DWRITE_CACHE: OnceLock<Option<DWriteCachedResources>> = OnceLock::new();
+
+    unsafe fn create_cached_face(
+        factory: *mut c_void,
+        gdi_interop: *mut c_void,
+        face_str: &str,
+        gdi_weight: i32,
+        simulate_bold: bool,
+    ) -> Option<DWriteCachedFace> {
         const DEFAULT_CHARSET: u32 = 1;
-
-        // SAFETY: DirectWrite COM vtable indices verified directly against MinGW `dwrite.h`
-        // and `dwrite_2.h`. Every COM pointer and GDI handle is released on every exit path.
+        let face_w = encode_wide_nul(face_str);
         unsafe {
-            let mut factory: *mut c_void = std::ptr::null_mut();
-            let mut has_factory2 = true;
-            if DWriteCreateFactory(
-                DWRITE_FACTORY_TYPE_SHARED,
-                &IID_IDWRITE_FACTORY2,
-                &mut factory,
-            ) < 0
-                || factory.is_null()
-            {
-                has_factory2 = false;
-                if DWriteCreateFactory(
-                    DWRITE_FACTORY_TYPE_SHARED,
-                    &IID_IDWRITE_FACTORY,
-                    &mut factory,
-                ) < 0
-                    || factory.is_null()
-                {
-                    return None;
-                }
-            }
-
-            // IDWriteFactory::GetGdiInterop (slot 17)
-            let get_gdi_interop: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-                std::mem::transmute(com_vtable_fn(factory, 17));
-            let mut gdi_interop: *mut c_void = std::ptr::null_mut();
-            if get_gdi_interop(factory, &mut gdi_interop) < 0 || gdi_interop.is_null() {
-                com_release(factory);
-                return None;
-            }
-
             let dc = CreateCompatibleDC(0);
             let hfont = CreateFontW(
-                -(em_size.round() as i32),
+                -16,
                 0,
                 0,
                 0,
@@ -1121,7 +1070,7 @@ mod win_dwrite {
                 0,
                 0,
                 0,
-                face.as_ptr(),
+                face_w.as_ptr(),
             );
             if dc == 0 || hfont == 0 {
                 if hfont != 0 {
@@ -1130,31 +1079,20 @@ mod win_dwrite {
                 if dc != 0 {
                     DeleteDC(dc);
                 }
-                com_release(gdi_interop);
-                com_release(factory);
                 return None;
             }
             let old_font = SelectObject(dc, hfont);
-
-            // IDWriteGdiInterop::CreateFontFaceFromHdc (slot 6)
             let create_ff: extern "system" fn(*mut c_void, isize, *mut *mut c_void) -> i32 =
                 std::mem::transmute(com_vtable_fn(gdi_interop, 6));
             let mut font_face: *mut c_void = std::ptr::null_mut();
             let hr_ff = create_ff(gdi_interop, dc, &mut font_face);
-
             SelectObject(dc, old_font);
             DeleteObject(hfont);
             DeleteDC(dc);
-            com_release(gdi_interop);
-
             if hr_ff < 0 || font_face.is_null() {
-                com_release(factory);
                 return None;
             }
 
-            // For `CtWeight::Bold` (matching CapCut's `font.weight: 700` on `Create project`),
-            // derive a DirectWrite bold-simulated face (`DWRITE_FONT_SIMULATIONS_BOLD = 1`) from
-            // `Inter-SemiBold` using verified `IDWriteFontFace` (slots 3/4/5) + `IDWriteFactory::CreateFontFace` (slot 9).
             if simulate_bold {
                 const DWRITE_FONT_SIMULATIONS_BOLD: u32 = 1;
                 let get_type: extern "system" fn(*mut c_void) -> u32 =
@@ -1204,11 +1142,131 @@ mod win_dwrite {
                 }
             }
 
-            // IDWriteFontFace::GetMetrics (slot 8)
             let get_metrics: extern "system" fn(*mut c_void, *mut DWriteFontMetrics) =
                 std::mem::transmute(com_vtable_fn(font_face, 8));
-            let mut fm = DWriteFontMetrics::default();
-            get_metrics(font_face, &mut fm);
+            let mut metrics = DWriteFontMetrics::default();
+            get_metrics(font_face, &mut metrics);
+            Some(DWriteCachedFace {
+                face: font_face,
+                metrics,
+            })
+        }
+    }
+
+    fn cached_dwrite_resources() -> Option<&'static DWriteCachedResources> {
+        DWRITE_CACHE
+            .get_or_init(|| {
+                let (_, has_med, has_semi) = ensure_inter_fonts_registered();
+                const DWRITE_FACTORY_TYPE_SHARED: u32 = 0;
+                unsafe {
+                    let mut factory: *mut c_void = std::ptr::null_mut();
+                    let mut has_factory2 = true;
+                    if DWriteCreateFactory(
+                        DWRITE_FACTORY_TYPE_SHARED,
+                        &IID_IDWRITE_FACTORY2,
+                        &mut factory,
+                    ) < 0
+                        || factory.is_null()
+                    {
+                        has_factory2 = false;
+                        if DWriteCreateFactory(
+                            DWRITE_FACTORY_TYPE_SHARED,
+                            &IID_IDWRITE_FACTORY,
+                            &mut factory,
+                        ) < 0
+                            || factory.is_null()
+                        {
+                            return None;
+                        }
+                    }
+
+                    let get_gdi_interop: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                        std::mem::transmute(com_vtable_fn(factory, 17));
+                    let mut gdi_interop: *mut c_void = std::ptr::null_mut();
+                    if get_gdi_interop(factory, &mut gdi_interop) < 0 || gdi_interop.is_null() {
+                        com_release(factory);
+                        return None;
+                    }
+
+                    let regular = create_cached_face(
+                        factory,
+                        gdi_interop,
+                        if has_med { "Inter Medium" } else { "Segoe UI" },
+                        500,
+                        false,
+                    );
+                    let medium = create_cached_face(
+                        factory,
+                        gdi_interop,
+                        if has_semi { "Inter SemiBold" } else { "Segoe UI Semibold" },
+                        600,
+                        false,
+                    );
+                    let bold = create_cached_face(
+                        factory,
+                        gdi_interop,
+                        if has_semi { "Inter SemiBold" } else { "Segoe UI" },
+                        if has_semi { 600 } else { 700 },
+                        has_semi,
+                    );
+                    com_release(gdi_interop);
+                    Some(DWriteCachedResources {
+                        factory,
+                        has_factory2,
+                        regular,
+                        medium,
+                        bold,
+                    })
+                }
+            })
+            .as_ref()
+    }
+
+    /// Pre-warms DirectWrite COM factory and `Inter` font faces on a background thread at process
+    /// launch so Frame 1 label rasterization incurs zero DLL load or GDI font-face creation stall.
+    pub fn prewarm() {
+        let _ = cached_dwrite_resources();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_dwrite_label(
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        tabular_digits: bool,
+        ppp: f32,
+        fill: TextFill,
+        pos_rel: Pos2,
+        sample_bg: &dyn Fn(f32, f32) -> Color32,
+    ) -> Option<RasterizedLabel> {
+        let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
+        if codepoints.is_empty() {
+            return None;
+        }
+        let cached = cached_dwrite_resources()?;
+        let face_entry = match weight {
+            CtWeight::Regular => cached.regular.as_ref(),
+            CtWeight::Medium | CtWeight::SemiBold => cached.medium.as_ref(),
+            CtWeight::Bold => cached.bold.as_ref(),
+        }?;
+        let factory = cached.factory;
+        let has_factory2 = cached.has_factory2;
+        let font_face = face_entry.face;
+        let fm = &face_entry.metrics;
+
+        // Scale Inter (capHeight 0.728 em) to match CapCut's REA-measured capHeight (0.705 em).
+        const CAP_HEIGHT_MATCH_SCALE: f32 = 0.705 / 0.728;
+        let em_size = (pixel_size * CAP_HEIGHT_MATCH_SCALE).max(6.0);
+
+        const DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC: u32 = 5;
+        const DWRITE_MEASURING_MODE_NATURAL: u32 = 0;
+        const DWRITE_GRID_FIT_MODE_DISABLED: u32 = 1;
+        const DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE: u32 = 0;
+        const DWRITE_TEXTURE_CLEARTYPE_3X1: u32 = 1;
+
+        // SAFETY: `factory` and `font_face` are process-lifetime cached COM pointers; only the
+        // per-call `analysis` COM interface is released on exit.
+        unsafe {
             let upem = (fm.design_units_per_em as f32).max(1.0);
             let scale_em = em_size / upem;
             let cap_height_logical = fm.cap_height as f32 * scale_em;
@@ -1224,8 +1282,6 @@ mod win_dwrite {
                 glyph_indices.as_mut_ptr(),
             ) < 0
             {
-                com_release(font_face);
-                com_release(factory);
                 return None;
             }
 
@@ -1246,8 +1302,6 @@ mod win_dwrite {
                 0,
             ) < 0
             {
-                com_release(font_face);
-                com_release(factory);
                 return None;
             }
 
@@ -1355,9 +1409,6 @@ mod win_dwrite {
                     &mut analysis,
                 )
             };
-
-            com_release(font_face);
-            com_release(factory);
 
             if hr_an < 0 || analysis.is_null() {
                 return None;

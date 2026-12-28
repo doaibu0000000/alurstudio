@@ -64,292 +64,211 @@ fn desired_raster_size(pixels_per_point: f32) -> usize {
     (16.0 * pixels_per_point).round().clamp(16.0, 64.0) as usize
 }
 
+/// CPU-only pre-rasterized sidebar icon images produced concurrently on background threads during
+/// window/GPU initialization so `SidebarIconTextures` uploads in `< 1 ms` inside `App::new`.
+pub struct PrewarmedSidebarIcons {
+    pub raster_size: usize,
+    images: Vec<(&'static str, ColorImage)>,
+}
+
+impl PrewarmedSidebarIcons {
+    /// Rasterizes all sidebar icons in parallel across CPU cores at the predicted physical DPI.
+    #[must_use]
+    pub fn rasterize_parallel_for_scale(pixels_per_point: f32) -> Self {
+        Self::rasterize_parallel_at_size(desired_raster_size(pixels_per_point))
+    }
+
+    #[must_use]
+    pub fn rasterize_parallel_at_size(out_size: usize) -> Self {
+        let sz_18 = ((out_size as f32) * (18.0 / 16.0)).round().max(18.0) as usize;
+        let sz_24 = ((out_size as f32) * 1.5).round().max(24.0) as usize;
+        let sz_12 = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
+        let sz_36 = ((out_size as f32) * (36.0 / 16.0)).round().max(36.0) as usize;
+        let sz_26 = ((out_size as f32) * (26.0 / 16.0)).round().max(26.0) as usize;
+        let sz_20 = ((out_size as f32) * (20.0 / 16.0)).round().max(20.0) as usize;
+        let sz_28 = ((out_size as f32) * (28.0 / 16.0)).round().max(28.0) as usize;
+        let w_8 = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
+        let w_100 = ((out_size as f32) * (100.0 / 16.0)).round().max(100.0) as usize;
+        let h_66 = ((out_size as f32) * (66.0 / 16.0)).round().max(66.0) as usize;
+        let w_48 = ((out_size as f32) * (48.0 / 16.0)).round().max(48.0) as usize;
+        let h_49 = ((out_size as f32) * (49.0 / 16.0)).round().max(49.0) as usize;
+        let w_14 = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
+        let h_12 = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
+        let h_24 = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+
+        enum Spec {
+            Icon(&'static str, f32, usize, &'static [DrawOp]),
+            Rect(&'static str, f32, f32, usize, usize, &'static [DrawOp]),
+        }
+
+        let specs: [Spec; 48] = [
+            Spec::Icon("sb_icon_home_normal", 16.0, out_size, HOME_NORMAL_OPS),
+            Spec::Icon("sb_icon_home_selected", 16.0, out_size, HOME_SELECTED_OPS),
+            Spec::Icon("sb_icon_templates_normal", 16.0, out_size, TEMPLATES_NORMAL_OPS),
+            Spec::Icon("sb_icon_templates_selected", 16.0, out_size, TEMPLATES_SELECTED_OPS),
+            Spec::Icon("sb_icon_video_studio_normal", 16.0, out_size, VIDEO_STUDIO_NORMAL_OPS),
+            Spec::Icon("sb_icon_video_studio_selected", 16.0, out_size, VIDEO_STUDIO_SELECTED_OPS),
+            Spec::Icon("sb_icon_design_studio_normal", 16.0, out_size, DESIGN_STUDIO_NORMAL_OPS),
+            Spec::Icon("sb_icon_design_studio_selected", 16.0, out_size, DESIGN_STUDIO_SELECTED_OPS),
+            Spec::Icon("sb_icon_more_tools_normal", 16.0, out_size, MORE_TOOLS_NORMAL_OPS),
+            Spec::Icon("sb_icon_more_tools_selected", 16.0, out_size, MORE_TOOLS_SELECTED_OPS),
+            Spec::Icon("sb_icon_create_with_ai", 16.0, out_size, CREATE_WITH_AI_OPS),
+            Spec::Icon("sb_icon_marketing_tools", 16.0, out_size, MARKETING_TOOLS_OPS),
+            Spec::Icon("sb_icon_library_normal", 16.0, out_size, LIBRARY_NORMAL_OPS),
+            Spec::Icon("sb_icon_library_selected", 16.0, out_size, LIBRARY_SELECTED_OPS),
+            Spec::Icon("sb_icon_spaces", 24.0, out_size, SPACES_OPS),
+            Spec::Rect("sb_icon_pro_diamond", 14.0, 14.0, sz_18, sz_18, PRO_DIAMOND_OPS),
+            Spec::Icon("sb_icon_switch_edition", 24.0, sz_24, SWITCH_EDITION_OPS),
+            Spec::Icon("sb_icon_invite_friends", 18.0, sz_18, INVITE_FRIENDS_OPS),
+            Spec::Icon("sb_icon_arrow_down", 12.0, sz_12, ARROW_DOWN_OPS),
+            Spec::Rect("sb_icon_start_project_hero", 26.0, 26.0, sz_36, sz_36, START_PROJECT_OPS),
+            Spec::Rect("sb_icon_start_project_sticky", 26.0, 26.0, sz_26, sz_26, START_PROJECT_OPS),
+            Spec::Rect("prj_icon_search", 24.0, 24.0, sz_24, sz_24, PROJECTS_SEARCH_OPS),
+            Spec::Rect("prj_icon_search_grey", 16.0, 16.0, out_size, out_size, PROJECTS_SEARCH_GREY_OPS),
+            Spec::Rect("prj_icon_search_close", 12.0, 12.0, sz_12, sz_12, PROJECTS_SEARCH_CLOSE_OPS),
+            Spec::Rect("prj_icon_grid", 18.0, 16.0, sz_20, sz_20, PROJECTS_GRID_OPS),
+            Spec::Rect("prj_icon_list", 20.0, 20.0, sz_20, sz_20, PROJECTS_LIST_OPS),
+            Spec::Rect("prj_icon_chevron", 9.0, 16.0, w_8, out_size, PROJECTS_CHEVRON_OPS),
+            Spec::Rect("prj_icon_chevron_up", 8.0, 16.0, w_8, out_size, PROJECTS_CHEVRON_UP_OPS),
+            Spec::Rect("prj_icon_menu_check", 28.0, 28.0, sz_28, sz_28, PROJECTS_MENU_CHECK_OPS),
+            Spec::Rect("prj_icon_trash", 16.0, 16.0, out_size, out_size, PROJECTS_TRASH_OPS),
+            Spec::Rect("prj_icon_sync_on", 16.0, 16.0, out_size, out_size, PROJECTS_SYNC_ON_OPS),
+            Spec::Rect("prj_icon_sync_off", 16.0, 16.0, out_size, out_size, PROJECTS_SYNC_OFF_OPS),
+            Spec::Rect("prj_icon_empty", 100.0, 66.0, w_100, h_66, PROJECTS_EMPTY_OPS),
+            Spec::Rect("trash_icon_clear_all", 24.0, 24.0, sz_24, sz_24, TRASH_CLEAR_ALL_OPS),
+            Spec::Rect("trash_icon_empty", 48.0, 49.0, w_48, h_49, TRASH_EMPTY_OPS),
+            Spec::Rect("hdr_icon_share", 24.0, 24.0, out_size, out_size, HEADER_SHARE_OPS),
+            Spec::Rect("hdr_icon_update", 24.0, 24.0, out_size, out_size, HEADER_UPDATE_OPS),
+            Spec::Rect("hdr_icon_feedback", 24.0, 24.0, out_size, out_size, HEADER_FEEDBACK_OPS),
+            Spec::Rect("hdr_icon_settings", 24.0, 24.0, out_size, out_size, HEADER_SETTINGS_OPS),
+            Spec::Rect("hdr_win_min", 32.0, 32.0, out_size * 2, out_size * 2, HEADER_WIN_MINIMIZE_OPS),
+            Spec::Rect("hdr_win_max", 32.0, 32.0, out_size * 2, out_size * 2, HEADER_WIN_MAXIMIZE_OPS),
+            Spec::Rect("hdr_win_restore", 32.0, 32.0, out_size * 2, out_size * 2, HEADER_WIN_RESTORE_OPS),
+            Spec::Rect("hdr_win_close", 32.0, 32.0, out_size * 2, out_size * 2, HEADER_WIN_CLOSE_OPS),
+            Spec::Rect("share_icon_files", 16.0, 16.0, out_size, out_size, SHARE_FILES_OPS),
+            Spec::Rect("share_icon_sort", 14.0, 12.0, w_14, h_12, SHARE_SORT_OPS),
+            Spec::Rect("share_icon_empty_cloud", 96.0, 96.0, out_size * 6, out_size * 6, SHARE_EMPTY_CLOUD_OPS),
+            Spec::Rect("banner_arrow_left", 14.0, 24.0, w_14, h_24, BANNER_LEFT_OPS),
+            Spec::Rect("banner_arrow_right", 14.0, 24.0, w_14, h_24, BANNER_RIGHT_OPS),
+        ];
+        let active = &specs[..];
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 8))
+            .unwrap_or(4);
+        let chunk_len = active.len().div_ceil(workers);
+        let images: Vec<(&'static str, ColorImage)> = std::thread::scope(|s| {
+            let handles: Vec<_> = active
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|spec| match *spec {
+                                Spec::Icon(id, vb, sz, ops) => (id, rasterize_icon(vb, sz, ops)),
+                                Spec::Rect(id, vbw, vbh, w, h, ops) => {
+                                    (id, rasterize_linear_rect(vbw, vbh, w, h, ops))
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(active.len());
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    out.extend(part);
+                }
+            }
+            out
+        });
+        Self {
+            raster_size: out_size,
+            images,
+        }
+    }
+}
+
 impl SidebarIconTextures {
-    /// Rasterizes all sidebar icons at the display's exact physical pixel size (~1–2 ms total).
+    /// Rasterizes all sidebar icons in parallel at the display's exact physical pixel size.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load(ctx: &egui::Context) -> Self {
-        Self::load_at_size(ctx, desired_raster_size(ctx.pixels_per_point()))
+        let out_size = desired_raster_size(ctx.pixels_per_point());
+        Self::from_prewarmed(ctx, PrewarmedSidebarIcons::rasterize_parallel_at_size(out_size))
+    }
+
+    /// Uploads pre-rasterized sidebar icon images directly into GPU textures (`< 1 ms`).
+    pub fn from_prewarmed(ctx: &egui::Context, pre: PrewarmedSidebarIcons) -> Self {
+        let target = desired_raster_size(ctx.pixels_per_point());
+        let pre = if pre.raster_size == target && pre.images.len() == 48 {
+            pre
+        } else {
+            PrewarmedSidebarIcons::rasterize_parallel_at_size(target)
+        };
+        let mut it = pre.images.into_iter().map(|(id, img)| {
+            ctx.load_texture(id, img, TextureOptions::NEAREST)
+        });
+        let mut next = || it.next().expect("48 prewarmed sidebar icons");
+        Self {
+            raster_size: pre.raster_size,
+            home_normal: next(),
+            home_selected: next(),
+            templates_normal: next(),
+            templates_selected: next(),
+            video_studio_normal: next(),
+            video_studio_selected: next(),
+            design_studio_normal: next(),
+            design_studio_selected: next(),
+            more_tools_normal: next(),
+            more_tools_selected: next(),
+            create_with_ai: next(),
+            marketing_tools: next(),
+            library_normal: next(),
+            library_selected: next(),
+            spaces: next(),
+            pro_diamond: next(),
+            switch_edition: next(),
+            invite_friends: next(),
+            arrow_down: next(),
+            start_project_hero: next(),
+            start_project_sticky: next(),
+            projects_search: next(),
+            projects_search_grey: next(),
+            projects_search_close: next(),
+            projects_grid: next(),
+            projects_list: next(),
+            projects_chevron: next(),
+            projects_chevron_up: next(),
+            projects_menu_check: next(),
+            projects_trash: next(),
+            projects_sync_on: next(),
+            projects_sync_off: next(),
+            projects_empty: next(),
+            trash_clear_all: next(),
+            trash_empty: next(),
+            header_share: next(),
+            header_update: next(),
+            header_feedback: next(),
+            header_settings: next(),
+            header_win_minimize: next(),
+            header_win_maximize: next(),
+            header_win_restore: next(),
+            header_win_close: next(),
+            share_files: next(),
+            share_sort: next(),
+            share_empty_cloud: next(),
+            banner_left: next(),
+            banner_right: next(),
+        }
     }
 
     /// Re-rasterizes icons at 1:1 physical resolution if the window DPI scale factor changes.
     pub fn ensure_scale(&mut self, ctx: &egui::Context) {
         let target = desired_raster_size(ctx.pixels_per_point());
         if self.raster_size != target {
-            *self = Self::load_at_size(ctx, target);
-        }
-    }
-
-    fn load_at_size(ctx: &egui::Context, out_size: usize) -> Self {
-        let upload = |id: &str, img: ColorImage| {
-            // 1:1 physical pixel mapping on integer-aligned 16×16 rects -> NEAREST avoids blur.
-            ctx.load_texture(id, img, TextureOptions::NEAREST)
-        };
-        Self {
-            raster_size: out_size,
-            home_normal: upload("sb_icon_home_normal", rasterize_icon(16.0, out_size, HOME_NORMAL_OPS)),
-            home_selected: upload("sb_icon_home_selected", rasterize_icon(16.0, out_size, HOME_SELECTED_OPS)),
-            templates_normal: upload(
-                "sb_icon_templates_normal",
-                rasterize_icon(16.0, out_size, TEMPLATES_NORMAL_OPS),
-            ),
-            templates_selected: upload(
-                "sb_icon_templates_selected",
-                rasterize_icon(16.0, out_size, TEMPLATES_SELECTED_OPS),
-            ),
-            video_studio_normal: upload(
-                "sb_icon_video_studio_normal",
-                rasterize_icon(16.0, out_size, VIDEO_STUDIO_NORMAL_OPS),
-            ),
-            video_studio_selected: upload(
-                "sb_icon_video_studio_selected",
-                rasterize_icon(16.0, out_size, VIDEO_STUDIO_SELECTED_OPS),
-            ),
-            design_studio_normal: upload(
-                "sb_icon_design_studio_normal",
-                rasterize_icon(16.0, out_size, DESIGN_STUDIO_NORMAL_OPS),
-            ),
-            design_studio_selected: upload(
-                "sb_icon_design_studio_selected",
-                rasterize_icon(16.0, out_size, DESIGN_STUDIO_SELECTED_OPS),
-            ),
-            more_tools_normal: upload(
-                "sb_icon_more_tools_normal",
-                rasterize_icon(16.0, out_size, MORE_TOOLS_NORMAL_OPS),
-            ),
-            more_tools_selected: upload(
-                "sb_icon_more_tools_selected",
-                rasterize_icon(16.0, out_size, MORE_TOOLS_SELECTED_OPS),
-            ),
-            create_with_ai: upload(
-                "sb_icon_create_with_ai",
-                rasterize_icon(16.0, out_size, CREATE_WITH_AI_OPS),
-            ),
-            marketing_tools: upload(
-                "sb_icon_marketing_tools",
-                rasterize_icon(16.0, out_size, MARKETING_TOOLS_OPS),
-            ),
-            library_normal: upload(
-                "sb_icon_library_normal",
-                rasterize_icon(16.0, out_size, LIBRARY_NORMAL_OPS),
-            ),
-            library_selected: upload(
-                "sb_icon_library_selected",
-                rasterize_icon(16.0, out_size, LIBRARY_SELECTED_OPS),
-            ),
-            spaces: upload("sb_icon_spaces", rasterize_icon(24.0, out_size, SPACES_OPS)),
-            pro_diamond: {
-                let sz = ((out_size as f32) * (18.0 / 16.0)).round().max(18.0) as usize;
-                upload(
-                    "sb_icon_pro_diamond",
-                    rasterize_linear_rect(14.0, 14.0, sz, sz, PRO_DIAMOND_OPS),
-                )
-            },
-            switch_edition: upload(
-                "sb_icon_switch_edition",
-                rasterize_icon(
-                    24.0,
-                    ((out_size as f32) * 1.5).round().max(24.0) as usize,
-                    SWITCH_EDITION_OPS,
-                ),
-            ),
-            invite_friends: upload(
-                "sb_icon_invite_friends",
-                rasterize_icon(
-                    18.0,
-                    ((out_size as f32) * (18.0 / 16.0)).round().max(18.0) as usize,
-                    INVITE_FRIENDS_OPS,
-                ),
-            ),
-            arrow_down: upload(
-                "sb_icon_arrow_down",
-                rasterize_icon(
-                    12.0,
-                    ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize,
-                    ARROW_DOWN_OPS,
-                ),
-            ),
-            start_project_hero: {
-                let sz = ((out_size as f32) * (36.0 / 16.0)).round().max(36.0) as usize;
-                upload(
-                    "sb_icon_start_project_hero",
-                    rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
-                )
-            },
-            start_project_sticky: {
-                let sz = ((out_size as f32) * (26.0 / 16.0)).round().max(26.0) as usize;
-                upload(
-                    "sb_icon_start_project_sticky",
-                    rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
-                )
-            },
-            projects_search: {
-                let sz = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
-                upload(
-                    "prj_icon_search",
-                    rasterize_linear_rect(24.0, 24.0, sz, sz, PROJECTS_SEARCH_OPS),
-                )
-            },
-            projects_search_grey: upload(
-                "prj_icon_search_grey",
-                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SEARCH_GREY_OPS),
-            ),
-            projects_search_close: {
-                let sz = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
-                upload(
-                    "prj_icon_search_close",
-                    rasterize_linear_rect(12.0, 12.0, sz, sz, PROJECTS_SEARCH_CLOSE_OPS),
-                )
-            },
-            projects_grid: {
-                let sz = ((out_size as f32) * (20.0 / 16.0)).round().max(20.0) as usize;
-                upload(
-                    "prj_icon_grid",
-                    rasterize_linear_rect(18.0, 16.0, sz, sz, PROJECTS_GRID_OPS),
-                )
-            },
-            projects_list: {
-                let sz = ((out_size as f32) * (20.0 / 16.0)).round().max(20.0) as usize;
-                upload(
-                    "prj_icon_list",
-                    rasterize_linear_rect(20.0, 20.0, sz, sz, PROJECTS_LIST_OPS),
-                )
-            },
-            projects_chevron: {
-                let w = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
-                let h = out_size;
-                upload(
-                    "prj_icon_chevron",
-                    rasterize_linear_rect(9.0, 16.0, w, h, PROJECTS_CHEVRON_OPS),
-                )
-            },
-            projects_chevron_up: {
-                let w = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
-                let h = out_size;
-                upload(
-                    "prj_icon_chevron_up",
-                    rasterize_linear_rect(8.0, 16.0, w, h, PROJECTS_CHEVRON_UP_OPS),
-                )
-            },
-            projects_menu_check: {
-                let sz = ((out_size as f32) * (28.0 / 16.0)).round().max(28.0) as usize;
-                upload(
-                    "prj_icon_menu_check",
-                    rasterize_linear_rect(28.0, 28.0, sz, sz, PROJECTS_MENU_CHECK_OPS),
-                )
-            },
-            projects_trash: upload(
-                "prj_icon_trash",
-                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_TRASH_OPS),
-            ),
-            projects_sync_on: upload(
-                "prj_icon_sync_on",
-                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SYNC_ON_OPS),
-            ),
-            projects_sync_off: upload(
-                "prj_icon_sync_off",
-                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SYNC_OFF_OPS),
-            ),
-            projects_empty: {
-                let w = ((out_size as f32) * (100.0 / 16.0)).round().max(100.0) as usize;
-                let h = ((out_size as f32) * (66.0 / 16.0)).round().max(66.0) as usize;
-                upload(
-                    "prj_icon_empty",
-                    rasterize_linear_rect(100.0, 66.0, w, h, PROJECTS_EMPTY_OPS),
-                )
-            },
-            trash_clear_all: {
-                let sz = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
-                upload(
-                    "trash_icon_clear_all",
-                    rasterize_linear_rect(24.0, 24.0, sz, sz, TRASH_CLEAR_ALL_OPS),
-                )
-            },
-            trash_empty: {
-                let w = ((out_size as f32) * (48.0 / 16.0)).round().max(48.0) as usize;
-                let h = ((out_size as f32) * (49.0 / 16.0)).round().max(49.0) as usize;
-                upload(
-                    "trash_icon_empty",
-                    rasterize_linear_rect(48.0, 49.0, w, h, TRASH_EMPTY_OPS),
-                )
-            },
-            header_share: upload(
-                "hdr_icon_share",
-                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_SHARE_OPS),
-            ),
-            header_update: upload(
-                "hdr_icon_update",
-                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_UPDATE_OPS),
-            ),
-            header_feedback: upload(
-                "hdr_icon_feedback",
-                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_FEEDBACK_OPS),
-            ),
-            header_settings: upload(
-                "hdr_icon_settings",
-                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_SETTINGS_OPS),
-            ),
-            header_win_minimize: {
-                let sz = out_size * 2;
-                upload(
-                    "hdr_win_min",
-                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_MINIMIZE_OPS),
-                )
-            },
-            header_win_maximize: {
-                let sz = out_size * 2;
-                upload(
-                    "hdr_win_max",
-                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_MAXIMIZE_OPS),
-                )
-            },
-            header_win_restore: {
-                let sz = out_size * 2;
-                upload(
-                    "hdr_win_restore",
-                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_RESTORE_OPS),
-                )
-            },
-            header_win_close: {
-                let sz = out_size * 2;
-                upload(
-                    "hdr_win_close",
-                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_CLOSE_OPS),
-                )
-            },
-            share_files: upload(
-                "share_icon_files",
-                rasterize_linear_rect(16.0, 16.0, out_size, out_size, SHARE_FILES_OPS),
-            ),
-            share_sort: {
-                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
-                let h = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
-                upload(
-                    "share_icon_sort",
-                    rasterize_linear_rect(14.0, 12.0, w, h, SHARE_SORT_OPS),
-                )
-            },
-            share_empty_cloud: {
-                let sz = out_size * 6; // exact 96×96 at 100% DPI (`no_backuped.svg`)
-                upload(
-                    "share_icon_empty_cloud",
-                    rasterize_linear_rect(96.0, 96.0, sz, sz, SHARE_EMPTY_CLOUD_OPS),
-                )
-            },
-            banner_left: {
-                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
-                let h = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
-                upload(
-                    "banner_arrow_left",
-                    rasterize_linear_rect(14.0, 24.0, w, h, BANNER_LEFT_OPS),
-                )
-            },
-            banner_right: {
-                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
-                let h = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
-                upload(
-                    "banner_arrow_right",
-                    rasterize_linear_rect(14.0, 24.0, w, h, BANNER_RIGHT_OPS),
-                )
-            },
+            *self = Self::from_prewarmed(
+                ctx,
+                PrewarmedSidebarIcons::rasterize_parallel_at_size(target),
+            );
         }
     }
 }
