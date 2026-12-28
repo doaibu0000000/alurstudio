@@ -32,8 +32,27 @@ use crate::editor_icons::EditorIconTextures;
 
 #[path = "export_copyright.rs"]
 mod copyright_ui;
+#[path = "export_fast_pipeline.rs"]
+mod fast_pipeline;
 #[path = "export_finish_ui.rs"]
 mod finish_ui;
+#[path = "export_prefs.rs"]
+mod prefs_store;
+
+pub use fast_pipeline::{
+    build_ffmpeg_video_args_fast, compute_video_export_signature, ExportHwCapabilities,
+};
+#[cfg(test)]
+pub use fast_pipeline::{
+    encoder_target_bitrate_kbps, is_direct_single_video_fast_path, HwVideoEncoder,
+};
+pub use prefs_store::{
+    apply_persisted_prefs_on_open, sync_prefs_from_settings, ExportPersistedPrefs,
+};
+#[cfg(not(test))]
+use prefs_store::{load_export_prefs_from_ini, save_export_prefs_to_ini};
+#[cfg(test)]
+pub use prefs_store::{load_export_prefs_from_ini, save_export_prefs_to_ini};
 
 pub use copyright_ui::{
     CopyrightCheckState, CopyrightSectionAction, CopyrightStopConfirmTarget,
@@ -983,10 +1002,13 @@ pub struct ExportDialogState {
     /// Optional clip ID filter set by Timeline `"Export selected clips"` (normalized to `t = 0.0`).
     /// Cleared to `None` whenever exporting the full project.
     pub selected_clip_ids: Option<Vec<u64>>,
-    subtitle_prefs_loaded: bool,
+    persisted_prefs: ExportPersistedPrefs,
+    prefs_loaded: bool,
     resolution_user_modified: bool,
+    frame_rate_user_modified: bool,
     title_user_modified: bool,
     last_export_duration_secs: f64,
+    pre_render: fast_pipeline::ExportPreRenderManager,
     cover_rx: Option<mpsc::Receiver<egui::ColorImage>>,
     folder_rx: Option<mpsc::Receiver<String>>,
     worker_rx: Option<mpsc::Receiver<ExportWorkerEvent>>,
@@ -1012,10 +1034,13 @@ impl Default for ExportDialogState {
             gif_export_available: true,
             captions_export_available: true,
             selected_clip_ids: None,
-            subtitle_prefs_loaded: false,
+            persisted_prefs: ExportPersistedPrefs::default(),
+            prefs_loaded: false,
             resolution_user_modified: false,
+            frame_rate_user_modified: false,
             title_user_modified: false,
             last_export_duration_secs: 0.0,
+            pre_render: fast_pipeline::ExportPreRenderManager::default(),
             cover_rx: None,
             folder_rx: None,
             worker_rx: None,
@@ -1026,6 +1051,25 @@ impl Default for ExportDialogState {
 }
 
 impl ExportDialogState {
+    /// Persists all CapCut 10.1 export settings immediately to `export_settings.ini` and marks
+    /// the background pre-render dirty so stale temp outputs are discarded cleanly.
+    pub fn persist_current_prefs(&mut self) {
+        sync_prefs_from_settings(
+            &mut self.persisted_prefs,
+            &self.settings,
+            self.resolution_user_modified,
+            self.frame_rate_user_modified,
+            self.audio_export_available,
+            self.gif_export_available,
+            self.captions_export_available,
+        );
+        self.pre_render.mark_settings_dirty();
+        #[cfg(not(test))]
+        if let Some(cfg_path) = prefs_store::export_prefs_config_path() {
+            save_export_prefs_to_ini(&cfg_path, &self.persisted_prefs);
+        }
+    }
+
     /// Initializes and opens the Export modal from the current `EditorWorkspaceState`.
     /// If a background export (`Back to home`) is still compiling, brings it back cleanly.
     pub fn open_for_project(&mut self, state: &EditorWorkspaceState) {
@@ -1033,14 +1077,15 @@ impl ExportDialogState {
             self.open = true;
             return;
         }
+        #[cfg(not(test))]
+        {
+            fast_pipeline::warm_hw_encoder_probe_async();
+            fast_pipeline::cleanup_stale_pre_render_temps();
+        }
+        self.pre_render.cancel_and_clear();
+
         let proj_res = ExportResolution::from_project_label(&state.details.resolution);
-        let proj_fps = ExportFrameRate::from_project_label(&state.details.frame_rate);
         let aspect = resolve_project_aspect_ratio(state);
-        let dir = if self.settings.export_dir.trim().is_empty() {
-            default_export_directory()
-        } else {
-            self.settings.export_dir.clone()
-        };
         let sanitized_name = sanitize_export_title(&state.details.name);
         let base_title = if sanitized_name.is_empty() {
             "Export".to_owned()
@@ -1050,49 +1095,52 @@ impl ExportDialogState {
         self.project_title = base_title;
         self.title_user_modified = false;
         self.settings.timeline_name = "Timeline 01".to_owned();
-        self.settings.export_dir = dir;
-        // CapCut 10.0 `ExportVideoOptionsPanelModel` (`VECreator.dll`):
-        // - `calcDefaultResolution` (`0x1846f4290`): saved `Resolution` (initial default `1080P` at `0x1885858f4`).
-        // - `defaultFrameRate` (`0x1846f5e70`): always tracks `draft_->fps()` first (default `30.0` at `0x18859cb78`).
-        if !self.resolution_user_modified {
-            self.settings.resolution = proj_res;
-        }
-        self.settings.project_resolution = proj_res;
-        self.settings.frame_rate = proj_fps;
-        self.settings.project_fps = proj_fps;
         self.settings.color_space = normalize_color_space_label(&state.details.color_space);
         self.settings.canvas_aspect_ratio = aspect;
-        // CapCut 10.0 `ExportAudioOptionsPanelModel::enableAudioExport` (`VECreator.dll` `0x18463d860`):
-        // disable & uncheck `Audio` whenever the timeline has no audible unmuted audio source.
+
+        // CapCut 10.1 track-availability guards (without overwriting user's saved preferences).
         self.audio_export_available = timeline_has_audible_audio(state);
-        if !self.audio_export_available {
-            self.settings.audio_enabled = false;
-        }
-        // CapCut 10.0 `GifExportViewModel` (`VECreator.dll` `0x184c4dbcd..0x184c4dce6`):
-        // disable & uncheck `Export GIF` whenever timeline duration reaches `>= 600.0` seconds (10m).
         self.gif_export_available = timeline_supports_gif_export(state.timeline_duration_secs());
-        if !self.gif_export_available {
-            self.settings.gif_enabled = false;
-        }
-        // CapCut 10.0 `ExportSubtitleOptionsPanelModel` (`VECreator.dll` `0x18471758f..0x184718054`
-        // + `export_captions_qml.qml:23-26`): load persisted `Modules/SubtitleExport` (`checked`,
-        // `currentIndex`: `0 = SRT`, `1 = TXT`), and disable & uncheck whenever timeline has no
-        // visible non-empty caption clips (`hasSubtitleTrack == false`).
-        if !self.subtitle_prefs_loaded {
-            self.subtitle_prefs_loaded = true;
+        self.captions_export_available = timeline_has_exportable_captions(state);
+
+        // Load full persisted CapCut 10.1 preferences (`[Export]`, `[AudioExport]`,
+        // `[SubtitleExport]`, `[Watermark]`, `[AutoBackUp]`) once per session from disk.
+        if !self.prefs_loaded {
+            self.prefs_loaded = true;
             #[cfg(not(test))]
-            if let Some(cfg_path) = subtitle_export_config_path() {
-                let (saved_checked, saved_fmt) = load_subtitle_export_prefs_from_ini(&cfg_path);
-                self.settings.captions_enabled = saved_checked;
-                self.settings.caption_format = saved_fmt;
+            if let Some(cfg_path) = prefs_store::export_prefs_config_path() {
+                self.persisted_prefs = load_export_prefs_from_ini(&cfg_path);
+                if self.persisted_prefs.resolution.is_some() {
+                    self.resolution_user_modified = true;
+                }
+                if self.persisted_prefs.frame_rate.is_some() {
+                    self.frame_rate_user_modified = true;
+                }
             }
         }
-        self.captions_export_available = timeline_has_exportable_captions(state);
-        if !self.captions_export_available {
-            self.settings.captions_enabled = false;
-        }
-        apply_resolution_codec_guard(&mut self.settings);
-        apply_on_frame_rate_selected(&mut self.settings, proj_fps);
+        // In hermetic unit tests (where disk INI is skipped), honor direct struct mutations
+        // on `self.settings.*` before reopening so availability/fps guards still apply cleanly.
+        #[cfg(test)]
+        sync_prefs_from_settings(
+            &mut self.persisted_prefs,
+            &self.settings,
+            self.resolution_user_modified,
+            self.frame_rate_user_modified,
+            true,
+            true,
+            true,
+        );
+
+        apply_persisted_prefs_on_open(
+            &mut self.settings,
+            &self.persisted_prefs,
+            proj_res,
+            &state.details.frame_rate,
+            self.audio_export_available,
+            self.gif_export_available,
+            self.captions_export_available,
+        );
+
         self.settings.title = deduplicate_export_title_for_settings(
             &self.settings.export_dir,
             &self.project_title,
@@ -1207,6 +1255,7 @@ impl ExportDialogState {
         if let Some(flag) = self.cancel_flag.take() {
             flag.store(true, Ordering::SeqCst);
         }
+        self.pre_render.cancel_and_clear();
         self.finish_share.stop_all_playback();
         self.finish_share.cancel_smart_crop();
         self.copyright_check.reset();
@@ -1231,6 +1280,7 @@ impl ExportDialogState {
             if let Ok(picked) = rx.try_recv() {
                 if !picked.trim().is_empty() {
                     self.settings.export_dir = picked.replace('\\', "/");
+                    self.persist_current_prefs();
                     let base = if !self.project_title.is_empty()
                         && self.settings.title.starts_with(&self.project_title)
                     {
@@ -3316,116 +3366,22 @@ pub fn format_exportable_captions(
     (!content.is_empty()).then_some(content)
 }
 
-/// Path to AlurStudio's persisted export preferences INI, mirroring CapCut 10.0's
-/// `Modules/SubtitleExport` (`checked`, `currentIndex`: `0 = SRT`, `1 = TXT` at `0x18471758f`).
-#[cfg(not(test))]
-fn subtitle_export_config_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|base| {
-        PathBuf::from(base)
-            .join("AlurStudio")
-            .join("User Data")
-            .join("Config")
-            .join("export_settings.ini")
-    })
-}
-
 /// Loads `(checked, format)` for `[SubtitleExport]` from an INI file, defaulting to
 /// `(false, ExportCaptionFormat::Srt)` (`VECreator.dll` `0x18471771d` & `0x184717867`).
+#[cfg(test)]
 fn load_subtitle_export_prefs_from_ini(path: &Path) -> (bool, ExportCaptionFormat) {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return (false, ExportCaptionFormat::Srt);
-    };
-    let mut in_section = false;
-    let mut checked = false;
-    let mut fmt = ExportCaptionFormat::Srt;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_section = trimmed[1..trimmed.len() - 1]
-                .trim()
-                .eq_ignore_ascii_case("SubtitleExport");
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("checked") {
-                checked = val.eq_ignore_ascii_case("true") || val == "1";
-            } else if key.eq_ignore_ascii_case("currentIndex") {
-                fmt = if val == "1" || val.eq_ignore_ascii_case("TXT") {
-                    ExportCaptionFormat::Txt
-                } else {
-                    ExportCaptionFormat::Srt
-                };
-            }
-        }
-    }
-    (checked, fmt)
+    let prefs = load_export_prefs_from_ini(path);
+    (prefs.captions_checked, prefs.caption_format)
 }
 
 /// Persists `[SubtitleExport]` (`checked`, `currentIndex`: `0 = SRT`, `1 = TXT`) to `path`
 /// while preserving any unrelated sections in the file.
+#[cfg(test)]
 fn save_subtitle_export_prefs_to_ini(path: &Path, checked: bool, format: ExportCaptionFormat) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let idx = match format {
-        ExportCaptionFormat::Srt => 0,
-        ExportCaptionFormat::Txt => 1,
-    };
-    let checked_str = if checked { "true" } else { "false" };
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    let mut out_lines: Vec<String> = Vec::new();
-    let mut in_section = false;
-    let mut wrote_section = false;
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if in_section {
-                in_section = false;
-            }
-            if trimmed[1..trimmed.len() - 1]
-                .trim()
-                .eq_ignore_ascii_case("SubtitleExport")
-            {
-                in_section = true;
-                wrote_section = true;
-                out_lines.push("[SubtitleExport]".to_owned());
-                out_lines.push(format!("checked={checked_str}"));
-                out_lines.push(format!("currentIndex={idx}"));
-                continue;
-            }
-        }
-        if !in_section {
-            out_lines.push(line.to_owned());
-        }
-    }
-    if !wrote_section {
-        if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.trim().is_empty()) {
-            out_lines.push(String::new());
-        }
-        out_lines.push("[SubtitleExport]".to_owned());
-        out_lines.push(format!("checked={checked_str}"));
-        out_lines.push(format!("currentIndex={idx}"));
-    }
-    let mut out = out_lines.join("\n");
-    out.push('\n');
-    let _ = std::fs::write(path, out);
-}
-
-fn persist_subtitle_export_prefs(settings: &ExportSettings) {
-    #[cfg(not(test))]
-    if let Some(cfg_path) = subtitle_export_config_path() {
-        save_subtitle_export_prefs_to_ini(&cfg_path, settings.captions_enabled, settings.caption_format);
-    }
-    #[cfg(test)]
-    let _ = settings;
+    let mut prefs = load_export_prefs_from_ini(path);
+    prefs.captions_checked = checked;
+    prefs.caption_format = format;
+    save_export_prefs_to_ini(path, &prefs);
 }
 
 /// Formats a fallback UTF-8 `.srt` or `.txt` caption block (used by unit tests).
@@ -3573,6 +3529,10 @@ fn start_export_job(
     ctx: egui::Context,
 ) {
     dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
+    if dialog.settings.bitrate_mode == ExportBitrateMode::Custom {
+        clean_custom_bitrate_input(&mut dialog.settings);
+    }
+    dialog.persist_current_prefs();
     let snapshot =
         build_timeline_export_snapshot_for_clips(state, dialog.selected_clip_ids.as_deref());
     let caption_clips: Vec<timeline::CaptionClip> = if state.caption_track_hidden {
@@ -3587,6 +3547,14 @@ fn start_export_job(
     };
     dialog.settings.canvas_aspect_ratio = snapshot.canvas_aspect_ratio;
     let settings = dialog.settings.clone();
+    let video_sig = compute_video_export_signature(&snapshot, &settings);
+    let matched_pre_render = if settings.video_enabled {
+        dialog.pre_render.take_matching(video_sig)
+    } else {
+        dialog.pre_render.cancel_and_clear();
+        None
+    };
+
     let (tx, rx) = mpsc::channel();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel_flag);
@@ -3612,6 +3580,10 @@ fn start_export_job(
             PathBuf::from(&settings.export_dir)
         };
         if let Err(e) = std::fs::create_dir_all(&out_dir) {
+            if let Some(pre) = matched_pre_render {
+                pre.cancel();
+                let _ = std::fs::remove_file(&pre.temp_path);
+            }
             let _ = tx.send(ExportWorkerEvent::Finished {
                 exported_paths: Vec::new(),
                 total_bytes: 0,
@@ -3623,47 +3595,18 @@ fn start_export_job(
         }
         let target_dir_str = out_dir.to_string_lossy().into_owned();
 
-        let audio_flags: Vec<bool> = snapshot
-            .clips
-            .iter()
-            .map(|c| c.include_audio && probe_has_audio_stream(&c.path))
-            .collect();
-
-        let mut tasks: Vec<(&'static str, PathBuf, Vec<String>)> = Vec::new();
-        if settings.video_enabled {
-            let ext = settings.codec.effective_format(settings.format).extension();
-            let path = resolve_output_file_path(&target_dir_str, &settings.title, ext);
-            let args = build_ffmpeg_video_args(&snapshot, &settings, &audio_flags, &path);
-            tasks.push(("Exporting", path, args));
-        }
-        if settings.audio_enabled {
-            let path = resolve_output_file_path(
-                &target_dir_str,
-                &settings.title,
-                settings.audio_format.extension(),
-            );
-            let args =
-                build_ffmpeg_audio_args(&snapshot, settings.audio_format, &audio_flags, &path);
-            let stage_lbl = if settings.video_enabled {
-                "Exporting audio"
-            } else {
-                "Exporting"
-            };
-            tasks.push((stage_lbl, path, args));
-        }
-        if settings.gif_enabled {
-            let path = resolve_output_file_path(&target_dir_str, &settings.title, "gif");
-            let args = build_ffmpeg_gif_args(&snapshot, settings.gif_resolution, &path);
-            let stage_lbl = if settings.video_enabled || settings.audio_enabled {
-                "Exporting GIF"
-            } else {
-                "Exporting"
-            };
-            tasks.push((stage_lbl, path, args));
-        }
-
         let do_captions = settings.captions_enabled && !caption_clips.is_empty();
-        if settings.captions_enabled && !do_captions && tasks.is_empty() {
+        let video_count = usize::from(settings.video_enabled);
+        let audio_count = usize::from(settings.audio_enabled);
+        let gif_count = usize::from(settings.gif_enabled);
+        let caption_count = usize::from(do_captions);
+        let task_count = (video_count + audio_count + gif_count + caption_count).max(1);
+        if settings.captions_enabled
+            && !do_captions
+            && video_count == 0
+            && audio_count == 0
+            && gif_count == 0
+        {
             let _ = tx.send(ExportWorkerEvent::Finished {
                 exported_paths: Vec::new(),
                 total_bytes: 0,
@@ -3673,25 +3616,160 @@ fn start_export_job(
             ctx.request_repaint();
             return;
         }
-        let task_count = (tasks.len() + usize::from(do_captions)).max(1);
+
         let mut exported_paths = Vec::new();
         let mut total_bytes = 0_u64;
-        let ffmpeg_count = tasks.len();
+        let mut task_idx = 0_usize;
+        let mut cached_audio_flags: Option<Vec<bool>> = None;
 
-        for (idx, (label, path, args)) in tasks.into_iter().enumerate() {
+        // 1. Video export: try CapCut `ExportSilentHelper` pre-render hit first (instant atomic
+        //    move or seamless live-encode attach), then fall back to extreme-speed hardware/tuned encode.
+        if settings.video_enabled {
+            let ext = settings.codec.effective_format(settings.format).extension();
+            let path = resolve_output_file_path(&target_dir_str, &settings.title, ext);
+            let mut completed_via_pre_render = false;
+
+            if let Some(pre_job) = matched_pre_render {
+                let progress_tx = tx.clone();
+                let progress_ctx = ctx.clone();
+                let pre_ready = pre_job.wait_until_ready(&cancel_worker, |p| {
+                    let overall = (((task_idx as f32) + p) / (task_count as f32)).clamp(0.0, 0.995);
+                    let _ = progress_tx.send(ExportWorkerEvent::Progress {
+                        progress: overall,
+                        elapsed_secs: started_at.elapsed().as_secs_f64(),
+                        stage_label: "Exporting".to_owned(),
+                    });
+                    progress_ctx.request_repaint();
+                });
+                if cancel_worker.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&pre_job.temp_path);
+                    let _ = tx.send(ExportWorkerEvent::Finished {
+                        exported_paths,
+                        total_bytes,
+                        elapsed_secs: started_at.elapsed().as_secs_f64(),
+                        error: Some("Export canceled".to_owned()),
+                    });
+                    ctx.request_repaint();
+                    return;
+                }
+                if let Some(temp_path) = pre_ready {
+                    match fast_pipeline::move_pre_rendered_file(&temp_path, &path) {
+                        Ok(()) => {
+                            completed_via_pre_render = true;
+                        }
+                        Err(_) => {
+                            let _ = std::fs::remove_file(&temp_path);
+                        }
+                    }
+                }
+            }
+
+            if !completed_via_pre_render {
+                let _ = tx.send(ExportWorkerEvent::Progress {
+                    progress: (task_idx as f32) / (task_count as f32),
+                    elapsed_secs: started_at.elapsed().as_secs_f64(),
+                    stage_label: "Exporting".to_owned(),
+                });
+                ctx.request_repaint();
+
+                let audio_flags = cached_audio_flags.get_or_insert_with(|| {
+                    snapshot
+                        .clips
+                        .iter()
+                        .map(|c| c.include_audio && probe_has_audio_stream(&c.path))
+                        .collect()
+                });
+                let hw_caps = fast_pipeline::get_or_probe_hw_capabilities();
+                let fast_args =
+                    build_ffmpeg_video_args_fast(&snapshot, &settings, audio_flags, &path, hw_caps);
+                let mut res = run_single_ffmpeg_task(
+                    &fast_args,
+                    snapshot.total_duration_secs,
+                    task_idx,
+                    task_count,
+                    "Exporting",
+                    started_at,
+                    &cancel_worker,
+                    &tx,
+                    &ctx,
+                );
+                // Safe automatic software retry if a GPU HW encoder rejected unusual clip dimensions/format.
+                if res.is_err()
+                    && !cancel_worker.load(Ordering::Relaxed)
+                    && hw_caps != ExportHwCapabilities::default()
+                {
+                    let _ = std::fs::remove_file(&path);
+                    let sw_args = build_ffmpeg_video_args_fast(
+                        &snapshot,
+                        &settings,
+                        audio_flags,
+                        &path,
+                        ExportHwCapabilities::default(),
+                    );
+                    res = run_single_ffmpeg_task(
+                        &sw_args,
+                        snapshot.total_duration_secs,
+                        task_idx,
+                        task_count,
+                        "Exporting",
+                        started_at,
+                        &cancel_worker,
+                        &tx,
+                        &ctx,
+                    );
+                }
+                if let Err(err) = res {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = tx.send(ExportWorkerEvent::Finished {
+                        exported_paths,
+                        total_bytes,
+                        elapsed_secs: started_at.elapsed().as_secs_f64(),
+                        error: Some(err),
+                    });
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+            if let Ok(meta) = std::fs::metadata(&path) {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+            exported_paths.push(path);
+            task_idx += 1;
+        }
+
+        // 2. Audio-only export task
+        if settings.audio_enabled {
+            let path = resolve_output_file_path(
+                &target_dir_str,
+                &settings.title,
+                settings.audio_format.extension(),
+            );
+            let stage_lbl = if settings.video_enabled {
+                "Exporting audio"
+            } else {
+                "Exporting"
+            };
             let _ = tx.send(ExportWorkerEvent::Progress {
-                progress: (idx as f32) / (task_count as f32),
+                progress: (task_idx as f32) / (task_count as f32),
                 elapsed_secs: started_at.elapsed().as_secs_f64(),
-                stage_label: label.to_owned(),
+                stage_label: stage_lbl.to_owned(),
             });
             ctx.request_repaint();
-
+            let audio_flags = cached_audio_flags.get_or_insert_with(|| {
+                snapshot
+                    .clips
+                    .iter()
+                    .map(|c| c.include_audio && probe_has_audio_stream(&c.path))
+                    .collect()
+            });
+            let args =
+                build_ffmpeg_audio_args(&snapshot, settings.audio_format, audio_flags, &path);
             if let Err(err) = run_single_ffmpeg_task(
                 &args,
                 snapshot.total_duration_secs,
-                idx,
+                task_idx,
                 task_count,
-                label,
+                stage_lbl,
                 started_at,
                 &cancel_worker,
                 &tx,
@@ -3711,16 +3789,61 @@ fn start_export_job(
                 total_bytes = total_bytes.saturating_add(meta.len());
             }
             exported_paths.push(path);
+            task_idx += 1;
         }
 
+        // 3. GIF export task
+        if settings.gif_enabled {
+            let path = resolve_output_file_path(&target_dir_str, &settings.title, "gif");
+            let stage_lbl = if settings.video_enabled || settings.audio_enabled {
+                "Exporting GIF"
+            } else {
+                "Exporting"
+            };
+            let _ = tx.send(ExportWorkerEvent::Progress {
+                progress: (task_idx as f32) / (task_count as f32),
+                elapsed_secs: started_at.elapsed().as_secs_f64(),
+                stage_label: stage_lbl.to_owned(),
+            });
+            ctx.request_repaint();
+            let args = build_ffmpeg_gif_args(&snapshot, settings.gif_resolution, &path);
+            if let Err(err) = run_single_ffmpeg_task(
+                &args,
+                snapshot.total_duration_secs,
+                task_idx,
+                task_count,
+                stage_lbl,
+                started_at,
+                &cancel_worker,
+                &tx,
+                &ctx,
+            ) {
+                let _ = std::fs::remove_file(&path);
+                let _ = tx.send(ExportWorkerEvent::Finished {
+                    exported_paths,
+                    total_bytes,
+                    elapsed_secs: started_at.elapsed().as_secs_f64(),
+                    error: Some(err),
+                });
+                ctx.request_repaint();
+                return;
+            }
+            if let Ok(meta) = std::fs::metadata(&path) {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+            exported_paths.push(path);
+            task_idx += 1;
+        }
+
+        // 4. Captions export task
         if do_captions {
-            let stage_lbl = if ffmpeg_count > 0 {
+            let stage_lbl = if task_idx > 0 {
                 "Exporting captions"
             } else {
                 "Exporting"
             };
             let _ = tx.send(ExportWorkerEvent::Progress {
-                progress: ((ffmpeg_count as f32) + 0.5) / (task_count as f32),
+                progress: ((task_idx as f32) + 0.5) / (task_count as f32),
                 elapsed_secs: started_at.elapsed().as_secs_f64(),
                 stage_label: stage_lbl.to_owned(),
             });
@@ -4093,6 +4216,16 @@ pub fn show_export_dialog(
         return None;
     }
     dialog.poll_async(ui.ctx());
+    if matches!(dialog.stage, ExportUiStage::Home) {
+        let clip_filter = dialog.selected_clip_ids.clone();
+        dialog.pre_render.tick_home(
+            ui.ctx(),
+            || build_timeline_export_snapshot_for_clips(state, clip_filter.as_deref()),
+            &dialog.settings,
+            state.timeline_duration_secs(),
+            !state.timeline_clips.is_empty(),
+        );
+    }
     let mut toast: Option<String> = None;
 
     let is_compiling = matches!(dialog.stage, ExportUiStage::Compiling { .. });
@@ -4697,6 +4830,7 @@ pub fn show_export_dialog(
                                 );
                                 if v_toggled {
                                     dialog.settings.video_enabled = !dialog.settings.video_enabled;
+                                    dialog.persist_current_prefs();
                                     dialog.refresh_auto_title_dedup();
                                 }
                                 if v_exp {
@@ -4756,6 +4890,7 @@ pub fn show_export_dialog(
                                     ) {
                                         dialog.settings.remove_watermark =
                                             !dialog.settings.remove_watermark;
+                                        dialog.persist_current_prefs();
                                     }
                                     ui.add_space(12.0);
 
@@ -4878,9 +5013,11 @@ pub fn show_export_dialog(
                                             .inner;
                                         if kr.changed() {
                                             apply_custom_bitrate_text_edit(&mut dialog.settings);
+                                            dialog.persist_current_prefs();
                                         }
                                         if kr.lost_focus() {
                                             clean_custom_bitrate_input(&mut dialog.settings);
+                                            dialog.persist_current_prefs();
                                         }
                                         let kbps_col = if en {
                                             Color32::from_rgb(0xEC, 0xEC, 0xF0)
@@ -4916,6 +5053,7 @@ pub fn show_export_dialog(
                                             cleartype_text,
                                         ) {
                                             dialog.settings.custom_vbr = false;
+                                            dialog.persist_current_prefs();
                                         }
                                         ui.add_space(8.0);
                                         let (vbr_row, _) = ui.allocate_exact_size(
@@ -4937,6 +5075,7 @@ pub fn show_export_dialog(
                                             cleartype_text,
                                         ) {
                                             dialog.settings.custom_vbr = true;
+                                            dialog.persist_current_prefs();
                                         }
                                     }
                                     ui.add_space(12.0);
@@ -5132,6 +5271,7 @@ pub fn show_export_dialog(
                                 );
                                 if sync_resp.clicked() {
                                     dialog.settings.sync_to_space = !dialog.settings.sync_to_space;
+                                    dialog.persist_current_prefs();
                                 }
                                 let sync_q_c =
                                     Pos2::new(sync_hit.max.x + 12.0, sync_row.center().y);
@@ -5183,6 +5323,7 @@ pub fn show_export_dialog(
                                     {
                                         dialog.open_combo = None;
                                     }
+                                    dialog.persist_current_prefs();
                                     dialog.refresh_auto_title_dedup();
                                 }
                                 if a_exp && audio_avail {
@@ -5254,6 +5395,7 @@ pub fn show_export_dialog(
                                     {
                                         dialog.open_combo = None;
                                     }
+                                    dialog.persist_current_prefs();
                                     dialog.refresh_auto_title_dedup();
                                 }
                                 if g_exp && gif_avail {
@@ -5337,7 +5479,7 @@ pub fn show_export_dialog(
                                     {
                                         dialog.open_combo = None;
                                     }
-                                    persist_subtitle_export_prefs(&dialog.settings);
+                                    dialog.persist_current_prefs();
                                     dialog.refresh_auto_title_dedup();
                                 }
                                 if c_exp && cap_avail {
@@ -6199,15 +6341,18 @@ fn show_export_combo_popup(
                 dialog.settings.resolution = picked_res;
                 dialog.resolution_user_modified = true;
                 apply_resolution_codec_guard(&mut dialog.settings);
+                dialog.persist_current_prefs();
             }
             ExportOpenCombo::Bitrate => {
                 apply_on_bitrate_mode_selected(&mut dialog.settings, ExportBitrateMode::ALL[idx]);
+                dialog.persist_current_prefs();
             }
             ExportOpenCombo::Codec => {
                 let codecs = ExportVideoCodec::available_for_resolution(dialog.settings.resolution);
                 if let Some(&picked_codec) = codecs.get(idx) {
                     dialog.settings.codec = picked_codec;
                     apply_on_codec_selected(&mut dialog.settings);
+                    dialog.persist_current_prefs();
                     dialog.refresh_auto_title_dedup();
                 }
             }
@@ -6215,22 +6360,27 @@ fn show_export_combo_popup(
                 let picked_fmt = ExportVideoFormat::ALL[idx];
                 if dialog.settings.codec.is_format_enabled(picked_fmt) {
                     dialog.settings.format = picked_fmt;
+                    dialog.persist_current_prefs();
                     dialog.refresh_auto_title_dedup();
                 }
             }
             ExportOpenCombo::FrameRate => {
                 apply_on_frame_rate_selected(&mut dialog.settings, ExportFrameRate::ALL[idx]);
+                dialog.frame_rate_user_modified = true;
+                dialog.persist_current_prefs();
             }
             ExportOpenCombo::AudioFormat => {
                 dialog.settings.audio_format = ExportAudioFormat::ALL[idx];
+                dialog.persist_current_prefs();
                 dialog.refresh_auto_title_dedup();
             }
             ExportOpenCombo::GifResolution => {
-                dialog.settings.gif_resolution = ExportGifResolution::ALL[idx]
+                dialog.settings.gif_resolution = ExportGifResolution::ALL[idx];
+                dialog.persist_current_prefs();
             }
             ExportOpenCombo::CaptionFormat => {
                 dialog.settings.caption_format = ExportCaptionFormat::ALL[idx];
-                persist_subtitle_export_prefs(&dialog.settings);
+                dialog.persist_current_prefs();
                 dialog.refresh_auto_title_dedup();
             }
             ExportOpenCombo::TikTokVisibility => {
@@ -9787,6 +9937,326 @@ mod tests {
             .expect("ffmpeg Hip-Hop export");
         assert!(status_hh.success(), "FFmpeg Hip-Hop export must succeed");
         assert!(std::fs::metadata(&out_hiphop).unwrap().len() > 10_000);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_1_full_export_settings_persistence_and_reset_semantics_match_rea() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alur_export_prefs_rea_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let export_folder = tmp_dir.join("MyExports");
+        std::fs::create_dir_all(&export_folder).unwrap();
+        let ini_path = tmp_dir.join("export_settings.ini");
+        std::fs::write(&ini_path, "[UnrelatedSection]\nkeep_key=keep_val\n").unwrap();
+
+        // 1. User configures every control inside Export modal and saves (simulating change/Export + app close).
+        let mut settings = ExportSettings::default();
+        let export_folder_str = export_folder.to_string_lossy().replace('\\', "/");
+        settings.export_dir = export_folder_str.clone();
+        settings.video_enabled = true;
+        settings.remove_watermark = false;
+        settings.resolution = ExportResolution::K4;
+        settings.bitrate_mode = ExportBitrateMode::Custom;
+        settings.custom_bitrate_kbps = 24_500;
+        settings.custom_bitrate_text = "24500".to_owned();
+        settings.custom_bitrate_user_modified = true;
+        settings.custom_vbr = false; // CBR
+        settings.codec = ExportVideoCodec::Hevc;
+        settings.format = ExportVideoFormat::Mov;
+        settings.frame_rate = ExportFrameRate::Fps60;
+        settings.sync_to_space = false;
+        settings.audio_enabled = true;
+        settings.audio_format = ExportAudioFormat::Wav;
+        settings.gif_enabled = true;
+        settings.gif_resolution = ExportGifResolution::P640;
+        settings.captions_enabled = true;
+        settings.caption_format = ExportCaptionFormat::Txt;
+        settings.copyright_check = true;
+
+        let mut prefs = ExportPersistedPrefs::default();
+        sync_prefs_from_settings(&mut prefs, &settings, true, true, true, true, true);
+        save_export_prefs_to_ini(&ini_path, &prefs);
+
+        // Verify unrelated INI section preserved alongside CapCut 10.1 sections.
+        let raw_ini = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(raw_ini.contains("[UnrelatedSection]"));
+        assert!(raw_ini.contains("keep_key=keep_val"));
+        assert!(raw_ini.contains("[Export]"));
+        assert!(raw_ini.contains("Resolution=4K"));
+        assert!(raw_ini.contains("CodeRate=Custom"));
+        assert!(raw_ini.contains("CustomBitRate=24500"));
+        assert!(raw_ini.contains("vbr=false"));
+        assert!(raw_ini.contains("codec=HEVC"));
+        assert!(raw_ini.contains("Format=mov"));
+        assert!(raw_ini.contains("FrameRate=60"));
+        assert!(raw_ini.contains("GifChecked=true"));
+        assert!(raw_ini.contains("GifResolution=640P"));
+        assert!(raw_ini.contains("[AudioExport]"));
+        assert!(raw_ini.contains("current_format_index=1"));
+        assert!(raw_ini.contains("[SubtitleExport]"));
+        assert!(raw_ini.contains("currentIndex=1"));
+        assert!(raw_ini.contains("[Watermark]"));
+        assert!(raw_ini.contains("RemoveWatermark=false"));
+        assert!(raw_ini.contains("[AutoBackUp]"));
+        assert!(raw_ini.contains("uploadExportedVideos=false"));
+
+        // 2. Simulate app restart: load INI fresh into a brand-new `ExportSettings` on a 30fps project.
+        let reloaded = load_export_prefs_from_ini(&ini_path);
+        assert_eq!(reloaded, prefs);
+
+        let mut reopened = ExportSettings::default();
+        apply_persisted_prefs_on_open(
+            &mut reopened,
+            &reloaded,
+            ExportResolution::P1080,
+            "30.00fps",
+            true,
+            true,
+            true,
+        );
+        // Every persisted control survives restart identically:
+        assert_eq!(reopened.export_dir, export_folder_str);
+        assert!(reopened.video_enabled);
+        assert!(!reopened.remove_watermark);
+        assert_eq!(reopened.resolution, ExportResolution::K4);
+        assert_eq!(reopened.bitrate_mode, ExportBitrateMode::Custom);
+        assert_eq!(reopened.custom_bitrate_kbps, 24_500);
+        assert_eq!(reopened.custom_bitrate_text, "24500");
+        assert!(reopened.custom_bitrate_user_modified);
+        assert!(!reopened.custom_vbr);
+        assert_eq!(reopened.codec, ExportVideoCodec::Hevc);
+        assert_eq!(reopened.format, ExportVideoFormat::Mov);
+        assert!(!reopened.sync_to_space);
+        assert!(reopened.audio_enabled);
+        assert_eq!(reopened.audio_format, ExportAudioFormat::Wav);
+        assert!(reopened.gif_enabled);
+        assert_eq!(reopened.gif_resolution, ExportGifResolution::P640);
+        assert!(reopened.captions_enabled);
+        assert_eq!(reopened.caption_format, ExportCaptionFormat::Txt);
+        // Exact CapCut 10.1 `defaultFrameRate` (`0x1847f97f0`): project `draft_->fps()` wins over saved `60`!
+        assert_eq!(reopened.frame_rate, ExportFrameRate::Fps30);
+        assert_eq!(reopened.project_fps, ExportFrameRate::Fps30);
+        // Copyright check resets to OFF on reopen.
+        assert!(!reopened.copyright_check);
+
+        // 3. When project FPS is empty/unset, `defaultFrameRate` falls back to persisted `FrameRate=60`!
+        let mut no_fps_settings = ExportSettings::default();
+        apply_persisted_prefs_on_open(
+            &mut no_fps_settings,
+            &reloaded,
+            ExportResolution::P1080,
+            "",
+            true,
+            true,
+            true,
+        );
+        assert_eq!(no_fps_settings.frame_rate, ExportFrameRate::Fps60);
+
+        // 4. Opening a project WITHOUT audio/captions or >= 600s masks checkboxes OFF without
+        //    clobbering saved preferences on disk when another setting changes!
+        let mut masked = ExportSettings::default();
+        apply_persisted_prefs_on_open(
+            &mut masked,
+            &reloaded,
+            ExportResolution::P1080,
+            "30.00fps",
+            false,
+            false,
+            false,
+        );
+        assert!(!masked.audio_enabled);
+        assert!(!masked.gif_enabled);
+        assert!(!masked.captions_enabled);
+        let mut prefs_after_masked = reloaded.clone();
+        sync_prefs_from_settings(
+            &mut prefs_after_masked,
+            &masked,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(prefs_after_masked.audio_checked, "unavailable audio track must not erase saved AudioChecked");
+        assert!(prefs_after_masked.gif_checked, "unavailable GIF must not erase saved GifChecked");
+        assert!(prefs_after_masked.captions_checked, "unavailable captions must not erase saved CaptionsChecked");
+
+        // 5. Name collision numbering matches CapCut 10.1 (`1228 (1)` -> `1228 (1)(1)`).
+        std::fs::write(export_folder.join("1228 (1).mp4"), b"prev").unwrap();
+        assert_eq!(
+            deduplicate_export_title(&export_folder_str, "1228 (1)", "mp4"),
+            "1228 (1)(1)"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_1_extreme_fast_export_pipeline_args_hw_and_real_ffmpeg_parity() {
+        let snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/input_1080p.mp4"),
+                kind: MediaAssetKind::Video,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 5.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: true,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1080,
+                source_h: 1920,
+            }],
+            total_duration_secs: 5.0,
+            clip_basic_fx: vec![ExportClipBasicFx::default()],
+            canvas_aspect_ratio: 9.0 / 16.0,
+        };
+        let mut settings = ExportSettings::default();
+        settings.resolution = ExportResolution::P1080;
+        settings.bitrate_mode = ExportBitrateMode::Recommended;
+        settings.codec = ExportVideoCodec::H264;
+        settings.format = ExportVideoFormat::Mp4;
+        settings.frame_rate = ExportFrameRate::Fps30;
+
+        // 1. Direct single-video fast path activates cleanly (zero filter_complex / overlay / lanczos).
+        assert!(is_direct_single_video_fast_path(&snap, &settings, &[true], 1080, 1920));
+        let sw_args = build_ffmpeg_video_args_fast(
+            &snap,
+            &settings,
+            &[true],
+            Path::new("C:/tmp/out_sw.mp4"),
+            ExportHwCapabilities::default(),
+        );
+        let sw_joined = sw_args.join(" ");
+        assert!(!sw_joined.contains("-filter_complex"), "direct path must skip filter_complex");
+        assert!(!sw_joined.contains("overlay="), "direct path must skip CPU overlay");
+        assert!(sw_joined.contains("-c:v libx264 -preset superfast -profile:v main -level:v 4.0"));
+        assert!(sw_joined.contains("-b:v 9600k"), "1080p30 Recommended VBR targets CapCut ~9.6Mbps");
+        assert!(sw_joined.contains("-ar 44100"));
+        assert!(sw_joined.contains("-cutoff 21000"));
+
+        // 2. Runtime GPU HW encoder args use NVENC / QSV / AMF cleanly when available.
+        let nv_caps = ExportHwCapabilities {
+            h264: Some(HwVideoEncoder::Nvenc),
+            hevc: Some(HwVideoEncoder::Nvenc),
+            av1: None,
+        };
+        let nv_args = build_ffmpeg_video_args_fast(
+            &snap,
+            &settings,
+            &[true],
+            Path::new("C:/tmp/out_nv.mp4"),
+            nv_caps,
+        );
+        let nv_joined = nv_args.join(" ");
+        assert!(nv_joined.contains("-c:v h264_nvenc"));
+        assert!(nv_joined.contains("-profile:v main"));
+        assert!(nv_joined.contains("-rc vbr"));
+
+        // 3. Signature changes whenever any export setting changes (invalidating stale pre-render).
+        let sig_a = compute_video_export_signature(&snap, &settings);
+        let mut settings_b = settings.clone();
+        settings_b.bitrate_mode = ExportBitrateMode::Higher;
+        let sig_b = compute_video_export_signature(&snap, &settings_b);
+        assert_ne!(sig_a, sig_b);
+        assert_eq!(encoder_target_bitrate_kbps(&settings).0, 9_600);
+
+        // 4. Real FFmpeg + ffprobe E2E verifying CapCut 10.1 exact output stream parity:
+        //    `h264` Main L4.0, `1080x1920`, `yuv420p`, `tv/bt709`, `30/1 fps`, `aac` LC `44100 Hz` stereo!
+        if hidden_command("ffmpeg").arg("-version").output().is_err()
+            || hidden_command("ffprobe").arg("-version").output().is_err()
+        {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alur_fast_export_parity_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src_mp4 = tmp_dir.join("src_1080x1920.mp4");
+        let gen_src = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=1080x1920:r=30:d=1.0",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=1.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&src_mp4)
+            .output()
+            .expect("generate 1080x1920 source");
+        assert!(gen_src.status.success());
+
+        let mut real_snap = snap;
+        real_snap.clips[0].path = src_mp4;
+        real_snap.clips[0].duration_secs = 1.0;
+        real_snap.total_duration_secs = 1.0;
+        let out_mp4 = tmp_dir.join("out_capcut_parity.mp4");
+        let args = build_ffmpeg_video_args_fast(
+            &real_snap,
+            &settings,
+            &[true],
+            &out_mp4,
+            ExportHwCapabilities::default(),
+        );
+        let enc = hidden_command("ffmpeg")
+            .args(&args)
+            .output()
+            .expect("run fast export e2e");
+        assert!(
+            enc.status.success(),
+            "fast export failed: {}",
+            String::from_utf8_lossy(&enc.stderr)
+        );
+
+        let probe = hidden_command("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,color_primaries,color_transfer,r_frame_rate,sample_rate,channels",
+                "-of",
+                "compact=p=0",
+            ])
+            .arg(&out_mp4)
+            .output()
+            .expect("ffprobe fast export");
+        assert!(probe.status.success());
+        let pout = String::from_utf8_lossy(&probe.stdout);
+        assert!(pout.contains("codec_name=h264"), "missing h264: {pout}");
+        assert!(pout.contains("profile=Main"), "expected Main profile: {pout}");
+        assert!(pout.contains("level=40"), "expected Level 4.0: {pout}");
+        assert!(pout.contains("width=1080|height=1920"), "expected 1080x1920: {pout}");
+        assert!(pout.contains("pix_fmt=yuv420p"), "expected yuv420p: {pout}");
+        assert!(pout.contains("color_range=tv"), "expected tv range: {pout}");
+        assert!(pout.contains("color_space=bt709"), "expected bt709: {pout}");
+        assert!(pout.contains("r_frame_rate=30/1"), "expected 30/1 fps: {pout}");
+        assert!(pout.contains("codec_name=aac"), "expected aac audio: {pout}");
+        assert!(pout.contains("profile=LC"), "expected AAC-LC: {pout}");
+        assert!(pout.contains("sample_rate=44100"), "expected 44100 Hz audio: {pout}");
+        assert!(pout.contains("channels=2"), "expected stereo audio: {pout}");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
