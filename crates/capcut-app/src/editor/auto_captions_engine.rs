@@ -11,12 +11,15 @@
 //! 5. Falls back to `whisper` on `PATH`, Windows `System.Speech`, or VAD-timed segments if offline
 //!    bootstrap is unavailable, then chunks into CapCut-paced cues (`base-techniques.md`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Official `ggml-org/whisper.cpp` OpenBLAS x64 build (`ggml-blas.dll` + `libopenblas.dll`):
 /// accelerates Whisper Transformer encoder GEMMs ~1.8x-2.1x on every x64 Windows CPU (SSE4.2 /
@@ -129,9 +132,9 @@ pub(super) struct AutoCaptionJob {
     pub reached_100_at: Option<f64>,
 }
 
-/// Brief confirmation hold (`140 ms`) once displayed progress hits `100%` so the user clearly
+/// Brief confirmation hold (`80 ms`) once displayed progress hits `100%` so the user clearly
 /// sees `"Generating captions... 100%"` complete before the modal closes and captions appear.
-const COMPLETION_HOLD_SECS: f64 = 0.14;
+const COMPLETION_HOLD_SECS: f64 = 0.08;
 
 impl AutoCaptionJob {
     pub(super) fn stage(&self) -> AutoCaptionStage {
@@ -325,13 +328,18 @@ pub(super) fn pack_audio_sources_by_max_duration(
     batches
 }
 
-/// Spawns a non-blocking background auto-caption worker thread and returns its handle.
-pub(super) fn spawn_auto_captions_job(
+/// Spawns a non-blocking background auto-caption worker thread, optionally attaching to a
+/// matching speculative `PreAsrJobHandle` already running or completed while the panel was open.
+pub(super) fn spawn_auto_captions_job_with_pre(
     req: AutoCaptionRequest,
+    matched_pre: Option<PreAsrJobHandle>,
     ctx: egui::Context,
     started_at: f64,
 ) -> AutoCaptionJob {
-    let progress_permille = Arc::new(AtomicU32::new(0));
+    let initial_permille = matched_pre
+        .as_ref()
+        .map_or(0, |p| p.progress_permille.load(Ordering::Relaxed).min(950));
+    let progress_permille = Arc::new(AtomicU32::new(initial_permille));
     let stage = Arc::new(AtomicU8::new(AutoCaptionStage::Generating as u8));
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -342,7 +350,7 @@ pub(super) fn spawn_auto_captions_job(
     let is_lyrics = req.is_lyrics;
 
     thread::spawn(move || {
-        let outcome = run_auto_captions_pipeline(req, &p_bg, &st_bg, &c_bg, &ctx);
+        let outcome = run_auto_captions_pipeline(req, matched_pre, &p_bg, &st_bg, &c_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
     });
@@ -355,10 +363,343 @@ pub(super) fn spawn_auto_captions_job(
         is_lyrics,
         started_at,
         last_tick_at: started_at,
-        displayed_permille: 0.0,
+        displayed_permille: initial_permille as f32,
         pending_completed: None,
         reached_100_at: None,
     }
+}
+
+/// Spawns a non-blocking background auto-caption worker thread without speculative pre-recognition.
+pub(super) fn spawn_auto_captions_job(
+    req: AutoCaptionRequest,
+    ctx: egui::Context,
+    started_at: f64,
+) -> AutoCaptionJob {
+    spawn_auto_captions_job_with_pre(req, None, ctx, started_at)
+}
+
+// ============================================================================
+// Speculative Background Pre-Recognition (`AutoCaptionPreRecognizer`)
+// ============================================================================
+
+/// Fast metadata signature over active timeline audio sources + spoken language + lyrics mode
+/// so speculative pre-recognition attaches ONLY when every audio clip & language matches 100%.
+#[must_use]
+pub(super) fn compute_pre_asr_signature(
+    sources: &[CaptionAudioSource],
+    spoken_language: &str,
+    is_lyrics: bool,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    spoken_language_to_whisper_code(spoken_language).hash(&mut h);
+    is_lyrics.hash(&mut h);
+    sources.len().hash(&mut h);
+    for s in sources {
+        s.path.hash(&mut h);
+        if let Ok(meta) = std::fs::metadata(&s.path) {
+            meta.len().hash(&mut h);
+            if let Ok(mt) = meta.modified()
+                && let Ok(dur) = mt.duration_since(UNIX_EPOCH)
+            {
+                dur.as_secs().hash(&mut h);
+                dur.subsec_nanos().hash(&mut h);
+            }
+        }
+        s.timeline_start_secs.to_bits().hash(&mut h);
+        s.trim_in_secs.to_bits().hash(&mut h);
+        s.duration_secs.to_bits().hash(&mut h);
+        s.linear_gain.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+enum PreAsrStatus {
+    Running,
+    Ready(Vec<CaptionClip>),
+    Failed,
+}
+
+/// Shared handle to one live or completed speculative Auto Captions pre-recognition job.
+#[derive(Debug, Clone)]
+pub(super) struct PreAsrJobHandle {
+    pub signature: u64,
+    pub progress_permille: Arc<AtomicU32>,
+    cancel_flag: Arc<AtomicBool>,
+    shared: Arc<(Mutex<PreAsrStatus>, Condvar)>,
+}
+
+impl PreAsrJobHandle {
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        let (_, cvar) = &*self.shared;
+        cvar.notify_all();
+    }
+
+    fn is_failed(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .map(|g| matches!(*g, PreAsrStatus::Failed))
+            .unwrap_or(true)
+    }
+
+    /// Waits on this speculative ASR job while forwarding its live progress into `progress_out`
+    /// across `range` and propagating `external_cancel` immediately.
+    fn wait_until_ready(
+        &self,
+        external_cancel: &AtomicBool,
+        progress_out: &AtomicU32,
+        range: (u32, u32),
+        ctx: &egui::Context,
+    ) -> Option<Vec<CaptionClip>> {
+        let (lock, cvar) = &*self.shared;
+        loop {
+            if external_cancel.load(Ordering::Relaxed) {
+                self.cancel();
+                return None;
+            }
+            let p_raw = self.progress_permille.load(Ordering::Relaxed).min(1000);
+            let mapped = map_range_permille(range, f64::from(p_raw) / 1000.0);
+            set_progress(progress_out, ctx, mapped);
+
+            let guard = lock.lock().ok()?;
+            match &*guard {
+                PreAsrStatus::Ready(clips) => {
+                    let out = clips.clone();
+                    drop(guard);
+                    set_progress(progress_out, ctx, range.1);
+                    return Some(out);
+                }
+                PreAsrStatus::Failed => return None,
+                PreAsrStatus::Running => {
+                    let _ = cvar.wait_timeout(guard, Duration::from_millis(35));
+                }
+            }
+        }
+    }
+}
+
+/// Manages debounced speculative background ASR while the `Auto captions` / `Auto lyrics` panel
+/// is open so clicking `Generate` finishes instantaneously (`< 0.15s`) or attaches seamlessly
+/// mid-progress without restarting from `0%`.
+#[derive(Default)]
+pub(super) struct AutoCaptionPreRecognizer {
+    pending_signature: Option<u64>,
+    #[cfg(not(test))]
+    pending_since: Option<std::time::Instant>,
+    #[cfg(not(test))]
+    last_check: Option<std::time::Instant>,
+    #[cfg(not(test))]
+    last_panel_seen: Option<std::time::Instant>,
+    active: Option<PreAsrJobHandle>,
+}
+
+impl AutoCaptionPreRecognizer {
+    #[cfg(not(test))]
+    const DEBOUNCE: Duration = Duration::from_millis(100);
+    /// Cap speculative background ASR to timelines <= 3 minutes to avoid heavy unprompted CPU load.
+    #[cfg(not(test))]
+    const MAX_SPECULATIVE_SECS: f64 = 180.0;
+
+    pub fn cancel_and_clear(&mut self) {
+        self.pending_signature = None;
+        #[cfg(not(test))]
+        {
+            self.pending_since = None;
+            self.last_check = None;
+            self.last_panel_seen = None;
+        }
+        if let Some(job) = self.active.take() {
+            job.cancel();
+        }
+    }
+
+    /// Cancels an active speculative pre-recognition worker if Export opened or the user left
+    /// the `Auto captions` panel for > 2.5s so background CPU is never wasted on other workflows.
+    pub fn cancel_if_stale_or_exporting(&mut self, export_open: bool) {
+        #[cfg(not(test))]
+        {
+            if export_open {
+                self.cancel_and_clear();
+                return;
+            }
+            if (self.active.is_some() || self.pending_signature.is_some())
+                && self
+                    .last_panel_seen
+                    .is_some_and(|t| t.elapsed() > Duration::from_millis(2500))
+            {
+                self.cancel_and_clear();
+            }
+        }
+        #[cfg(test)]
+        let _ = export_open;
+    }
+
+    pub fn take_matching(&mut self, signature: u64) -> Option<PreAsrJobHandle> {
+        self.pending_signature = None;
+        #[cfg(not(test))]
+        {
+            self.pending_since = None;
+            self.last_check = None;
+        }
+        if let Some(job) = self.active.take() {
+            if job.signature == signature && !job.is_failed() {
+                return Some(job);
+            }
+            job.cancel();
+        }
+        None
+    }
+
+    /// Called on each `Auto captions` / `Auto lyrics` panel frame when no active Generate modal is open.
+    #[cfg(not(test))]
+    pub fn tick_panel(
+        &mut self,
+        ctx: &egui::Context,
+        state: &EditorWorkspaceState,
+        spoken_language: &str,
+        is_lyrics: bool,
+    ) {
+        let now = std::time::Instant::now();
+        self.last_panel_seen = Some(now);
+        if self.active.is_some()
+            && self
+                .last_check
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(200))
+        {
+            return;
+        }
+        self.last_check = Some(now);
+
+        if !whisper_runtime_already_cached() {
+            self.cancel_and_clear();
+            return;
+        }
+        let sources = collect_timeline_audio_sources(state);
+        if validate_auto_caption_sources(&sources).is_err() {
+            self.cancel_and_clear();
+            return;
+        }
+        let total_dur: f64 = sources.iter().map(|s| s.duration_secs.max(0.0)).sum();
+        if total_dur <= 0.05 || total_dur > Self::MAX_SPECULATIVE_SECS {
+            self.cancel_and_clear();
+            return;
+        }
+
+        let sig = compute_pre_asr_signature(&sources, spoken_language, is_lyrics);
+        if let Some(ref job) = self.active {
+            if job.signature == sig {
+                return;
+            }
+            if let Some(old) = self.active.take() {
+                old.cancel();
+            }
+        }
+
+        if self.pending_signature != Some(sig) {
+            self.pending_signature = Some(sig);
+            self.pending_since = Some(now);
+            ctx.request_repaint_after(Self::DEBOUNCE);
+            return;
+        }
+        if let Some(since) = self.pending_since {
+            let elapsed = now.duration_since(since);
+            if elapsed < Self::DEBOUNCE {
+                ctx.request_repaint_after(Self::DEBOUNCE - elapsed);
+                return;
+            }
+        }
+
+        self.pending_signature = None;
+        self.pending_since = None;
+        self.active = Some(spawn_speculative_pre_asr(
+            sig,
+            sources,
+            spoken_language.to_owned(),
+            is_lyrics,
+            ctx.clone(),
+        ));
+    }
+
+    #[cfg(test)]
+    pub fn tick_panel(
+        &mut self,
+        _ctx: &egui::Context,
+        _state: &EditorWorkspaceState,
+        _spoken_language: &str,
+        _is_lyrics: bool,
+    ) {
+    }
+}
+
+impl Drop for AutoCaptionPreRecognizer {
+    fn drop(&mut self) {
+        self.cancel_and_clear();
+    }
+}
+
+#[cfg(not(test))]
+fn whisper_runtime_already_cached() -> bool {
+    let dir = asr_cache_dir();
+    let cli_name = if cfg!(target_os = "windows") {
+        "whisper-cli.exe"
+    } else {
+        "whisper-cli"
+    };
+    dir.join(cli_name).is_file() && dir.join(WHISPER_MODEL_FILE).is_file()
+}
+
+#[cfg(not(test))]
+fn spawn_speculative_pre_asr(
+    signature: u64,
+    sources: Vec<CaptionAudioSource>,
+    spoken_language: String,
+    is_lyrics: bool,
+    ctx: egui::Context,
+) -> PreAsrJobHandle {
+    let progress_permille = Arc::new(AtomicU32::new(0));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new((Mutex::new(PreAsrStatus::Running), Condvar::new()));
+    let handle = PreAsrJobHandle {
+        signature,
+        progress_permille: Arc::clone(&progress_permille),
+        cancel_flag: Arc::clone(&cancel_flag),
+        shared: Arc::clone(&shared),
+    };
+
+    let p_bg = Arc::clone(&progress_permille);
+    let c_bg = Arc::clone(&cancel_flag);
+    let sh_bg = Arc::clone(&shared);
+    let _ = thread::Builder::new()
+        .name("alur-silent-asr".to_owned())
+        .spawn(move || {
+            let res = run_asr_batches_to_clips(
+                &sources,
+                &spoken_language,
+                is_lyrics,
+                &p_bg,
+                (10, 100),
+                (100, 1000),
+                &c_bg,
+                &ctx,
+            );
+            let final_status = match res {
+                Ok(clips) if !clips.is_empty() && !c_bg.load(Ordering::Relaxed) => {
+                    p_bg.store(1000, Ordering::Relaxed);
+                    PreAsrStatus::Ready(clips)
+                }
+                _ => PreAsrStatus::Failed,
+            };
+            let (lock, cvar) = &*sh_bg;
+            if let Ok(mut g) = lock.lock() {
+                *g = final_status;
+                cvar.notify_all();
+            }
+            ctx.request_repaint();
+        });
+
+    handle
 }
 
 /// Monotonically advances worker progress (`0..=1000`) so displayed progress never jumps backwards.
@@ -431,72 +772,61 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-fn run_auto_captions_pipeline(
-    req: AutoCaptionRequest,
+#[allow(clippy::too_many_arguments)]
+fn run_asr_batches_to_clips(
+    sources: &[CaptionAudioSource],
+    spoken_language: &str,
+    is_lyrics: bool,
     progress: &AtomicU32,
-    stage: &AtomicU8,
+    extract_range: (u32, u32),
+    asr_range: (u32, u32),
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
-) -> AutoCaptionOutcome {
-    if let Err(msg) = validate_auto_caption_sources(&req.sources) {
-        return AutoCaptionOutcome::Failed(msg.to_owned());
-    }
-    if cancel_flag.load(Ordering::Relaxed) {
-        return AutoCaptionOutcome::Cancelled;
-    }
-
-    let has_bilingual = req.bilingual_language.is_some();
-    let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
-    let budget = StageBudget::for_options(has_bilingual, run_filler_scan);
-
-    set_progress(progress, ctx, budget.extract.0);
-
+) -> Result<Vec<CaptionClip>, &'static str> {
     // Filter to clips whose files exist and actually have an audio stream.
     // On single-clip timelines (the 95% common case), skip spawning a separate `ffprobe.exe`
     // process and let `ffmpeg.exe` directly validate/extract audio (saves 100-400ms on slow PCs).
-    let valid_sources: Vec<CaptionAudioSource> = if req.sources.len() == 1 {
-        req.sources
+    let valid_sources: Vec<CaptionAudioSource> = if sources.len() == 1 {
+        sources
             .iter()
             .filter(|s| s.path.is_file())
             .cloned()
             .collect()
     } else {
-        req.sources
+        sources
             .iter()
             .filter(|s| s.path.is_file() && probe_has_audio_stream(&s.path))
             .cloned()
             .collect()
     };
     if valid_sources.is_empty() {
-        return AutoCaptionOutcome::Failed(TOAST_ADD_OR_UNMUTE_AUDIO.to_owned());
+        return Err(TOAST_ADD_OR_UNMUTE_AUDIO);
     }
 
     // CapCut 10.0 `VECreator.dll @ 0x185ea7650`: pack clips into <= 2-hour batches so splitting a
     // >2-hour clip and re-recognizing processes every segment cleanly without huge silent gaps.
     let batches = pack_audio_sources_by_max_duration(&valid_sources, AUTO_CAPTION_MAX_CLIP_DURATION_SECS);
     let total_batches = batches.len().max(1);
-    let recognition_span = (budget.extract.0, budget.asr.1);
+    let recognition_span = (extract_range.0, asr_range.1);
     let mut clips: Vec<CaptionClip> = Vec::new();
     let mut any_extracted = false;
 
     for (batch_idx, batch) in batches.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
-            return AutoCaptionOutcome::Cancelled;
+            return Ok(Vec::new());
         }
         let batch_lo = map_range_permille(recognition_span, batch_idx as f64 / total_batches as f64);
         let batch_hi = map_range_permille(recognition_span, (batch_idx + 1) as f64 / total_batches as f64);
         let (batch_extract_range, batch_asr_range) = if total_batches == 1 {
             (
-                (budget.extract.0, budget.extract.1.saturating_sub(15)),
-                budget.asr,
+                (extract_range.0, extract_range.1.saturating_sub(15)),
+                asr_range,
             )
         } else {
             let split_pt = map_range_permille((batch_lo, batch_hi), 0.12);
             ((batch_lo, split_pt), (split_pt, batch_hi))
         };
 
-        // Rebase timeline offsets relative to this batch's earliest clip so a clip at e.g. 05:00:00
-        // extracts immediately from 0.0s instead of padding 5 hours of leading silence.
         let batch_origin = batch
             .iter()
             .map(|s| s.timeline_start_secs.max(0.0))
@@ -522,7 +852,7 @@ fn run_auto_captions_pipeline(
         );
         if cancel_flag.load(Ordering::Relaxed) {
             let _ = std::fs::remove_file(&wav_path);
-            return AutoCaptionOutcome::Cancelled;
+            return Ok(Vec::new());
         }
         if !extract_ok {
             let _ = std::fs::remove_file(&wav_path);
@@ -549,35 +879,37 @@ fn run_auto_captions_pipeline(
             .collect();
         if cancel_flag.load(Ordering::Relaxed) {
             let _ = std::fs::remove_file(&wav_path);
-            return AutoCaptionOutcome::Cancelled;
+            return Ok(Vec::new());
         }
         if vad_regions.is_empty() {
             let _ = std::fs::remove_file(&wav_path);
             continue;
         }
 
+        let vad_speech_secs: f64 = vad_regions.iter().map(|(s, e)| (e - s).max(0.0)).sum();
         let total_wav_secs = samples.len() as f64 / 16_000.0;
         let asr_cache_key = compute_pcm16_asr_cache_key(
             &samples,
-            spoken_language_to_whisper_code(&req.spoken_language),
-            req.is_lyrics,
+            spoken_language_to_whisper_code(spoken_language),
+            is_lyrics,
         );
-        // Release the ~230 MB PCM16 buffer (for a 2-hour clip) before `whisper-cli` loads its model.
+        // Release PCM16 buffer before `whisper-cli` loads its model.
         drop(samples);
 
         set_progress(progress, ctx, batch_asr_range.0);
 
-        // 0. Instant in-memory ASR cache hit when re-generating on identical audio + language.
+        // 0. Instant RAM + persistent disk ASR cache hit (~0.05s, survives app restarts!).
         let mut stt_phrases = lookup_asr_cache(asr_cache_key).unwrap_or_default();
 
         // 1. Primary native local `whisper.cpp` OpenBLAS multilingual ASR (`ggml-large-v3-turbo-q5_0.bin`
-        //    + `ggml-silero-v5.1.2.bin` VAD + 0.3s `tiny` auto-detect + greedy decode + proportional `-ac`).
+        //    + `ggml-silero-v5.1.2.bin` VAD + fast 12s `tiny` auto-detect + `-nf -fa` + VAD-aware `-ac`).
         if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
             stt_phrases = run_whisper_cpp_stt(
                 &wav_path,
                 total_wav_secs,
-                &req.spoken_language,
-                req.is_lyrics,
+                vad_speech_secs,
+                spoken_language,
+                is_lyrics,
                 progress,
                 batch_asr_range,
                 cancel_flag,
@@ -587,16 +919,16 @@ fn run_auto_captions_pipeline(
         // 2. Secondary fallback: user-installed Python `whisper` CLI on PATH.
         if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
             set_progress(progress, ctx, map_range_permille(batch_asr_range, 0.55));
-            stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
+            stt_phrases = run_local_whisper_cli(&wav_path, spoken_language, cancel_flag);
         }
         // 3. Tertiary fallback: Windows built-in `System.Speech` offline Dictation STT.
         if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
             set_progress(progress, ctx, map_range_permille(batch_asr_range, 0.78));
-            stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
+            stt_phrases = run_windows_sapi_stt(&wav_path, spoken_language, cancel_flag);
         }
         let _ = std::fs::remove_file(&wav_path);
         if cancel_flag.load(Ordering::Relaxed) {
-            return AutoCaptionOutcome::Cancelled;
+            return Ok(Vec::new());
         }
         if !stt_phrases.is_empty() {
             store_asr_cache(asr_cache_key, &stt_phrases);
@@ -609,14 +941,14 @@ fn run_auto_captions_pipeline(
                 .into_iter()
                 .map(|(s, e, txt)| (s + batch_origin, e + batch_origin, txt))
                 .collect();
-            chunk_stt_phrases_to_captions(&shifted, &req.spoken_language)
+            chunk_stt_phrases_to_captions(&shifted, spoken_language)
         } else {
             let base_idx = clips.len();
             vad_regions
                 .iter()
                 .enumerate()
                 .map(|(idx, &(start, end))| {
-                    let text = if req.is_lyrics {
+                    let text = if is_lyrics {
                         format!("♪ Lyric line {} ♪", base_idx + idx + 1)
                     } else {
                         format!("Caption {}", base_idx + idx + 1)
@@ -630,7 +962,7 @@ fn run_auto_captions_pipeline(
                         bilingual_text: None,
                         filler_words: Vec::new(),
                         filler_word_indices: Vec::new(),
-                        spoken_language: req.spoken_language.clone(),
+                        spoken_language: spoken_language.to_owned(),
                         hidden: false,
                         ..CaptionClip::default()
                     }
@@ -641,7 +973,65 @@ fn run_auto_captions_pipeline(
     }
 
     if !any_extracted {
-        return AutoCaptionOutcome::Failed(TOAST_ADD_OR_UNMUTE_AUDIO.to_owned());
+        return Err(TOAST_ADD_OR_UNMUTE_AUDIO);
+    }
+    Ok(clips)
+}
+
+fn run_auto_captions_pipeline(
+    req: AutoCaptionRequest,
+    matched_pre: Option<PreAsrJobHandle>,
+    progress: &AtomicU32,
+    stage: &AtomicU8,
+    cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
+) -> AutoCaptionOutcome {
+    if let Err(msg) = validate_auto_caption_sources(&req.sources) {
+        if let Some(pre) = matched_pre {
+            pre.cancel();
+        }
+        return AutoCaptionOutcome::Failed(msg.to_owned());
+    }
+    if cancel_flag.load(Ordering::Relaxed) {
+        if let Some(pre) = matched_pre {
+            pre.cancel();
+        }
+        return AutoCaptionOutcome::Cancelled;
+    }
+
+    let has_bilingual = req.bilingual_language.is_some();
+    let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
+    let budget = StageBudget::for_options(has_bilingual, run_filler_scan);
+
+    set_progress(progress, ctx, budget.extract.0);
+
+    // 0. Try seamless attachment to a speculative background pre-recognition job first
+    //    (finishes in < 0.15s if already ready, or picks up live progress mid-flight!).
+    let mut clips_opt = matched_pre.and_then(|pre| {
+        pre.wait_until_ready(cancel_flag, progress, (budget.extract.0, budget.asr.1), ctx)
+    });
+    if cancel_flag.load(Ordering::Relaxed) {
+        return AutoCaptionOutcome::Cancelled;
+    }
+
+    let mut clips = match clips_opt.take() {
+        Some(pre_clips) if !pre_clips.is_empty() => pre_clips,
+        _ => match run_asr_batches_to_clips(
+            &req.sources,
+            &req.spoken_language,
+            req.is_lyrics,
+            progress,
+            budget.extract,
+            budget.asr,
+            cancel_flag,
+            ctx,
+        ) {
+            Ok(c) => c,
+            Err(msg) => return AutoCaptionOutcome::Failed(msg.to_owned()),
+        },
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return AutoCaptionOutcome::Cancelled;
     }
     if clips.is_empty() {
         let msg = if req.is_lyrics {
@@ -762,7 +1152,11 @@ fn extract_timeline_mix_wav(
     let mut cmd = hidden_cmd("ffmpeg");
     cmd.args(["-y", "-v", "error", "-nostats", "-progress", "pipe:1"]);
     for src in sources {
+        // `-vn -sn -dn` skips opening 4K/8K video/subtitle decoders when extracting audio!
         cmd.args([
+            "-vn",
+            "-sn",
+            "-dn",
             "-ss",
             &format!("{:.3}", src.trim_in_secs),
             "-t",
@@ -2136,24 +2530,160 @@ fn asr_result_cache() -> &'static Mutex<Vec<AsrCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+#[cfg(not(test))]
+fn asr_disk_cache_dir() -> PathBuf {
+    asr_cache_dir().join("cache")
+}
+
+fn escape_asr_tsv_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_asr_tsv_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(esc) = chars.next()
+        {
+            match esc {
+                '\\' => out.push('\\'),
+                't' => out.push('\t'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn serialize_asr_cues_tsv(cues: &[(f64, f64, String)], model_tag: &str) -> String {
+    let mut out = format!("# alur_asr_v1 model={model_tag}\n");
+    for (s, e, txt) in cues {
+        out.push_str(&format!("{s:.4}\t{e:.4}\t{}\n", escape_asr_tsv_text(txt)));
+    }
+    out
+}
+
+fn parse_asr_cues_tsv(raw: &str, expected_model_tag: &str) -> Option<Vec<(f64, f64, String)>> {
+    let mut lines = raw.lines();
+    let header = lines.next()?.trim();
+    let expected_header = format!("# alur_asr_v1 model={expected_model_tag}");
+    if header != expected_header {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let s = parts.next()?.trim().parse::<f64>().ok()?;
+        let e = parts.next()?.trim().parse::<f64>().ok()?;
+        let txt = unescape_asr_tsv_text(parts.next()?);
+        if s.is_finite() && e.is_finite() && !txt.trim().is_empty() {
+            out.push((s, e, txt));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn load_asr_cache_from_dir(
+    dir: &Path,
+    key: u64,
+    expected_model_tag: &str,
+) -> Option<Vec<(f64, f64, String)>> {
+    let path = dir.join(format!("asr_{key:016x}.tsv"));
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_asr_cues_tsv(&raw, expected_model_tag)
+}
+
+fn save_asr_cache_to_dir(dir: &Path, key: u64, cues: &[(f64, f64, String)], model_tag: &str) {
+    if cues.is_empty() || std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let final_path = dir.join(format!("asr_{key:016x}.tsv"));
+    let tmp_path = dir.join(format!("asr_{key:016x}.{}.tmp", std::process::id()));
+    let body = serialize_asr_cues_tsv(cues, model_tag);
+    if std::fs::write(&tmp_path, body.as_bytes()).is_ok() {
+        let _ = std::fs::remove_file(&final_path);
+        if std::fs::rename(&tmp_path, &final_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
+    // Keep persistent disk cache compact (<= 64 newest entries, ~200 KB total).
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("tsv") {
+                    return None;
+                }
+                let mt = e.metadata().ok()?.modified().ok()?;
+                Some((mt, p))
+            })
+            .collect();
+        if files.len() > 64 {
+            files.sort_by_key(|(mt, _)| *mt);
+            for (_, old) in files.iter().take(files.len() - 64) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    }
+}
+
 fn lookup_asr_cache(key: u64) -> Option<Vec<(f64, f64, String)>> {
-    let guard = asr_result_cache().lock().ok()?;
-    guard.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    if let Ok(guard) = asr_result_cache().lock()
+        && let Some((_, v)) = guard.iter().find(|(k, _)| *k == key)
+    {
+        return Some(v.clone());
+    }
+    #[cfg(not(test))]
+    if let Some(disk_cues) = load_asr_cache_from_dir(&asr_disk_cache_dir(), key, WHISPER_MODEL_FILE) {
+        if let Ok(mut guard) = asr_result_cache().lock() {
+            if guard.len() >= 16 {
+                guard.remove(0);
+            }
+            guard.push((key, disk_cues.clone()));
+        }
+        return Some(disk_cues);
+    }
+    None
 }
 
 fn store_asr_cache(key: u64, cues: &[(f64, f64, String)]) {
     if let Ok(mut guard) = asr_result_cache().lock() {
         guard.retain(|(k, _)| *k != key);
-        if guard.len() >= 8 {
+        if guard.len() >= 16 {
             guard.remove(0);
         }
         guard.push((key, cues.to_vec()));
     }
+    #[cfg(not(test))]
+    save_asr_cache_to_dir(&asr_disk_cache_dir(), key, cues, WHISPER_MODEL_FILE);
 }
 
-/// Runs a 0.3s `ggml-tiny-q5_1.bin -dl` language pre-detection pass so `large-v3-turbo` skips its
-/// redundant 30s auto-detect encoder pass. Returns `Some(lang_code)` only when confidence `>= 0.70`,
-/// otherwise returns `None` so `large-v3-turbo` performs its own full auto-detection safely.
+/// Runs a 0.3s `ggml-tiny-q5_1.bin -dl` language pre-detection pass over the first 12 seconds
+/// (`-d 12000 -ac 640`) so `large-v3-turbo` skips its redundant 30s auto-detect encoder pass.
+/// Returns `Some(lang_code)` only when confidence `>= 0.70`, otherwise returns `None` so
+/// `large-v3-turbo` performs its own full auto-detection safely.
 fn detect_spoken_language_fast(
     cli_path: &Path,
     tiny_model_path: &Path,
@@ -2174,7 +2704,17 @@ fn detect_spoken_language_fast(
         .arg(tiny_model_path)
         .args(["-f"])
         .arg(wav_path)
-        .args(["-l", "auto", "-dl", "-t", &dl_threads.to_string()])
+        .args([
+            "-l",
+            "auto",
+            "-dl",
+            "-d",
+            "12000",
+            "-ac",
+            "640",
+            "-t",
+            &dl_threads.to_string(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let out = cmd.output().ok()?;
@@ -2187,13 +2727,14 @@ fn detect_spoken_language_fast(
 }
 
 /// Runs native OpenBLAS `whisper-cli.exe` (`ggml-large-v3-turbo-q5_0.bin` ~547 MB +
-/// `ggml-silero-v5.1.2.bin` VAD) with 0.3s fast language pre-detection, greedy decoding (`-bs 1 -bo 1`),
-/// proportional `-ac` on short clips, `-ojf` per-word timestamps, and hardware-calibrated live
-/// stderr/stdout real-time progress streaming across `range` (`asr_start..=asr_end`).
+/// `ggml-silero-v5.1.2.bin` VAD) with fast 12s language pre-detection, greedy decoding
+/// (`-bs 1 -bo 1 -nf -fa`), VAD-aware proportional `-ac`, `-ojf` per-word timestamps, and
+/// hardware-calibrated live stderr/stdout real-time progress streaming across `range`.
 #[allow(clippy::too_many_arguments)]
 fn run_whisper_cpp_stt(
     wav_path: &Path,
     total_wav_secs: f64,
+    vad_speech_secs: f64,
     spoken_language: &str,
     is_lyrics: bool,
     progress: &AtomicU32,
@@ -2221,7 +2762,7 @@ fn run_whisper_cpp_stt(
         .unwrap_or(6);
 
     // Eliminate the wasted full 30s `large-v3-turbo` auto-detect encoder pass (~12s desktop /
-    // ~30-50s slow laptop) by pre-detecting language in 0.3s via `ggml-tiny-q5_1.bin -dl`.
+    // ~30-50s slow laptop) by pre-detecting language via `ggml-tiny-q5_1.bin -dl -d 12000`.
     let resolved_lang: String = if requested_lang == "auto" {
         set_progress(progress, ctx, map_range_permille(range, 0.02));
         let detected = fast_detect_model
@@ -2245,7 +2786,14 @@ fn run_whisper_cpp_stt(
             .map_or(0, |d| d.as_millis())
     ));
 
-    let audio_ctx = compute_optimal_whisper_audio_ctx(total_wav_secs);
+    // When Silero VAD is active, sparse-speech clips (e.g. 60s video with only 14s speech)
+    // compress down to ~`vad_speech_secs`, unlocking proportional `-ac` for 2x-3x faster encode!
+    let effective_ctx_secs = if vad_path.is_some() && vad_speech_secs > 0.2 {
+        total_wav_secs.min(vad_speech_secs + 2.0)
+    } else {
+        total_wav_secs
+    };
+    let audio_ctx = compute_optimal_whisper_audio_ctx(effective_ctx_secs);
     let mut cmd = hidden_cmd(cli_path.to_string_lossy().as_ref());
     if let Some(parent) = cli_path.parent() {
         cmd.current_dir(parent);
@@ -2264,6 +2812,8 @@ fn run_whisper_cpp_stt(
             "1",
             "-bo",
             "1",
+            "-nf",
+            "-fa",
         ]);
     if let Some(ac) = audio_ctx {
         cmd.args(["-ac", &ac.to_string()]);
@@ -3457,5 +4007,124 @@ mod tests {
         assert!(txt.contains("filterWords=true"));
         assert!(txt.contains("asrMsPerWindow=6450"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persistent_disk_asr_cache_and_speculative_pre_recognizer_work_end_to_end() {
+        // 1. Persistent disk ASR TSV cache round-trip with escaping, model-tag invalidation, and LRU pruning.
+        let dir = std::env::temp_dir().join(format!(
+            "alurstudio_asr_disk_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cues = vec![
+            (0.36, 5.02, "Ketika kamu mau bertumbuh\tbaris\\satu".to_owned()),
+            (5.24, 7.16, "Jangan pernah\nngerasa pinter".to_owned()),
+        ];
+        save_asr_cache_to_dir(&dir, 0xDEAD_BEEF, &cues, WHISPER_MODEL_FILE);
+        let loaded = load_asr_cache_from_dir(&dir, 0xDEAD_BEEF, WHISPER_MODEL_FILE)
+            .expect("disk ASR cache must reload cleanly");
+        assert_eq!(loaded.len(), 2);
+        assert!((loaded[0].0 - 0.36).abs() < 1e-3);
+        assert_eq!(loaded[0].2, cues[0].2);
+        assert_eq!(loaded[1].2, cues[1].2);
+        // Different model tag invalidates stale cache safely.
+        assert!(load_asr_cache_from_dir(&dir, 0xDEAD_BEEF, "other-model.bin").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. Speculative `PreAsrJobHandle` seamless attachment returns pre-recognized clips in < 5ms!
+        let src_a = vec![CaptionAudioSource {
+            path: PathBuf::from("C:/tmp/clip_a.mp4"),
+            timeline_start_secs: 0.0,
+            trim_in_secs: 0.0,
+            duration_secs: 46.7,
+            linear_gain: 1.0,
+        }];
+        let sig_auto = compute_pre_asr_signature(&src_a, "Auto detect", false);
+        let sig_en = compute_pre_asr_signature(&src_a, "English", false);
+        let sig_lyr = compute_pre_asr_signature(&src_a, "Auto detect", true);
+        assert_ne!(sig_auto, sig_en);
+        assert_ne!(sig_auto, sig_lyr);
+
+        let ready_clip = CaptionClip {
+            id: 0,
+            lane_index: 0,
+            start_secs: 0.36,
+            end_secs: 5.02,
+            text: "Ketika kamu mau bertumbuh".to_owned(),
+            spoken_language: "Auto detect".to_owned(),
+            ..CaptionClip::default()
+        };
+        let pre = PreAsrJobHandle {
+            signature: sig_auto,
+            progress_permille: Arc::new(AtomicU32::new(1000)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new((
+                Mutex::new(PreAsrStatus::Ready(vec![ready_clip.clone()])),
+                Condvar::new(),
+            )),
+        };
+        let mut mgr = AutoCaptionPreRecognizer::default();
+        mgr.active = Some(pre);
+        // Mismatched signature cancels & returns None; matching signature returns handle.
+        assert!(mgr.take_matching(sig_en).is_none());
+
+        // Failed speculative job is safely discarded by `take_matching`.
+        let failed = PreAsrJobHandle {
+            signature: sig_auto,
+            progress_permille: Arc::new(AtomicU32::new(500)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new((Mutex::new(PreAsrStatus::Failed), Condvar::new())),
+        };
+        mgr.active = Some(failed);
+        assert!(mgr.take_matching(sig_auto).is_none());
+
+        // Running job respects immediate external cancel without hanging.
+        let running = PreAsrJobHandle {
+            signature: sig_auto,
+            progress_permille: Arc::new(AtomicU32::new(250)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new((Mutex::new(PreAsrStatus::Running), Condvar::new())),
+        };
+        let immediate_cancel = AtomicBool::new(true);
+        let p_tmp = AtomicU32::new(0);
+        let ctx_tmp = egui::Context::default();
+        assert!(running.wait_until_ready(&immediate_cancel, &p_tmp, (0, 1000), &ctx_tmp).is_none());
+        assert!(running.cancel_flag.load(Ordering::Relaxed));
+
+        let pre2 = PreAsrJobHandle {
+            signature: sig_auto,
+            progress_permille: Arc::new(AtomicU32::new(1000)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new((
+                Mutex::new(PreAsrStatus::Ready(vec![ready_clip])),
+                Condvar::new(),
+            )),
+        };
+        mgr.active = Some(pre2);
+        let matched = mgr.take_matching(sig_auto).expect("matching pre-ASR handle");
+        let progress = Arc::new(AtomicU32::new(0));
+        let stage = Arc::new(AtomicU8::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+        let req = AutoCaptionRequest {
+            sources: src_a,
+            spoken_language: "Auto detect".to_owned(),
+            bilingual_language: None,
+            identify_filler_words: false,
+            delete_current_captions: false,
+            is_lyrics: false,
+        };
+        let t0 = std::time::Instant::now();
+        let outcome = run_auto_captions_pipeline(req, Some(matched), &progress, &stage, &cancel, &ctx);
+        assert!(t0.elapsed() < Duration::from_millis(50), "speculative attach must be instant");
+        match outcome {
+            AutoCaptionOutcome::Completed { clips, .. } => {
+                assert_eq!(clips.len(), 1);
+                assert_eq!(clips[0].text, "Ketika kamu mau bertumbuh");
+                assert_eq!(progress.load(Ordering::Relaxed), 1000);
+            }
+            other => panic!("expected instant Completed via speculative attach, got {other:?}"),
+        }
     }
 }

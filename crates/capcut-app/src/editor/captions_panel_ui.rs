@@ -17,8 +17,8 @@ use eframe::egui::{
 use timeline::{parse_subtitle_file_content, CaptionCaseMode, EditorWorkspaceState};
 
 use super::auto_captions_engine::{
-    collect_timeline_audio_sources, spawn_auto_captions_job, validate_auto_caption_sources,
-    AutoCaptionOutcome, AutoCaptionRequest, AutoCaptionStage,
+    collect_timeline_audio_sources, compute_pre_asr_signature, spawn_auto_captions_job_with_pre,
+    validate_auto_caption_sources, AutoCaptionOutcome, AutoCaptionRequest, AutoCaptionStage,
 };
 use super::EditorUiState;
 use crate::app::rgb;
@@ -1474,6 +1474,14 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         Vec2::new(gen_w, gen_h),
     );
     let busy = ui_state.auto_caption_job.is_some();
+    if !busy {
+        ui_state.auto_caption_pre_recognizer.tick_panel(
+            ui.ctx(),
+            state,
+            lang_opts[lang_idx],
+            is_lyrics,
+        );
+    }
     let gen_resp = ui.interact(
         gen_r,
         egui::Id::NULL.with(("ed_cap_generate", is_lyrics)),
@@ -1513,6 +1521,8 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                 } else {
                     None
                 };
+                let pre_sig = compute_pre_asr_signature(&sources, lang_opts[lang_idx], is_lyrics);
+                let matched_pre = ui_state.auto_caption_pre_recognizer.take_matching(pre_sig);
                 let req = AutoCaptionRequest {
                     sources,
                     spoken_language: lang_opts[lang_idx].to_owned(),
@@ -1521,7 +1531,12 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     delete_current_captions: delete_cur,
                     is_lyrics,
                 };
-                ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone(), now));
+                ui_state.auto_caption_job = Some(spawn_auto_captions_job_with_pre(
+                    req,
+                    matched_pre,
+                    ui.ctx().clone(),
+                    now,
+                ));
                 ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
             }
         }
@@ -1819,6 +1834,9 @@ pub(super) fn poll_and_show_auto_caption_overlays(
 ) {
     let now = ui.input(|i| i.time);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui_state
+        .auto_caption_pre_recognizer
+        .cancel_if_stale_or_exporting(ui_state.export_dialog.open);
 
     // 1. Poll background Auto Captions worker:
     //    - `Failed` / `Cancelled` close immediately.
