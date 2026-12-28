@@ -40,11 +40,12 @@ mod finish_ui;
 mod prefs_store;
 
 pub use fast_pipeline::{
-    build_ffmpeg_video_args_fast, compute_video_export_signature, ExportHwCapabilities,
+    build_video_export_plan_fast, compute_video_export_signature, ExportHwCapabilities,
 };
 #[cfg(test)]
 pub use fast_pipeline::{
-    encoder_target_bitrate_kbps, is_direct_single_video_fast_path, HwVideoEncoder,
+    build_ffmpeg_video_args_fast, encoder_target_bitrate_kbps, is_direct_single_video_fast_path,
+    probe_source_media_cached, ExportSpeedTier, HwVideoEncoder,
 };
 pub use prefs_store::{
     apply_persisted_prefs_on_open, sync_prefs_from_settings, ExportPersistedPrefs,
@@ -3406,23 +3407,7 @@ pub fn build_caption_export_content(
 }
 
 fn probe_has_audio_stream(path: &Path) -> bool {
-    let Ok(out) = hidden_command("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=index",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(path)
-        .output()
-    else {
-        return false;
-    };
-    out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+    fast_pipeline::probe_has_audio_stream_cached(path)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3680,10 +3665,16 @@ fn start_export_job(
                         .collect()
                 });
                 let hw_caps = fast_pipeline::get_or_probe_hw_capabilities();
-                let fast_args =
-                    build_ffmpeg_video_args_fast(&snapshot, &settings, audio_flags, &path, hw_caps);
+                let plan = build_video_export_plan_fast(
+                    &snapshot,
+                    &settings,
+                    audio_flags,
+                    &path,
+                    hw_caps,
+                    true,
+                );
                 let mut res = run_single_ffmpeg_task(
-                    &fast_args,
+                    &plan.args,
                     snapshot.total_duration_secs,
                     task_idx,
                     task_count,
@@ -3693,21 +3684,50 @@ fn start_export_job(
                     &tx,
                     &ctx,
                 );
+                // Safe automatic re-encode fallback if SmartCodec stream-copy hits an unusual container.
+                let mut attempted_hw_reencode = !plan.tier.is_stream_copy();
+                let was_stream_copy = plan.tier.is_stream_copy();
+                drop(plan);
+                if res.is_err() && !cancel_worker.load(Ordering::Relaxed) && was_stream_copy {
+                    let _ = std::fs::remove_file(&path);
+                    let reencode_plan = build_video_export_plan_fast(
+                        &snapshot,
+                        &settings,
+                        audio_flags,
+                        &path,
+                        hw_caps,
+                        false,
+                    );
+                    attempted_hw_reencode = true;
+                    res = run_single_ffmpeg_task(
+                        &reencode_plan.args,
+                        snapshot.total_duration_secs,
+                        task_idx,
+                        task_count,
+                        "Exporting",
+                        started_at,
+                        &cancel_worker,
+                        &tx,
+                        &ctx,
+                    );
+                }
                 // Safe automatic software retry if a GPU HW encoder rejected unusual clip dimensions/format.
                 if res.is_err()
                     && !cancel_worker.load(Ordering::Relaxed)
+                    && attempted_hw_reencode
                     && hw_caps != ExportHwCapabilities::default()
                 {
                     let _ = std::fs::remove_file(&path);
-                    let sw_args = build_ffmpeg_video_args_fast(
+                    let sw_plan = build_video_export_plan_fast(
                         &snapshot,
                         &settings,
                         audio_flags,
                         &path,
                         ExportHwCapabilities::default(),
+                        false,
                     );
                     res = run_single_ffmpeg_task(
-                        &sw_args,
+                        &sw_plan.args,
                         snapshot.total_duration_secs,
                         task_idx,
                         task_count,
@@ -10136,7 +10156,8 @@ mod tests {
         let sw_joined = sw_args.join(" ");
         assert!(!sw_joined.contains("-filter_complex"), "direct path must skip filter_complex");
         assert!(!sw_joined.contains("overlay="), "direct path must skip CPU overlay");
-        assert!(sw_joined.contains("-c:v libx264 -preset superfast -profile:v main -level:v 4.0"));
+        assert!(sw_joined.contains("-c:v libx264 -preset ultrafast -profile:v main -level:v 4.0"));
+        assert!(sw_joined.contains("cabac=1:deblock=1,0:aq-mode=1"));
         assert!(sw_joined.contains("-b:v 9600k"), "1080p30 Recommended VBR targets CapCut ~9.6Mbps");
         assert!(sw_joined.contains("-ar 44100"));
         assert!(sw_joined.contains("-cutoff 21000"));
@@ -10257,6 +10278,309 @@ mod tests {
         assert!(pout.contains("profile=LC"), "expected AAC-LC: {pout}");
         assert!(pout.contains("sample_rate=44100"), "expected 44100 Hz audio: {pout}");
         assert!(pout.contains("channels=2"), "expected stereo audio: {pout}");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn super_extreme_5tier_export_smart_copy_concat_and_overlay_e2e() {
+        if hidden_command("ffmpeg").arg("-version").output().is_err()
+            || hidden_command("ffprobe").arg("-version").output().is_err()
+        {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alur_5tier_extreme_export_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Synthesize a realistic 1.0s 1080x1920 30fps h264 Main L4.0 tv/bt709 + AAC 44100 Hz stereo clip.
+        let src_mp4 = tmp_dir.join("src_clip.mp4");
+        let gen_src = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=1080x1920:r=30:d=1.0",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=1.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-profile:v",
+                "main",
+                "-level:v",
+                "4.0",
+                "-x264-params",
+                "cabac=1:deblock=1,0:aq-mode=1:bframes=0:keyint=60:scenecut=0",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_range",
+                "tv",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-shortest",
+            ])
+            .arg(&src_mp4)
+            .output()
+            .expect("generate synthetic 1080x1920 clip");
+        assert!(
+            gen_src.status.success(),
+            "failed creating synthetic clip: {}",
+            String::from_utf8_lossy(&gen_src.stderr)
+        );
+
+        // 0. Verify cached source media prober parses video & audio streams accurately.
+        let info = probe_source_media_cached(&src_mp4).expect("probe synthetic clip");
+        assert!(info.has_video && info.has_audio);
+        assert_eq!(info.v_codec, "h264");
+        assert_eq!((info.v_width, info.v_height), (1080, 1920));
+        assert_eq!(info.v_pix_fmt, "yuv420p");
+        assert_eq!(info.v_color_range, "tv");
+        assert_eq!(info.v_color_space, "bt709");
+        assert!((info.v_fps - 30.0).abs() < 0.05);
+        assert_eq!(info.a_codec, "aac");
+        assert_eq!(info.a_channels, 2);
+        assert_eq!(info.a_sample_rate, 44_100);
+        // Second call hits cache identically.
+        assert_eq!(probe_source_media_cached(&src_mp4).as_ref(), Some(&info));
+
+        let verify_decode_clean = |path: &Path| {
+            let chk = hidden_command("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args(["-f", "null", "-"])
+                .output()
+                .expect("verify decode");
+            assert!(
+                chk.status.success() && chk.stderr.is_empty(),
+                "decode errors on {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&chk.stderr)
+            );
+        };
+        let probe_compact = |path: &Path| -> String {
+            let p = hidden_command("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration:stream=codec_type,codec_name,profile,level,width,height,pix_fmt,color_range,color_space,r_frame_rate,sample_rate,channels",
+                    "-of",
+                    "compact=p=0",
+                ])
+                .arg(path)
+                .output()
+                .expect("ffprobe output");
+            assert!(p.status.success());
+            String::from_utf8_lossy(&p.stdout).into_owned()
+        };
+
+        let make_clip = |start: f64, dur: f64| ExportClipItem {
+            path: src_mp4.clone(),
+            kind: MediaAssetKind::Video,
+            track_index: 0,
+            start_secs: start,
+            trim_in_secs: 0.0,
+            duration_secs: dur,
+            volume_linear: 1.0,
+            include_video: true,
+            include_audio: true,
+            transform: VideoTransform::default(),
+            mirror_h: false,
+            source_w: 1080,
+            source_h: 1920,
+        };
+
+        let mut settings = ExportSettings::default();
+        settings.resolution = ExportResolution::P1080;
+        settings.bitrate_mode = ExportBitrateMode::Recommended;
+        settings.codec = ExportVideoCodec::H264;
+        settings.format = ExportVideoFormat::Mp4;
+        settings.frame_rate = ExportFrameRate::Fps30;
+
+        // 1. Tier 1 (`SmartFullCopy`): 2-clip sequential untouched timeline -> `-c copy` + RAII concat cleanup.
+        let snap_t1 = ExportTimelineSnapshot {
+            clips: vec![make_clip(0.0, 1.0), make_clip(1.0, 1.0)],
+            clip_basic_fx: vec![ExportClipBasicFx::default(), ExportClipBasicFx::default()],
+            total_duration_secs: 2.0,
+            canvas_aspect_ratio: 9.0 / 16.0,
+        };
+        let out_t1 = tmp_dir.join("tier1_smart_full_copy.mp4");
+        let plan_t1 = build_video_export_plan_fast(
+            &snap_t1,
+            &settings,
+            &[true, true],
+            &out_t1,
+            ExportHwCapabilities::default(),
+            true,
+        );
+        assert_eq!(plan_t1.tier, ExportSpeedTier::SmartFullCopy);
+        let t1_joined = plan_t1.args.join(" ");
+        assert!(t1_joined.contains("-c copy"), "Tier 1 must use -c copy: {t1_joined}");
+        assert!(!t1_joined.contains("-filter_complex"), "Tier 1 must skip filter_complex");
+        // Extract temp concat manifest path to verify RAII cleanup after drop.
+        let concat_path = plan_t1
+            .args
+            .windows(2)
+            .find(|w| w[0] == "-i")
+            .map(|w| PathBuf::from(&w[1]))
+            .expect("Tier 1 multi-clip concat path");
+        assert!(concat_path.is_file(), "temp concat file must exist while plan is alive");
+        let enc_t1 = hidden_command("ffmpeg")
+            .args(&plan_t1.args)
+            .output()
+            .expect("run Tier 1 ffmpeg");
+        assert!(
+            enc_t1.status.success(),
+            "Tier 1 failed: {}",
+            String::from_utf8_lossy(&enc_t1.stderr)
+        );
+        drop(plan_t1);
+        assert!(!concat_path.exists(), "temp concat file must be deleted on plan drop");
+        verify_decode_clean(&out_t1);
+        let p_t1 = probe_compact(&out_t1);
+        assert!(p_t1.contains("codec_name=h264"), "{p_t1}");
+        assert!(p_t1.contains("width=1080|height=1920"), "{p_t1}");
+        assert!(p_t1.contains("color_range=tv"), "{p_t1}");
+        assert!(p_t1.contains("color_space=bt709"), "{p_t1}");
+        assert!(p_t1.contains("codec_name=aac"), "{p_t1}");
+        assert!(p_t1.contains("sample_rate=44100"), "{p_t1}");
+
+        // 2. Tier 2 (`SmartVideoCopy`): 2-clip untouched video + edited audio (`volume = 0.5`).
+        let mut snap_t2 = snap_t1.clone();
+        snap_t2.clips[0].volume_linear = 0.5;
+        let out_t2 = tmp_dir.join("tier2_smart_video_copy.mp4");
+        let plan_t2 = build_video_export_plan_fast(
+            &snap_t2,
+            &settings,
+            &[true, true],
+            &out_t2,
+            ExportHwCapabilities::default(),
+            true,
+        );
+        assert_eq!(plan_t2.tier, ExportSpeedTier::SmartVideoCopy);
+        let t2_joined = plan_t2.args.join(" ");
+        assert!(t2_joined.contains("-c:v copy"), "Tier 2 must stream-copy video: {t2_joined}");
+        assert!(t2_joined.contains("-vn"), "Tier 2 must skip video decode on audio inputs: {t2_joined}");
+        assert!(t2_joined.contains("-c:a aac"), "Tier 2 must re-encode audio to AAC: {t2_joined}");
+        let enc_t2 = hidden_command("ffmpeg")
+            .args(&plan_t2.args)
+            .output()
+            .expect("run Tier 2 ffmpeg");
+        assert!(
+            enc_t2.status.success(),
+            "Tier 2 failed: {}",
+            String::from_utf8_lossy(&enc_t2.stderr)
+        );
+        drop(plan_t2);
+        verify_decode_clean(&out_t2);
+        let p_t2 = probe_compact(&out_t2);
+        assert!(p_t2.contains("codec_name=h264") && p_t2.contains("width=1080|height=1920"), "{p_t2}");
+        assert!(p_t2.contains("codec_name=aac") && p_t2.contains("sample_rate=44100"), "{p_t2}");
+
+        // 3. Tier 3 (`DirectConcatReencode`): 2-clip edited (mirror_h + trim_in) -> zero overlay/color/no-op scale!
+        let mut snap_t3 = snap_t1.clone();
+        snap_t3.clips[0].mirror_h = true;
+        snap_t3.clips[1].trim_in_secs = 0.2;
+        snap_t3.clips[1].duration_secs = 0.8;
+        snap_t3.total_duration_secs = 1.8;
+        let out_t3 = tmp_dir.join("tier3_direct_concat.mp4");
+        let plan_t3 = build_video_export_plan_fast(
+            &snap_t3,
+            &settings,
+            &[true, true],
+            &out_t3,
+            ExportHwCapabilities::default(),
+            true,
+        );
+        assert_eq!(plan_t3.tier, ExportSpeedTier::DirectConcatReencode);
+        let t3_joined = plan_t3.args.join(" ");
+        assert!(t3_joined.contains("-filter_threads 0 -filter_complex_threads 0"), "{t3_joined}");
+        assert!(t3_joined.contains("concat=n=2:v=1:a=0"), "{t3_joined}");
+        assert!(t3_joined.contains("concat=n=2:v=0:a=1"), "{t3_joined}");
+        assert!(!t3_joined.contains("overlay="), "Tier 3 must eliminate CPU overlay: {t3_joined}");
+        assert!(!t3_joined.contains("color=c=black"), "Tier 3 must eliminate lavfi color: {t3_joined}");
+        assert!(!t3_joined.contains("scale=1080:1920"), "Tier 3 must skip no-op scale: {t3_joined}");
+        assert!(
+            !t3_joined.contains("scale=out_color_matrix=bt709"),
+            "Tier 3 must skip redundant swscale on tv/yuv420p video: {t3_joined}"
+        );
+        let enc_t3 = hidden_command("ffmpeg")
+            .args(&plan_t3.args)
+            .output()
+            .expect("run Tier 3 ffmpeg");
+        assert!(
+            enc_t3.status.success(),
+            "Tier 3 failed: {}",
+            String::from_utf8_lossy(&enc_t3.stderr)
+        );
+        verify_decode_clean(&out_t3);
+        let p_t3 = probe_compact(&out_t3);
+        assert!(p_t3.contains("codec_name=h264") && p_t3.contains("profile=Main") && p_t3.contains("level=40"), "{p_t3}");
+        assert!(p_t3.contains("color_range=tv") && p_t3.contains("color_space=bt709"), "{p_t3}");
+        assert!(p_t3.contains("codec_name=aac") && p_t3.contains("sample_rate=44100"), "{p_t3}");
+
+        // 4. Tier 4 (`OptimizedGeneralGraph`): overlapping PiP track -> multi-threaded bilinear + no swscale!
+        let mut pip_clip = make_clip(0.0, 1.0);
+        pip_clip.track_index = 1;
+        pip_clip.transform.scale_x = 50.0;
+        pip_clip.transform.scale_y = 50.0;
+        let snap_t4 = ExportTimelineSnapshot {
+            clips: vec![make_clip(0.0, 1.0), pip_clip],
+            clip_basic_fx: vec![ExportClipBasicFx::default(), ExportClipBasicFx::default()],
+            total_duration_secs: 1.0,
+            canvas_aspect_ratio: 9.0 / 16.0,
+        };
+        let out_t4 = tmp_dir.join("tier4_optimized_general.mp4");
+        let plan_t4 = build_video_export_plan_fast(
+            &snap_t4,
+            &settings,
+            &[true, false],
+            &out_t4,
+            ExportHwCapabilities::default(),
+            true,
+        );
+        assert_eq!(plan_t4.tier, ExportSpeedTier::OptimizedGeneralGraph);
+        let t4_joined = plan_t4.args.join(" ");
+        assert!(t4_joined.contains("-filter_threads 0 -filter_complex_threads 0"), "{t4_joined}");
+        assert!(t4_joined.contains("overlay="), "{t4_joined}");
+        assert!(t4_joined.contains("flags=bilinear"), "{t4_joined}");
+        assert!(!t4_joined.contains("flags=lanczos"), "{t4_joined}");
+        assert!(!t4_joined.contains("scale=out_color_matrix=bt709"), "{t4_joined}");
+        let enc_t4 = hidden_command("ffmpeg")
+            .args(&plan_t4.args)
+            .output()
+            .expect("run Tier 4 ffmpeg");
+        assert!(
+            enc_t4.status.success(),
+            "Tier 4 failed: {}",
+            String::from_utf8_lossy(&enc_t4.stderr)
+        );
+        verify_decode_clean(&out_t4);
+        let p_t4 = probe_compact(&out_t4);
+        assert!(p_t4.contains("codec_name=h264") && p_t4.contains("profile=Main") && p_t4.contains("level=40"), "{p_t4}");
+        assert!(p_t4.contains("color_range=tv") && p_t4.contains("color_space=bt709"), "{p_t4}");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
