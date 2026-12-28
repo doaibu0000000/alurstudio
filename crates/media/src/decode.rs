@@ -96,6 +96,7 @@ pub fn extract_shell_thumbnail(path: &Path, cache_only: bool) -> Option<RgbaFram
     }
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SIIGBF_BIGGERSIZEOK: u32 = 0x01;
     const SIIGBF_THUMBNAILONLY: u32 = 0x08;
     const SIIGBF_INCACHEONLY: u32 = 0x10;
@@ -117,7 +118,10 @@ pub fn extract_shell_thumbnail(path: &Path, cache_only: bool) -> Option<RgbaFram
 
     // SAFETY: Standard Win32 COM + GDI calls with validated pointers and guaranteed cleanup.
     unsafe {
-        let co_hr = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        let co_hr = CoInitializeEx(
+            std::ptr::null_mut(),
+            COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+        );
         let must_uninit = co_hr == 0 || co_hr == 1; // S_OK or S_FALSE
 
         let mut factory: *mut c_void = std::ptr::null_mut();
@@ -194,13 +198,19 @@ pub fn extract_shell_thumbnail(path: &Path, cache_only: bool) -> Option<RgbaFram
                     DeleteDC(hdc);
                     if lines > 0 {
                         // Windows video thumbnail handlers often leave the alpha byte 0 for opaque frames.
+                        // Convert BGRA -> RGBA in-place to avoid a second multi-MB heap allocation.
                         let any_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
-                        let mut rgba = Vec::with_capacity(bgra.len());
-                        for px in bgra.chunks_exact(4) {
-                            let a = if any_alpha { px[3] } else { 255 };
-                            rgba.extend_from_slice(&[px[2], px[1], px[0], a]);
+                        if any_alpha {
+                            for px in bgra.chunks_exact_mut(4) {
+                                px.swap(0, 2);
+                            }
+                        } else {
+                            for px in bgra.chunks_exact_mut(4) {
+                                px.swap(0, 2);
+                                px[3] = 255;
+                            }
                         }
-                        Some(RgbaFrame::from_rgba(w as u32, h as u32, rgba))
+                        Some(RgbaFrame::from_rgba(w as u32, h as u32, bgra))
                     } else {
                         None
                     }
@@ -258,9 +268,12 @@ pub fn decode_video_frame_at(
     let ch = (th.min(1920) & !1).max(2);
     let vf = format!("scale={cw}:{ch}:flags=lanczos+accurate_rnd+full_chroma_int");
     let out = hidden_command("ffmpeg")
-        .args(["-v", "error", "-ss", &seek, "-i"])
+        .args(["-nostdin", "-v", "error", "-ss", &seek, "-i"])
         .arg(path)
         .args([
+            "-an",
+            "-sn",
+            "-dn",
             "-frames:v",
             "1",
             "-vf",
@@ -303,10 +316,11 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
 
     if duration_secs >= 4.0 {
         if let Ok(out) = hidden_command("ffmpeg")
-            .args(["-v", "error", "-skip_frame", "nokey", "-i"])
+            .args(["-nostdin", "-v", "error", "-skip_frame", "nokey", "-i"])
             .arg(path)
             .args([
-                "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+                "-an", "-sn", "-dn", "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
+                "rgba", "pipe:1",
             ])
             .output()
         {
@@ -317,10 +331,11 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
     }
 
     let out = hidden_command("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([
-            "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+            "-an", "-sn", "-dn", "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
+            "rgba", "pipe:1",
         ])
         .output()
         .ok()?;

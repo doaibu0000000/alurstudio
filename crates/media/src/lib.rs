@@ -27,8 +27,8 @@ pub use decode::{
 };
 pub use probe::{
     DefaultMediaProbe, compute_playback_dimensions, compute_viewport_playback_dimensions,
-    dedup_import_batch_paths, fit_even_dimensions, local_time_hms, parse_mp4_header,
-    probe_with_ffprobe,
+    dedup_import_batch_paths, fit_even_dimensions, local_time_hms, parse_image_dimensions,
+    parse_mp4_header, parse_wav_header, probe_with_ffprobe,
 };
 pub use seek::{SeekFrameWorker, SeekMode, SeekResult};
 pub use video_slot::{
