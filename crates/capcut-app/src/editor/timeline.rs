@@ -482,9 +482,17 @@ pub(super) fn show_timeline_panel(
                 );
             }
             TimelineLeftItem::Crop => {
-                state.video_inspector_tab = VideoInspectorTab::Video;
-                state.video_sub_tab = capcut_core::editor::VideoBasicSubTab::Basic;
-                ui_state.show_toast("Crop mode", now);
+                if let Some(c) = state.selected_timeline_clip().cloned()
+                    && matches!(
+                        state.effective_clip_kind(&c),
+                        Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+                    )
+                {
+                    ui_state.crop_clip_modal =
+                        CropClipModalState::open_for_clip(&c, state.timeline_playhead_secs);
+                } else {
+                    ui_state.show_toast("Select a video or photo clip to crop", now);
+                }
             }
             TimelineLeftItem::MoreActions
             | TimelineLeftItem::EnhanceVisuals

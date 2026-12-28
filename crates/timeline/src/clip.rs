@@ -464,13 +464,44 @@ pub struct SpeedCurvePoint {
     pub speed: f32,
 }
 
-/// Non-destructive normalized crop rectangle (`Edit > Crop`, `0.0..=1.0`).
+/// Exact CapCut Desktop 10.1.0.4336 `VideoCuttingDialogViewModel` (`VECreator.dll`
+/// `0x182b833cd..0x182b835ba`) crop aspect ratio dropdown presets.
+pub const CAPCUT_CROP_RATIOS: [(&str, Option<f32>); 6] = [
+    ("Free", None),
+    ("1:1", Some(1.0)),
+    ("3:4", Some(3.0 / 4.0)),
+    ("4:3", Some(4.0 / 3.0)),
+    ("16:9", Some(16.0 / 9.0)),
+    ("9:16", Some(9.0 / 16.0)),
+];
+
+/// Drag handle identifiers matching CapCut `VEBoxFrame.qml` (`dotLT..dotRB`, `dotL..dotB`,
+/// plus interior pan `Center`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropDragHandle {
+    Center,
+    LeftTop,
+    Top,
+    RightTop,
+    Right,
+    RightBottom,
+    Bottom,
+    LeftBottom,
+    Left,
+}
+
+/// Non-destructive normalized crop rectangle + rotation (`Edit > Crop`, CapCut 10.1
+/// `VideoCuttingDialog.qml` + `VEBoxFrame.qml`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipCropRect {
     pub left: f32,
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+    /// Clockwise crop rotation in degrees (`-180.0..=180.0`), matching `rotateSlider.curValue`.
+    pub rotate_deg: f32,
+    /// Selected index in `CAPCUT_CROP_RATIOS` (`0=Free`, `1=1:1`, `2=3:4`, `3=4:3`, `4=16:9`, `5=9:16`).
+    pub ratio_idx: usize,
 }
 
 impl Default for ClipCropRect {
@@ -480,18 +511,107 @@ impl Default for ClipCropRect {
             top: 0.0,
             right: 1.0,
             bottom: 1.0,
+            rotate_deg: 0.0,
+            ratio_idx: 0,
         }
     }
 }
 
 impl ClipCropRect {
-    /// Returns `true` when the crop covers the entire frame with no inset.
+    /// Returns `true` when the crop covers the entire frame with no inset and zero rotation.
     #[must_use]
     pub fn is_full(self) -> bool {
         self.left <= 1e-4
             && self.top <= 1e-4
             && self.right >= 1.0 - 1e-4
             && self.bottom >= 1.0 - 1e-4
+            && self.rotate_deg.abs() <= 1e-3
+    }
+
+    /// Returns clamped normalized `(width, height)` of the crop rectangle (`0.05..=1.0`).
+    #[must_use]
+    pub fn normalized_size(self) -> (f32, f32) {
+        (
+            (self.right - self.left).clamp(0.05, 1.0),
+            (self.bottom - self.top).clamp(0.05, 1.0),
+        )
+    }
+
+    /// Returns the effective pixel dimensions `(cropped_w, cropped_h)` after applying this crop
+    /// to a source frame of `(src_w, src_h)`.
+    #[must_use]
+    pub fn cropped_dimensions(self, src_w: f32, src_h: f32) -> (f32, f32) {
+        let (cw, ch) = self.normalized_size();
+        ((src_w.max(1.0) * cw).max(1.0), (src_h.max(1.0) * ch).max(1.0))
+    }
+
+    /// Returns CapCut `VideoCuttingDialog.qml:95-103` exact auto-zoom scale factor required so a
+    /// source rectangle `(src_w, src_h)` rotated by `rotate_deg` completely covers its unrotated
+    /// bounding frame with zero black corner triangles.
+    #[must_use]
+    pub fn rotation_cover_scale(src_w: f32, src_h: f32, rotate_deg: f32) -> f32 {
+        if rotate_deg.abs() <= 1e-4 {
+            return 1.0;
+        }
+        let rad = rotate_deg.to_radians();
+        let w = src_w.max(1.0);
+        let h = src_h.max(1.0);
+        let (short_side, long_side) = if w > h { (h, w) } else { (w, h) };
+        rad.cos().abs() + rad.sin().abs() * (long_side / short_side)
+    }
+
+    /// Maps the 4 corners `[LT, RT, RB, LB]` of this crop rectangle back into source texture UV
+    /// coordinates `(u, v) in [0.0, 1.0]^2`, accounting for `rotate_deg` and CapCut's exact
+    /// `rotation_cover_scale` so GPU rendering needs only a single 4-vertex quad.
+    #[must_use]
+    pub fn corner_uvs(self, src_w: f32, src_h: f32) -> [(f32, f32); 4] {
+        let c = self.clamped();
+        let corners = [
+            (c.left, c.top),
+            (c.right, c.top),
+            (c.right, c.bottom),
+            (c.left, c.bottom),
+        ];
+        if c.rotate_deg.abs() <= 1e-4 {
+            return corners;
+        }
+        let w = src_w.max(1.0);
+        let h = src_h.max(1.0);
+        let s = Self::rotation_cover_scale(w, h, c.rotate_deg);
+        let (sin_t, cos_t) = c.rotate_deg.to_radians().sin_cos();
+        let mut out = [(0.0_f32, 0.0_f32); 4];
+        for (i, (nx, ny)) in corners.into_iter().enumerate() {
+            let px = (nx - 0.5) * w;
+            let py = (ny - 0.5) * h;
+            let qx = (px * cos_t + py * sin_t) / s;
+            let qy = (-px * sin_t + py * cos_t) / s;
+            out[i] = ((qx / w + 0.5).clamp(0.0, 1.0), (qy / h + 0.5).clamp(0.0, 1.0));
+        }
+        out
+    }
+
+    /// Returns a sanitized copy with valid normalized bounds, `-180.0..=180.0` rotation, and
+    /// valid `ratio_idx`.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let left = self.left.clamp(0.0, 0.95);
+        let top = self.top.clamp(0.0, 0.95);
+        let right = self.right.clamp((left + 0.05).min(1.0), 1.0);
+        let bottom = self.bottom.clamp((top + 0.05).min(1.0), 1.0);
+        let raw_rot = if self.rotate_deg.is_finite() {
+            self.rotate_deg.clamp(-180.0, 180.0)
+        } else {
+            0.0
+        };
+        let rotate_deg = if raw_rot.abs() < 1e-3 { 0.0 } else { raw_rot };
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+            rotate_deg,
+            ratio_idx: self.ratio_idx.min(CAPCUT_CROP_RATIOS.len() - 1),
+        }
     }
 
     /// Computes a centered crop rectangle for target aspect ratio `target_aspect = w / h`
@@ -505,24 +625,250 @@ impl ClipCropRect {
             return Self::default();
         }
         if target_aspect < source_aspect {
-            let w_norm = (target_aspect / source_aspect).clamp(0.1, 1.0);
+            let w_norm = (target_aspect / source_aspect).clamp(0.05, 1.0);
             let pad = (1.0 - w_norm) * 0.5;
             Self {
                 left: pad,
                 top: 0.0,
                 right: 1.0 - pad,
                 bottom: 1.0,
+                rotate_deg: 0.0,
+                ratio_idx: 0,
             }
         } else {
-            let h_norm = (source_aspect / target_aspect).clamp(0.1, 1.0);
+            let h_norm = (source_aspect / target_aspect).clamp(0.05, 1.0);
             let pad = (1.0 - h_norm) * 0.5;
             Self {
                 left: 0.0,
                 top: pad,
                 right: 1.0,
                 bottom: 1.0 - pad,
+                rotate_deg: 0.0,
+                ratio_idx: 0,
             }
         }
+    }
+
+    /// Applies CapCut `VEBoxFrame.qml:72-88` `reset()` when switching the Crop ratio dropdown to
+    /// `ratio_idx` while preserving current `rotate_deg`.
+    #[must_use]
+    pub fn with_capcut_ratio_preset(self, source_aspect: f32, ratio_idx: usize) -> Self {
+        let idx = ratio_idx.min(CAPCUT_CROP_RATIOS.len() - 1);
+        let mut next = match CAPCUT_CROP_RATIOS[idx].1 {
+            None => Self::default(),
+            Some(target) => Self::centered_for_aspect(source_aspect, target),
+        };
+        next.rotate_deg = self.rotate_deg;
+        next.ratio_idx = idx;
+        next.clamped()
+    }
+
+    /// Applies an interactive drag delta `(dx_px, dy_px)` from `press_crop` in preview pixel
+    /// coordinates `(bound_w, bound_h)` matching CapCut `VEBoxFrame.qml:112-399` (`centerMove`
+    /// and all 8 `dot*Move` resize handles with exact locked-ratio clamping).
+    #[must_use]
+    pub fn apply_vebox_drag(
+        press_crop: Self,
+        handle: CropDragHandle,
+        dx_px: f32,
+        dy_px: f32,
+        bound_w: f32,
+        bound_h: f32,
+        locked_ratio: Option<f32>,
+    ) -> Self {
+        let bw = bound_w.max(20.0);
+        let bh = bound_h.max(20.0);
+        let px_x = press_crop.left * bw;
+        let px_y = press_crop.top * bh;
+        let px_w = ((press_crop.right - press_crop.left) * bw).max(1.0);
+        let px_h = ((press_crop.bottom - press_crop.top) * bh).max(1.0);
+
+        let base_min = (bw.min(bh) * 0.12).clamp(24.0, 50.0);
+        let (min_w, min_h) = match locked_ratio {
+            Some(r) if r > 1e-4 => {
+                if r >= 1.0 {
+                    ((base_min * r).min(bw), base_min.min(bh))
+                } else {
+                    (base_min.min(bw), (base_min / r).min(bh))
+                }
+            }
+            _ => (base_min.min(bw), base_min.min(bh)),
+        };
+
+        let left_bound = |off: f32| -> f32 {
+            (px_x + off).clamp(0.0, (px_x + px_w - min_w).max(0.0)) - px_x
+        };
+        let top_bound = |off: f32| -> f32 {
+            (px_y + off).clamp(0.0, (px_y + px_h - min_h).max(0.0)) - px_y
+        };
+        let right_bound = |off: f32| -> f32 {
+            (px_x + px_w + off).clamp((px_x + min_w).min(bw), bw) - (px_x + px_w)
+        };
+        let bottom_bound = |off: f32| -> f32 {
+            (px_y + px_h + off).clamp((px_y + min_h).min(bh), bh) - (px_y + px_h)
+        };
+
+        let mut nx = px_x;
+        let mut ny = px_y;
+        let mut nw = px_w;
+        let mut nh = px_h;
+
+        match handle {
+            CropDragHandle::Center => {
+                nx = (px_x + dx_px).clamp(0.0, (bw - px_w).max(0.0));
+                ny = (px_y + dy_px).clamp(0.0, (bh - px_h).max(0.0));
+            }
+            CropDragHandle::LeftTop => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let valid = if dx_px.abs() >= dy_px.abs() * r { dx_px } else { dy_px * r };
+                    let ox = left_bound(valid).abs();
+                    let oy = top_bound(valid / r).abs();
+                    let mag = ox.min(oy * r);
+                    let signed = if valid >= 0.0 { mag } else { -mag };
+                    nx = px_x + signed;
+                    nw = px_w - signed;
+                    ny = px_y + signed / r;
+                    nh = px_h - signed / r;
+                } else {
+                    let ox = left_bound(dx_px);
+                    let oy = top_bound(dy_px);
+                    nx = px_x + ox;
+                    nw = px_w - ox;
+                    ny = px_y + oy;
+                    nh = px_h - oy;
+                }
+            }
+            CropDragHandle::RightTop => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let valid = if dx_px.abs() >= dy_px.abs() * r { dx_px } else { -dy_px * r };
+                    let ox = right_bound(valid).abs();
+                    let oy = top_bound(-valid / r).abs();
+                    let mag = ox.min(oy * r);
+                    let signed = if valid >= 0.0 { mag } else { -mag };
+                    nw = px_w + signed;
+                    ny = px_y - signed / r;
+                    nh = px_h + signed / r;
+                } else {
+                    let ox = right_bound(dx_px);
+                    let oy = top_bound(dy_px);
+                    nw = px_w + ox;
+                    ny = px_y + oy;
+                    nh = px_h - oy;
+                }
+            }
+            CropDragHandle::LeftBottom => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let valid = if dx_px.abs() >= dy_px.abs() * r { dx_px } else { -dy_px * r };
+                    let ox = left_bound(valid).abs();
+                    let oy = bottom_bound(-valid / r).abs();
+                    let mag = ox.min(oy * r);
+                    let signed = if valid >= 0.0 { mag } else { -mag };
+                    nx = px_x + signed;
+                    nw = px_w - signed;
+                    nh = px_h - signed / r;
+                } else {
+                    let ox = left_bound(dx_px);
+                    let oy = bottom_bound(dy_px);
+                    nx = px_x + ox;
+                    nw = px_w - ox;
+                    nh = px_h + oy;
+                }
+            }
+            CropDragHandle::RightBottom => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let valid = if dx_px.abs() >= dy_px.abs() * r { dx_px } else { dy_px * r };
+                    let ox = right_bound(valid).abs();
+                    let oy = bottom_bound(valid / r).abs();
+                    let mag = ox.min(oy * r);
+                    let signed = if valid >= 0.0 { mag } else { -mag };
+                    nw = px_w + signed;
+                    nh = px_h + signed / r;
+                } else {
+                    let ox = right_bound(dx_px);
+                    let oy = bottom_bound(dy_px);
+                    nw = px_w + ox;
+                    nh = px_h + oy;
+                }
+            }
+            CropDragHandle::Left => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let ox = left_bound(dx_px).abs();
+                    let ot = top_bound((dx_px / r) * 0.5).abs();
+                    let ob = bottom_bound(-(dx_px / r) * 0.5).abs();
+                    let mag = ox.min(ot.min(ob) * r * 2.0);
+                    let h_off = if dx_px >= 0.0 { mag } else { -mag };
+                    let v_off = h_off / r;
+                    nx = px_x + h_off;
+                    nw = px_w - h_off;
+                    ny = px_y + v_off * 0.5;
+                    nh = px_h - v_off;
+                } else {
+                    let ox = left_bound(dx_px);
+                    nx = px_x + ox;
+                    nw = px_w - ox;
+                }
+            }
+            CropDragHandle::Right => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let ox = right_bound(dx_px).abs();
+                    let ot = top_bound(-(dx_px / r) * 0.5).abs();
+                    let ob = bottom_bound((dx_px / r) * 0.5).abs();
+                    let mag = ox.min(ot.min(ob) * r * 2.0);
+                    let h_off = if dx_px >= 0.0 { mag } else { -mag };
+                    let v_off = h_off / r;
+                    nw = px_w + h_off;
+                    ny = px_y - v_off * 0.5;
+                    nh = px_h + v_off;
+                } else {
+                    let ox = right_bound(dx_px);
+                    nw = px_w + ox;
+                }
+            }
+            CropDragHandle::Top => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let oy = top_bound(dy_px).abs();
+                    let ol = left_bound((dy_px * r) * 0.5).abs();
+                    let or_ = right_bound(-(dy_px * r) * 0.5).abs();
+                    let mag = oy.min(ol.min(or_) * 2.0 / r);
+                    let v_off = if dy_px >= 0.0 { mag } else { -mag };
+                    let h_off = v_off * r;
+                    nx = px_x + h_off * 0.5;
+                    nw = px_w - h_off;
+                    ny = px_y + v_off;
+                    nh = px_h - v_off;
+                } else {
+                    let oy = top_bound(dy_px);
+                    ny = px_y + oy;
+                    nh = px_h - oy;
+                }
+            }
+            CropDragHandle::Bottom => {
+                if let Some(r) = locked_ratio.filter(|r| *r > 1e-4) {
+                    let oy = bottom_bound(dy_px).abs();
+                    let ol = left_bound(-(dy_px * r) * 0.5).abs();
+                    let or_ = right_bound((dy_px * r) * 0.5).abs();
+                    let mag = oy.min(ol.min(or_) * 2.0 / r);
+                    let v_off = if dy_px >= 0.0 { mag } else { -mag };
+                    let h_off = v_off * r;
+                    nx = px_x - h_off * 0.5;
+                    nw = px_w + h_off;
+                    nh = px_h + v_off;
+                } else {
+                    let oy = bottom_bound(dy_px);
+                    nh = px_h + oy;
+                }
+            }
+        }
+
+        Self {
+            left: (nx / bw).clamp(0.0, 0.95),
+            top: (ny / bh).clamp(0.0, 0.95),
+            right: ((nx + nw) / bw).clamp(0.05, 1.0),
+            bottom: ((ny + nh) / bh).clamp(0.05, 1.0),
+            rotate_deg: press_crop.rotate_deg,
+            ratio_idx: press_crop.ratio_idx,
+        }
+        .clamped()
     }
 }
 

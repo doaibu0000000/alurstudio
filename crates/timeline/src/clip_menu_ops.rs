@@ -996,7 +996,8 @@ impl EditorWorkspaceState {
         true
     }
 
-    /// Applies a non-destructive crop rectangle to the selected unlocked clip (`Edit > Crop`) with Undo.
+    /// Applies a non-destructive crop rectangle + rotation to the selected unlocked clip
+    /// (`Edit > Crop`, CapCut 10.1 `VideoCuttingDialog.qml`) with Undo.
     pub fn apply_crop_to_selected_clip(&mut self, crop: ClipCropRect) -> bool {
         let Some(sel_id) = self.selected_timeline_clip_id else {
             return false;
@@ -1007,12 +1008,7 @@ impl EditorWorkspaceState {
         if self.is_track_locked(self.timeline_clips[idx].track_index) {
             return false;
         }
-        let clamped = ClipCropRect {
-            left: crop.left.clamp(0.0, 0.9),
-            top: crop.top.clamp(0.0, 0.9),
-            right: crop.right.clamp(crop.left.clamp(0.0, 0.9) + 0.05, 1.0),
-            bottom: crop.bottom.clamp(crop.top.clamp(0.0, 0.9) + 0.05, 1.0),
-        };
+        let clamped = crop.clamped();
         if self.timeline_clips[idx].meta.crop == clamped {
             return false;
         }
