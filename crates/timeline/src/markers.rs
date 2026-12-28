@@ -407,11 +407,16 @@ impl EditorWorkspaceState {
     /// the playhead; Timeline Ruler marker otherwise) with synchronized Undo.
     pub fn add_timeline_marker(&mut self, next_color: bool) -> u64 {
         let prev = self.timeline_markers.clone();
-        if next_color {
+        // Exact CapCut 10.1 (`VECreator.dll` `0x184229e79` `#00C1CD` + live `v2_05`->`v2_10`):
+        // - Normal `Add marker (M)` / toolbar click ALWAYS creates markers in default Cyan (`0`).
+        // - `Add marker with new color (Alt+M)` cycles through the 5-color palette (`1..4, 0`).
+        let color = if next_color {
             self.next_marker_color_idx =
                 (self.next_marker_color_idx + 1) % (CAPCUT_MARKER_COLORS_RGB.len() as u8);
-        }
-        let color = self.next_marker_color_idx % (CAPCUT_MARKER_COLORS_RGB.len() as u8);
+            self.next_marker_color_idx
+        } else {
+            0
+        };
         let t = self.timeline_playhead_secs.max(0.0);
 
         if let Some(cid) = self.active_marker_target_clip_id()
@@ -549,8 +554,9 @@ impl EditorWorkspaceState {
             return false;
         }
         let prev = record_undo.then(|| self.timeline_markers.clone());
+        // Exact CapCut 10.1 (`TimeMarkEditDialog.qml:284`): recoloring one marker NEVER changes
+        // the default Cyan (`#00C1CD`) color used by subsequent `Add marker (M)` actions.
         self.timeline_markers[pos].color_idx = idx;
-        self.next_marker_color_idx = idx;
         if let Some(p) = prev {
             self.push_marker_undo_snapshot(p);
         }
