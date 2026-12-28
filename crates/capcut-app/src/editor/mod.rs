@@ -516,6 +516,8 @@ pub struct EditorUiState {
     pub export_dialog: crate::export_dialog::ExportDialogState,
     /// Active background `Auto captions` / `Auto lyrics` recognition job (`Generating captions...`).
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
+    /// Speculative background pre-recognition manager warmed while `Auto captions` panel is open.
+    auto_caption_pre_recognizer: auto_captions_engine::AutoCaptionPreRecognizer,
     /// Cached GPU texture for the 50 fps AlurStudio loading animation (`LVLoadingDialog.qml`).
     loading_logo_tex: Option<egui::TextureHandle>,
     loading_logo_frame: Option<u32>,
