@@ -1268,13 +1268,10 @@ pub(super) fn dispatch_editor_shortcuts(
 
     if pressed("tl_add_marker_color") {
         state.add_timeline_marker(true);
-        ui_state.show_toast("Marker added with new color", now);
+        ui.ctx().request_repaint();
     } else if pressed("tl_add_marker") {
-        let added = state.toggle_timeline_marker_at_playhead();
-        ui_state.show_toast(
-            if added { "Marker added" } else { "Marker deleted" },
-            now,
-        );
+        let _ = state.toggle_timeline_marker_at_playhead();
+        ui.ctx().request_repaint();
     }
 
     let active_bindings = &sc.active_map().bindings;

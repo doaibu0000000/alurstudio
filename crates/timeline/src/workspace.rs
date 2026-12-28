@@ -264,6 +264,8 @@ pub struct EditorWorkspaceState {
     pub timeline_markers: Vec<crate::markers::TimelineMarker>,
     /// Monotonic ID allocator for `TimelineMarker`.
     pub next_marker_id: u64,
+    /// Monotonic auto-title counter (`Marker 01`, `Marker 02`, ...; never resets on delete).
+    pub next_marker_number: u64,
     /// Rotating CapCut 5-color marker palette index (`0..5`) advanced by `Alt+M`.
     pub next_marker_color_idx: u8,
     /// Active Timeline In/Out range selection (`Range > In point (I) / Out point (O) / Select by clip (Shift+X)`).
@@ -491,6 +493,7 @@ impl EditorWorkspaceState {
             marker_redo_stack: Vec::new(),
             timeline_markers: Vec::new(),
             next_marker_id: 1,
+            next_marker_number: 1,
             next_marker_color_idx: 0,
             timeline_range_in: None,
             timeline_range_out: None,

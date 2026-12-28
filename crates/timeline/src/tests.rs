@@ -4907,30 +4907,38 @@ fn capcut_10_1_markers_colors_clip_scope_split_undo_and_10k_ologn_perf() {
         .unwrap();
     st.select_single_timeline_clip(c1);
 
-    // Playhead inside selected unlocked clip -> adds Clip Marker (`Marker 1`, Cyan).
+    // Playhead inside selected unlocked clip -> adds Clip Marker (`Marker 01`, Cyan).
     st.timeline_playhead_secs = 3.0;
     let m1 = st.add_timeline_marker(false);
     let m1_rec = st.timeline_markers.iter().find(|m| m.id == m1).unwrap();
     assert_eq!(m1_rec.clip_id, Some(c1));
-    assert_eq!(m1_rec.title, "Marker 1");
+    assert_eq!(m1_rec.title, "Marker 01");
     assert_eq!(m1_rec.color_idx, 0);
 
-    // Add second Clip Marker past split point (`Marker 2`, Coral Red via Alt+M).
+    // Add second Clip Marker past split point (`Marker 02`, Coral Red via Alt+M).
     st.timeline_playhead_secs = 7.0;
     let m2 = st.add_timeline_marker(true);
     let m2_rec = st.timeline_markers.iter().find(|m| m.id == m2).unwrap();
     assert_eq!(m2_rec.clip_id, Some(c1));
-    assert_eq!(m2_rec.title, "Marker 2");
+    assert_eq!(m2_rec.title, "Marker 02");
     assert_eq!(m2_rec.color_idx, 1);
 
-    // Clear selection -> adds Timeline Ruler Marker (`Marker 3`).
+    // Clear selection -> adds Timeline Ruler Marker (`Marker 03`).
     st.clear_timeline_selection();
     st.timeline_playhead_secs = 12.0;
     let m3 = st.add_timeline_marker(true);
     let m3_rec = st.timeline_markers.iter().find(|m| m.id == m3).unwrap();
     assert_eq!(m3_rec.clip_id, None);
-    assert_eq!(m3_rec.title, "Marker 3");
+    assert_eq!(m3_rec.title, "Marker 03");
     assert_eq!(m3_rec.color_idx, 2);
+
+    // Monotonic counter never resets after deletion (`Marker 03` deleted -> next is `Marker 04`).
+    assert!(st.delete_marker_by_id(m3));
+    let m4 = st.add_timeline_marker(false);
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m4).unwrap().title,
+        "Marker 04"
+    );
 
     // Rename, recolor, move & Undo/Redo atomically!
     assert!(st.update_marker_title(m1, "Beat Drop", true));
@@ -4941,7 +4949,7 @@ fn capcut_10_1_markers_colors_clip_scope_split_undo_and_10k_ologn_perf() {
     assert!(st.undo_timeline());
     assert_eq!(
         st.timeline_markers.iter().find(|m| m.id == m1).unwrap().title,
-        "Marker 1"
+        "Marker 01"
     );
     assert!(st.redo_timeline());
     assert_eq!(
