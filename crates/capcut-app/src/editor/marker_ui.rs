@@ -30,20 +30,12 @@ struct ActiveMarkerDrag {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PendingRulerPinDraw {
-    tip: Pos2,
-    pin_w: f32,
-    pin_h: f32,
-    fill: Color32,
-    stroke: Stroke,
-}
-
-#[derive(Debug, Clone, Copy)]
 pub struct MarkerContextMenuState {
     pub marker_id: u64,
     pub clip_id: Option<u64>,
     pub menu_pos: Pos2,
     pub anchor_pin: Pos2,
+    pub just_opened: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +50,7 @@ pub struct MarkerEditDialogState {
     pub editing_time: bool,
     pub time_drag: Option<(f32, f64, f64)>,
     pub undo_snapshot: Vec<TimelineMarker>,
+    pub just_opened: bool,
 }
 
 /// Interactive state for CapCut `10.1.0.4336` Timeline Ruler & Clip Markers.
@@ -70,12 +63,6 @@ pub struct TimelineMarkerUiState {
     /// Per-frame visible clip anchor rectangles `(clip_id, clip_rect, is_dimmed)` collected during
     /// clip rendering so Clip Markers (`fromSegment: true`) render cleanly on top of clip borders.
     pub visible_clip_anchors: Vec<(u64, Rect, bool)>,
-    /// Queued ruler marker pins drawn right AFTER the playhead stem (`f13_after_add.png` Z-order).
-    pending_ruler_pins: Vec<PendingRulerPinDraw>,
-    pending_ruler_clip: Option<Rect>,
-    /// Set to `true` whenever the pointer is interacting with a marker pin so the underlying ruler
-    /// doesn't start a competing playhead scrub.
-    pub consumed_pointer_this_frame: bool,
 }
 
 impl TimelineMarkerUiState {
@@ -132,8 +119,86 @@ impl TimelineMarkerUiState {
             editing_time: false,
             time_drag: None,
             undo_snapshot: state.timeline_markers.clone(),
+            just_opened: true,
         });
     }
+}
+
+/// Exact hit box for a CapCut `TimelineTimeMarkItem.qml` marker pin anchored at its bottom tip.
+#[inline]
+fn marker_pin_hit_rect(tip: Pos2) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(tip.x - 7.0, tip.y - 14.0),
+        Pos2::new(tip.x + 7.0, tip.y + 2.0),
+    )
+}
+
+/// Zero-allocation **O(log N)** pre-scrub check returning `true` when `pointer_pos` is over ANY
+/// visible Timeline Ruler or Clip Marker pin (or while dragging a marker). Called BEFORE
+/// `resolve_playhead_scrub_step` so clicking/right-clicking/dragging a marker pin NEVER triggers
+/// playhead scrubbing or the playhead `←|→` cursor — even when the playhead sits directly on it.
+#[must_use]
+pub(super) fn is_pointer_over_visible_marker(
+    pointer_pos: Option<Pos2>,
+    ruler_marker_clip: Option<Rect>,
+    origin_x: f32,
+    px_per_sec: f32,
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+) -> bool {
+    if ui_state.marker_ui.drag.is_some() {
+        return true;
+    }
+    let Some(p) = pointer_pos else {
+        return false;
+    };
+    let pps = px_per_sec.max(1e-3);
+    if let Some(rc) = ruler_marker_clip {
+        let bottom_y = rc.max.y.round();
+        if p.y >= bottom_y - 14.0
+            && p.y <= bottom_y + 2.0
+            && p.x >= rc.min.x - 8.0
+            && p.x <= rc.max.x + 8.0
+        {
+            let dt = f64::from(9.0 / pps);
+            let pt_t = f64::from(p.x - origin_x) / f64::from(pps);
+            let t0 = (pt_t - dt).max(0.0);
+            let t1 = (pt_t + dt).max(t0);
+            for m in state.visible_ruler_markers_in_range(t0, t1) {
+                let mx = (origin_x + (m.time_secs as f32) * px_per_sec).round();
+                if marker_pin_hit_rect(Pos2::new(mx, bottom_y)).contains(p) {
+                    return true;
+                }
+            }
+        }
+    }
+    for &(clip_id, clip_rect, _) in &ui_state.marker_ui.visible_clip_anchors {
+        let tip_y = (clip_rect.min.y + 4.0).round();
+        if p.y < tip_y - 14.0
+            || p.y > tip_y + 2.0
+            || p.x < clip_rect.min.x - 8.0
+            || p.x > clip_rect.max.x + 8.0
+        {
+            continue;
+        }
+        for m in state.clip_markers_slice(clip_id) {
+            if let Some(tl_t) = state.marker_timeline_secs(m) {
+                let mx = (origin_x + (tl_t as f32) * px_per_sec).round();
+                if mx >= clip_rect.min.x - 5.0
+                    && mx <= clip_rect.max.x + 5.0
+                    && marker_pin_hit_rect(Pos2::new(mx, tip_y)).contains(p)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Resets per-frame transient marker hover state right before the top-Z (`z = 21`) marker passes.
+pub(super) fn begin_marker_frame(ui_state: &mut EditorUiState) {
+    ui_state.marker_ui.hovered_tooltip = None;
 }
 
 /// Converts a CapCut 5-color marker palette index (`0..5`) into an `egui::Color32`.
@@ -170,11 +235,12 @@ pub fn paint_capcut_marker_pin(
     painter.add(Shape::convex_polygon(pts, fill, stroke));
 }
 
-/// Handles all hit-testing & interactions for viewport-visible Timeline Ruler markers
-/// (`fromSegment: false`, **O(log N + K_visible)**) and queues pins to be painted right on top
-/// of the white playhead stem via [`paint_queued_ruler_markers`].
+/// Paints & handles all interactions for viewport-visible Timeline Ruler markers (`fromSegment: false`,
+/// **O(log N + K_visible)**). Runs AFTER `ed_tl_ruler`, clips, and `ed_tl_playhead`/`ed_tl_playhead_stem`
+/// so Ruler Marker pins hold CapCut's exact top Z-order (`TimelineTimeMarkItem.qml` `segmentMarkZ = 21`)
+/// for BOTH painting (in front of white playhead stem) AND pointer hit-testing!
 #[allow(clippy::too_many_arguments)]
-pub(super) fn interact_ruler_markers(
+pub(super) fn paint_and_interact_ruler_markers(
     ui: &mut egui::Ui,
     ruler_clip: Rect,
     origin_x: f32,
@@ -183,11 +249,6 @@ pub(super) fn interact_ruler_markers(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
 ) {
-    ui_state.marker_ui.hovered_tooltip = None;
-    ui_state.marker_ui.consumed_pointer_this_frame = false;
-    ui_state.marker_ui.pending_ruler_pins.clear();
-    ui_state.marker_ui.pending_ruler_clip = Some(ruler_clip.expand2(Vec2::new(8.0, 4.0)));
-
     let pps = px_per_sec.max(1e-3);
     let view_t0 = (f64::from(ruler_clip.min.x - origin_x) / f64::from(pps) - 0.5).max(0.0);
     let view_t1 = (f64::from(ruler_clip.max.x - origin_x) / f64::from(pps) + 0.5).max(view_t0);
@@ -196,14 +257,21 @@ pub(super) fn interact_ruler_markers(
         .iter()
         .map(|m| (m.id, m.time_secs, m.color_idx, m.title.clone()))
         .collect();
+    if visible.is_empty() {
+        return;
+    }
 
+    let painter = ui
+        .painter()
+        .with_clip_rect(ruler_clip.expand2(Vec2::new(8.0, 4.0)));
     let bottom_y = ruler_clip.max.y.round();
 
     for (mid, mt, color_idx, title) in visible {
         let mx = (origin_x + (mt as f32) * px_per_sec).round();
         let tip = Pos2::new(mx, bottom_y);
-        if let Some(draw) = interact_single_marker(
+        paint_and_interact_single_marker(
             ui,
+            &painter,
             fps,
             mid,
             None,
@@ -214,28 +282,7 @@ pub(super) fn interact_ruler_markers(
             false,
             state,
             ui_state,
-        ) {
-            ui_state.marker_ui.pending_ruler_pins.push(draw);
-        }
-    }
-
-    // Continue active ruler/clip marker drag even if pointer moves outside the pin's hit box.
-    update_active_marker_drag(ui, px_per_sec, state, ui_state);
-}
-
-/// Paints the queued Timeline Ruler marker pins right AFTER the playhead stem so colored pins
-/// render cleanly in front of the white stem (`f13_after_add.png` exact Z-order).
-pub(super) fn paint_queued_ruler_markers(ui: &egui::Ui, ui_state: &mut EditorUiState) {
-    if ui_state.marker_ui.pending_ruler_pins.is_empty() {
-        return;
-    }
-    let Some(clip) = ui_state.marker_ui.pending_ruler_clip else {
-        ui_state.marker_ui.pending_ruler_pins.clear();
-        return;
-    };
-    let painter = ui.painter().with_clip_rect(clip);
-    for d in ui_state.marker_ui.pending_ruler_pins.drain(..) {
-        paint_capcut_marker_pin(&painter, d.tip, d.pin_w, d.pin_h, d.fill, d.stroke);
+        );
     }
 }
 
@@ -278,8 +325,9 @@ pub(super) fn paint_and_interact_clip_markers(
                 continue;
             }
             let tip = Pos2::new(mx, (clip_rect.min.y + 4.0).round());
-            if let Some(d) = interact_single_marker(
+            paint_and_interact_single_marker(
                 ui,
+                &painter,
                 fps,
                 mid,
                 Some(clip_id),
@@ -290,16 +338,15 @@ pub(super) fn paint_and_interact_clip_markers(
                 is_dimmed,
                 state,
                 ui_state,
-            ) {
-                paint_capcut_marker_pin(&painter, d.tip, d.pin_w, d.pin_h, d.fill, d.stroke);
-            }
+            );
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn interact_single_marker(
+fn paint_and_interact_single_marker(
     ui: &mut egui::Ui,
+    painter: &egui::Painter,
     fps: f64,
     marker_id: u64,
     clip_id: Option<u64>,
@@ -310,7 +357,7 @@ fn interact_single_marker(
     is_dimmed: bool,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-) -> Option<PendingRulerPinDraw> {
+) {
     let is_dragging_this = ui_state
         .marker_ui
         .drag
@@ -332,10 +379,7 @@ fn interact_single_marker(
         .as_ref()
         .is_some_and(|m| m.marker_id == marker_id);
 
-    let hit_r = Rect::from_min_max(
-        Pos2::new(tip.x - 7.0, tip.y - 14.0),
-        Pos2::new(tip.x + 7.0, tip.y + 2.0),
-    );
+    let hit_r = marker_pin_hit_rect(tip);
     let resp = ui.interact(
         hit_r,
         egui::Id::NULL.with(("ed_tl_mark_pin", marker_id)),
@@ -344,9 +388,6 @@ fn interact_single_marker(
 
     let hovered = resp.hovered() || is_dragging_this || is_editing_this || is_menu_this;
     // Live CapCut `10.1` (`f00`, `f03`, `f10`, `f26`): marker pins always keep standard arrow cursor.
-    if resp.hovered() || resp.is_pointer_button_down_on() || resp.secondary_clicked() {
-        ui_state.marker_ui.consumed_pointer_this_frame = true;
-    }
 
     // Exact CapCut `TimelineTimeMarkItem.qml:20-21,49-50`: `8×11` normal -> `1.25×` (`10×13.75`) on hover/active.
     let (pin_w, pin_h) = if hovered { (10.0, 13.75) } else { (8.0, 11.0) };
@@ -363,17 +404,31 @@ fn interact_single_marker(
         ui_state.marker_ui.hovered_tooltip = Some((Pos2::new(tip.x, tip.y + 16.0), msg));
     }
 
-    // Right-click -> CapCut `TimelineTimeMarkItem.qml:168-203` `LVMenu` anchored below-right of pin.
-    if resp.secondary_clicked() {
+    let secondary_pressed_on_pin = resp.hovered()
+        && ui.input(|i| i.pointer.secondary_pressed())
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| hit_r.contains(p));
+
+    let primary_pressed_on_pin = resp.hovered()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| hit_r.contains(p));
+
+    // Right-click -> CapCut `TimelineTimeMarkItem.qml:107-111,168-203` `LVMenu` opens immediately on
+    // right-button press (0ms latency, immune to 1px right-click jitter), anchored below-right of pin.
+    if secondary_pressed_on_pin || resp.secondary_clicked() {
+        ui_state.marker_ui.drag = None;
         ui_state.marker_ui.edit_dialog = None;
         ui_state.marker_ui.context_menu = Some(MarkerContextMenuState {
             marker_id,
             clip_id,
             menu_pos: Pos2::new(tip.x + 2.0, tip.y + 2.0),
             anchor_pin: Pos2::new(tip.x, tip.y - pin_h),
+            just_opened: true,
         });
-        ui_state.marker_ui.consumed_pointer_this_frame = true;
-    } else if resp.double_clicked() {
+    } else if resp.double_clicked_by(egui::PointerButton::Primary) {
         // Double-click -> CapCut `TimeMarkEditDialog.qml` floating popover above the pin.
         ui_state.marker_ui.drag = None;
         ui_state.marker_ui.open_edit_dialog(
@@ -382,10 +437,12 @@ fn interact_single_marker(
             Pos2::new(tip.x, tip.y - pin_h),
             fps,
         );
-        ui_state.marker_ui.consumed_pointer_this_frame = true;
-    } else if resp.drag_started()
-        && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+    } else if (primary_pressed_on_pin || resp.drag_started_by(egui::PointerButton::Primary))
+        && ui_state.marker_ui.drag.is_none()
+        && let Some(p) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos()))
     {
+        // CapCut `TimelineTimeMarkItem.qml:106,122`: capture exact press origin on Primary press
+        // so the very first motion frame > 3px scrubs Preview Axis with 0 lost pixels & 0 frame lag.
         ui_state.marker_ui.context_menu = None;
         ui_state.marker_ui.drag = Some(ActiveMarkerDrag {
             marker_id,
@@ -395,8 +452,7 @@ fn interact_single_marker(
             over_threshold: false,
             undo_snapshot: state.timeline_markers.clone(),
         });
-        ui_state.marker_ui.consumed_pointer_this_frame = true;
-    } else if resp.clicked() {
+    } else if resp.clicked_by(egui::PointerButton::Primary) {
         // Single-click (`TimelineTimeMarkItemViewModel::clicked`): jump white playhead to marker!
         ui_state.marker_ui.context_menu = None;
         state.clear_media_selection();
@@ -407,7 +463,6 @@ fn interact_single_marker(
         }
         state.timeline_playhead_secs = tl_secs.max(0.0);
         ui_state.timeline_seek_dirty = true;
-        ui_state.marker_ui.consumed_pointer_this_frame = true;
         ui.ctx().request_repaint();
     }
 
@@ -420,20 +475,12 @@ fn interact_single_marker(
 
     // Live CapCut `f10_drag_preview.png`: while dragging past threshold, the golden `#D4A500`
     // Preview Axis represents the dragged position cleanly without drawing a double pin on top.
-    if dragging_over_thresh {
-        None
-    } else {
-        Some(PendingRulerPinDraw {
-            tip,
-            pin_w,
-            pin_h,
-            fill,
-            stroke,
-        })
+    if !dragging_over_thresh {
+        paint_capcut_marker_pin(painter, tip, pin_w, pin_h, fill, stroke);
     }
 }
 
-fn update_active_marker_drag(
+pub(super) fn update_active_marker_drag(
     ui: &egui::Ui,
     px_per_sec: f32,
     state: &mut EditorWorkspaceState,
@@ -463,7 +510,6 @@ fn update_active_marker_drag(
         }
         return;
     }
-    ui_state.marker_ui.consumed_pointer_this_frame = true;
     if let Some(p) = ptr_pos {
         let dx = p.x - drag.press_x;
         if dx.abs() > 3.0 {
@@ -678,7 +724,11 @@ fn show_marker_context_menu(
             ui_state.marker_ui.open_edit_dialog(state, menu.marker_id, menu.anchor_pin, fps);
         }
         _ => {
-            if ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+            if menu.just_opened {
+                if let Some(ref mut cur) = ui_state.marker_ui.context_menu {
+                    cur.just_opened = false;
+                }
+            } else if ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed())
                 && ui
                     .input(|i| i.pointer.interact_pos())
                     .is_some_and(|p| !menu_rect.contains(p))
@@ -1026,7 +1076,9 @@ fn show_marker_edit_dialog(
         });
 
     // Clicking outside auto-saves & closes (`TimeMarkEditDialog.qml:67-71`).
-    if !do_save
+    if dlg.just_opened {
+        dlg.just_opened = false;
+    } else if !do_save
         && !do_delete
         && dlg.time_drag.is_none()
         && ui.input(|i| i.pointer.primary_pressed())

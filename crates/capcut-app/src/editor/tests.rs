@@ -33790,19 +33790,30 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
             ..Default::default()
         },
         |ui| {
-            marker_ui::interact_ruler_markers(
-                ui,
+            // Exact production Z-order: `ed_tl_ruler` (`z = 0`), playhead (`z = 10`), then markers (`z = 21`).
+            let _ = ui.interact(
                 ruler_clip,
+                egui::Id::NULL.with("ed_tl_ruler"),
+                Sense::click_and_drag(),
+            );
+            let _ = ui.interact(
+                Rect::from_min_size(Pos2::new(423.0, 620.0), Vec2::new(14.0, 220.0)),
+                egui::Id::NULL.with("ed_tl_playhead_stem"),
+                Sense::drag(),
+            );
+            marker_ui::begin_marker_frame(&mut ui_st);
+            marker_ui::paint_and_interact_clip_markers(
+                ui,
+                tracks_clip,
                 160.0,
                 30.0,
                 30.0,
                 &mut st,
                 &mut ui_st,
             );
-            marker_ui::paint_queued_ruler_markers(ui, &mut ui_st);
-            marker_ui::paint_and_interact_clip_markers(
+            marker_ui::paint_and_interact_ruler_markers(
                 ui,
-                tracks_clip,
+                ruler_clip,
                 160.0,
                 30.0,
                 30.0,
@@ -33822,13 +33833,219 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
     );
     out.textures_delta.clear();
 
-    // Also render right-click marker context menu cleanly.
+    // Verify REAL pointer hover + right-click on the RULER marker (top) EVEN WITH `ed_tl_ruler`
+    // and `ed_tl_playhead_stem` directly overlapping at `x = 160 + 9 * 30 = 430`!
+    ui_st.marker_ui.close_popups();
+    let ruler_pin_pt = Pos2::new(430.0, ruler_clip.max.y - 6.0);
+    assert!(
+        marker_ui::is_pointer_over_visible_marker(
+            Some(ruler_pin_pt),
+            Some(ruler_clip),
+            160.0,
+            30.0,
+            &st,
+            &ui_st,
+        ),
+        "O(log N) pre-scrub check must detect pointer over ruler marker immediately"
+    );
+
+    // Frame 1: Move pointer over ruler marker pin -> hover tooltip must appear (not swallowed by `ed_tl_ruler`!).
+    let mut hover_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    hover_in.events.push(egui::Event::PointerMoved(ruler_pin_pt));
+    let mut out_hover = ctx.run_ui(hover_in, |ui| {
+        let _ = ui.interact(
+            ruler_clip,
+            egui::Id::NULL.with("ed_tl_ruler"),
+            Sense::click_and_drag(),
+        );
+        let _ = ui.interact(
+            Rect::from_min_size(Pos2::new(423.0, 620.0), Vec2::new(14.0, 220.0)),
+            egui::Id::NULL.with("ed_tl_playhead_stem"),
+            Sense::drag(),
+        );
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_clip,
+            160.0,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+        );
+    });
+    out_hover.textures_delta.clear();
+    assert!(
+        ui_st
+            .marker_ui
+            .hovered_tooltip
+            .as_ref()
+            .is_some_and(|(_, msg)| msg == "Marker 02\n00:00:09:00"),
+        "Hovering ruler marker must populate tooltip (not stolen by ruler/playhead): {:?}",
+        ui_st.marker_ui.hovered_tooltip
+    );
+
+    // Frame 2: Right-click press on ruler marker -> `LVMenu` must open immediately and stay open!
+    let mut rclick_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    rclick_in.events.push(egui::Event::PointerMoved(ruler_pin_pt));
+    rclick_in.events.push(egui::Event::PointerButton {
+        pos: ruler_pin_pt,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_rclick = ctx.run_ui(rclick_in, |ui| {
+        let _ = ui.interact(
+            ruler_clip,
+            egui::Id::NULL.with("ed_tl_ruler"),
+            Sense::click_and_drag(),
+        );
+        let _ = ui.interact(
+            Rect::from_min_size(Pos2::new(423.0, 620.0), Vec2::new(14.0, 220.0)),
+            egui::Id::NULL.with("ed_tl_playhead_stem"),
+            Sense::drag(),
+        );
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_clip,
+            160.0,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+        );
+        marker_ui::show_marker_floating_overlays(
+            ui,
+            win,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+        );
+    });
+    out_rclick.textures_delta.clear();
+    let opened_menu = ui_st
+        .marker_ui
+        .context_menu
+        .expect("Right-clicking ruler marker must open LVMenu and not self-dismiss");
+    assert_eq!(opened_menu.marker_id, ruler_mid);
+    assert_eq!(opened_menu.clip_id, None);
+    assert!(!opened_menu.just_opened);
+
+    // Release secondary mouse button cleanly on its own frame before starting Primary drag.
+    let mut rrel_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    rrel_in.events.push(egui::Event::PointerButton {
+        pos: ruler_pin_pt,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_rrel = ctx.run_ui(rrel_in, |ui| {
+        let _ = ui.interact(
+            ruler_clip,
+            egui::Id::NULL.with("ed_tl_ruler"),
+            Sense::click_and_drag(),
+        );
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_clip,
+            160.0,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+        );
+    });
+    out_rrel.textures_delta.clear();
+
+    // Frame 3 & 4: Drag the ruler marker +60px (+2.0s -> 11.0s) WITHOUT moving white playhead (2.0s)!
+    ui_st.marker_ui.close_popups();
+    st.timeline_playhead_secs = 2.0;
+    let mut drag_start_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    drag_start_in.events.push(egui::Event::PointerMoved(ruler_pin_pt));
+    drag_start_in.events.push(egui::Event::PointerButton {
+        pos: ruler_pin_pt,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_ds = ctx.run_ui(drag_start_in, |ui| {
+        let _ = ui.interact(
+            ruler_clip,
+            egui::Id::NULL.with("ed_tl_ruler"),
+            Sense::click_and_drag(),
+        );
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_clip,
+            160.0,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+        );
+    });
+    out_ds.textures_delta.clear();
+
+    let dragged_pt = Pos2::new(ruler_pin_pt.x + 60.0, ruler_pin_pt.y);
+    let mut drag_move_in = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    drag_move_in.events.push(egui::Event::PointerMoved(dragged_pt));
+    let mut out_dm = ctx.run_ui(drag_move_in, |ui| {
+        marker_ui::update_active_marker_drag(ui, 30.0, &mut st, &mut ui_st);
+        let _ = ui.interact(
+            ruler_clip,
+            egui::Id::NULL.with("ed_tl_ruler"),
+            Sense::click_and_drag(),
+        );
+        marker_ui::begin_marker_frame(&mut ui_st);
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_clip,
+            160.0,
+            30.0,
+            30.0,
+            &mut st,
+            &mut ui_st,
+        );
+    });
+    out_dm.textures_delta.clear();
+    let preview_t = ui_st
+        .marker_ui
+        .active_drag_preview_secs()
+        .expect("Dragging ruler marker past 3px must drive golden #D4A500 Preview Axis");
+    assert!((preview_t - 11.0).abs() < 0.05, "Expected 11.0s, got {preview_t}");
+    assert!(
+        (st.timeline_playhead_secs - 2.0).abs() < 1e-6,
+        "Dragging ruler marker must NEVER move the committed white playhead"
+    );
+
+    // Also render right-click clip marker context menu cleanly.
     ui_st.marker_ui.close_popups();
     ui_st.marker_ui.context_menu = Some(marker_ui::MarkerContextMenuState {
         marker_id: clip_mid,
         clip_id: Some(c1),
         menu_pos: Pos2::new(280.0, 705.0),
         anchor_pin: Pos2::new(280.0, 700.0),
+        just_opened: false,
     });
     let mut out2 = ctx.run_ui(
         egui::RawInput {
