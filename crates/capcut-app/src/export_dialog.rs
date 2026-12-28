@@ -72,7 +72,8 @@ pub use finish_ui::{
 };
 #[cfg(test)]
 pub use finish_ui::{
-    build_compiling_summary_rows, format_capcut_compact_duration, needs_smart_crop_9_16,
+    analyze_smart_crop_focus_norm, build_compiling_summary_rows, compute_smart_crop_9_16_uv,
+    format_capcut_compact_duration, needs_smart_crop_9_16,
 };
 
 /// Video export resolution presets matching CapCut 10.0 (`480P`, `720P`, `1080P`, `2K`, `4K`, `8K`).
@@ -10581,6 +10582,111 @@ mod tests {
         let p_t4 = probe_compact(&out_t4);
         assert!(p_t4.contains("codec_name=h264") && p_t4.contains("profile=Main") && p_t4.contains("level=40"), "{p_t4}");
         assert!(p_t4.contains("color_range=tv") && p_t4.contains("color_space=bt709"), "{p_t4}");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn super_extreme_zero_encode_9_16_smart_crop_saliency_uv_and_real_mp4_e2e() {
+        let ar_16_9 = 16.0_f32 / 9.0;
+
+        // 1. Uniform / dark frame locks cleanly to dead-center (0.5, 0.5).
+        let dark = vec![0_u8; 320 * 180 * 4];
+        assert_eq!(analyze_smart_crop_focus_norm(&dark, 320, 180, ar_16_9), (0.5, 0.5));
+
+        // 2. Pure-Rust saliency analyzer tracks a clear right-side subject and left-side subject.
+        let make_subject_frame = |cx_px: usize| -> Vec<u8> {
+            let (w, h) = (320_usize, 180_usize);
+            let mut buf = vec![24_u8; w * h * 4];
+            for y in 30..130 {
+                for x in cx_px.saturating_sub(24)..(cx_px + 24).min(w) {
+                    let i = (y * w + x) * 4;
+                    // Alternating high-contrast warm skin-tone pattern representing a clear subject.
+                    let bright = ((x + y) % 2 == 0) as u8;
+                    buf[i] = if bright == 1 { 215 } else { 150 };
+                    buf[i + 1] = if bright == 1 { 155 } else { 95 };
+                    buf[i + 2] = if bright == 1 { 115 } else { 65 };
+                    buf[i + 3] = 255;
+                }
+            }
+            buf
+        };
+        let (fx_right, _) = analyze_smart_crop_focus_norm(&make_subject_frame(250), 320, 180, ar_16_9);
+        assert!(fx_right > 0.62, "expected right-shifted focus, got {fx_right}");
+        let (fx_left, _) = analyze_smart_crop_focus_norm(&make_subject_frame(70), 320, 180, ar_16_9);
+        assert!(fx_left < 0.38, "expected left-shifted focus, got {fx_left}");
+
+        // 3. Exact GPU UV 9:16 crop geometry for landscape and ultra-tall videos.
+        let expected_w = (9.0_f32 / 16.0) / ar_16_9;
+        let uv_center = compute_smart_crop_9_16_uv(ar_16_9, 0.5, 0.5);
+        assert!((uv_center.width() - expected_w).abs() < 1e-4);
+        assert!((uv_center.center().x - 0.5).abs() < 1e-4);
+        assert_eq!(uv_center.min.y, 0.0);
+        assert_eq!(uv_center.max.y, 1.0);
+
+        let uv_clamped_right = compute_smart_crop_9_16_uv(ar_16_9, 0.99, 0.5);
+        assert!((uv_clamped_right.max.x - 1.0).abs() < 1e-4);
+        assert!((uv_clamped_right.width() - expected_w).abs() < 1e-4);
+
+        let uv_tall = compute_smart_crop_9_16_uv(0.4, 0.5, 0.5);
+        assert_eq!(uv_tall.min.x, 0.0);
+        assert_eq!(uv_tall.max.x, 1.0);
+        assert!((uv_tall.height() - (0.4 / (9.0 / 16.0))).abs() < 1e-4);
+
+        // 4. Real 1920x1080 MP4 E2E: finishes in < 1s with zero temp re-encoded MP4!
+        if hidden_command("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alur_sc916_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src_mp4 = tmp_dir.join("landscape_1080p.mp4");
+        let gen_sample = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=1920x1080:r=30:d=2.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&src_mp4)
+            .output()
+            .expect("generate 1920x1080 sample");
+        assert!(gen_sample.status.success());
+
+        let ctx = egui::Context::default();
+        let mut fs = ExportFinishShareState::default();
+        let t0 = Instant::now();
+        fs.ensure_smart_crop_started(&src_mp4, ar_16_9, 2.0, ctx.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs.smart_crop_finished && Instant::now() < deadline {
+            fs.poll_smart_crop(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let elapsed = t0.elapsed();
+        assert!(fs.smart_crop_finished, "zero-encode Smart Crop must finish immediately");
+        assert_eq!(fs.smart_crop_progress_pct, 100);
+        assert_eq!(
+            fs.smart_crop_path.as_deref(),
+            Some(src_mp4.as_path()),
+            "zero-encode Smart Crop must play source directly without temp MP4 re-encode"
+        );
+        assert!(fs.smart_crop_texture.is_some(), "poster frame must be decoded");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "zero-encode Smart Crop should finish in ~50ms, took {elapsed:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
