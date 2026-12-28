@@ -10,8 +10,10 @@
 //! - `Trim clip` source-window trimmer modal (`MaterialReplacementEditorView.qml`)
 
 use ::timeline::{
-    ClipCropRect, KeyframeTimingMode, PasteAttributesSelection, SavedClipPreset,
+    KeyframeTimingMode, PasteAttributesSelection, SavedClipPreset,
 };
+
+pub use super::crop_modal::CropClipModalState;
 
 use super::timeline_context_workers::{
     ensure_clip_presets_loaded, ensure_tl_ctx_async_sender, launch_transcript_for_selected_clips,
@@ -65,15 +67,6 @@ impl Default for AiExtendModalState {
             method: AiExtendMethod::SmoothSlowMotion,
         }
     }
-}
-
-/// Modal state for `Edit > Crop`.
-#[derive(Debug, Clone, Default)]
-pub struct CropClipModalState {
-    pub open: bool,
-    pub clip_id: u64,
-    pub preset_idx: usize,
-    pub crop: ClipCropRect,
 }
 
 /// Modal state for `Generate audio` (real FFmpeg/SAPI `.wav` synthesizer).
@@ -500,7 +493,7 @@ pub(super) fn show_timeline_context_modals(
     show_editpilot_panel(ui, parent_rect, state, ui_state, cleartype_text);
     show_ai_edit_panel(ui, parent_rect, state, ui_state, cleartype_text);
     show_ai_extend_modal(ui, parent_rect, state, ui_state, cleartype_text);
-    show_crop_clip_modal(ui, parent_rect, state, ui_state, cleartype_text);
+    super::crop_modal::show_crop_clip_modal(ui, parent_rect, state, ui_state, cleartype_text);
     show_generate_audio_modal(ui, parent_rect, ui_state, cleartype_text);
     show_save_preset_modal(ui, parent_rect, state, ui_state, editor_icons, cleartype_text);
     show_trim_clip_modal(ui, parent_rect, state, ui_state, cleartype_text);
@@ -1173,165 +1166,6 @@ fn show_ai_extend_modal(
             ui_state.show_timeline_toast("Extending video...", now);
         }
         ui_state.ai_extend_modal.open = false;
-    }
-}
-
-/// 5. Interactive `Edit > Crop` modal (`Free`, `Original`, `16:9`, `9:16`, `1:1`, `4:3`, `3:4`).
-fn show_crop_clip_modal(
-    ui: &mut egui::Ui,
-    parent_rect: Rect,
-    state: &mut EditorWorkspaceState,
-    ui_state: &mut EditorUiState,
-    cleartype_text: &mut ClearTypeTextCache,
-) {
-    if !ui_state.crop_clip_modal.open {
-        return;
-    }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ui_state.crop_clip_modal.open = false;
-        return;
-    }
-    const W: f32 = 380.0;
-    const H: f32 = 340.0;
-    let pos = Pos2::new(
-        (parent_rect.center().x - W * 0.5).round(),
-        (parent_rect.center().y - H * 0.5).round(),
-    );
-    let src_aspect = state
-        .timeline_clips
-        .iter()
-        .find(|c| c.id == ui_state.crop_clip_modal.clip_id)
-        .and_then(|c| state.media_by_id(c.media_id))
-        .map_or(16.0 / 9.0, |a| {
-            (a.width.max(1) as f32) / (a.height.max(1) as f32)
-        });
-
-    let mut confirm = false;
-    let mut cancel = false;
-
-    egui::Area::new(egui::Id::NULL.with("ed_tl_crop_modal"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .constrain(false)
-        .interactable(true)
-        .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(W, H), Sense::hover());
-            paint_modal_frame(ui.painter(), rect);
-            if paint_modal_titlebar(ui, rect, "Crop", "ed_crop_close", cleartype_text) {
-                cancel = true;
-            }
-            // Preview box with live cyan crop frame
-            let pv_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, rect.min.y + 48.0), Vec2::new(W - 32.0, 112.0));
-            ui.painter()
-                .rect_filled(pv_r, CornerRadius::same(4), Color32::from_rgb(0x14, 0x14, 0x16));
-            let c = ui_state.crop_clip_modal.crop;
-            let crop_px = Rect::from_min_max(
-                Pos2::new(pv_r.min.x + pv_r.width() * c.left, pv_r.min.y + pv_r.height() * c.top),
-                Pos2::new(pv_r.min.x + pv_r.width() * c.right, pv_r.min.y + pv_r.height() * c.bottom),
-            );
-            ui.painter().rect_filled(
-                crop_px,
-                CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 40),
-            );
-            ui.painter().rect_stroke(
-                crop_px,
-                CornerRadius::ZERO,
-                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                StrokeKind::Inside,
-            );
-
-            // Aspect ratio presets
-            const RATIOS: [(&str, Option<f32>); 6] = [
-                ("Original", None),
-                ("16:9", Some(16.0 / 9.0)),
-                ("9:16", Some(9.0 / 16.0)),
-                ("1:1", Some(1.0)),
-                ("4:3", Some(4.0 / 3.0)),
-                ("3:4", Some(3.0 / 4.0)),
-            ];
-            let rw = ((W - 32.0 - 25.0) / 6.0).floor();
-            for (i, (lbl, ar)) in RATIOS.iter().enumerate() {
-                let rr = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 16.0 + (i as f32) * (rw + 5.0), rect.min.y + 170.0),
-                    Vec2::new(rw, 22.0),
-                );
-                if paint_modal_button(
-                    ui,
-                    rr,
-                    egui::Id::NULL.with(("ed_crop_ratio", i)),
-                    lbl,
-                    ui_state.crop_clip_modal.preset_idx == i,
-                    true,
-                    cleartype_text,
-                ) {
-                    ui_state.crop_clip_modal.preset_idx = i;
-                    ui_state.crop_clip_modal.crop = match ar {
-                        None => ClipCropRect::default(),
-                        Some(target) => ClipCropRect::centered_for_aspect(src_aspect, *target),
-                    };
-                }
-            }
-
-            // 4 fine sliders: Left / Right / Top / Bottom (%)
-            let sliders: [(&str, i32, i32, i32); 4] = [
-                ("Left %", (c.left * 100.0).round() as i32, 0, 80),
-                ("Right %", (c.right * 100.0).round() as i32, 20, 100),
-                ("Top %", (c.top * 100.0).round() as i32, 0, 80),
-                ("Bottom %", (c.bottom * 100.0).round() as i32, 20, 100),
-            ];
-            for (i, (lbl, val, lo, hi)) in sliders.into_iter().enumerate() {
-                let sr = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 8.0, rect.min.y + 200.0 + (i as f32) * 24.0),
-                    Vec2::new(W - 16.0, 22.0),
-                );
-                if let Some(nv) = timeline_toolbar::paint_popup_slider_row(
-                    ui,
-                    &format!("ed_crop_sl_{i}"),
-                    sr,
-                    lbl,
-                    val,
-                    lo,
-                    hi,
-                    cleartype_text,
-                ) {
-                    let f = (nv as f32) / 100.0;
-                    let cr = &mut ui_state.crop_clip_modal.crop;
-                    match i {
-                        0 => cr.left = f.min(cr.right - 0.1),
-                        1 => cr.right = f.max(cr.left + 0.1),
-                        2 => cr.top = f.min(cr.bottom - 0.1),
-                        _ => cr.bottom = f.max(cr.top + 0.1),
-                    }
-                }
-            }
-
-            let btn_y = rect.max.y - 36.0;
-            let rst_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, btn_y), Vec2::new(66.0, 24.0));
-            let ok_r = Rect::from_min_size(Pos2::new(rect.max.x - 168.0, btn_y), Vec2::new(72.0, 24.0));
-            let can_r = Rect::from_min_size(Pos2::new(rect.max.x - 88.0, btn_y), Vec2::new(72.0, 24.0));
-            if paint_modal_button(ui, rst_r, egui::Id::NULL.with("ed_crop_reset"), "Reset", false, true, cleartype_text) {
-                ui_state.crop_clip_modal.crop = ClipCropRect::default();
-                ui_state.crop_clip_modal.preset_idx = 0;
-            }
-            if paint_modal_button(ui, ok_r, egui::Id::NULL.with("ed_crop_ok"), "Confirm", true, true, cleartype_text) {
-                confirm = true;
-            }
-            if paint_modal_button(ui, can_r, egui::Id::NULL.with("ed_crop_cancel"), "Cancel", false, true, cleartype_text) {
-                cancel = true;
-            }
-        });
-
-    if confirm {
-        let crop = ui_state.crop_clip_modal.crop;
-        ui_state.crop_clip_modal.open = false;
-        if state.apply_crop_to_selected_clip(crop) {
-            ui_state.reset_player_cache();
-            let now = ui.input(|i| i.time);
-            ui_state.show_timeline_toast("Crop applied", now);
-        }
-    } else if cancel {
-        ui_state.crop_clip_modal.open = false;
     }
 }
 

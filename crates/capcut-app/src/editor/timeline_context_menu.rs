@@ -1678,12 +1678,8 @@ fn show_active_timeline_submenu(
             }
             4 => {
                 if let Some(c) = lead_clip {
-                    ui_state.crop_clip_modal = CropClipModalState {
-                        open: true,
-                        clip_id: c.id,
-                        preset_idx: 0,
-                        crop: c.meta.crop,
-                    };
+                    ui_state.crop_clip_modal =
+                        CropClipModalState::open_for_clip(&c, state.timeline_playhead_secs);
                 }
             }
             5 if state.apply_live_photo_motion_selected_clip() => {

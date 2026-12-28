@@ -615,7 +615,10 @@ fn compute_clip_scaled_dims(
     } else {
         (clip.transform.scale_y / 100.0 * ai_scale_mul).clamp(0.05, 8.0)
     };
-    let src_ar = (clip.source_w as f32) / (clip.source_h.max(1) as f32);
+    let (eff_src_w, eff_src_h) = bfx
+        .crop
+        .cropped_dimensions(clip.source_w.max(1) as f32, clip.source_h.max(1) as f32);
+    let src_ar = eff_src_w / eff_src_h.max(1.0);
     let out_ar = (out_w as f32) / (out_h as f32);
     let (fit_w, fit_h) = if src_ar >= out_ar {
         (out_w as f32, (out_w as f32) / src_ar)
@@ -1727,13 +1730,10 @@ fn build_tier3_direct_concat_reencode_args(
         let (scaled_w, scaled_h) = compute_clip_scaled_dims(clip, &bfx, out_w, out_h);
 
         let mut chain: Vec<String> = Vec::new();
-        if !bfx.crop.is_full() {
-            let cw = (bfx.crop.right - bfx.crop.left).clamp(0.05, 1.0);
-            let ch = (bfx.crop.bottom - bfx.crop.top).clamp(0.05, 1.0);
-            chain.push(format!(
-                "crop=trunc(iw*{cw:.4}/2)*2:trunc(ih*{ch:.4}/2)*2:trunc(iw*{:.4}):trunc(ih*{:.4})",
-                bfx.crop.left, bfx.crop.top
-            ));
+        if let Some(cf) =
+            crate::export_dialog::build_ffmpeg_crop_filter(bfx.crop, clip.source_w, clip.source_h)
+        {
+            chain.push(cf);
         }
         for f in &bfx.inline_vf_filters {
             chain.push(f.clone());

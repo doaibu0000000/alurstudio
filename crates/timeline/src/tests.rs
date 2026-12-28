@@ -4758,3 +4758,112 @@ fn stickers_shapes_and_giphy_use_uniform_capcut_neutral_card_tiles() {
         );
     }
 }
+
+#[test]
+fn capcut_10_1_crop_ratios_rotation_cover_uvs_and_vebox_drag_math() {
+    // 1. Exact CapCut 10.1.0.4336 `VideoCuttingDialogViewModel` ratio dropdown order.
+    let labels: Vec<&str> = CAPCUT_CROP_RATIOS.iter().map(|(l, _)| *l).collect();
+    assert_eq!(labels, vec!["Free", "1:1", "3:4", "4:3", "16:9", "9:16"]);
+    assert_eq!(CAPCUT_CROP_RATIOS[0].1, None);
+    assert_eq!(CAPCUT_CROP_RATIOS[1].1, Some(1.0));
+    assert_eq!(CAPCUT_CROP_RATIOS[2].1, Some(0.75));
+    assert!((CAPCUT_CROP_RATIOS[3].1.unwrap() - 4.0 / 3.0).abs() < 1e-6);
+    assert!((CAPCUT_CROP_RATIOS[4].1.unwrap() - 16.0 / 9.0).abs() < 1e-6);
+    assert!((CAPCUT_CROP_RATIOS[5].1.unwrap() - 9.0 / 16.0).abs() < 1e-6);
+
+    // 2. CapCut `VideoCuttingDialog.qml:95-103` cover-scale guarantees every rotated crop corner
+    // stays strictly inside source texture `[0.0, 1.0]^2` for both landscape & portrait clips.
+    for (w, h) in [(1920.0_f32, 1080.0_f32), (1080.0, 1920.0), (1080.0, 1080.0)] {
+        for deg in (-180..=180).step_by(15) {
+            let mut c = ClipCropRect::default();
+            c.rotate_deg = deg as f32;
+            let s = ClipCropRect::rotation_cover_scale(w, h, c.rotate_deg);
+            assert!(s >= 1.0 - 1e-5, "cover scale must never shrink below 1.0 at {deg}deg");
+            let uvs = c.corner_uvs(w, h);
+            for (u, v) in uvs {
+                assert!(
+                    (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v),
+                    "UV ({u}, {v}) out of bounds for {w}x{h} @ {deg}deg"
+                );
+            }
+            if deg != 0 {
+                assert!(!c.is_full(), "non-zero crop rotation must mark crop active");
+            }
+        }
+    }
+
+    // 3. `VEBoxFrame` locked-aspect corner & edge resize + interior pan math.
+    let base = ClipCropRect::default().with_capcut_ratio_preset(16.0 / 9.0, 1); // 1:1 inside 16:9
+    assert_eq!(base.ratio_idx, 1);
+    let (cw, ch) = base.cropped_dimensions(1920.0, 1080.0);
+    assert!((cw - ch).abs() < 1.5, "1:1 crop on 16:9 must yield square dims, got {cw}x{ch}");
+
+    // Dragging `RightBottom` inward on locked 1:1 preserves exact 1:1 aspect in pixel space.
+    let bw = 800.0_f32;
+    let bh = 450.0_f32;
+    let dragged_rb = ClipCropRect::apply_vebox_drag(
+        base,
+        CropDragHandle::RightBottom,
+        -100.0,
+        -80.0,
+        bw,
+        bh,
+        Some(1.0),
+    );
+    let px_w = (dragged_rb.right - dragged_rb.left) * bw;
+    let px_h = (dragged_rb.bottom - dragged_rb.top) * bh;
+    assert!((px_w - px_h).abs() < 1.0, "locked 1:1 corner drag kept square: {px_w}x{px_h}");
+
+    // Dragging `Left` edge symmetrically shrinks height to preserve 1:1 aspect.
+    let dragged_l = ClipCropRect::apply_vebox_drag(
+        dragged_rb,
+        CropDragHandle::Left,
+        40.0,
+        0.0,
+        bw,
+        bh,
+        Some(1.0),
+    );
+    let px_w2 = (dragged_l.right - dragged_l.left) * bw;
+    let px_h2 = (dragged_l.bottom - dragged_l.top) * bh;
+    assert!((px_w2 - px_h2).abs() < 1.0, "locked 1:1 edge drag kept square: {px_w2}x{px_h2}");
+
+    // Center pan moves rect without changing size and clamps cleanly to bounds.
+    let panned = ClipCropRect::apply_vebox_drag(
+        dragged_l,
+        CropDragHandle::Center,
+        5000.0,
+        -5000.0,
+        bw,
+        bh,
+        Some(1.0),
+    );
+    assert!((panned.right - 1.0).abs() < 1e-4 && panned.top.abs() < 1e-4);
+    assert!(((panned.right - panned.left) - (dragged_l.right - dragged_l.left)).abs() < 1e-4);
+
+    // 4. Undo/Redo persistence of crop + rotation + ratio_idx.
+    let mut st = EditorWorkspaceState::new_project("CropTest", "C:/tmp");
+    let v1 = st.add_imported_media(
+        "C:/v/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(v1, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+    st.select_single_timeline_clip(cid);
+    let mut custom = base;
+    custom.rotate_deg = 22.0;
+    assert!(st.apply_crop_to_selected_clip(custom));
+    assert_eq!(st.selected_timeline_clip().unwrap().meta.crop.rotate_deg, 22.0);
+    assert_eq!(st.selected_timeline_clip().unwrap().meta.crop.ratio_idx, 1);
+    assert!(st.undo_timeline());
+    assert!(st.selected_timeline_clip().unwrap().meta.crop.is_full());
+    assert!(st.redo_timeline());
+    assert_eq!(st.selected_timeline_clip().unwrap().meta.crop.rotate_deg, 22.0);
+}

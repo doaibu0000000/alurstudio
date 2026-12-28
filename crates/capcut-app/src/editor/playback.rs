@@ -1408,13 +1408,14 @@ pub(super) fn dispatch_editor_shortcuts(
     {
         ui_state.reset_player_cache();
     } else if pressed("tl_crop") {
-        if let Some(c) = state.selected_timeline_clip().cloned() {
-            ui_state.crop_clip_modal = CropClipModalState {
-                open: true,
-                clip_id: c.id,
-                preset_idx: 0,
-                crop: c.meta.crop,
-            };
+        if let Some(c) = state.selected_timeline_clip().cloned()
+            && matches!(
+                state.effective_clip_kind(&c),
+                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+            )
+        {
+            ui_state.crop_clip_modal =
+                CropClipModalState::open_for_clip(&c, state.timeline_playhead_secs);
         }
     } else if pressed("tl_trim") {
         if let Some(c) = state.selected_timeline_clip().cloned()

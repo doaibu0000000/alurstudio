@@ -2387,6 +2387,37 @@ pub fn build_timeline_export_snapshot_for_clips(
 
 /// Builds the complete `ffmpeg` argument list for multi-track video (+ audio) export.
 #[must_use]
+/// Builds the single-pass FFmpeg filter segment implementing CapCut `10.1.0.4336`
+/// `VideoCuttingDialog.qml` non-destructive crop + clockwise rotation (`rotation_cover_scale`
+/// auto-zoom eliminates black corners identically to the GPU Player shader).
+pub(crate) fn build_ffmpeg_crop_filter(
+    crop: ClipCropRect,
+    src_w: u32,
+    src_h: u32,
+) -> Option<String> {
+    let c = crop.clamped();
+    if c.is_full() {
+        return None;
+    }
+    let (cw, ch) = c.normalized_size();
+    let has_rect_crop = c.left > 1e-4 || c.top > 1e-4 || c.right < 1.0 - 1e-4 || c.bottom < 1.0 - 1e-4;
+    let mut parts: Vec<String> = Vec::new();
+    if c.rotate_deg.abs() > 1e-3 {
+        let s = ClipCropRect::rotation_cover_scale(src_w.max(1) as f32, src_h.max(1) as f32, c.rotate_deg);
+        let rad = c.rotate_deg.to_radians();
+        parts.push(format!(
+            "scale=max(2\\,trunc(iw*{s:.6}/2)*2):max(2\\,trunc(ih*{s:.6}/2)*2):flags=bilinear,rotate={rad:.6}:ow=max(2\\,trunc(iw/{s:.6}/2)*2):oh=max(2\\,trunc(ih/{s:.6}/2)*2):fillcolor=black"
+        ));
+    }
+    if has_rect_crop {
+        parts.push(format!(
+            "crop=max(2\\,trunc(iw*{cw:.5}/2)*2):max(2\\,trunc(ih*{ch:.5}/2)*2):trunc(iw*{:.5}):trunc(ih*{:.5})",
+            c.left, c.top
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
 pub fn build_ffmpeg_video_args(
     snapshot: &ExportTimelineSnapshot,
     settings: &ExportSettings,
@@ -2514,7 +2545,10 @@ pub fn build_ffmpeg_video_args(
             } else {
                 (clip.transform.scale_y / 100.0 * ai_scale_mul).clamp(0.05, 8.0)
             };
-            let src_ar = (clip.source_w as f32) / (clip.source_h.max(1) as f32);
+            let (eff_src_w, eff_src_h) = bfx
+                .crop
+                .cropped_dimensions(clip.source_w.max(1) as f32, clip.source_h.max(1) as f32);
+            let src_ar = eff_src_w / eff_src_h.max(1.0);
             let out_ar = (out_w as f32) / (out_h as f32);
             let (fit_w, fit_h) = if src_ar >= out_ar {
                 (out_w as f32, (out_w as f32) / src_ar)
@@ -2523,7 +2557,7 @@ pub fn build_ffmpeg_video_args(
             };
             let scaled_w = (((fit_w * sx).round() as u32).clamp(2, out_w * 4) + 1) & !1;
             let scaled_h = (((fit_h * sy).round() as u32).clamp(2, out_h * 4) + 1) & !1;
-            let unit = fit_w / (clip.source_w.max(1) as f32);
+            let unit = fit_w / eff_src_w.max(1.0);
             let ox = (clip.transform.pos_x * unit).round() as i32;
             let oy = (-clip.transform.pos_y * unit).round() as i32;
 
@@ -2641,13 +2675,8 @@ pub fn build_ffmpeg_video_args(
             };
 
             let mut pre_filters: Vec<String> = Vec::new();
-            if !bfx.crop.is_full() {
-                let cw = (bfx.crop.right - bfx.crop.left).clamp(0.05, 1.0);
-                let ch = (bfx.crop.bottom - bfx.crop.top).clamp(0.05, 1.0);
-                pre_filters.push(format!(
-                    "crop=trunc(iw*{cw:.4}/2)*2:trunc(ih*{ch:.4}/2)*2:trunc(iw*{:.4}):trunc(ih*{:.4})",
-                    bfx.crop.left, bfx.crop.top
-                ));
+            if let Some(cf) = build_ffmpeg_crop_filter(bfx.crop, clip.source_w, clip.source_h) {
+                pre_filters.push(cf);
             }
             for f in &bfx.inline_vf_filters {
                 pre_filters.push(f.clone());
@@ -2682,13 +2711,9 @@ pub fn build_ffmpeg_video_args(
                     mask_path.to_string_lossy().into_owned(),
                 ]);
                 let mut mask_vf = format!("[{mask_in}:v]");
-                if !bfx.crop.is_full() {
-                    let cw = (bfx.crop.right - bfx.crop.left).clamp(0.05, 1.0);
-                    let ch = (bfx.crop.bottom - bfx.crop.top).clamp(0.05, 1.0);
-                    mask_vf.push_str(&format!(
-                        "crop=trunc(iw*{cw:.4}/2)*2:trunc(ih*{ch:.4}/2)*2:trunc(iw*{:.4}):trunc(ih*{:.4}),",
-                        bfx.crop.left, bfx.crop.top
-                    ));
+                if let Some(cf) = build_ffmpeg_crop_filter(bfx.crop, mw, mh) {
+                    mask_vf.push_str(&cf);
+                    mask_vf.push(',');
                 }
                 mask_vf.push_str(&format!(
                     "scale={scaled_w}:{scaled_h}:flags=bicubic,format=gray"
@@ -3264,6 +3289,9 @@ pub fn build_ffmpeg_gif_args(
             ]);
         }
 
+        let gif_bfx = snapshot.clip_basic_fx.get(idx).cloned().unwrap_or_default();
+        let gif_crop_prefix = build_ffmpeg_crop_filter(gif_bfx.crop, clip.source_w, clip.source_h)
+            .map_or_else(String::new, |cf| format!("{cf},"));
         let (mut vf, ox, oy) = if clip.source_w > 0 && clip.source_h > 0 {
             let sx = (clip.transform.scale_x / 100.0).clamp(0.05, 8.0);
             let sy = if clip.transform.uniform_scale {
@@ -3271,7 +3299,10 @@ pub fn build_ffmpeg_gif_args(
             } else {
                 (clip.transform.scale_y / 100.0).clamp(0.05, 8.0)
             };
-            let src_ar = (clip.source_w as f32) / (clip.source_h.max(1) as f32);
+            let (eff_src_w, eff_src_h) = gif_bfx
+                .crop
+                .cropped_dimensions(clip.source_w.max(1) as f32, clip.source_h.max(1) as f32);
+            let src_ar = eff_src_w / eff_src_h.max(1.0);
             let out_ar = (out_w as f32) / (out_h as f32);
             let (fit_w, fit_h) = if src_ar >= out_ar {
                 (out_w as f32, (out_w as f32) / src_ar)
@@ -3280,18 +3311,18 @@ pub fn build_ffmpeg_gif_args(
             };
             let scaled_w = (((fit_w * sx).round() as u32).clamp(2, out_w * 4) + 1) & !1;
             let scaled_h = (((fit_h * sy).round() as u32).clamp(2, out_h * 4) + 1) & !1;
-            let unit = fit_w / (clip.source_w.max(1) as f32);
+            let unit = fit_w / eff_src_w.max(1.0);
             let ox = (clip.transform.pos_x * unit).round() as i32;
             let oy = (-clip.transform.pos_y * unit).round() as i32;
             (
-                format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format=pix_fmts=rgba"),
+                format!("[{in_idx}:v]{gif_crop_prefix}scale={scaled_w}:{scaled_h}:flags=lanczos,format=pix_fmts=rgba"),
                 ox,
                 oy,
             )
         } else {
             (
                 format!(
-                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=pix_fmts=rgba"
+                    "[{in_idx}:v]{gif_crop_prefix}scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=pix_fmts=rgba"
                 ),
                 0,
                 0,

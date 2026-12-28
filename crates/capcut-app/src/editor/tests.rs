@@ -33636,3 +33636,88 @@ fn capcut_10_1_custom_removal_ui_brush_apply_and_export_e2e() {
     let _ = std::fs::remove_file(&mp);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn capcut_10_1_crop_modal_instant_open_headless_ui_and_export_parity() {
+    use crate::export_dialog::{
+        ExportSettings, build_ffmpeg_crop_filter, build_ffmpeg_video_args,
+        build_timeline_export_snapshot,
+    };
+    use ::timeline::ClipCropRect;
+
+    let mut st = EditorWorkspaceState::new_project("CropE2E", "C:/tmp");
+    let v1 = st.add_imported_media(
+        "C:/tmp/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        46.7,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(v1, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+    st.select_single_timeline_clip(cid);
+    st.timeline_playhead_secs = 12.5;
+
+    // 1. 0 ms instant modal open seeded from playhead.
+    let t0 = std::time::Instant::now();
+    let clip = st.selected_timeline_clip().unwrap().clone();
+    let mut ui_st = EditorUiState::default();
+    ui_st.crop_clip_modal = CropClipModalState::open_for_clip(&clip, st.timeline_playhead_secs);
+    let open_us = t0.elapsed().as_micros();
+    assert!(open_us < 5_000, "Crop modal open must be instant (<5ms), took {open_us}us");
+    assert!(ui_st.crop_clip_modal.open);
+    assert!((ui_st.crop_clip_modal.scrub_progress - (12.5 / 46.7)).abs() < 1e-3);
+
+    // 2. Exact 30fps SMPTE timecode formatting (`VideoCuttingDialog.qml`).
+    assert_eq!(crop_modal::format_crop_smpte(0.0), "00:00:00:00");
+    assert_eq!(crop_modal::format_crop_smpte(46.7), "00:00:46:21");
+    assert_eq!(crop_modal::format_crop_smpte(3661.5), "01:01:01:15");
+
+    // 3. Headless render of CapCut 960x640 Crop modal with rotation pill + upward ratio popup.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    ui_st.crop_clip_modal.crop = ClipCropRect::default().with_capcut_ratio_preset(1080.0 / 1920.0, 4); // 16:9
+    ui_st.crop_clip_modal.crop.rotate_deg = 15.0;
+    ui_st.crop_clip_modal.ratio_popup_open = true;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            show_timeline_context_modals(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    out.textures_delta.clear();
+
+    // 4. Exact FFmpeg filter parity: axis-aligned crop uses single `crop=...`, rotated crop uses
+    // CapCut cover-scale + clockwise `rotate=` + `crop=`, and Export preserves cropped aspect ratio.
+    let axis_crop = ClipCropRect::default().with_capcut_ratio_preset(1080.0 / 1920.0, 4); // 16:9
+    let f_axis = build_ffmpeg_crop_filter(axis_crop, 1080, 1920).unwrap();
+    assert!(f_axis.starts_with("crop="), "0-deg crop must skip scale/rotate: {f_axis}");
+
+    let mut rot_crop = axis_crop;
+    rot_crop.rotate_deg = -18.0;
+    let f_rot = build_ffmpeg_crop_filter(rot_crop, 1080, 1920).unwrap();
+    assert!(
+        f_rot.contains("scale=") && f_rot.contains("rotate=") && f_rot.contains("crop="),
+        "rotated crop must emit cover-scale + rotate + crop: {f_rot}"
+    );
+
+    assert!(st.apply_crop_to_selected_clip(rot_crop));
+    let snap = build_timeline_export_snapshot(&st);
+    let args = build_ffmpeg_video_args(
+        &snap,
+        &ExportSettings::default(),
+        &[true],
+        std::path::Path::new("C:/tmp/export_crop_parity.mp4"),
+    );
+    let fc = args.iter().find(|a| a.contains("rotate=") && a.contains("crop="));
+    assert!(fc.is_some(), "Export filter_complex must contain rotated crop filter");
+}

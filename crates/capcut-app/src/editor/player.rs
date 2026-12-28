@@ -5409,6 +5409,60 @@ pub(super) const PLAYER_EDIT_ROT_MAX_DEG: f32 = 9999.0; // EditControl.qml:109
 pub(super) const PLAYER_EDIT_CURSOR_W: f32 = 30.0; // EditControl.qml:1537 `sourceSize: Qt.size(30, 20)`
 pub(super) const PLAYER_EDIT_CURSOR_H: f32 = 20.0;
 
+/// Paints a textured quad rotated clockwise by `angle_rad` around `center` using 4 explicit
+/// corner UVs `[LT, RT, RB, LB]`, enabling single-draw-call GPU rendering of arbitrarily rotated
+/// + cropped clips (`Edit > Crop`, CapCut 10.1 `VideoCuttingDialog.qml`) + optional horizontal
+/// mirror flip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_rotated_image_quad_uv(
+    painter: &egui::Painter,
+    texture_id: egui::TextureId,
+    center: Pos2,
+    size: Vec2,
+    angle_rad: f32,
+    mirror_h: bool,
+    uv_corners: [(f32, f32); 4],
+    tint: Color32,
+) {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return;
+    }
+    let hw = size.x * 0.5;
+    let hh = size.y * 0.5;
+    let (s, c) = angle_rad.sin_cos();
+    let rot = |lx: f32, ly: f32| -> Pos2 {
+        Pos2::new(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
+    };
+    let [lt, rt, rb, lb] = if mirror_h {
+        [uv_corners[1], uv_corners[0], uv_corners[3], uv_corners[2]]
+    } else {
+        uv_corners
+    };
+    let mut mesh = egui::Mesh::with_texture(texture_id);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, -hh),
+        uv: Pos2::new(lt.0, lt.1),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, -hh),
+        uv: Pos2::new(rt.0, rt.1),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, hh),
+        uv: Pos2::new(rb.0, rb.1),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, hh),
+        uv: Pos2::new(lb.0, lb.1),
+        color: tint,
+    });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Paints a textured quad rotated clockwise by `angle_rad` around `center`, with optional
 /// horizontal mirror flip (`Mirror`, `mirror_1.svg`).
 #[allow(clippy::too_many_arguments)]
@@ -5422,45 +5476,21 @@ pub(super) fn paint_rotated_image_cropped_mirrored(
     crop_uv: Rect,
     tint: Color32,
 ) {
-    if size.x <= 0.0 || size.y <= 0.0 {
-        return;
-    }
-    let hw = size.x * 0.5;
-    let hh = size.y * 0.5;
-    let (s, c) = angle_rad.sin_cos();
-    let rot = |lx: f32, ly: f32| -> Pos2 {
-        Pos2::new(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
-    };
-    let (u0, u1) = if mirror_h {
-        (crop_uv.max.x, crop_uv.min.x)
-    } else {
-        (crop_uv.min.x, crop_uv.max.x)
-    };
-    let v0 = crop_uv.min.y;
-    let v1 = crop_uv.max.y;
-    let mut mesh = egui::Mesh::with_texture(texture_id);
-    mesh.vertices.push(egui::epaint::Vertex {
-        pos: rot(-hw, -hh),
-        uv: Pos2::new(u0, v0),
-        color: tint,
-    });
-    mesh.vertices.push(egui::epaint::Vertex {
-        pos: rot(hw, -hh),
-        uv: Pos2::new(u1, v0),
-        color: tint,
-    });
-    mesh.vertices.push(egui::epaint::Vertex {
-        pos: rot(hw, hh),
-        uv: Pos2::new(u1, v1),
-        color: tint,
-    });
-    mesh.vertices.push(egui::epaint::Vertex {
-        pos: rot(-hw, hh),
-        uv: Pos2::new(u0, v1),
-        color: tint,
-    });
-    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    painter.add(Shape::mesh(mesh));
+    paint_rotated_image_quad_uv(
+        painter,
+        texture_id,
+        center,
+        size,
+        angle_rad,
+        mirror_h,
+        [
+            (crop_uv.min.x, crop_uv.min.y),
+            (crop_uv.max.x, crop_uv.min.y),
+            (crop_uv.max.x, crop_uv.max.y),
+            (crop_uv.min.x, crop_uv.max.y),
+        ],
+        tint,
+    );
 }
 
 pub(super) fn paint_rotated_image_mirrored(
@@ -6210,7 +6240,9 @@ fn paint_timeline_composited_layers(
             (canvas_w, canvas_h)
         };
 
-        let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+        let crop = clip.meta.crop.clamped();
+        let (eff_src_w, eff_src_h) = crop.cropped_dimensions(src_w, src_h);
+        let media_fit = fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h);
         let mut eff_tf = clip.effective_transform_at(display_sample_secs);
         // Compose procedural `Video > Basic > AI movement` curve live during scrub & playback.
         let ai_mv = ::timeline::effective_ai_movement_offset(clip, display_sample_secs);
@@ -6224,12 +6256,16 @@ fn paint_timeline_composited_layers(
         let eff_blend = clip.effective_blend_at(display_sample_secs);
         let eff_mode = eff_blend.effective_mode();
         let eff_opacity = eff_blend.effective_opacity();
-        let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
-        let crop = clip.meta.crop;
-        let mut clip_uv = if crop.is_full() {
-            uv
+        let eff_draw_rect = apply_video_transform_rect(media_fit, eff_src_w, &eff_tf);
+        let mut crop_uv_corners = if crop.is_full() {
+            [
+                (uv.min.x, uv.min.y),
+                (uv.max.x, uv.min.y),
+                (uv.max.x, uv.max.y),
+                (uv.min.x, uv.max.y),
+            ]
         } else {
-            Rect::from_min_max(Pos2::new(crop.left, crop.top), Pos2::new(crop.right, crop.bottom))
+            crop.corner_uvs(src_w, src_h)
         };
         let mut stab_roll_deg = 0.0_f32;
         if clip.quick_tools.stabilize
@@ -6239,20 +6275,26 @@ fn paint_timeline_composited_layers(
         {
             let local_secs = (src_time - clip.trim_in_secs).max(0.0);
             let stab = traj.sample_offset(local_secs, clip.quick_tools.stabilize_level);
-            clip_uv = apply_stabilize_uv_crop(clip_uv, stab);
+            let sub = apply_stabilize_uv_crop(
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                stab,
+            );
+            let bilerp = |u: f32, v: f32| -> (f32, f32) {
+                let [lt, rt, rb, lb] = crop_uv_corners;
+                let top_x = lt.0 + (rt.0 - lt.0) * u;
+                let top_y = lt.1 + (rt.1 - lt.1) * u;
+                let bot_x = lb.0 + (rb.0 - lb.0) * u;
+                let bot_y = lb.1 + (rb.1 - lb.1) * u;
+                (top_x + (bot_x - top_x) * v, top_y + (bot_y - top_y) * v)
+            };
+            crop_uv_corners = [
+                bilerp(sub.min.x, sub.min.y),
+                bilerp(sub.max.x, sub.min.y),
+                bilerp(sub.max.x, sub.max.y),
+                bilerp(sub.min.x, sub.max.y),
+            ];
             stab_roll_deg = stab.rotate_deg;
         }
-        let eff_draw_rect = if crop.is_full() {
-            draw_rect
-        } else {
-            Rect::from_center_size(
-                draw_rect.center(),
-                Vec2::new(
-                    draw_rect.width() * (crop.right - crop.left).max(0.05),
-                    draw_rect.height() * (crop.bottom - crop.top).max(0.05),
-                ),
-            )
-        };
         if visible_canvas_clip.is_positive() {
             let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
             // `Video > Basic > Canvas` backdrop (`Blur`, `Color`, `Pattern`, `Brand`) behind Track 0 / clip.
@@ -6363,32 +6405,39 @@ fn paint_timeline_composited_layers(
                     )
                 };
                 let total_rotate_deg = eff_tf.rotate_deg + stab_roll_deg;
-                if total_rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                    clip_painter.image(paint_tex_id, eff_draw_rect, clip_uv, paint_tint);
+                if total_rotate_deg.abs() < 1e-4
+                    && crop.rotate_deg.abs() < 1e-4
+                    && !clip.quick_tools.mirror_h
+                {
+                    let axis_uv = Rect::from_min_max(
+                        Pos2::new(crop_uv_corners[0].0, crop_uv_corners[0].1),
+                        Pos2::new(crop_uv_corners[2].0, crop_uv_corners[2].1),
+                    );
+                    clip_painter.image(paint_tex_id, eff_draw_rect, axis_uv, paint_tint);
                 } else if stab_roll_deg.abs() > 1e-3 {
                     let roll_rad = stab_roll_deg.to_radians().abs();
                     let roll_scale = 1.0 + roll_rad * 0.75;
                     let roll_clip = visible_canvas_clip.intersect(eff_draw_rect);
                     let roll_painter = ui.painter().with_clip_rect(roll_clip);
-                    paint_rotated_image_cropped_mirrored(
+                    paint_rotated_image_quad_uv(
                         &roll_painter,
                         paint_tex_id,
                         eff_draw_rect.center(),
                         eff_draw_rect.size() * roll_scale,
                         total_rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
-                        clip_uv,
+                        crop_uv_corners,
                         paint_tint,
                     );
                 } else {
-                    paint_rotated_image_cropped_mirrored(
+                    paint_rotated_image_quad_uv(
                         &clip_painter,
                         paint_tex_id,
                         eff_draw_rect.center(),
                         eff_draw_rect.size(),
                         total_rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
-                        clip_uv,
+                        crop_uv_corners,
                         paint_tint,
                     );
                 }
@@ -6447,11 +6496,12 @@ pub(super) fn resolve_clip_edit_layout(
         .media_by_id(clip.media_id)
         .filter(|a| a.width > 0 && a.height > 0)
         .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
-    let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+    let (eff_src_w, eff_src_h) = clip.meta.crop.cropped_dimensions(src_w, src_h);
+    let media_fit = fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h);
     let eff_tf = clip.effective_transform_at(sample_secs);
-    let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
+    let draw_rect = apply_video_transform_rect(media_fit, eff_src_w, &eff_tf);
     let geom = compute_player_edit_geometry(draw_rect, eff_tf.rotate_deg);
-    (src_w, media_fit, draw_rect, geom)
+    (eff_src_w, media_fit, draw_rect, geom)
 }
 
 /// Runs CapCut 10.0 `EditControl.qml` pointer interaction (drag-move, corner scale, rotate,
