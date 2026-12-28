@@ -654,6 +654,24 @@ impl std::fmt::Debug for CreateBannerTextureCache {
 }
 
 impl CreateBannerTextureCache {
+    /// Seeds a pre-rasterized hero idle banner image from startup pre-warming so Frame 1 incurs
+    /// zero analytical SDF banner computation on the UI thread.
+    pub fn seed_hero_idle(
+        &mut self,
+        ctx: &egui::Context,
+        phys_w: usize,
+        phys_h: usize,
+        img: ColorImage,
+    ) {
+        self.hero.key = (phys_w, phys_h);
+        self.hero.idle = Some(ctx.load_texture(
+            format!("create_banner_hero_idle_{phys_w}x{phys_h}"),
+            img,
+            TextureOptions::NEAREST,
+        ));
+        self.hero.hover = None;
+    }
+
     fn get_or_build(
         &mut self,
         ctx: &egui::Context,
@@ -670,25 +688,31 @@ impl CreateBannerTextureCache {
         } else {
             &mut self.hero
         };
-        if slot.key != (phys_w, phys_h) || slot.idle.is_none() || slot.hover.is_none() {
-            let tag = if is_sticky { "sticky" } else { "hero" };
-            let idle_img = build_create_banner_image(phys_w, phys_h, ppp, radius, false);
-            let hover_img = build_create_banner_image(phys_w, phys_h, ppp, radius, true);
-            slot.idle = Some(ctx.load_texture(
-                format!("create_banner_{tag}_idle_{phys_w}x{phys_h}"),
-                idle_img,
-                TextureOptions::NEAREST,
-            ));
-            slot.hover = Some(ctx.load_texture(
-                format!("create_banner_{tag}_hover_{phys_w}x{phys_h}"),
-                hover_img,
-                TextureOptions::NEAREST,
-            ));
+        if slot.key != (phys_w, phys_h) {
+            slot.idle = None;
+            slot.hover = None;
             slot.key = (phys_w, phys_h);
         }
+        let tag = if is_sticky { "sticky" } else { "hero" };
         if is_bright {
+            if slot.hover.is_none() {
+                let hover_img = build_create_banner_image(phys_w, phys_h, ppp, radius, true);
+                slot.hover = Some(ctx.load_texture(
+                    format!("create_banner_{tag}_hover_{phys_w}x{phys_h}"),
+                    hover_img,
+                    TextureOptions::NEAREST,
+                ));
+            }
             slot.hover.as_ref().expect("hover texture built above")
         } else {
+            if slot.idle.is_none() {
+                let idle_img = build_create_banner_image(phys_w, phys_h, ppp, radius, false);
+                slot.idle = Some(ctx.load_texture(
+                    format!("create_banner_{tag}_idle_{phys_w}x{phys_h}"),
+                    idle_img,
+                    TextureOptions::NEAREST,
+                ));
+            }
             slot.idle.as_ref().expect("idle texture built above")
         }
     }
@@ -3010,6 +3034,23 @@ fn rounded_box_sdf(px: f32, py: f32, w: f32, h: f32, r: f32) -> f32 {
 /// - 4×4 subpixel-antialiased analytical SDF `radius = 8` rounded corners (`EMRoundedImage`)
 /// - Exact `QUIShapeRectangle` `noHoverColor` (`#1A000000`) / `hoverColor` (`transparent`) +
 ///   `1px` `LVColor.White0A` (`#14FAFAFA`) outer rim matching CapCut's live framebuffer to ±1 RGB.
+/// Pre-computes the exact initial Home `+ Create project` hero idle banner off the main thread.
+#[must_use]
+pub fn prewarm_hero_banner_image(win_w: f32, ppp: f32) -> (usize, usize, ColorImage) {
+    let left = LayoutMetrics::HERO_CONTENT_LEFT.round();
+    let content_right = (win_w - 60.0).max(left + 320.0).round();
+    let logical_w = (content_right - left).max(320.0);
+    let logical_h = 144.0_f32;
+    let scale = ppp.max(0.5);
+    let phys_w = (logical_w * scale).round().max(16.0) as usize;
+    let phys_h = (logical_h * scale).round().max(16.0) as usize;
+    (
+        phys_w,
+        phys_h,
+        build_create_banner_image(phys_w, phys_h, scale, 8.0, false),
+    )
+}
+
 fn build_create_banner_image(
     phys_w: usize,
     phys_h: usize,

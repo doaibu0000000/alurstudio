@@ -60,7 +60,7 @@ fn set_windows_app_user_model_id(app_id: &str) {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
+fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>, f32) {
     #[repr(C)]
     #[derive(Default)]
     struct Rect {
@@ -83,6 +83,9 @@ fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
 
     const SPI_GETWORKAREA: u32 = 0x0030;
     let mut rect = Rect::default();
+    // SAFETY: `GetDpiForSystem` takes no pointers and returns system DPI (96 at 100%).
+    let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
+    let scale = dpi / 96.0;
     // SAFETY: `rect` points to a stack-allocated Win32 RECT for the duration of the call.
     let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) };
     if ok == 0 {
@@ -90,12 +93,10 @@ fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
             LayoutMetrics::DEFAULT_WINDOW_WIDTH,
             LayoutMetrics::DEFAULT_WINDOW_HEIGHT,
             None,
+            scale,
         );
     }
 
-    // SAFETY: `GetDpiForSystem` takes no pointers and returns system DPI (96 at 100%).
-    let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
-    let scale = dpi / 96.0;
     let work_x = rect.left as f32 / scale;
     let work_y = rect.top as f32 / scale;
     let work_w = (rect.right - rect.left) as f32 / scale;
@@ -103,7 +104,7 @@ fn windows_initial_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
     let (w, h) = LayoutMetrics::window_size_for_work_area(work_w, work_h);
     let pos_x = (work_x + (work_w - w) * 0.5).round();
     let pos_y = (work_y + (work_h - h) * 0.5).round();
-    (w, h, Some([pos_x, pos_y]))
+    (w, h, Some([pos_x, pos_y]), scale)
 }
 
 fn main() -> eframe::Result {
@@ -113,13 +114,19 @@ fn main() -> eframe::Result {
     set_windows_app_user_model_id(APP_ID);
 
     #[cfg(target_os = "windows")]
-    let (win_w, win_h, win_pos) = windows_initial_window_geometry();
+    let (win_w, win_h, win_pos, dpi_scale) = windows_initial_window_geometry();
     #[cfg(not(target_os = "windows"))]
-    let (win_w, win_h, win_pos): (f32, f32, Option<[f32; 2]>) = (
+    let (win_w, win_h, win_pos, dpi_scale): (f32, f32, Option<[f32; 2]>, f32) = (
         LayoutMetrics::DEFAULT_WINDOW_WIDTH,
         LayoutMetrics::DEFAULT_WINDOW_HEIGHT,
         None,
+        1.0,
     );
+
+    // Overlap CPU-only asset preparation (DirectWrite COM/Inter init, Windows system font reads,
+    // Home PNG decoding, hero banner SDF rasterization, and parallel 48-icon Home SVG
+    // rasterization) with winit/OpenGL startup so `AlurStudioApp::new` incurs near-zero blocking.
+    let prewarm_handle = app::StartupPrewarm::spawn(win_w, dpi_scale);
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
@@ -139,13 +146,19 @@ fn main() -> eframe::Result {
 
     let native_options = eframe::NativeOptions {
         viewport,
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        multisampling: 0,
         ..Default::default()
     };
 
     let res = eframe::run_native(
         APP_NAME,
         native_options,
-        Box::new(|cc| Ok(Box::new(app::AlurStudioApp::new(cc)))),
+        Box::new(move |cc| {
+            let prewarm = prewarm_handle.join().ok();
+            Ok(Box::new(app::AlurStudioApp::new_with_prewarm(cc, prewarm)))
+        }),
     );
     if let Err(ref err) = res {
         crash_log::log_fatal_error("eframe::run_native", &err.to_string());

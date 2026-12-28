@@ -31,6 +31,61 @@ pub const fn rgb(color: Rgb) -> Color32 {
     Color32::from_rgb(color.r, color.g, color.b)
 }
 
+/// CPU-side Home startup assets prepared in parallel on background cores while `eframe`
+/// initializes the native window and OpenGL context.
+pub struct StartupPrewarm {
+    fonts: FontDefinitions,
+    brand_mark: Option<egui::ColorImage>,
+    profile_avatar: Option<egui::ColorImage>,
+    promo_banner_1: Option<egui::ColorImage>,
+    promo_banner_2: Option<egui::ColorImage>,
+    invite_pro_hero: Option<egui::ColorImage>,
+    hero_banner: (usize, usize, egui::ColorImage),
+    sidebar_icons: svg_icons::PrewarmedSidebarIcons,
+}
+
+impl StartupPrewarm {
+    /// Launches parallel CPU pre-warming of DirectWrite, Home fonts, Home PNGs, hero banner SDF,
+    /// and all 48 Home SVG icons immediately at the start of `main()`.
+    pub fn spawn(win_w: f32, dpi_scale: f32) -> std::thread::JoinHandle<Self> {
+        std::thread::spawn(move || {
+            std::thread::scope(|s| {
+                let dw_h = s.spawn(cleartype_text::prewarm_directwrite);
+                let fonts_h = s.spawn(home_startup_font_definitions);
+                let hero_h = s.spawn(|| home::prewarm_hero_banner_image(win_w, dpi_scale));
+                let pngs_h = s.spawn(|| {
+                    (
+                        decode_png_color_image(include_bytes!("../assets/brand-mark.png")),
+                        decode_png_color_image(include_bytes!("../assets/profile-avatar.png")),
+                        decode_png_color_image(include_bytes!("../assets/promo-banner-1.png")),
+                        decode_png_color_image(include_bytes!("../assets/promo-banner-2.png")),
+                        decode_png_color_image(include_bytes!("../assets/invite-pro-hero.png")),
+                    )
+                });
+                let sidebar_icons =
+                    svg_icons::PrewarmedSidebarIcons::rasterize_parallel_for_scale(dpi_scale);
+                let _ = dw_h.join();
+                let fonts = fonts_h.join().unwrap_or_else(|_| home_startup_font_definitions());
+                let hero_banner = hero_h
+                    .join()
+                    .unwrap_or_else(|_| home::prewarm_hero_banner_image(win_w, dpi_scale));
+                let (brand_mark, profile_avatar, promo_banner_1, promo_banner_2, invite_pro_hero) =
+                    pngs_h.join().unwrap_or((None, None, None, None, None));
+                Self {
+                    fonts,
+                    brand_mark,
+                    profile_avatar,
+                    promo_banner_1,
+                    promo_banner_2,
+                    invite_pro_hero,
+                    hero_banner,
+                    sidebar_icons,
+                }
+            })
+        })
+    }
+}
+
 /// Top-level Rust + egui application state for AlurStudio.
 pub struct AlurStudioApp {
     screen: AppScreen,
@@ -43,18 +98,33 @@ pub struct AlurStudioApp {
     home_state: home::HomeWorkspaceState,
     editor_state: EditorWorkspaceState,
     editor_ui: editor::EditorUiState,
+    editor_shortcuts_loaded: bool,
+    editor_fonts_augmented: bool,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
-    editor_icons: editor_icons::EditorIconTextures,
+    /// Lazily initialized on first Editor launch so Home startup skips rasterizing 317 Editor SVGs.
+    editor_icons: Option<editor_icons::EditorIconTextures>,
     cleartype_text: cleartype_text::ClearTypeTextCache,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
 
 impl AlurStudioApp {
-    /// Initializes dark teal visuals, Windows Segoe UI fonts, and shell state.
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_fonts(&cc.egui_ctx);
+    /// Initializes dark teal visuals, Windows Segoe UI fonts, and shell state using pre-warmed
+    /// parallel assets so Home opens immediately with zero Editor overhead.
+    pub fn new_with_prewarm(
+        cc: &eframe::CreationContext<'_>,
+        prewarm: Option<StartupPrewarm>,
+    ) -> Self {
+        let pre = prewarm.unwrap_or_else(|| {
+            StartupPrewarm::spawn(
+                LayoutMetrics::DEFAULT_WINDOW_WIDTH,
+                cc.egui_ctx.pixels_per_point(),
+            )
+            .join()
+            .expect("startup prewarm")
+        });
+        cc.egui_ctx.set_fonts(pre.fonts);
 
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = rgb(Palette::BG_WINDOW);
@@ -65,40 +135,30 @@ impl AlurStudioApp {
         // Disable egui's global `Ctrl++`/`Ctrl+-` UI scaling so those shortcuts zoom the Timeline natively (CapCut parity).
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
-        let brand_mark = load_png_texture(
-            &cc.egui_ctx,
-            "alurstudio_brand_mark",
-            include_bytes!("../assets/brand-mark.png"),
-        );
-        let profile_avatar = load_png_texture(
-            &cc.egui_ctx,
-            "alurstudio_profile_avatar",
-            include_bytes!("../assets/profile-avatar.png"),
-        );
+        let upload_opt = |id: &str, img: Option<egui::ColorImage>| {
+            img.map(|ci| cc.egui_ctx.load_texture(id, ci, egui::TextureOptions::LINEAR))
+        };
+        let brand_mark = upload_opt("alurstudio_brand_mark", pre.brand_mark);
+        let profile_avatar = upload_opt("alurstudio_profile_avatar", pre.profile_avatar);
         let suite_textures = home::SuiteTextures {
             promo_banners: [
-                load_png_texture(
-                    &cc.egui_ctx,
-                    "alurstudio_promo_banner_1",
-                    include_bytes!("../assets/promo-banner-1.png"),
-                ),
-                load_png_texture(
-                    &cc.egui_ctx,
-                    "alurstudio_promo_banner_2",
-                    include_bytes!("../assets/promo-banner-2.png"),
-                ),
+                upload_opt("alurstudio_promo_banner_1", pre.promo_banner_1),
+                upload_opt("alurstudio_promo_banner_2", pre.promo_banner_2),
             ],
-            invite_pro_hero: load_png_texture(
-                &cc.egui_ctx,
-                "alurstudio_invite_pro_hero",
-                include_bytes!("../assets/invite-pro-hero.png"),
-            ),
+            invite_pro_hero: upload_opt("alurstudio_invite_pro_hero", pre.invite_pro_hero),
         };
 
-        let sidebar_icons = svg_icons::SidebarIconTextures::load(&cc.egui_ctx);
-        let editor_icons = editor_icons::EditorIconTextures::load(&cc.egui_ctx);
+        let mut home_state = home::HomeWorkspaceState::default();
+        let (hb_w, hb_h, hb_img) = pre.hero_banner;
+        home_state
+            .create_banner_textures
+            .seed_hero_idle(&cc.egui_ctx, hb_w, hb_h, hb_img);
+
+        let sidebar_icons =
+            svg_icons::SidebarIconTextures::from_prewarmed(&cc.egui_ctx, pre.sidebar_icons);
         let editor_state =
             EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
+        let editor_ui = editor::EditorUiState::default();
 
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
@@ -111,14 +171,14 @@ impl AlurStudioApp {
             more_tools_expanded: true,
             spaces_expanded: true,
             promo_slide: 0,
-            home_state: home::HomeWorkspaceState::default(),
+            home_state,
             editor_state,
-            editor_ui: editor::EditorUiState::with_shortcuts(
-                crate::shortcuts_dialog::ShortcutsState::load_or_default(),
-            ),
+            editor_ui,
+            editor_shortcuts_loaded: false,
+            editor_fonts_augmented: false,
             suite_textures,
             sidebar_icons,
-            editor_icons,
+            editor_icons: None,
             cleartype_text: cleartype_text::ClearTypeTextCache::default(),
             brand_mark,
             profile_avatar,
@@ -126,9 +186,21 @@ impl AlurStudioApp {
     }
 
     fn open_new_editor_project(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        if !self.editor_fonts_augmented {
+            self.editor_fonts_augmented = true;
+            ui.ctx().set_fonts(base_font_definitions());
+        }
+        if self.editor_icons.is_none() {
+            self.editor_icons = Some(editor_icons::EditorIconTextures::load(ui.ctx()));
+        }
         self.editor_state =
             EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
-        let preserved_shortcuts = self.editor_ui.shortcuts_state.clone();
+        let preserved_shortcuts = if self.editor_shortcuts_loaded {
+            self.editor_ui.shortcuts_state.clone()
+        } else {
+            self.editor_shortcuts_loaded = true;
+            crate::shortcuts_dialog::ShortcutsState::load_or_default()
+        };
         self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
         self.header_state.clear_utility();
         self.screen = AppScreen::Editor;
@@ -293,17 +365,12 @@ fn home_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
     )
 }
 
-fn load_png_texture(
-    ctx: &egui::Context,
-    texture_id: &str,
-    bytes: &[u8],
-) -> Option<egui::TextureHandle> {
+fn decode_png_color_image(bytes: &[u8]) -> Option<egui::ColorImage> {
     let icon = eframe::icon_data::from_png_bytes(bytes).ok()?;
-    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+    Some(egui::ColorImage::from_rgba_unmultiplied(
         [icon.width as usize, icon.height as usize],
         &icon.rgba,
-    );
-    Some(ctx.load_texture(texture_id, color_image, egui::TextureOptions::LINEAR))
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -351,11 +418,29 @@ fn read_capcut_system_font_bytes() -> Option<Vec<u8>> {
     None
 }
 
+/// Builds ultra-light Home startup `FontDefinitions` (`Inter-*` + `Segoe UI` only, skipping the
+/// 4 bundled `epaint_default_fonts` TTFs and the CapCut `SystemFont/en.ttf` scan until entering
+/// the Editor workspace) so Frame 1 font atlas build completes in a few milliseconds.
+fn home_startup_font_definitions() -> FontDefinitions {
+    build_font_definitions(false, false)
+}
+
 /// Builds the baseline `FontDefinitions` (`Inter-*` geometric UI fonts + Windows `Segoe UI`
 /// UI/Brand families + runtime CapCut `SystemFont/en.ttf` for Player `"System"` text overlays)
-/// used at startup and when augmenting dynamic caption system fonts.
+/// used in the Editor and when augmenting dynamic caption system fonts.
 pub(crate) fn base_font_definitions() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+    build_font_definitions(true, true)
+}
+
+fn build_font_definitions(
+    include_default_fonts: bool,
+    include_capcut_system_font: bool,
+) -> FontDefinitions {
+    let mut fonts = if include_default_fonts {
+        FontDefinitions::default()
+    } else {
+        FontDefinitions::empty()
+    };
 
     fonts.font_data.insert(
         "inter_semibold".to_owned(),
@@ -388,9 +473,18 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
         vec!["inter_regular".to_owned()],
     );
 
+    if !include_default_fonts {
+        fonts
+            .families
+            .insert(FontFamily::Proportional, vec!["inter_regular".to_owned()]);
+        fonts
+            .families
+            .insert(FontFamily::Monospace, vec!["inter_regular".to_owned()]);
+    }
+
     let mut caption_system_chain: Vec<String> = Vec::new();
     #[cfg(target_os = "windows")]
-    {
+    if include_capcut_system_font {
         if let Some(bytes) = read_capcut_system_font_bytes() {
             fonts.font_data.insert(
                 "capcut_system_en".to_owned(),
@@ -399,6 +493,8 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
             caption_system_chain.push("capcut_system_en".to_owned());
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = include_capcut_system_font;
     caption_system_chain.push("inter_medium".to_owned());
 
     #[cfg(target_os = "windows")]
@@ -444,10 +540,6 @@ pub(crate) fn base_font_definitions() -> FontDefinitions {
     }
 
     fonts
-}
-
-fn configure_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(base_font_definitions());
 }
 
 #[cfg(target_os = "windows")]
@@ -908,13 +1000,16 @@ impl eframe::App for AlurStudioApp {
                     .frame(container_frame)
                     .show(ui, |ui| {
                         self.sidebar_icons.ensure_scale(ui.ctx());
+                        let ed_icons = self
+                            .editor_icons
+                            .get_or_insert_with(|| editor_icons::EditorIconTextures::load(ui.ctx()));
                         cmd = editor::show_editor_workspace(
                             ui,
                             &mut self.editor_state,
                             &mut self.editor_ui,
                             self.brand_mark.as_ref(),
                             &self.sidebar_icons,
-                            &mut self.editor_icons,
+                            ed_icons,
                             &mut self.cleartype_text,
                             is_maximized,
                         );

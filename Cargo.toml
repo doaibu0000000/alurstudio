@@ -14,3 +14,8 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Doa Ibu <132527762+doaibu0000000@users.noreply.github.com>"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
