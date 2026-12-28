@@ -76,6 +76,59 @@ fn pure_rust_mp4_header_parses_duration_dimensions_rotation_and_fps() {
     assert_eq!(fit_even_dimensions(1080, 1920, 1080), Some((608, 1080)));
 }
 
+#[test]
+fn pure_rust_wav_and_image_headers_parse_instantly_without_ffprobe() {
+    // Synthetic 2.5s stereo 44.1kHz 16-bit WAV (byte_rate = 176400, data_size = 441000).
+    let byte_rate = 44_100_u32 * 2 * 2;
+    let data_size = byte_rate * 5 / 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2_u16.to_le_bytes()); // stereo
+    wav.extend_from_slice(&44_100_u32.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&4_u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.resize(wav.len() + data_size as usize, 0);
+
+    let wav_tmp = std::env::temp_dir().join("alurstudio_test_header.wav");
+    std::fs::write(&wav_tmp, &wav).expect("write temp wav");
+    let dur = parse_wav_header(&wav_tmp).expect("parse synthetic wav");
+    let _ = std::fs::remove_file(&wav_tmp);
+    assert!((dur - 2.5).abs() < 1e-4);
+
+    // Minimal PNG header (1920x1080)
+    let mut png = vec![0u8; 32];
+    png[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    png[12..16].copy_from_slice(b"IHDR");
+    png[16..20].copy_from_slice(&1920_u32.to_be_bytes());
+    png[20..24].copy_from_slice(&1080_u32.to_be_bytes());
+    let png_tmp = std::env::temp_dir().join("alurstudio_test_dim.png");
+    std::fs::write(&png_tmp, &png).expect("write temp png");
+    assert_eq!(parse_image_dimensions(&png_tmp), Some((1920, 1080)));
+    let _ = std::fs::remove_file(&png_tmp);
+
+    // Minimal JPEG with APP0 + SOF0 (1080x1920)
+    let jpeg: Vec<u8> = vec![
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE0, 0x00, 0x06, 0x4A, 0x46, 0x49, 0x46, // APP0
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, // SOF0, len=11, precision=8
+        0x07, 0x80, // height = 1920
+        0x04, 0x38, // width = 1080
+        0x03, 0x01, 0x11, 0x00,
+        0xFF, 0xD9,
+    ];
+    let jpg_tmp = std::env::temp_dir().join("alurstudio_test_dim.jpg");
+    std::fs::write(&jpg_tmp, &jpeg).expect("write temp jpg");
+    assert_eq!(parse_image_dimensions(&jpg_tmp), Some((1080, 1920)));
+    let _ = std::fs::remove_file(&jpg_tmp);
+}
+
 
 #[test]
 fn dedup_import_batch_paths_skips_already_imported_and_in_batch_duplicates() {

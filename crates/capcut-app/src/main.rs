@@ -160,6 +160,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::AlurStudioApp::new_with_prewarm(cc, prewarm)))
         }),
     );
+    media_import::shutdown_media_file_dialog();
     if let Err(ref err) = res {
         crash_log::log_fatal_error("eframe::run_native", &err.to_string());
     }

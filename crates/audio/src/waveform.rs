@@ -92,9 +92,9 @@ impl WaveformPeakFolder {
 /// into true full-scale `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2` (`V3_jianyingpro`).
 pub fn extract_audio_waveform_peaks(path: &Path) -> Vec<f32> {
     let Ok(mut child) = hidden_command("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
-        .args(["-vn", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1"])
+        .args(["-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
