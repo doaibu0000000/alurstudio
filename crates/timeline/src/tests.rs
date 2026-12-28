@@ -795,8 +795,8 @@ fn shortcut_domain_actions_split_delete_sides_deactivate_volume_cuts_paste_and_m
     state.timeline_playhead_secs = 8.0;
     state.add_timeline_marker(true);
     assert_eq!(state.timeline_markers.len(), 2);
-    assert_eq!(state.timeline_markers[0].1, 0);
-    assert_eq!(state.timeline_markers[1].1, 1);
+    assert_eq!(state.timeline_markers[0].color_idx, 0);
+    assert_eq!(state.timeline_markers[1].color_idx, 1);
     assert_eq!(state.next_marker_after(0.0), Some(2.0));
     assert_eq!(state.next_marker_after(2.0), Some(8.0));
     assert_eq!(state.prev_marker_before(8.0), Some(2.0));
@@ -4866,4 +4866,139 @@ fn capcut_10_1_crop_ratios_rotation_cover_uvs_and_vebox_drag_math() {
     assert!(st.selected_timeline_clip().unwrap().meta.crop.is_full());
     assert!(st.redo_timeline());
     assert_eq!(st.selected_timeline_clip().unwrap().meta.crop.rotate_deg, 22.0);
+}
+
+#[test]
+fn capcut_10_1_markers_colors_clip_scope_split_undo_and_10k_ologn_perf() {
+    // 1. Exact CapCut 10.1 `TimeMarkEditDialog.qml:264` 5-color palette.
+    assert_eq!(
+        CAPCUT_MARKER_COLORS_RGB,
+        [
+            [0x00, 0xC1, 0xCD],
+            [0xFC, 0x72, 0x65],
+            [0xF0, 0x9B, 0x43],
+            [0xA2, 0xC1, 0x5E],
+            [0xA4, 0x75, 0xD2],
+        ]
+    );
+
+    // 2. Exact SMPTE formatting/parsing & title sanitization (`maxLength: 40`, no `/:*?<>|\`).
+    assert_eq!(format_marker_smpte(65.5, 30.0), "00:01:05:15");
+    assert!((parse_marker_smpte("00:01:05:15", 30.0).unwrap() - 65.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("01:05:15", 30.0).unwrap() - 65.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("00010515", 30.0).unwrap() - 65.5).abs() < 1e-4);
+    assert_eq!(sanitize_marker_title("Intro/Scene:1*?<>|\\"), "IntroScene1");
+    assert_eq!(sanitize_marker_title(&"A".repeat(80)).len(), 40);
+
+    // 3. Clip-attached vs Ruler markers + auto-numbering + drag follow + split transfer + Undo/Redo.
+    let mut st = EditorWorkspaceState::new_project("MarkerRea", "C:/tmp");
+    let v1 = st.add_imported_media(
+        "C:/v/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(v1, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+    st.select_single_timeline_clip(c1);
+
+    // Playhead inside selected unlocked clip -> adds Clip Marker (`Marker 1`, Cyan).
+    st.timeline_playhead_secs = 3.0;
+    let m1 = st.add_timeline_marker(false);
+    let m1_rec = st.timeline_markers.iter().find(|m| m.id == m1).unwrap();
+    assert_eq!(m1_rec.clip_id, Some(c1));
+    assert_eq!(m1_rec.title, "Marker 1");
+    assert_eq!(m1_rec.color_idx, 0);
+
+    // Add second Clip Marker past split point (`Marker 2`, Coral Red via Alt+M).
+    st.timeline_playhead_secs = 7.0;
+    let m2 = st.add_timeline_marker(true);
+    let m2_rec = st.timeline_markers.iter().find(|m| m.id == m2).unwrap();
+    assert_eq!(m2_rec.clip_id, Some(c1));
+    assert_eq!(m2_rec.title, "Marker 2");
+    assert_eq!(m2_rec.color_idx, 1);
+
+    // Clear selection -> adds Timeline Ruler Marker (`Marker 3`).
+    st.clear_timeline_selection();
+    st.timeline_playhead_secs = 12.0;
+    let m3 = st.add_timeline_marker(true);
+    let m3_rec = st.timeline_markers.iter().find(|m| m.id == m3).unwrap();
+    assert_eq!(m3_rec.clip_id, None);
+    assert_eq!(m3_rec.title, "Marker 3");
+    assert_eq!(m3_rec.color_idx, 2);
+
+    // Rename, recolor, move & Undo/Redo atomically!
+    assert!(st.update_marker_title(m1, "Beat Drop", true));
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m1).unwrap().title,
+        "Beat Drop"
+    );
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m1).unwrap().title,
+        "Marker 1"
+    );
+    assert!(st.redo_timeline());
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m1).unwrap().title,
+        "Beat Drop"
+    );
+
+    // Split `c1` at 5.0s -> `m1` (3.0s) stays on left clip, `m2` (7.0s) moves to right clip!
+    st.select_single_timeline_clip(c1);
+    st.timeline_playhead_secs = 5.0;
+    assert!(st.split_selected_timeline_clip());
+    let right_id = st.selected_timeline_clip_id.unwrap();
+    assert_ne!(right_id, c1);
+    assert_eq!(st.timeline_markers.iter().find(|m| m.id == m1).unwrap().clip_id, Some(c1));
+    assert_eq!(st.timeline_markers.iter().find(|m| m.id == m2).unwrap().clip_id, Some(right_id));
+
+    // Navigation spans both clip & ruler markers cleanly.
+    assert_eq!(st.next_marker_after(0.0), Some(3.0));
+    assert_eq!(st.next_marker_after(3.0), Some(7.0));
+    assert_eq!(st.next_marker_after(7.0), Some(12.0));
+    assert_eq!(st.prev_marker_before(12.0), Some(7.0));
+
+    // Delete all markers in clip vs in timeline.
+    assert_eq!(st.delete_all_markers_in_clip(c1), 1);
+    assert_eq!(st.delete_all_ruler_markers(), 1);
+    assert!(st.undo_timeline());
+    assert_eq!(st.ruler_markers_slice().len(), 1);
+
+    // 4. Super-Extreme O(log N) performance test with 10,000 ruler markers.
+    let mut perf_st = EditorWorkspaceState::new_project("MarkerPerf10K", "C:/tmp");
+    perf_st.timeline_markers = (0..10_000_u64)
+        .map(|i| TimelineMarker {
+            id: i + 1,
+            time_secs: (i as f64) * 3.6,
+            clip_id: None,
+            color_idx: (i % 5) as u8,
+            title: format!("Marker {}", i + 1),
+            edited_title: false,
+        })
+        .collect();
+    let t0 = std::time::Instant::now();
+    let mut hits = 0usize;
+    for q in 0..1_000_u64 {
+        let t = (q as f64) * 35.0;
+        hits += perf_st.visible_ruler_markers_in_range(t, t + 10.0).len();
+        hits += perf_st.marker_snap_candidates_near(t + 1.8, 0.25, None).len();
+        if perf_st.next_marker_after(t).is_some() {
+            hits += 1;
+        }
+        if perf_st.prev_marker_before(t + 5.0).is_some() {
+            hits += 1;
+        }
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(hits > 1000);
+    assert!(
+        elapsed_ms < 50.0,
+        "1,000 O(log N) queries over 10,000 markers must stay fast (<50ms), took {elapsed_ms:.2}ms"
+    );
 }

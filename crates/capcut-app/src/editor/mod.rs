@@ -64,6 +64,7 @@ pub(crate) mod audio_translator_worker;
 pub(crate) mod enhance_voice_worker;
 pub(crate) mod isolate_voice_worker;
 mod loudness_normalize_worker;
+mod marker_ui;
 mod onnx_enhance_voice;
 pub(crate) mod reduce_noise_worker;
 mod thumb_canvas;
@@ -851,6 +852,8 @@ pub struct EditorUiState {
     pub ai_extend_busy: bool,
     /// Modal state for `Edit > Crop`.
     pub crop_clip_modal: CropClipModalState,
+    /// CapCut 10.1 Timeline Ruler & Clip Marker interactive UI (`TimelineTimeMarkItem.qml` + `TimeMarkEditDialog.qml`).
+    pub marker_ui: marker_ui::TimelineMarkerUiState,
     /// Modal state for `Generate audio`.
     pub generate_audio_modal: GenerateAudioModalState,
     pub generate_audio_busy: bool,
@@ -1809,6 +1812,7 @@ pub fn show_editor_workspace(
         || ui_state.ai_edit_panel.open
         || ui_state.ai_extend_modal.open
         || ui_state.crop_clip_modal.open
+        || ui_state.marker_ui.is_modal_open()
         || ui_state.generate_audio_modal.open
         || ui_state.save_preset_modal.open
         || ui_state.trim_clip_modal.open

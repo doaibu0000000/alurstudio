@@ -744,8 +744,9 @@ pub(super) fn snap_playhead_secs(
         consider(c.start_secs, true);
         consider(c.end_secs(), false);
     }
-    for m in &state.timeline_markers {
-        consider(m.0, true);
+    let thresh_secs = (f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4) / f64::from(pps);
+    for mt in state.marker_snap_candidates_near(raw_secs, thresh_secs, None) {
+        consider(mt, true);
     }
     best.map(|(_, _, cand)| cand)
 }
@@ -777,9 +778,12 @@ pub(super) fn snap_drag_start_secs(
         candidates.push(c.start_secs);
         candidates.push(c.end_secs());
     }
-    for m in &state.timeline_markers {
-        candidates.push(m.0.max(0.0));
-    }
+    candidates.extend(state.marker_snap_candidates_near(raw_t, thresh_secs, ignore_clip_id));
+    candidates.extend(state.marker_snap_candidates_near(
+        raw_t + clip_dur_secs,
+        thresh_secs,
+        ignore_clip_id,
+    ));
 
     let mut best_dist = thresh_secs;
     let mut snapped_start = raw_t;
@@ -839,9 +843,7 @@ pub(super) fn snap_group_drag_delta_secs(
             candidates.push(c.end_secs());
         }
     }
-    for m in &state.timeline_markers {
-        candidates.push(m.0.max(0.0));
-    }
+    candidates.extend(state.all_visible_marker_timestamps(clip_ids));
     if dragged_edges.is_empty() {
         return (None, None);
     }
@@ -1793,7 +1795,6 @@ pub(super) fn paint_timeline_ruler(
     origin_x: f32,
     px_per_sec: f32,
     fps: f32,
-    markers: &[(f64, u8)],
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let top = tb_rect.max.y.round();
@@ -1864,35 +1865,6 @@ pub(super) fn paint_timeline_ruler(
             );
             major_idx += 1;
             label_count += 1;
-        }
-
-        // Pass 3: Paint Timeline ruler markers placed via `M` / `Alt+M`.
-        const MARKER_PALETTE: [Color32; 6] = [
-            Color32::from_rgb(0x00, 0xC1, 0xCD),
-            Color32::from_rgb(0xF5, 0xA6, 0x23),
-            Color32::from_rgb(0xFF, 0x5A, 0x5F),
-            Color32::from_rgb(0x34, 0xC7, 0x59),
-            Color32::from_rgb(0xAF, 0x52, 0xDE),
-            Color32::from_rgb(0x5A, 0xC8, 0xFA),
-        ];
-        for &(mt, color_idx) in markers {
-            let mx = (origin_x + (mt as f32) * px_per_sec).round();
-            if mx < clip.min.x - 6.0 || mx > x_max + 6.0 {
-                continue;
-            }
-            let col = MARKER_PALETTE[(color_idx as usize) % MARKER_PALETTE.len()];
-            let my = top + RULER_HEIGHT_EXPANDED - 9.0;
-            ui.painter().add(Shape::convex_polygon(
-                vec![
-                    Pos2::new(mx - 4.0, my),
-                    Pos2::new(mx + 4.0, my),
-                    Pos2::new(mx + 4.0, my + 5.0),
-                    Pos2::new(mx, my + 9.0),
-                    Pos2::new(mx - 4.0, my + 5.0),
-                ],
-                col,
-                Stroke::NONE,
-            ));
         }
     });
 }

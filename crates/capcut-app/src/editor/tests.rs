@@ -33721,3 +33721,113 @@ fn capcut_10_1_crop_modal_instant_open_headless_ui_and_export_parity() {
     let fc = args.iter().find(|a| a.contains("rotate=") && a.contains("crop="));
     assert!(fc.is_some(), "Export filter_complex must contain rotated crop filter");
 }
+
+#[test]
+fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
+    let mut st = EditorWorkspaceState::new_project("MarkerUiE2E", "C:/tmp");
+    let v1 = st.add_imported_media(
+        "C:/tmp/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(v1, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+    st.select_single_timeline_clip(c1);
+    st.timeline_playhead_secs = 4.0;
+    let clip_mid = st.add_timeline_marker(false);
+
+    st.clear_timeline_selection();
+    st.timeline_playhead_secs = 9.0;
+    let ruler_mid = st.add_timeline_marker(true);
+
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let ruler_clip = Rect::from_min_size(Pos2::new(160.0, 620.0), Vec2::new(1240.0, 27.0));
+    let tracks_clip = Rect::from_min_size(Pos2::new(160.0, 647.0), Vec2::new(1240.0, 200.0));
+    let tl_panel = Rect::from_min_size(Pos2::new(0.0, 580.0), Vec2::new(1440.0, 320.0));
+
+    // Open CapCut `TimeMarkEditDialog.qml` (`350x150+6`) & hover tooltip and render headlessly.
+    ui_st
+        .marker_ui
+        .open_edit_dialog(&st, ruler_mid, Pos2::new(420.0, 636.0), 30.0);
+    assert!(ui_st.marker_ui.is_modal_open());
+    ui_st.marker_ui.hovered_tooltip = Some((Pos2::new(300.0, 630.0), "Marker 1\n00:00:04:00".to_owned()));
+    ui_st
+        .marker_ui
+        .visible_clip_anchors
+        .push((c1, Rect::from_min_size(Pos2::new(160.0, 700.0), Vec2::new(600.0, 54.0)), false));
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            marker_ui::paint_and_interact_ruler_markers(
+                ui,
+                ruler_clip,
+                tl_panel,
+                160.0,
+                30.0,
+                30.0,
+                &mut st,
+                &mut ui_st,
+            );
+            marker_ui::paint_and_interact_clip_markers(
+                ui,
+                tracks_clip,
+                tl_panel,
+                160.0,
+                30.0,
+                30.0,
+                &mut st,
+                &mut ui_st,
+            );
+            marker_ui::show_marker_floating_overlays(
+                ui,
+                win,
+                30.0,
+                30.0,
+                &mut st,
+                &mut ui_st,
+                &mut ct,
+            );
+        },
+    );
+    out.textures_delta.clear();
+
+    // Also render right-click marker context menu cleanly.
+    ui_st.marker_ui.close_popups();
+    ui_st.marker_ui.context_menu = Some(marker_ui::MarkerContextMenuState {
+        marker_id: clip_mid,
+        clip_id: Some(c1),
+        menu_pos: Pos2::new(280.0, 705.0),
+        anchor_pin: Pos2::new(280.0, 700.0),
+    });
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            marker_ui::show_marker_floating_overlays(
+                ui,
+                win,
+                30.0,
+                30.0,
+                &mut st,
+                &mut ui_st,
+                &mut ct,
+            );
+        },
+    );
+    out2.textures_delta.clear();
+}

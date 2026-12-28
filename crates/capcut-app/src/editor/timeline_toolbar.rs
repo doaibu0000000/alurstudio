@@ -1686,8 +1686,8 @@ pub(super) fn snap_trim_edge_secs(
         consider(c.start_secs);
         consider(c.end_secs());
     }
-    for m in &state.timeline_markers {
-        consider(m.0.max(0.0));
+    for mt in state.marker_snap_candidates_near(raw_edge_secs, thresh_secs, Some(clip_id)) {
+        consider(mt);
     }
     (snapped, snap_x)
 }
