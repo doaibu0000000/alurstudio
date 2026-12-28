@@ -24,7 +24,7 @@ use media::hidden_command;
 #[cfg(not(test))]
 use ::timeline::{parse_relight_presets_json, serialize_relight_presets_json};
 use ::timeline::{
-    AUTO_REMOVAL_CANCELED_TOAST, AUTO_REMOVAL_COMPLETED_TOAST, AUTO_REMOVAL_DEFAULT_MAX_LONG_EDGE,
+    AUTO_REMOVAL_CANCELED_TOAST, AUTO_REMOVAL_COMPLETED_TOAST, AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
     AUTO_REMOVAL_FAILED_TOAST, AUTO_REMOVAL_TASK_LABEL, AutoRemovalPhase, AutoRemovalStrokeStyle,
     ENHANCE_QUALITY_APPLIED_TOAST, ENHANCE_QUALITY_CANCELED_TOAST, ENHANCE_QUALITY_FAILED_TOAST,
     ENHANCE_QUALITY_TASK_LABEL, EnhanceQualityPhase, RelightPresetRecord, STABILIZE_SWITCHED_TOAST,
@@ -746,7 +746,7 @@ pub(super) fn trigger_auto_removal_for_clip(
         feather: clip.quick_tools.auto_removal_feather,
         expand: clip.quick_tools.auto_removal_expand,
         stroke,
-        max_long_edge: AUTO_REMOVAL_DEFAULT_MAX_LONG_EDGE,
+        max_long_edge: AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
     };
     let ctx_clone = ctx.clone();
 
@@ -2162,6 +2162,8 @@ pub(super) fn poll_video_basic_async(
             } => {
                 let was_active = ui_state.auto_removal_in_flight.remove(&(clip_id, rmbg_sig));
                 ui_state.auto_removal_cache.insert(rmbg_sig, path.clone());
+                ui_state.auto_removal_mask_cache.clear();
+                ui_state.auto_removal_alpha_textures.remove(&clip_id);
                 if is_photo {
                     load_auto_removal_photo_texture(ui.ctx(), ui_state, clip_id, rmbg_sig, &path);
                 }

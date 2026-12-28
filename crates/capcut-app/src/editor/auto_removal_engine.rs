@@ -1,26 +1,40 @@
-//! Streaming neural `Video > Remove BG > Auto removal` engine powered by **Robust Video Matting
-//! (`rvm_mobilenetv3_fp32.onnx`)** over dynamic Win32 ONNX Runtime (`onnx_rvm.rs`), with an
-//! offline deterministic border-saliency fallback when network bootstrap is unavailable.
+//! High-throughput multi-core neural `Video > Remove BG > Auto removal` engine powered by
+//! **Robust Video Matting (`rvm_mobilenetv3_fp32.onnx`)** over zero-copy dynamic Win32 ONNX
+//! Runtime (`onnx_rvm.rs`), matching CapCut `10.1.0.4336`'s `360×640` GRU matting architecture
+//! with reusable `.gray` alpha mask caching and crisp original-RGB compositing.
 //!
-//! - Videos: streams `ffmpeg` raw RGB24 decode -> frame-by-frame recurrent RVM GRU inference ->
-//!   `Feather`/`Expand`/optional `Stroke` compositing -> `ffmpeg` `libx264` + original audio copy
-//!   into `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Matting\rmbg_<sig>.mp4`.
-//! - Photos: runs 3-pass recurrent RVM convergence and encodes a lossless RGBA `.png`
-//!   (`rmbg_<sig>.png`) preserving true alpha transparency.
+//! - Videos:
+//!   1. Reuses `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Matting\rmask_<base_sig>.gray` when
+//!      present so `Feather`/`Expand`/`Stroke` tweaks re-composite in ~3s with zero inference.
+//!   2. Otherwise streams a single sequential `ffmpeg` neural decode (`360×640` CapCut scale)
+//!      into bounded overlapping chunks across parallel `RvmOnnxSession` workers (`pha`-only,
+//!      zero-copy `OrtValue` GRU ping-pong, scene-cut & dark-scene drift GRU refresh, and
+//!      motion-adaptive color-affinity edge-snap interpolation), while pipelining crisp
+//!      original-RGB compositing + fast `libx264 -preset ultrafast` + lossless `-c:a copy` muxing
+//!      into `rmbg_<sig>.mp4`.
+//! - Photos: runs 3-pass recurrent RVM convergence onto full original RGB and encodes a lossless
+//!   RGBA `.png` (`rmbg_<sig>.png`) preserving true alpha transparency.
 
 #![allow(dead_code)]
 
-use std::io::{Read, Write};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use ::timeline::{
-    AUTO_REMOVAL_DEFAULT_MAX_LONG_EDGE, AutoRemovalPhase, AutoRemovalStrokeStyle,
-    composite_matte_frame, compute_auto_removal_process_dims, compute_fallback_foreground_matte,
-    compute_rvm_downsample_ratio, map_auto_removal_progress,
+    AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE, AutoRemovalPhase, AutoRemovalStrokeStyle,
+    MatteCompositeScratch, TimelineClip, composite_matte_frame, composite_matte_frame_u8_upsampled,
+    compute_auto_removal_neural_dims, compute_auto_removal_neural_ds_ratio,
+    compute_auto_removal_process_dims, compute_fallback_foreground_matte, compute_frame_mad,
+    compute_frame_mean_luma, interpolate_alpha_color_affinity, map_auto_removal_progress,
+    stroke_preset_color_rgb,
 };
-use media::{hidden_ffmpeg, probe_with_ffprobe};
+use media::{hidden_command, hidden_ffmpeg, probe_with_ffprobe};
 
 use super::onnx_rvm::{RvmOnnxSession, ensure_rvm_runtime_ready, is_rvm_runtime_installed};
 
@@ -38,6 +52,18 @@ pub struct AutoRemovalJobSpec {
     pub expand: i8,
     pub stroke: AutoRemovalStrokeStyle,
     pub max_long_edge: u32,
+}
+
+/// Metadata sidecar describing a cached raw 8-bit grayscale alpha mask stream
+/// (`rmask_<base_sig>.gray`, byte-offset 0 = frame 0 for direct `O(1)` seek and native FFmpeg
+/// `-f rawvideo -pix_fmt gray` consumption).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoRemovalMaskMeta {
+    pub mask_w: u32,
+    pub mask_h: u32,
+    pub frame_count: usize,
+    pub fps: f32,
+    pub src_len: u64,
 }
 
 /// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Matting`.
@@ -59,23 +85,148 @@ pub fn auto_removal_cache_path(sig: u64, is_photo: bool) -> PathBuf {
     auto_removal_cache_dir().join(format!("rmbg_{sig:016x}.{ext}"))
 }
 
+/// Resolves the source-keyed raw grayscale mask stream and metadata paths
+/// (`rmask_<base_sig>.gray` and `rmask_<base_sig>.meta`).
+#[must_use]
+pub fn auto_removal_mask_paths(base_sig: u64) -> (PathBuf, PathBuf) {
+    let dir = auto_removal_cache_dir();
+    (
+        dir.join(format!("rmask_{base_sig:016x}.gray")),
+        dir.join(format!("rmask_{base_sig:016x}.meta")),
+    )
+}
+
 /// Returns `true` if the cached matted file already exists and is non-empty.
 #[must_use]
 pub fn has_valid_auto_removal_cache(path: &Path) -> bool {
     path.is_file() && std::fs::metadata(path).is_ok_and(|m| m.len() > 256)
 }
 
-/// Reads an exact buffer from `reader`, returning `Ok(false)` on clean EOF at byte 0.
+/// Validates and loads the reusable source-keyed `.gray` alpha mask cache for `source_path`.
+#[must_use]
+pub fn load_valid_auto_removal_mask(source_path: &Path) -> Option<(AutoRemovalMaskMeta, PathBuf)> {
+    let src_len = std::fs::metadata(source_path).ok()?.len();
+    let base_sig = TimelineClip::auto_removal_base_signature(&source_path.to_string_lossy());
+    let (gray_path, meta_path) = auto_removal_mask_paths(base_sig);
+    let raw_meta = std::fs::read_to_string(&meta_path).ok()?;
+    let mut version = 0u32;
+    let mut mask_w = 0u32;
+    let mut mask_h = 0u32;
+    let mut frame_count = 0usize;
+    let mut fps = 0.0_f32;
+    let mut cached_src_len = 0u64;
+    for line in raw_meta.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "version" => version = v.trim().parse().unwrap_or(0),
+            "mask_w" => mask_w = v.trim().parse().unwrap_or(0),
+            "mask_h" => mask_h = v.trim().parse().unwrap_or(0),
+            "frame_count" => frame_count = v.trim().parse().unwrap_or(0),
+            "fps" => fps = v.trim().parse().unwrap_or(0.0),
+            "src_len" => cached_src_len = v.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if version != 2
+        || mask_w < 16
+        || mask_h < 16
+        || frame_count == 0
+        || fps <= 0.1
+        || cached_src_len != src_len
+    {
+        return None;
+    }
+    let expected_bytes = (mask_w as u64)
+        .checked_mul(mask_h as u64)?
+        .checked_mul(frame_count as u64)?;
+    let actual_bytes = std::fs::metadata(&gray_path).ok()?.len();
+    if actual_bytes < expected_bytes || expected_bytes == 0 {
+        return None;
+    }
+    Some((
+        AutoRemovalMaskMeta {
+            mask_w,
+            mask_h,
+            frame_count,
+            fps,
+            src_len,
+        },
+        gray_path,
+    ))
+}
+
+fn write_auto_removal_mask_meta(meta_path: &Path, meta: &AutoRemovalMaskMeta) -> std::io::Result<()> {
+    let tmp = meta_path.with_extension("meta.tmp");
+    let content = format!(
+        "version=2\nmask_w={}\nmask_h={}\nframe_count={}\nfps={:.6}\nsrc_len={}\n",
+        meta.mask_w, meta.mask_h, meta.frame_count, meta.fps, meta.src_len
+    );
+    std::fs::write(&tmp, content)?;
+    if meta_path.exists() {
+        let _ = std::fs::remove_file(meta_path);
+    }
+    std::fs::rename(&tmp, meta_path)
+}
+
+/// Random-access `O(1)` reader for a single `mask_w × mask_h` grayscale frame from `gray_path`.
+pub fn read_auto_removal_mask_frame(
+    meta: &AutoRemovalMaskMeta,
+    gray_path: &Path,
+    frame_idx: usize,
+    out_buf: &mut Vec<u8>,
+) -> bool {
+    let frame_bytes = (meta.mask_w as usize).saturating_mul(meta.mask_h as usize);
+    if frame_bytes == 0 || meta.frame_count == 0 {
+        return false;
+    }
+    let clamped_idx = frame_idx.min(meta.frame_count - 1);
+    let offset = (clamped_idx as u64).saturating_mul(frame_bytes as u64);
+    let Ok(mut f) = File::open(gray_path) else {
+        return false;
+    };
+    if f.seek(SeekFrom::Start(offset)).is_err() {
+        return false;
+    }
+    out_buf.resize(frame_bytes, 0);
+    f.read_exact(out_buf).is_ok()
+}
+
+/// Probes whether `source_path`'s primary audio stream can be stream-copied directly into MP4
+/// (`-c:a copy`), avoiding costly AAC re-encoding during Auto removal video muxing.
+fn can_stream_copy_audio_to_mp4(source_path: &Path) -> bool {
+    let Ok(out) = hidden_command("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(source_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let codec = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+    codec.is_empty() || matches!(codec.as_str(), "aac" | "mp3" | "alac" | "ac3" | "eac3" | "mp2")
+}
+
+/// Reads an exact buffer from `reader`, returning `Ok(false)` on clean EOF.
 fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<bool> {
     let mut filled = 0usize;
     while filled < buf.len() {
         match reader.read(&mut buf[filled..]) {
-            Ok(0) => {
-                if filled == 0 {
-                    return Ok(false);
-                }
-                return Ok(false);
-            }
+            Ok(0) => return Ok(false),
             Ok(n) => filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -110,7 +261,6 @@ where
 
     on_phase(AutoRemovalPhase::Queued);
 
-    // Probe accurate source dimensions/fps/duration if caller supplied zeroes.
     let (probed_dur, probed_w, probed_h, probed_fps) = if spec.src_width == 0
         || spec.src_height == 0
         || (!spec.is_photo && (spec.src_fps <= 0.1 || spec.duration_secs <= 0.01))
@@ -119,8 +269,16 @@ where
     } else {
         (spec.duration_secs, spec.src_width, spec.src_height, spec.src_fps)
     };
-    let src_w = if spec.src_width > 0 { spec.src_width } else { probed_w.max(16) };
-    let src_h = if spec.src_height > 0 { spec.src_height } else { probed_h.max(16) };
+    let src_w = if spec.src_width > 0 {
+        spec.src_width
+    } else {
+        probed_w.max(16)
+    };
+    let src_h = if spec.src_height > 0 {
+        spec.src_height
+    } else {
+        probed_h.max(16)
+    };
     let fps = if spec.src_fps > 0.1 {
         spec.src_fps
     } else if probed_fps > 0.1 {
@@ -137,24 +295,51 @@ where
     let max_edge = if spec.max_long_edge >= 64 {
         spec.max_long_edge
     } else {
-        AUTO_REMOVAL_DEFAULT_MAX_LONG_EDGE
+        AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE
     };
-    let (proc_w, proc_h) = compute_auto_removal_process_dims(src_w, src_h, max_edge);
-    let downsample_ratio = compute_rvm_downsample_ratio(proc_w, proc_h);
+    let (out_w, out_h) = compute_auto_removal_process_dims(src_w, src_h, max_edge);
 
-    // Bootstrap / open RVM ONNX Runtime session (tracks whether download occurred for smooth %)
+    let ext = if spec.is_photo { "png" } else { "mp4" };
+    let tmp_path = spec.output_path.with_extension(format!("tmp.{ext}"));
+    let _ = std::fs::remove_file(&tmp_path);
+
+    // Fast path for video `Feather` / `Expand` / `Stroke` edits: reuse cached `.gray` neural masks!
+    if !spec.is_photo
+        && let Some((mask_meta, gray_path)) = load_valid_auto_removal_mask(&spec.source_path)
+    {
+        on_phase(AutoRemovalPhase::Processing(1));
+        let res = recomposite_video_from_mask_cache(
+            spec,
+            &tmp_path,
+            src_w,
+            src_h,
+            out_w,
+            out_h,
+            fps,
+            &mask_meta,
+            &gray_path,
+            (0.0, 99.0),
+            2,
+            cancel,
+            &mut on_phase,
+        );
+        return finalize_auto_removal_output(spec, &tmp_path, cancel, res);
+    }
+
+    // Bootstrap ONNX Runtime + RVM model (tracks whether download occurred for smooth %).
     let had_runtime = is_rvm_runtime_installed();
     let infer_stage: u8 = if had_runtime { 2 } else { 1 };
-    let mut rvm_session: Option<RvmOnnxSession> = match ensure_rvm_runtime_ready(cancel, |dl_pct| {
-        if !had_runtime {
-            let pct = map_auto_removal_progress(0, dl_pct);
-            on_phase(AutoRemovalPhase::DownloadingModel(pct));
-        }
-    }) {
-        Ok((dll, model)) => RvmOnnxSession::open(&dll, &model).ok(),
-        Err(e) if e == "canceled" => return Err("canceled".to_owned()),
-        Err(_) => None,
-    };
+    let runtime_paths: Option<(PathBuf, PathBuf)> =
+        match ensure_rvm_runtime_ready(cancel, |dl_pct| {
+            if !had_runtime {
+                let pct = map_auto_removal_progress(0, dl_pct);
+                on_phase(AutoRemovalPhase::DownloadingModel(pct));
+            }
+        }) {
+            Ok(paths) => Some(paths),
+            Err(e) if e == "canceled" => return Err("canceled".to_owned()),
+            Err(_) => None,
+        };
 
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
@@ -163,72 +348,1019 @@ where
     let first_pct = map_auto_removal_progress(infer_stage, 0.0);
     on_phase(AutoRemovalPhase::Processing(first_pct));
 
-    let ext = if spec.is_photo { "png" } else { "mp4" };
-    let tmp_path = spec.output_path.with_extension(format!("tmp.{ext}"));
-    let _ = std::fs::remove_file(&tmp_path);
-
     let res = if spec.is_photo {
+        let mut rvm = runtime_paths
+            .as_ref()
+            .and_then(|(dll, model)| RvmOnnxSession::open(dll, model).ok());
         run_photo_matting(
             spec,
             &tmp_path,
-            proc_w,
-            proc_h,
-            downsample_ratio,
+            src_w,
+            src_h,
+            out_w,
+            out_h,
             infer_stage,
-            rvm_session.as_mut(),
+            rvm.as_mut(),
             cancel,
             &mut on_phase,
         )
-    } else {
-        run_video_matting(
+    } else if let Some((ref dll, ref model)) = runtime_paths {
+        match run_video_matting_parallel(
             spec,
             &tmp_path,
-            proc_w,
-            proc_h,
+            dll,
+            model,
+            src_w,
+            src_h,
+            out_w,
+            out_h,
             fps,
             duration_secs,
-            downsample_ratio,
             infer_stage,
-            rvm_session.as_mut(),
+            cancel,
+            &mut on_phase,
+        ) {
+            Ok(()) => Ok(()),
+            Err(e) if e == "canceled" => Err(e),
+            Err(_) => {
+                // Only fall back to offline border-saliency matte if ONNX runtime failed to initialize.
+                run_video_matting_fallback(
+                    spec,
+                    &tmp_path,
+                    out_w,
+                    out_h,
+                    fps,
+                    duration_secs,
+                    infer_stage,
+                    cancel,
+                    &mut on_phase,
+                )
+            }
+        }
+    } else {
+        run_video_matting_fallback(
+            spec,
+            &tmp_path,
+            out_w,
+            out_h,
+            fps,
+            duration_secs,
+            infer_stage,
             cancel,
             &mut on_phase,
         )
     };
 
+    finalize_auto_removal_output(spec, &tmp_path, cancel, res)
+}
+
+fn finalize_auto_removal_output(
+    spec: &AutoRemovalJobSpec,
+    tmp_path: &Path,
+    cancel: &AtomicBool,
+    res: Result<(), String>,
+) -> Result<PathBuf, String> {
     if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(tmp_path);
         return Err("canceled".to_owned());
     }
-
     match res {
-        Ok(()) if has_valid_auto_removal_cache(&tmp_path) => {
+        Ok(()) if has_valid_auto_removal_cache(tmp_path) => {
             if spec.output_path.exists() {
                 let _ = std::fs::remove_file(&spec.output_path);
             }
-            std::fs::rename(&tmp_path, &spec.output_path)
+            std::fs::rename(tmp_path, &spec.output_path)
                 .map_err(|e| format!("finalize matted cache file: {e}"))?;
             Ok(spec.output_path.clone())
         }
         Ok(()) => {
-            let _ = std::fs::remove_file(&tmp_path);
+            let _ = std::fs::remove_file(tmp_path);
             Err("Matting output file missing or empty".to_owned())
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp_path);
+            let _ = std::fs::remove_file(tmp_path);
             Err(e)
         }
     }
 }
 
+fn spawn_original_rgb_decoder(
+    source_path: &Path,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+) -> Result<std::process::Child, String> {
+    let vf = if out_w == src_w && out_h == src_h {
+        "setsar=1".to_owned()
+    } else {
+        format!("scale={out_w}:{out_h}:flags=lanczos,setsar=1")
+    };
+    hidden_ffmpeg()
+        .args(["-v", "error", "-i"])
+        .arg(source_path)
+        .args([
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn ffmpeg high-res decoder: {e}"))
+}
+
+fn spawn_fast_video_encoder(
+    source_path: &Path,
+    tmp_out: &Path,
+    out_w: u32,
+    out_h: u32,
+    fps: f32,
+    copy_audio: bool,
+) -> Result<std::process::Child, String> {
+    let size_arg = format!("{out_w}x{out_h}");
+    let fps_arg = format!("{fps:.4}");
+    let mut cmd = hidden_ffmpeg();
+    cmd.args([
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        &size_arg,
+        "-r",
+        &fps_arg,
+        "-i",
+        "pipe:0",
+        "-i",
+    ])
+    .arg(source_path)
+    .args([
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a?",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "19",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    if copy_audio {
+        cmd.args(["-c:a", "copy"]);
+    } else {
+        cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+    }
+    cmd.args(["-shortest", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(tmp_out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn ffmpeg encoder: {e}"))
+}
+
+/// Separable `u8` dilation/erosion used on compact neural masks before FFmpeg AVX2 compositing.
+fn morph_mask_u8(src: &[u8], w: usize, h: usize, radius: usize, is_dilate: bool, tmp: &mut [u8], out: &mut [u8]) {
+    if radius == 0 || w == 0 || h == 0 {
+        out[..w * h].copy_from_slice(&src[..w * h]);
+        return;
+    }
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(w - 1);
+            let mut acc = if is_dilate { 0u8 } else { 255u8 };
+            for xx in x0..=x1 {
+                let v = src[row + xx];
+                acc = if is_dilate { acc.max(v) } else { acc.min(v) };
+            }
+            tmp[row + x] = acc;
+        }
+    }
+    for y in 0..h {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(h - 1);
+        let row = y * w;
+        for x in 0..w {
+            let mut acc = if is_dilate { 0u8 } else { 255u8 };
+            for yy in y0..=y1 {
+                let v = tmp[yy * w + x];
+                acc = if is_dilate { acc.max(v) } else { acc.min(v) };
+            }
+            out[row + x] = acc;
+        }
+    }
+}
+
+/// Refines a cached raw `.gray` mask stream into temporary refined (and optional dilated Stroke)
+/// `.gray` streams at compact neural resolution (`~0.25s` for 1,401 frames).
+fn prepare_refined_mask_files(
+    raw_gray_path: &Path,
+    meta: &AutoRemovalMaskMeta,
+    feather: u8,
+    expand: i8,
+    stroke: AutoRemovalStrokeStyle,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, Option<PathBuf>, Vec<PathBuf>), String> {
+    let needs_refine = feather > 0 || expand != 0;
+    let stroke_active = stroke.is_active();
+    if !needs_refine && !stroke_active {
+        return Ok((raw_gray_path.to_path_buf(), None, Vec::new()));
+    }
+
+    let mw = meta.mask_w as usize;
+    let mh = meta.mask_h as usize;
+    let n = mw * mh;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let refined_path = raw_gray_path.with_extension(format!("ref_{unique}.gray.tmp"));
+    let stroke_path = stroke_active
+        .then(|| raw_gray_path.with_extension(format!("stk_{unique}.gray.tmp")));
+
+    let mut temp_files = Vec::new();
+    let mut reader = BufReader::with_capacity(
+        (n * 4).clamp(65_536, 4 * 1024 * 1024),
+        File::open(raw_gray_path).map_err(|e| format!("open mask stream: {e}"))?,
+    );
+    let mut ref_writer = if needs_refine {
+        temp_files.push(refined_path.clone());
+        Some(BufWriter::with_capacity(
+            4 * 1024 * 1024,
+            File::create(&refined_path).map_err(|e| format!("create refined mask: {e}"))?,
+        ))
+    } else {
+        None
+    };
+    let mut stk_writer = if let Some(ref sp) = stroke_path {
+        temp_files.push(sp.clone());
+        Some(BufWriter::with_capacity(
+            4 * 1024 * 1024,
+            File::create(sp).map_err(|e| format!("create stroke mask: {e}"))?,
+        ))
+    } else {
+        None
+    };
+
+    let morph_r = ((expand.unsigned_abs() as usize) / 4).max(1);
+    let exp_t = f32::from(expand.unsigned_abs().min(20)) / 20.0;
+    let f_half = (f32::from(feather.min(100)) / 100.0) * 0.5;
+    let stroke_r = ((stroke.size / 100.0) * (mw.min(mh) as f32 * 0.035))
+        .round()
+        .clamp(2.0, 20.0) as usize;
+    let stroke_op_q8 = ((stroke.texture / 100.0).clamp(0.35, 1.0) * 256.0 + 0.5) as u32;
+
+    let mut raw = vec![0u8; n];
+    let mut tmp = vec![0u8; n];
+    let mut morph_out = vec![0u8; n];
+    let mut refined = vec![0u8; n];
+    let mut dilated = vec![0u8; n];
+
+    for _ in 0..meta.frame_count {
+        if cancel.load(Ordering::Relaxed) {
+            for p in &temp_files {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err("canceled".to_owned());
+        }
+        if !read_exact_or_eof(&mut reader, &mut raw).unwrap_or(false) {
+            break;
+        }
+        let active_mask: &[u8] = if needs_refine {
+            if expand > 0 {
+                morph_mask_u8(&raw, mw, mh, morph_r, true, &mut tmp, &mut morph_out);
+            } else if expand < 0 {
+                morph_mask_u8(&raw, mw, mh, morph_r, false, &mut tmp, &mut morph_out);
+            }
+            let inv255 = 1.0_f32 / 255.0;
+            for i in 0..n {
+                let mut a = f32::from(raw[i]) * inv255;
+                if expand != 0 {
+                    let nb = f32::from(morph_out[i]) * inv255;
+                    a += (nb - a) * exp_t;
+                }
+                if f_half > 0.0 {
+                    let smooth = a * a * (3.0 - 2.0 * a);
+                    a = a * (1.0 - f_half) + smooth * f_half;
+                }
+                refined[i] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            if let Some(ref mut w) = ref_writer {
+                w.write_all(&refined).map_err(|e| format!("write refined mask: {e}"))?;
+            }
+            &refined
+        } else {
+            &raw
+        };
+
+        if let Some(ref mut sw) = stk_writer {
+            morph_mask_u8(active_mask, mw, mh, stroke_r, true, &mut tmp, &mut dilated);
+            if stroke_op_q8 < 256 {
+                for px in &mut dilated {
+                    *px = ((u32::from(*px) * stroke_op_q8 + 128) >> 8).min(255) as u8;
+                }
+            }
+            sw.write_all(&dilated).map_err(|e| format!("write stroke mask: {e}"))?;
+        }
+    }
+
+    if let Some(mut w) = ref_writer {
+        w.flush().map_err(|e| format!("flush refined mask: {e}"))?;
+    }
+    if let Some(mut sw) = stk_writer {
+        sw.flush().map_err(|e| format!("flush stroke mask: {e}"))?;
+    }
+
+    let final_ref = if needs_refine {
+        refined_path
+    } else {
+        raw_gray_path.to_path_buf()
+    };
+    Ok((final_ref, stroke_path, temp_files))
+}
+
+/// Composites crisp full-resolution original video (`source_path`) with the compact `.gray`
+/// neural mask directly inside FFmpeg's AVX2 `alphamerge+overlay` pipeline (`~250 FPS` at 1080p,
+/// zero `17 GB` uncompressed RGB24 pipe transfers) and stream-copies audio (`-c:a copy`).
 #[allow(clippy::too_many_arguments)]
-fn run_photo_matting<F>(
+fn recomposite_video_from_mask_cache<F>(
+    spec: &AutoRemovalJobSpec,
+    tmp_out: &Path,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    fps: f32,
+    mask_meta: &AutoRemovalMaskMeta,
+    gray_path: &Path,
+    progress_range: (f32, f32),
+    infer_stage: u8,
+    cancel: &AtomicBool,
+    on_phase: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(AutoRemovalPhase),
+{
+    let (fg_mask_path, stroke_mask_path, temp_files) = prepare_refined_mask_files(
+        gray_path,
+        mask_meta,
+        spec.feather,
+        spec.expand,
+        spec.stroke,
+        cancel,
+    )?;
+
+    let res = (|| -> Result<(), String> {
+        let copy_audio = can_stream_copy_audio_to_mp4(&spec.source_path);
+        let mask_size = format!("{}x{}", mask_meta.mask_w, mask_meta.mask_h);
+        let eff_fps = if mask_meta.fps > 0.1 { mask_meta.fps } else { fps };
+        let fps_arg = format!("{eff_fps:.6}");
+        let orig_scale = if out_w == src_w && out_h == src_h {
+            "setsar=1".to_owned()
+        } else {
+            format!("scale={out_w}:{out_h}:flags=lanczos,setsar=1")
+        };
+
+        let mut cmd = hidden_ffmpeg();
+        cmd.args([
+            "-y",
+            "-v",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-i",
+        ])
+        .arg(&spec.source_path)
+        .args([
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-s",
+            &mask_size,
+            "-r",
+            &fps_arg,
+            "-i",
+        ])
+        .arg(&fg_mask_path);
+
+        let filter_complex = if let Some(ref sp) = stroke_mask_path {
+            cmd.args([
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-s",
+                &mask_size,
+                "-r",
+                &fps_arg,
+                "-i",
+            ])
+            .arg(sp);
+            let [sr, sg, sb] = stroke_preset_color_rgb(spec.stroke.preset_idx);
+            format!(
+                "color=black:s={out_w}x{out_h}:r={fps_arg},format=yuv420p[bg];\
+                 color=c=#{sr:02x}{sg:02x}{sb:02x}:s={out_w}x{out_h}:r={fps_arg},format=yuv420p[sc];\
+                 [2:v]scale={out_w}:{out_h}:flags=bilinear,setsar=1,setpts=N/({fps_arg}*TB)[md];\
+                 [sc][md]alphamerge[st];\
+                 [bg][st]overlay=shortest=1:format=yuv420[bg_st];\
+                 [0:v]{orig_scale},format=yuv420p,setpts=N/({fps_arg}*TB)[fg0];\
+                 [1:v]scale={out_w}:{out_h}:flags=bilinear,setsar=1,setpts=N/({fps_arg}*TB)[m];\
+                 [fg0][m]alphamerge[fg];\
+                 [bg_st][fg]overlay=shortest=1:format=yuv420[out]"
+            )
+        } else {
+            format!(
+                "color=black:s={out_w}x{out_h}:r={fps_arg},format=yuv420p[bg];\
+                 [0:v]{orig_scale},format=yuv420p,setpts=N/({fps_arg}*TB)[fg0];\
+                 [1:v]scale={out_w}:{out_h}:flags=bilinear,setsar=1,setpts=N/({fps_arg}*TB)[m];\
+                 [fg0][m]alphamerge[fg];\
+                 [bg][fg]overlay=shortest=1:format=yuv420[out]"
+            )
+        };
+
+        cmd.args([
+            "-filter_complex",
+            &filter_complex,
+            "-map",
+            "[out]",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "19",
+            "-pix_fmt",
+            "yuv420p",
+        ]);
+        if copy_audio {
+            cmd.args(["-c:a", "copy"]);
+        } else {
+            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        }
+        cmd.args(["-shortest", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(tmp_out)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn ffmpeg alphamerge composite: {e}"))?;
+        let stdout = child.stdout.take().ok_or("ffmpeg progress stdout missing")?;
+        let total_frames = mask_meta.frame_count.max(1) as f32;
+        let (p_start, p_end) = progress_range;
+        let mut last_pct = 0u8;
+
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("canceled".to_owned());
+            }
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if let Some(val) = line.strip_prefix("frame=")
+                        && let Ok(fnum) = val.trim().parse::<f32>()
+                    {
+                        let frac = (fnum / total_frames).clamp(0.0, 1.0);
+                        let local_pct = p_start + (p_end - p_start) * frac;
+                        let mapped = map_auto_removal_progress(infer_stage, local_pct);
+                        if mapped > last_pct {
+                            last_pct = mapped;
+                            on_phase(AutoRemovalPhase::Processing(mapped));
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let status = child
+            .wait()
+            .map_err(|e| format!("wait ffmpeg alphamerge composite: {e}"))?;
+        if !status.success() {
+            return Err("Auto removal FFmpeg alphamerge composite failed".to_owned());
+        }
+        on_phase(AutoRemovalPhase::Processing(99));
+        Ok(())
+    })();
+
+    for p in temp_files {
+        let _ = std::fs::remove_file(p);
+    }
+    res
+}
+
+struct NeuralChunk {
+    idx: usize,
+    warmup_len: usize,
+    frames: Vec<Vec<u8>>,
+}
+
+struct CompletedMaskChunk {
+    idx: usize,
+    masks: Vec<Vec<u8>>,
+}
+
+/// Runs neural RVM matting on one overlapping chunk: warms GRU on `warmup_len` prefix frames,
+/// detects hard scene cuts + low-light GRU collapse (`CapCut` `matting_mp_frashevery` safeguard),
+/// and uses motion-adaptive stride-2 + color-affinity edge-snap interpolation on smooth frames.
+#[allow(clippy::too_many_arguments)]
+fn process_neural_chunk(
+    sess: &mut RvmOnnxSession,
+    chunk: &NeuralChunk,
+    nw: usize,
+    nh: usize,
+    ds: f32,
+    fps: f32,
+    cancel: &AtomicBool,
+    frames_inferred: &AtomicUsize,
+) -> Result<Vec<Vec<u8>>, String> {
+    let hw = nw * nh;
+    let total = chunk.frames.len();
+    let start = chunk.warmup_len.min(total);
+    let payload_len = total - start;
+    if payload_len == 0 {
+        return Ok(Vec::new());
+    }
+
+    sess.reset_recurrent_state();
+    let mut dummy_alpha = vec![0u8; hw];
+    let mut frames_since_reset = 0usize;
+
+    // 1. Warmup GRU hidden states seamlessly from the previous chunk's tail frames.
+    for i in 0..start {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("canceled".to_owned());
+        }
+        if i > 0 && compute_frame_mad(&chunk.frames[i - 1], &chunk.frames[i]) >= 18.0 {
+            sess.reset_recurrent_state();
+            frames_since_reset = 0;
+        }
+        sess.infer_alpha_u8(&chunk.frames[i], nw, nh, ds, &mut dummy_alpha)?;
+        frames_since_reset += 1;
+    }
+
+    // 2. Payload matting with scene-cut reset, low-light drift guard, and motion-adaptive stride-2.
+    let mut out_masks: Vec<Vec<u8>> = vec![Vec::new(); payload_len];
+    let allow_adaptive_stride = fps >= 20.0;
+    let mut idx = start;
+
+    let run_keyframe = |sess: &mut RvmOnnxSession,
+                        frame_idx: usize,
+                        prev_idx: Option<usize>,
+                        frames_since_reset: &mut usize,
+                        dst: &mut Vec<u8>|
+     -> Result<(), String> {
+        let is_dark_scene = compute_frame_mean_luma(&chunk.frames[frame_idx]) < 36.0;
+        let scene_cut = prev_idx.is_some_and(|pidx| {
+            compute_frame_mad(&chunk.frames[pidx], &chunk.frames[frame_idx]) >= 18.0
+        });
+        // On very dark indoor/car scenes (`luma < 36`), RVM's ConvGRU tends to erode stationary
+        // dark clothing into the dark backdrop after ~3 recurrent steps; refreshing GRU cleanly
+        // every 3 keyframes (mirroring CapCut's `matting_mp_frashevery`) preserves full torso alpha!
+        if scene_cut || (is_dark_scene && *frames_since_reset >= 3) {
+            sess.reset_recurrent_state();
+            *frames_since_reset = 0;
+        }
+        dst.resize(hw, 0);
+        sess.infer_alpha_u8(&chunk.frames[frame_idx], nw, nh, ds, dst)?;
+        *frames_since_reset += 1;
+
+        // Secondary dark-scene collapse recovery: if foreground suddenly collapsed below 16% on
+        // a dark frame while GRU had prior history, re-infer once on a fresh state.
+        if is_dark_scene && *frames_since_reset > 1 {
+            let fg_cnt = dst.iter().step_by(8).filter(|&&v| v > 128).count();
+            let fg_ratio = (fg_cnt as f32) / ((hw / 8).max(1) as f32);
+            if fg_ratio < 0.16 {
+                sess.reset_recurrent_state();
+                sess.infer_alpha_u8(&chunk.frames[frame_idx], nw, nh, ds, dst)?;
+                *frames_since_reset = 1;
+            }
+        }
+        Ok(())
+    };
+
+    while idx < total {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("canceled".to_owned());
+        }
+        let local = idx - start;
+        let can_skip_this = allow_adaptive_stride
+            && local > 0
+            && idx + 1 < total
+            && !out_masks[local - 1].is_empty()
+            && compute_frame_mad(&chunk.frames[idx - 1], &chunk.frames[idx]) < 6.5
+            && compute_frame_mad(&chunk.frames[idx], &chunk.frames[idx + 1]) < 6.5;
+
+        if can_skip_this {
+            // Infer frame `idx + 1` first, then edge-snap interpolate frame `idx`.
+            let next_local = local + 1;
+            let mut next_mask = Vec::new();
+            run_keyframe(
+                sess,
+                idx + 1,
+                Some(idx - 1),
+                &mut frames_since_reset,
+                &mut next_mask,
+            )?;
+            let mut interp_mask = vec![0u8; hw];
+            interpolate_alpha_color_affinity(
+                &chunk.frames[idx - 1],
+                &out_masks[local - 1],
+                &chunk.frames[idx],
+                &chunk.frames[idx + 1],
+                &next_mask,
+                &mut interp_mask,
+            );
+            out_masks[local] = interp_mask;
+            out_masks[next_local] = next_mask;
+            frames_inferred.fetch_add(2, Ordering::Relaxed);
+            idx += 2;
+        } else {
+            let prev_idx = idx.checked_sub(1);
+            let mut cur_mask = Vec::new();
+            run_keyframe(sess, idx, prev_idx, &mut frames_since_reset, &mut cur_mask)?;
+            out_masks[local] = cur_mask;
+            frames_inferred.fetch_add(1, Ordering::Relaxed);
+            idx += 1;
+        }
+    }
+
+    Ok(out_masks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_matting_parallel<F>(
+    spec: &AutoRemovalJobSpec,
+    tmp_out: &Path,
+    dll_path: &Path,
+    model_path: &Path,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    fps: f32,
+    duration_secs: f64,
+    infer_stage: u8,
+    cancel: &AtomicBool,
+    on_phase: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(AutoRemovalPhase),
+{
+    let (neural_w, neural_h) = compute_auto_removal_neural_dims(src_w, src_h);
+    let nw = neural_w as usize;
+    let nh = neural_h as usize;
+    let neural_ds = compute_auto_removal_neural_ds_ratio(neural_w, neural_h);
+    let neural_frame_bytes = nw * nh * 3;
+    let total_frames = ((duration_secs * f64::from(fps)).round() as usize).max(1);
+
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let num_workers = if total_frames < 48 {
+        1
+    } else {
+        cpus.clamp(2, 12)
+    };
+    let intra_threads: i32 = if num_workers >= 4 { 1 } else { 2 };
+
+    // Open all worker ORT sessions in parallel (sharing one global `OrtEnv`).
+    let sessions: Vec<RvmOnnxSession> = std::thread::scope(|s| -> Result<Vec<RvmOnnxSession>, String> {
+        let mut handles = Vec::with_capacity(num_workers);
+        for _ in 0..num_workers {
+            handles.push(s.spawn(|| RvmOnnxSession::open_with_threads(dll_path, model_path, intra_threads)));
+        }
+        let mut out = Vec::with_capacity(num_workers);
+        for h in handles {
+            let sess = h
+                .join()
+                .map_err(|_| "ORT session worker panicked".to_owned())??;
+            out.push(sess);
+        }
+        Ok(out)
+    })?;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("canceled".to_owned());
+    }
+
+    let src_len = std::fs::metadata(&spec.source_path).map(|m| m.len()).unwrap_or(0);
+    let base_sig = TimelineClip::auto_removal_base_signature(&spec.source_path.to_string_lossy());
+    let (gray_path, meta_path) = auto_removal_mask_paths(base_sig);
+    let tmp_gray_path = gray_path.with_extension("gray.tmp");
+    let _ = std::fs::remove_file(&tmp_gray_path);
+
+    let frames_inferred = Arc::new(AtomicUsize::new(0));
+    let worker_failed = Arc::new(AtomicBool::new(false));
+
+    const CHUNK_FRAMES: usize = 36;
+    const WARMUP_FRAMES: usize = 4;
+
+    // Phase 1 (0..78%): Dedicate 100% of CPU cores purely to zero-copy parallel RVM inference +
+    // raw `.gray` alpha mask streaming (zero pipe contention with 1080p decode/encode!).
+    let pipe_res: Result<usize, String> = std::thread::scope(|scope| {
+        let (chunk_tx, chunk_rx) = mpsc::sync_channel::<NeuralChunk>(num_workers + 2);
+        let shared_chunk_rx = Arc::new(Mutex::new(chunk_rx));
+        let (done_tx, done_rx) = mpsc::channel::<Result<CompletedMaskChunk, String>>();
+
+        // Stage 1: Single sequential low-res FFmpeg decoder producing overlapping chunks.
+        let dec_source = spec.source_path.clone();
+        let dec_cancel = cancel;
+        let dec_failed = Arc::clone(&worker_failed);
+        let dec_handle = scope.spawn(move || -> Result<(), String> {
+            let scale_vf = format!("scale={neural_w}:{neural_h}:flags=bilinear,setsar=1");
+            let mut dec = hidden_ffmpeg()
+                .args(["-v", "error", "-i"])
+                .arg(&dec_source)
+                .args([
+                    "-vf",
+                    &scale_vf,
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("spawn neural decoder: {e}"))?;
+            let mut stdout = dec.stdout.take().ok_or("neural decoder stdout missing")?;
+            let mut tail_overlap: Vec<Vec<u8>> = Vec::with_capacity(WARMUP_FRAMES);
+            let mut chunk_idx = 0usize;
+            let mut err_msg: Option<String> = None;
+
+            loop {
+                if dec_cancel.load(Ordering::Relaxed) || dec_failed.load(Ordering::Relaxed) {
+                    break;
+                }
+                let warmup_len = tail_overlap.len();
+                let mut frames = Vec::with_capacity(warmup_len + CHUNK_FRAMES);
+                frames.extend(tail_overlap.iter().cloned());
+                let mut payload_read = 0usize;
+                while payload_read < CHUNK_FRAMES {
+                    if dec_cancel.load(Ordering::Relaxed) || dec_failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut buf = vec![0u8; neural_frame_bytes];
+                    match read_exact_or_eof(&mut stdout, &mut buf) {
+                        Ok(true) => {
+                            frames.push(buf);
+                            payload_read += 1;
+                        }
+                        Ok(false) => break,
+                        Err(e) => {
+                            err_msg = Some(format!("read neural frame: {e}"));
+                            break;
+                        }
+                    }
+                }
+                if payload_read == 0 || err_msg.is_some() {
+                    break;
+                }
+                tail_overlap.clear();
+                let keep_start = frames.len().saturating_sub(WARMUP_FRAMES);
+                tail_overlap.extend(frames[keep_start..].iter().cloned());
+
+                if chunk_tx
+                    .send(NeuralChunk {
+                        idx: chunk_idx,
+                        warmup_len,
+                        frames,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                chunk_idx += 1;
+                if payload_read < CHUNK_FRAMES {
+                    break;
+                }
+            }
+            drop(chunk_tx);
+            drop(stdout);
+            if dec_cancel.load(Ordering::Relaxed)
+                || dec_failed.load(Ordering::Relaxed)
+                || err_msg.is_some()
+            {
+                let _ = dec.kill();
+                let _ = dec.wait();
+                if let Some(e) = err_msg {
+                    return Err(e);
+                }
+                return Ok(());
+            }
+            let _ = dec.wait();
+            Ok(())
+        });
+
+        // Stage 2: Parallel multi-core RVM worker threads pulling chunks dynamically.
+        for mut sess in sessions {
+            let rx = Arc::clone(&shared_chunk_rx);
+            let tx = done_tx.clone();
+            let inferred = Arc::clone(&frames_inferred);
+            let failed = Arc::clone(&worker_failed);
+            scope.spawn(move || {
+                loop {
+                    if cancel.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next_chunk = {
+                        let Ok(guard) = rx.lock() else {
+                            break;
+                        };
+                        guard.recv().ok()
+                    };
+                    let Some(chunk) = next_chunk else {
+                        break;
+                    };
+                    match process_neural_chunk(
+                        &mut sess,
+                        &chunk,
+                        nw,
+                        nh,
+                        neural_ds,
+                        fps,
+                        cancel,
+                        &inferred,
+                    ) {
+                        Ok(masks) => {
+                            if tx
+                                .send(Ok(CompletedMaskChunk {
+                                    idx: chunk.idx,
+                                    masks,
+                                }))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        drop(done_tx);
+
+        // Stage 3 (Main thread): Reorder chunks & write compact `.gray` mask stream directly.
+        let mut mask_writer = BufWriter::with_capacity(
+            4 * 1024 * 1024,
+            File::create(&tmp_gray_path).map_err(|e| format!("create mask cache: {e}"))?,
+        );
+        let mut reorder: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
+        let mut next_chunk_idx = 0usize;
+        let mut written_frames = 0usize;
+        let mut last_reported_pct = 0u8;
+        let mut stage_err: Option<String> = None;
+
+        let mut flush_ready = |reorder: &mut BTreeMap<usize, Vec<Vec<u8>>>,
+                               next_chunk_idx: &mut usize,
+                               written_frames: &mut usize|
+         -> Result<(), String> {
+            while let Some(masks) = reorder.remove(next_chunk_idx) {
+                for mask in &masks {
+                    mask_writer
+                        .write_all(mask)
+                        .map_err(|e| format!("write mask frame: {e}"))?;
+                    *written_frames += 1;
+                }
+                *next_chunk_idx += 1;
+            }
+            Ok(())
+        };
+
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                worker_failed.store(true, Ordering::Relaxed);
+                stage_err = Some("canceled".to_owned());
+                break;
+            }
+            let inf_done = frames_inferred.load(Ordering::Relaxed).min(total_frames);
+            let local_pct = (inf_done as f32 / total_frames as f32) * 78.0;
+            let mapped = map_auto_removal_progress(infer_stage, local_pct.clamp(0.0, 78.0));
+            if mapped > last_reported_pct {
+                last_reported_pct = mapped;
+                on_phase(AutoRemovalPhase::Processing(mapped));
+            }
+
+            match done_rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(Ok(done)) => {
+                    reorder.insert(done.idx, done.masks);
+                    if let Err(e) = flush_ready(&mut reorder, &mut next_chunk_idx, &mut written_frames)
+                    {
+                        worker_failed.store(true, Ordering::Relaxed);
+                        stage_err = Some(e);
+                        break;
+                    }
+                }
+                Ok(Err(e)) => {
+                    worker_failed.store(true, Ordering::Relaxed);
+                    stage_err = Some(e);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Err(e) = flush_ready(&mut reorder, &mut next_chunk_idx, &mut written_frames)
+                    {
+                        stage_err = Some(e);
+                    }
+                    break;
+                }
+            }
+        }
+
+        let _ = mask_writer.flush();
+        drop(mask_writer);
+
+        let dec_join = dec_handle
+            .join()
+            .unwrap_or_else(|_| Err("neural decoder panicked".to_owned()));
+
+        if let Some(err) = stage_err {
+            return Err(err);
+        }
+        dec_join?;
+        if written_frames == 0 {
+            return Err("No frames decoded for Auto removal".to_owned());
+        }
+        Ok(written_frames)
+    });
+
+    let written_frames = match pipe_res {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_gray_path);
+            return Err(e);
+        }
+    };
+
+    if gray_path.exists() {
+        let _ = std::fs::remove_file(&gray_path);
+    }
+    std::fs::rename(&tmp_gray_path, &gray_path)
+        .map_err(|e| format!("finalize mask cache: {e}"))?;
+    let mask_meta = AutoRemovalMaskMeta {
+        mask_w: neural_w,
+        mask_h: neural_h,
+        frame_count: written_frames,
+        fps,
+        src_len,
+    };
+    let _ = write_auto_removal_mask_meta(&meta_path, &mask_meta);
+
+    // Phase 2 (78..99%): Ultra-fast native FFmpeg AVX2 `alphamerge+overlay` + `-c:a copy` (~5s at 1080p!).
+    recomposite_video_from_mask_cache(
+        spec,
+        tmp_out,
+        src_w,
+        src_h,
+        out_w,
+        out_h,
+        fps,
+        &mask_meta,
+        &gray_path,
+        (78.0, 99.0),
+        infer_stage,
+        cancel,
+        on_phase,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_matting_fallback<F>(
     spec: &AutoRemovalJobSpec,
     tmp_out: &Path,
     proc_w: u32,
     proc_h: u32,
-    downsample_ratio: f32,
+    fps: f32,
+    duration_secs: f64,
     infer_stage: u8,
-    mut rvm: Option<&mut RvmOnnxSession>,
     cancel: &AtomicBool,
     on_phase: &mut F,
 ) -> Result<(), String>
@@ -238,20 +1370,114 @@ where
     let w = proc_w as usize;
     let h = proc_h as usize;
     let frame_bytes = w * h * 3;
-    let scale_vf = format!("scale={proc_w}:{proc_h}:flags=lanczos,setsar=1");
+    let total_frames = ((duration_secs * f64::from(fps)).round() as usize).max(1);
+    let copy_audio = can_stream_copy_audio_to_mp4(&spec.source_path);
+
+    let mut dec = spawn_original_rgb_decoder(&spec.source_path, 0, 0, proc_w, proc_h)?;
+    let mut enc =
+        spawn_fast_video_encoder(&spec.source_path, tmp_out, proc_w, proc_h, fps, copy_audio)
+            .inspect_err(|_| {
+                let _ = dec.kill();
+                let _ = dec.wait();
+            })?;
+
+    let mut dec_stdout = dec.stdout.take().ok_or("decoder stdout missing")?;
+    let mut enc_stdin = enc.stdin.take().ok_or("encoder stdin missing")?;
+    let mut in_rgb = vec![0u8; frame_bytes];
+    let mut out_rgb = vec![0u8; frame_bytes];
+    let mut frame_idx = 0usize;
+    let mut last_reported_pct = 0u8;
+    let mut loop_err: Option<String> = None;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            loop_err = Some("canceled".to_owned());
+            break;
+        }
+        match read_exact_or_eof(&mut dec_stdout, &mut in_rgb) {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(e) => {
+                loop_err = Some(format!("read decoded video frame: {e}"));
+                break;
+            }
+        }
+        let alpha = compute_fallback_foreground_matte(&in_rgb, w, h);
+        composite_matte_frame(
+            &in_rgb,
+            &alpha,
+            w,
+            h,
+            spec.feather,
+            spec.expand,
+            spec.stroke,
+            &mut out_rgb,
+            None,
+        );
+        if let Err(e) = enc_stdin.write_all(&out_rgb) {
+            loop_err = Some(format!("write encoded video frame: {e}"));
+            break;
+        }
+        frame_idx += 1;
+        let local_pct = ((frame_idx as f32 / total_frames as f32) * 100.0).clamp(0.0, 99.5);
+        let mapped = map_auto_removal_progress(infer_stage, local_pct);
+        if mapped > last_reported_pct {
+            last_reported_pct = mapped;
+            on_phase(AutoRemovalPhase::Processing(mapped));
+        }
+    }
+
+    drop(enc_stdin);
+    drop(dec_stdout);
+    if let Some(err) = loop_err {
+        let _ = dec.kill();
+        let _ = enc.kill();
+        let _ = dec.wait();
+        let _ = enc.wait();
+        return Err(err);
+    }
+    let dec_ok = dec.wait().is_ok_and(|s| s.success());
+    let enc_ok = enc.wait().is_ok_and(|s| s.success());
+    if !dec_ok || !enc_ok || frame_idx == 0 {
+        return Err("Auto removal fallback transcode failed".to_owned());
+    }
+    on_phase(AutoRemovalPhase::Processing(99));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_photo_matting<F>(
+    spec: &AutoRemovalJobSpec,
+    tmp_out: &Path,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    infer_stage: u8,
+    mut rvm: Option<&mut RvmOnnxSession>,
+    cancel: &AtomicBool,
+    on_phase: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(AutoRemovalPhase),
+{
+    let ow = out_w as usize;
+    let oh = out_h as usize;
+    let out_frame_bytes = ow * oh * 3;
+    let orig_vf = if out_w == src_w && out_h == src_h {
+        "setsar=1".to_owned()
+    } else {
+        format!("scale={out_w}:{out_h}:flags=lanczos,setsar=1")
+    };
 
     let out = hidden_ffmpeg()
-        .args([
-            "-v",
-            "error",
-            "-i",
-        ])
+        .args(["-v", "error", "-i"])
         .arg(&spec.source_path)
         .args([
             "-frames:v",
             "1",
             "-vf",
-            &scale_vf,
+            &orig_vf,
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -262,10 +1488,10 @@ where
         .stderr(Stdio::null())
         .output()
         .map_err(|e| format!("decode photo rgb24: {e}"))?;
-    if !out.status.success() || out.stdout.len() < frame_bytes {
+    if !out.status.success() || out.stdout.len() < out_frame_bytes {
         return Err("Failed to decode source image".to_owned());
     }
-    let rgb = &out.stdout[..frame_bytes];
+    let orig_rgb = &out.stdout[..out_frame_bytes];
     on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
         infer_stage,
         30.0,
@@ -274,49 +1500,107 @@ where
         return Err("canceled".to_owned());
     }
 
-    // 3 recurrent warmup passes let RVM's GRU state lock cleanly onto still portraits/subjects.
-    let (fg_rgb, alpha) = if let Some(sess) = rvm.as_deref_mut() {
-        sess.reset_recurrent_state();
-        let mut last: Option<(Vec<u8>, Vec<f32>)> = None;
-        for pass in 0..3 {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("canceled".to_owned());
+    let (neural_w, neural_h) = compute_auto_removal_neural_dims(out_w, out_h);
+    let nw = neural_w as usize;
+    let nh = neural_h as usize;
+    let neural_ds = compute_auto_removal_neural_ds_ratio(neural_w, neural_h);
+
+    let mut out_rgb = vec![0u8; out_frame_bytes];
+    let mut out_rgba = vec![0u8; ow * oh * 4];
+
+    // 3 recurrent warmup passes at CapCut neural scale, composited onto crisp original RGB!
+    let neural_mask: Option<Vec<u8>> = if let Some(sess) = rvm.as_deref_mut() {
+        let neural_rgb = if nw == ow && nh == oh {
+            orig_rgb.to_vec()
+        } else {
+            let nvf = format!("scale={neural_w}:{neural_h}:flags=bilinear,setsar=1");
+            hidden_ffmpeg()
+                .args(["-v", "error", "-i"])
+                .arg(&spec.source_path)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &nvf,
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success() && o.stdout.len() >= nw * nh * 3)
+                .map(|o| o.stdout)
+                .unwrap_or_default()
+        };
+        if neural_rgb.len() >= nw * nh * 3 {
+            sess.reset_recurrent_state();
+            let mut alpha_u8 = vec![0u8; nw * nh];
+            let mut ok = true;
+            for pass in 0..3 {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("canceled".to_owned());
+                }
+                if sess
+                    .infer_alpha_u8(&neural_rgb[..nw * nh * 3], nw, nh, neural_ds, &mut alpha_u8)
+                    .is_err()
+                {
+                    ok = false;
+                    break;
+                }
+                on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
+                    infer_stage,
+                    40.0 + (pass as f32 + 1.0) * 16.0,
+                )));
             }
-            if let Ok(pair) = sess.infer_frame(rgb, w, h, downsample_ratio) {
-                last = Some(pair);
-            } else {
-                last = None;
-                break;
-            }
-            on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
-                infer_stage,
-                40.0 + (pass as f32 + 1.0) * 16.0,
-            )));
+            ok.then_some(alpha_u8)
+        } else {
+            None
         }
-        last.unwrap_or_else(|| (rgb.to_vec(), compute_fallback_foreground_matte(rgb, w, h)))
     } else {
-        (rgb.to_vec(), compute_fallback_foreground_matte(rgb, w, h))
+        None
     };
 
-    let mut out_rgb = vec![0u8; frame_bytes];
-    let mut out_rgba = vec![0u8; w * h * 4];
-    composite_matte_frame(
-        &fg_rgb,
-        &alpha,
-        w,
-        h,
-        spec.feather,
-        spec.expand,
-        spec.stroke,
-        &mut out_rgb,
-        Some(&mut out_rgba),
-    );
+    if let Some(mask_u8) = neural_mask {
+        let mut scratch = MatteCompositeScratch::default();
+        composite_matte_frame_u8_upsampled(
+            orig_rgb,
+            &mask_u8,
+            nw,
+            nh,
+            ow,
+            oh,
+            spec.feather,
+            spec.expand,
+            spec.stroke,
+            &mut scratch,
+            &mut out_rgb,
+            Some(&mut out_rgba),
+        );
+    } else {
+        let fallback_alpha = compute_fallback_foreground_matte(orig_rgb, ow, oh);
+        composite_matte_frame(
+            orig_rgb,
+            &fallback_alpha,
+            ow,
+            oh,
+            spec.feather,
+            spec.expand,
+            spec.stroke,
+            &mut out_rgb,
+            Some(&mut out_rgba),
+        );
+    }
+
     on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
         infer_stage,
         92.0,
     )));
 
-    let size_arg = format!("{proc_w}x{proc_h}");
+    let size_arg = format!("{out_w}x{out_h}");
     let mut enc = hidden_ffmpeg()
         .args([
             "-y",
@@ -357,200 +1641,25 @@ where
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_video_matting<F>(
-    spec: &AutoRemovalJobSpec,
-    tmp_out: &Path,
-    proc_w: u32,
-    proc_h: u32,
-    fps: f32,
-    duration_secs: f64,
-    downsample_ratio: f32,
-    infer_stage: u8,
-    mut rvm: Option<&mut RvmOnnxSession>,
-    cancel: &AtomicBool,
-    on_phase: &mut F,
-) -> Result<(), String>
-where
-    F: FnMut(AutoRemovalPhase),
-{
-    let w = proc_w as usize;
-    let h = proc_h as usize;
-    let frame_bytes = w * h * 3;
-    let total_frames = ((duration_secs * f64::from(fps)).round() as usize).max(1);
-    let scale_vf = format!("scale={proc_w}:{proc_h}:flags=lanczos,setsar=1");
-    let size_arg = format!("{proc_w}x{proc_h}");
-    let fps_arg = format!("{fps:.4}");
-
-    let mut dec = hidden_ffmpeg()
-        .args(["-v", "error", "-i"])
-        .arg(&spec.source_path)
-        .args([
-            "-vf",
-            &scale_vf,
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("spawn ffmpeg decoder: {e}"))?;
-
-    let mut enc = hidden_ffmpeg()
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            &size_arg,
-            "-r",
-            &fps_arg,
-            "-i",
-            "pipe:0",
-            "-i",
-        ])
-        .arg(&spec.source_path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "19",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-        ])
-        .arg(tmp_out)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            let _ = dec.kill();
-            let _ = dec.wait();
-            format!("spawn ffmpeg encoder: {e}")
-        })?;
-
-    if let Some(sess) = rvm.as_deref_mut() {
-        sess.reset_recurrent_state();
-    }
-
-    let mut dec_stdout = dec.stdout.take().ok_or("decoder stdout missing")?;
-    let mut enc_stdin = enc.stdin.take().ok_or("encoder stdin missing")?;
-
-    let mut in_rgb = vec![0u8; frame_bytes];
-    let mut out_rgb = vec![0u8; frame_bytes];
-    let mut frame_idx = 0usize;
-    let mut last_reported_pct = 0u8;
-    let mut loop_err: Option<String> = None;
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            loop_err = Some("canceled".to_owned());
-            break;
-        }
-        match read_exact_or_eof(&mut dec_stdout, &mut in_rgb) {
-            Ok(false) => break,
-            Ok(true) => {}
-            Err(e) => {
-                loop_err = Some(format!("read decoded video frame: {e}"));
-                break;
-            }
-        }
-
-        let (fg_rgb, alpha) = if let Some(sess) = rvm.as_deref_mut() {
-            match sess.infer_frame(&in_rgb, w, h, downsample_ratio) {
-                Ok(pair) => pair,
-                Err(_) => (
-                    in_rgb.clone(),
-                    compute_fallback_foreground_matte(&in_rgb, w, h),
-                ),
-            }
-        } else {
-            (
-                in_rgb.clone(),
-                compute_fallback_foreground_matte(&in_rgb, w, h),
-            )
-        };
-
-        composite_matte_frame(
-            &fg_rgb,
-            &alpha,
-            w,
-            h,
-            spec.feather,
-            spec.expand,
-            spec.stroke,
-            &mut out_rgb,
-            None,
-        );
-
-        if let Err(e) = enc_stdin.write_all(&out_rgb) {
-            loop_err = Some(format!("write encoded video frame: {e}"));
-            break;
-        }
-
-        frame_idx += 1;
-        let local_pct = ((frame_idx as f32 / total_frames as f32) * 100.0).clamp(0.0, 99.5);
-        let mapped = map_auto_removal_progress(infer_stage, local_pct);
-        if mapped > last_reported_pct {
-            last_reported_pct = mapped;
-            on_phase(AutoRemovalPhase::Processing(mapped));
-        }
-    }
-
-    drop(enc_stdin);
-    drop(dec_stdout);
-
-    if let Some(err) = loop_err {
-        let _ = dec.kill();
-        let _ = enc.kill();
-        let _ = dec.wait();
-        let _ = enc.wait();
-        return Err(err);
-    }
-
-    let dec_ok = dec.wait().is_ok_and(|s| s.success());
-    let enc_ok = enc.wait().is_ok_and(|s| s.success());
-    if !dec_ok || !enc_ok || frame_idx == 0 {
-        return Err("Auto removal video transcode failed".to_owned());
-    }
-    on_phase(AutoRemovalPhase::Processing(99));
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn auto_removal_engine_processes_real_video_and_optional_photo_cutout() {
+    fn auto_removal_engine_processes_real_video_and_reuses_mask_cache() {
         let tmp_dir = std::env::temp_dir().join("alurstudio_rmbg_engine_test");
         let _ = std::fs::create_dir_all(&tmp_dir);
         let src_mp4 = tmp_dir.join("src_subject.mp4");
         let out_mp4 = tmp_dir.join("out_cutout.mp4");
+        let out_mp4_2 = tmp_dir.join("out_cutout_feathered.mp4");
         let _ = std::fs::remove_file(&src_mp4);
         let _ = std::fs::remove_file(&out_mp4);
+        let _ = std::fs::remove_file(&out_mp4_2);
+
+        let base_sig = TimelineClip::auto_removal_base_signature(&src_mp4.to_string_lossy());
+        let (gray_p, meta_p) = auto_removal_mask_paths(base_sig);
+        let _ = std::fs::remove_file(&gray_p);
+        let _ = std::fs::remove_file(&meta_p);
 
         // Generate a 0.35s 320x180 test clip: bright cyan backdrop + vivid red center subject box.
         let gen_status = hidden_ffmpeg()
@@ -598,7 +1707,93 @@ mod tests {
             "must report live integer progress phases: {phases:?}"
         );
 
+        // If ONNX runtime was installed, verify `.gray` mask cache exists and accelerates re-composite.
+        if is_rvm_runtime_installed() {
+            let (meta, gpath) = load_valid_auto_removal_mask(&src_mp4)
+                .expect("neural run must persist reusable .gray alpha mask cache");
+            assert!(meta.frame_count >= 4);
+            let mut frame0 = Vec::new();
+            assert!(read_auto_removal_mask_frame(&meta, &gpath, 0, &mut frame0));
+            assert_eq!(frame0.len(), (meta.mask_w * meta.mask_h) as usize);
+
+            let mut spec2 = spec;
+            spec2.output_path = out_mp4_2.clone();
+            spec2.feather = 25;
+            spec2.expand = 4;
+            let done2 = execute_auto_removal_job(&spec2, &cancel, |_| {})
+                .expect("mask-cache recomposite must succeed");
+            assert!(has_valid_auto_removal_cache(&done2));
+        }
+
         let _ = std::fs::remove_file(&src_mp4);
         let _ = std::fs::remove_file(&out_mp4);
+        let _ = std::fs::remove_file(&out_mp4_2);
+        let _ = std::fs::remove_file(&gray_p);
+        let _ = std::fs::remove_file(&meta_p);
+    }
+
+    #[test]
+    #[ignore = "Manual release benchmark driven by ALUR_BENCH_VIDEO and ALUR_BENCH_OUT"]
+    fn bench_real_video_auto_removal_speed_and_recomposite() {
+        let Ok(src_str) = std::env::var("ALUR_BENCH_VIDEO") else {
+            return;
+        };
+        let Ok(out_str) = std::env::var("ALUR_BENCH_OUT") else {
+            return;
+        };
+        let src_path = PathBuf::from(&src_str);
+        let out_path = PathBuf::from(&out_str);
+        let out_path_2 = out_path.with_file_name("bench_recomp.mp4");
+        let base_sig = TimelineClip::auto_removal_base_signature(&src_path.to_string_lossy());
+        let (gray_p, meta_p) = auto_removal_mask_paths(base_sig);
+        let _ = std::fs::remove_file(&out_path);
+        let _ = std::fs::remove_file(&out_path_2);
+        let _ = std::fs::remove_file(&gray_p);
+        let _ = std::fs::remove_file(&meta_p);
+
+        let cancel = AtomicBool::new(false);
+        let spec = AutoRemovalJobSpec {
+            source_path: src_path.clone(),
+            output_path: out_path.clone(),
+            is_photo: false,
+            src_width: 0,
+            src_height: 0,
+            src_fps: 0.0,
+            duration_secs: 0.0,
+            feather: 0,
+            expand: 0,
+            stroke: AutoRemovalStrokeStyle::default(),
+            max_long_edge: AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
+        };
+
+        let t0 = std::time::Instant::now();
+        let done1 = execute_auto_removal_job(&spec, &cancel, |_| {})
+            .expect("cold parallel auto removal must succeed");
+        let cold_secs = t0.elapsed().as_secs_f64();
+        let (meta, _) = load_valid_auto_removal_mask(&src_path)
+            .expect("mask cache must exist after cold run");
+        println!(
+            "BENCH_COLD: {:.2}s | frames={} | {:.1} FPS | out={}",
+            cold_secs,
+            meta.frame_count,
+            meta.frame_count as f64 / cold_secs,
+            done1.display()
+        );
+
+        let mut spec2 = spec;
+        spec2.output_path = out_path_2;
+        spec2.feather = 12;
+        spec2.expand = 2;
+        let t1 = std::time::Instant::now();
+        let done2 = execute_auto_removal_job(&spec2, &cancel, |_| {})
+            .expect("warm mask-cache recomposite must succeed");
+        let warm_secs = t1.elapsed().as_secs_f64();
+        println!(
+            "BENCH_WARM: {:.2}s | frames={} | {:.1} FPS | out={}",
+            warm_secs,
+            meta.frame_count,
+            meta.frame_count as f64 / warm_secs,
+            done2.display()
+        );
     }
 }

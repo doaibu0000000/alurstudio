@@ -363,6 +363,134 @@ pub(super) fn resolve_blended_clip_texture(
     }
 }
 
+/// Applies the cached `.gray` neural alpha mask onto a premultiplied `Auto removal` video frame
+/// in the Player so cutouts over lower tracks or `Canvas` backdrops render with true alpha
+/// transparency (matching CapCut's compositing pipeline).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_auto_removal_alpha_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip: &TimelineClip,
+    asset_path: &str,
+    src_img: &egui::ColorImage,
+    frame_sig: u64,
+    src_time: f64,
+) -> Option<egui::TextureId> {
+    let entry = ui_state
+        .auto_removal_mask_cache
+        .entry(asset_path.to_owned())
+        .or_insert_with(|| {
+            super::auto_removal_engine::load_valid_auto_removal_mask(std::path::Path::new(
+                asset_path,
+            ))
+        })
+        .clone();
+    let (meta, gray_path) = entry?;
+    let frame_idx = (src_time.max(0.0) * f64::from(meta.fps)).round() as usize;
+    let key = frame_sig
+        ^ (frame_idx as u64).rotate_left(17)
+        ^ (u64::from(clip.quick_tools.auto_removal_feather) << 8)
+        ^ u64::from(clip.quick_tools.auto_removal_expand as u8);
+    if let Some((cached_key, tex)) = ui_state.auto_removal_alpha_textures.get(&clip.id)
+        && *cached_key == key
+    {
+        return Some(tex.id());
+    }
+
+    let mut mask_buf = Vec::new();
+    if !super::auto_removal_engine::read_auto_removal_mask_frame(
+        &meta,
+        &gray_path,
+        frame_idx,
+        &mut mask_buf,
+    ) {
+        return None;
+    }
+
+    let sw = src_img.resolution()[0].max(1);
+    let sh = src_img.resolution()[1].max(1);
+    let mw = meta.mask_w as usize;
+    let mh = meta.mask_h as usize;
+    let src_px = src_img.pixels();
+    let mut out_pixels = Vec::with_capacity(sw * sh);
+    let scale_x = if sw > 1 {
+        ((mw.saturating_sub(1)) as f64) / ((sw - 1) as f64)
+    } else {
+        0.0
+    };
+    let scale_y = if sh > 1 {
+        ((mh.saturating_sub(1)) as f64) / ((sh - 1) as f64)
+    } else {
+        0.0
+    };
+    let mut x0s = Vec::with_capacity(sw);
+    let mut x1s = Vec::with_capacity(sw);
+    let mut wxs = Vec::with_capacity(sw);
+    for x in 0..sw {
+        let fx = (x as f64) * scale_x;
+        let x0 = (fx.floor() as usize).min(mw - 1);
+        let x1 = (x0 + 1).min(mw - 1);
+        let wx = (((fx - x0 as f64) * 256.0 + 0.5) as u32).min(256);
+        x0s.push(x0);
+        x1s.push(x1);
+        wxs.push(wx);
+    }
+
+    for y in 0..sh {
+        let fy = (y as f64) * scale_y;
+        let y0 = (fy.floor() as usize).min(mh - 1);
+        let y1 = (y0 + 1).min(mh - 1);
+        let wy = (((fy - y0 as f64) * 256.0 + 0.5) as u32).min(256);
+        let iwy = 256 - wy;
+        let r0 = y0 * mw;
+        let r1 = y1 * mw;
+        let src_row = y * sw;
+        for x in 0..sw {
+            let x0 = x0s[x];
+            let x1 = x1s[x];
+            let wx = wxs[x];
+            let iwx = 256 - wx;
+            let top = u32::from(mask_buf[r0 + x0]) * iwx + u32::from(mask_buf[r0 + x1]) * wx;
+            let bot = u32::from(mask_buf[r1 + x0]) * iwx + u32::from(mask_buf[r1 + x1]) * wx;
+            let mut a = ((top * iwy + bot * wy + 32768) >> 16).min(255) as u8;
+            let sp = src_px[src_row + x];
+            // Preserve visible outer Stroke pixels that extend beyond the raw neural matte.
+            let max_rgb = sp.r().max(sp.g()).max(sp.b());
+            if a == 0 && max_rgb > 18 {
+                a = max_rgb;
+            }
+            out_pixels.push(Color32::from_rgba_premultiplied(
+                sp.r().min(a),
+                sp.g().min(a),
+                sp.b().min(a),
+                a,
+            ));
+        }
+    }
+
+    let img = egui::ColorImage::new([sw, sh], out_pixels);
+    let id = match ui_state.auto_removal_alpha_textures.get_mut(&clip.id) {
+        Some((ckey, tex)) => {
+            *ckey = key;
+            tex.set(img, egui::TextureOptions::LINEAR);
+            tex.id()
+        }
+        None => {
+            let tex = ctx.load_texture(
+                format!("ed_rmbg_alpha_{}", clip.id),
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = tex.id();
+            ui_state
+                .auto_removal_alpha_textures
+                .insert(clip.id, (key, tex));
+            id
+        }
+    };
+    Some(id)
+}
+
 /// Paints real keyframed `Video > Basic > Relight` radial/directional lights over `eff_draw_rect`.
 pub(super) fn paint_clip_relight_overlay(
     ui: &egui::Ui,
