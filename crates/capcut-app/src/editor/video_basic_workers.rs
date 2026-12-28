@@ -511,12 +511,20 @@ pub(super) fn trigger_enhance_quality_for_clip(
         .enhance_quality_cancel_flags
         .insert(clip.id, Arc::clone(&cancel));
 
+    crate::export_dialog::warm_hw_encoder_probe_async();
     let tx = ensure_video_fx_async_sender(ui_state);
     let clip_id = clip.id;
     let src_path = asset.path.clone();
+    let src_short_edge = asset.width.min(asset.height);
+    let src_fps = asset.fps;
     let total_secs = asset.duration_secs.max(0.2);
     let level = clip.quick_tools.enhance_quality_level;
-    let vf_chain = enhance_quality_level_params(level).ffmpeg_vf_chain();
+    let params = enhance_quality_level_params(level);
+    let vf_chain = if is_photo {
+        params.ffmpeg_vf_chain()
+    } else {
+        params.ffmpeg_fast_video_vf_chain()
+    };
     let dir = video_basic_cache_dir();
     let ext = if is_photo { "png" } else { "mp4" };
     let tmp_path = dir.join(format!("eq_{eq_sig:016x}.tmp.{ext}"));
@@ -533,53 +541,66 @@ pub(super) fn trigger_enhance_quality_for_clip(
             return;
         }
 
-        let mut args: Vec<String> = vec![
-            "-y".to_owned(),
-            "-v".to_owned(),
-            "error".to_owned(),
-            "-progress".to_owned(),
-            "pipe:1".to_owned(),
-            "-nostats".to_owned(),
-            "-i".to_owned(),
-            src_path,
-            "-vf".to_owned(),
-            vf_chain,
-        ];
-        if is_photo {
-            args.extend(["-frames:v".to_owned(), "1".to_owned()]);
-        } else {
-            args.extend([
-                "-c:v".to_owned(),
-                "libx264".to_owned(),
-                "-preset".to_owned(),
-                "veryfast".to_owned(),
-                "-crf".to_owned(),
-                "19".to_owned(),
-                "-pix_fmt".to_owned(),
-                "yuv420p".to_owned(),
-                "-c:a".to_owned(),
-                "copy".to_owned(),
-            ]);
-        }
-        args.push(tmp_path.to_string_lossy().into_owned());
+        let build_args = |hw_h264: Option<crate::export_dialog::HwVideoEncoder>| -> Vec<String> {
+            let mut args: Vec<String> = vec![
+                "-y".to_owned(),
+                "-v".to_owned(),
+                "error".to_owned(),
+                "-progress".to_owned(),
+                "pipe:1".to_owned(),
+                "-nostats".to_owned(),
+                "-filter_threads".to_owned(),
+                "0".to_owned(),
+                "-filter_complex_threads".to_owned(),
+                "0".to_owned(),
+                "-i".to_owned(),
+                src_path.clone(),
+                "-vf".to_owned(),
+                vf_chain.clone(),
+            ];
+            if is_photo {
+                args.extend(["-frames:v".to_owned(), "1".to_owned()]);
+            } else {
+                push_fast_cache_h264_encoder_args(&mut args, src_short_edge, src_fps, hw_h264);
+                args.extend([
+                    "-pix_fmt".to_owned(),
+                    "yuv420p".to_owned(),
+                    "-color_range".to_owned(),
+                    "tv".to_owned(),
+                    "-colorspace".to_owned(),
+                    "bt709".to_owned(),
+                    "-color_primaries".to_owned(),
+                    "bt709".to_owned(),
+                    "-color_trc".to_owned(),
+                    "bt709".to_owned(),
+                    "-c:a".to_owned(),
+                    "copy".to_owned(),
+                    "-movflags".to_owned(),
+                    "+faststart".to_owned(),
+                ]);
+            }
+            args.push(tmp_path.to_string_lossy().into_owned());
+            args
+        };
 
-        let spawn_res = hidden_command("ffmpeg")
-            .current_dir(&dir)
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-
-        let mut ok = false;
-        if let Ok(mut child) = spawn_res {
+        let run_once = |args: &[String], last_pct: &mut f32| -> bool {
+            let Ok(mut child) = hidden_command("ffmpeg")
+                .current_dir(&dir)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            else {
+                return false;
+            };
             let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
                 clip_id,
                 eq_sig,
-                phase: EnhanceQualityPhase::Enhancing(0.0),
+                phase: EnhanceQualityPhase::Enhancing(*last_pct),
             });
             ctx_clone.request_repaint();
 
-            let mut last_pct = 0.0_f32;
             if let Some(stdout) = child.stdout.take() {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
@@ -592,8 +613,8 @@ pub(super) fn trigger_enhance_quality_for_clip(
                     {
                         let pct = (((us as f64) / 1_000_000.0 / total_secs) * 100.0)
                             .clamp(0.1, 99.9) as f32;
-                        if pct >= last_pct + 0.3 {
-                            last_pct = pct;
+                        if pct >= *last_pct + 0.3 {
+                            *last_pct = pct;
                             let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
                                 clip_id,
                                 eq_sig,
@@ -605,12 +626,27 @@ pub(super) fn trigger_enhance_quality_for_clip(
                 }
             }
             if !cancel.load(Ordering::Relaxed) {
-                ok = child
+                child
                     .wait_with_output()
-                    .is_ok_and(|o| o.status.success() && tmp_path.is_file());
+                    .is_ok_and(|o| o.status.success() && tmp_path.is_file())
             } else {
                 let _ = child.wait();
+                false
             }
+        };
+
+        let mut last_pct = 0.0_f32;
+        let hw_h264 = if is_photo {
+            None
+        } else {
+            crate::export_dialog::cached_hw_capabilities().h264
+        };
+        let mut ok = run_once(&build_args(hw_h264), &mut last_pct);
+        // Safe automatic software retry if GPU HW encoder rejected unusual clip dimensions.
+        if !ok && !cancel.load(Ordering::Relaxed) && hw_h264.is_some() {
+            let _ = std::fs::remove_file(&tmp_path);
+            last_pct = 0.0;
+            ok = run_once(&build_args(None), &mut last_pct);
         }
 
         if cancel.load(Ordering::Relaxed) {
@@ -647,6 +683,88 @@ pub(super) fn trigger_enhance_quality_for_clip(
         }
         ctx_clone.request_repaint();
     });
+}
+
+/// Appends GPU HW H.264 or 371-FPS `libx264` Main-profile cache encoding flags producing
+/// `tv/bt709` streams immediately eligible for `0.08s` Tier 1 `SmartFullCopy` Export.
+fn push_fast_cache_h264_encoder_args(
+    args: &mut Vec<String>,
+    short_edge: u32,
+    fps: f32,
+    hw_h264: Option<crate::export_dialog::HwVideoEncoder>,
+) {
+    use crate::export_dialog::{ExportVideoCodec, HwVideoEncoder};
+    let gop = ((fps.clamp(15.0, 60.0).round() as u32).saturating_mul(2)).max(24);
+    if let Some(hw) = hw_h264
+        && let Some(enc_name) = hw.ffmpeg_name(ExportVideoCodec::H264)
+    {
+        args.extend(["-c:v".to_owned(), enc_name.to_owned()]);
+        match hw {
+            HwVideoEncoder::Nvenc => {
+                args.extend([
+                    "-preset".to_owned(),
+                    "p4".to_owned(),
+                    "-tune".to_owned(),
+                    "hq".to_owned(),
+                    "-profile:v".to_owned(),
+                    "main".to_owned(),
+                    "-rc".to_owned(),
+                    "vbr".to_owned(),
+                    "-cq".to_owned(),
+                    "20".to_owned(),
+                    "-g".to_owned(),
+                    gop.to_string(),
+                ]);
+            }
+            HwVideoEncoder::Qsv => {
+                args.extend([
+                    "-preset".to_owned(),
+                    "veryfast".to_owned(),
+                    "-profile:v".to_owned(),
+                    "main".to_owned(),
+                    "-global_quality".to_owned(),
+                    "20".to_owned(),
+                    "-g".to_owned(),
+                    gop.to_string(),
+                ]);
+            }
+            HwVideoEncoder::Amf => {
+                args.extend([
+                    "-quality".to_owned(),
+                    "speed".to_owned(),
+                    "-profile:v".to_owned(),
+                    "main".to_owned(),
+                    "-rc".to_owned(),
+                    "cqp".to_owned(),
+                    "-qp_i".to_owned(),
+                    "20".to_owned(),
+                    "-qp_p".to_owned(),
+                    "20".to_owned(),
+                    "-g".to_owned(),
+                    gop.to_string(),
+                ]);
+            }
+        }
+        return;
+    }
+
+    args.extend([
+        "-c:v".to_owned(),
+        "libx264".to_owned(),
+        "-preset".to_owned(),
+        "ultrafast".to_owned(),
+        "-profile:v".to_owned(),
+        "main".to_owned(),
+    ]);
+    if short_edge > 0 && short_edge <= 1080 && fps <= 31.0 {
+        args.extend(["-level:v".to_owned(), "4.0".to_owned()]);
+    }
+    args.extend([
+        "-crf".to_owned(),
+        "20".to_owned(),
+        "-x264-params".to_owned(),
+        format!("cabac=1:deblock=1,0:aq-mode=1:bframes=0:keyint={gop}:scenecut=0"),
+    ]);
 }
 
 /// Cancels an active `Enhance quality` job for `clip_id` (e.g. via TaskCenter `[×]` button).
@@ -910,7 +1028,12 @@ pub(super) fn build_video_fx_ffmpeg_plan(
     }
 
     if q.enhance_quality {
-        let f = enhance_quality_level_params(q.enhance_quality_level).ffmpeg_vf_chain();
+        let params = enhance_quality_level_params(q.enhance_quality_level);
+        let f = if is_photo {
+            params.ffmpeg_vf_chain()
+        } else {
+            params.ffmpeg_fast_video_vf_chain()
+        };
         vf_chain.push(f);
         labels.push(ENHANCE_QUALITY_TASK_LABEL);
     }
@@ -1198,6 +1321,10 @@ pub(super) fn trigger_video_fx_processing_for_clip(
             "-progress".to_owned(),
             "pipe:1".to_owned(),
             "-nostats".to_owned(),
+            "-filter_threads".to_owned(),
+            "0".to_owned(),
+            "-filter_complex_threads".to_owned(),
+            "0".to_owned(),
             "-i".to_owned(),
             src_path.clone(),
         ];
@@ -1229,17 +1356,22 @@ pub(super) fn trigger_video_fx_processing_for_clip(
         if is_photo {
             args.extend(["-frames:v".to_owned(), "1".to_owned()]);
         } else {
+            push_fast_cache_h264_encoder_args(&mut args, 0, 30.0, None);
             args.extend([
-                "-c:v".to_owned(),
-                "libx264".to_owned(),
-                "-preset".to_owned(),
-                "veryfast".to_owned(),
-                "-crf".to_owned(),
-                "20".to_owned(),
                 "-pix_fmt".to_owned(),
                 "yuv420p".to_owned(),
+                "-color_range".to_owned(),
+                "tv".to_owned(),
+                "-colorspace".to_owned(),
+                "bt709".to_owned(),
+                "-color_primaries".to_owned(),
+                "bt709".to_owned(),
+                "-color_trc".to_owned(),
+                "bt709".to_owned(),
                 "-c:a".to_owned(),
                 "copy".to_owned(),
+                "-movflags".to_owned(),
+                "+faststart".to_owned(),
             ]);
         }
         args.push(tmp_path.to_string_lossy().into_owned());

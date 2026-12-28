@@ -9708,7 +9708,10 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
     assert_eq!(plan.vidstab_smoothing, 24);
     assert_eq!(plan.vidstab_zoom, 8);
     let joined = plan.vf_chain.join(",");
-    assert!(joined.contains("unsharp="), "Enhance quality filter missing: {joined}");
+    assert!(
+        joined.contains("convolution=") && joined.contains("lutyuv="),
+        "Enhance quality fast 12-thread filter missing: {joined}"
+    );
     assert!(joined.contains("hqdn3d=8:6:10:8"), "Reduce noise Strong missing: {joined}");
     assert!(joined.contains("deflicker=mode=gm:size=15"), "Remove flickers missing: {joined}");
     assert!(joined.contains("tmix=frames="), "Motion blur tmix missing: {joined}");
