@@ -565,6 +565,7 @@ enum TaskCenterCancelTarget {
     Stabilize(u64),
     EnhanceQuality(u64),
     AutoRemoval(u64),
+    CustomRemoval(u64),
     EnhanceVoice(u64),
     IsolateVoice(u64),
     AudioTranslator(u64),
@@ -880,6 +881,9 @@ fn show_player_task_center_header(
                             TaskCenterCancelTarget::AutoRemoval(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_auto_removal", cid))
                             }
+                            TaskCenterCancelTarget::CustomRemoval(cid) => {
+                                egui::Id::NULL.with(("ed_tc_cancel_custom_removal", cid))
+                            }
                             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                                 egui::Id::NULL.with(("ed_tc_cancel_enhance_voice", cid))
                             }
@@ -971,6 +975,9 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::AutoRemoval(cid) => {
                 cancel_auto_removal_for_clip(cid, state, ui_state, now);
             }
+            TaskCenterCancelTarget::CustomRemoval(cid) => {
+                cancel_custom_removal_for_clip(cid, ui_state, now, true);
+            }
             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                 super::enhance_voice_worker::cancel_enhance_voice_for_clip(cid, state, ui_state);
             }
@@ -984,6 +991,7 @@ fn show_player_task_center_header(
         if ui_state.stabilize_progress_pct.is_empty()
             && ui_state.enhance_quality_progress.is_empty()
             && ui_state.auto_removal_progress.is_empty()
+            && ui_state.custom_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
             && ui_state.enhance_voice_progress.is_empty()
             && ui_state.isolate_voice_progress.is_empty()
@@ -1056,6 +1064,18 @@ pub(super) fn show_player_panel(
                 name: ::timeline::AUTO_REMOVAL_TASK_LABEL.to_owned(),
                 pct: phase.progress_pct(),
                 desc: ::timeline::format_auto_removal_task_desc(phase),
+            });
+        }
+    }
+    let mut crmbg_ids: Vec<u64> = ui_state.custom_removal_progress.keys().copied().collect();
+    crmbg_ids.sort_unstable();
+    for cid in crmbg_ids {
+        if let Some(&phase) = ui_state.custom_removal_progress.get(&cid) {
+            tc_tasks.push(TaskCenterRunningEntry {
+                cancel: Some(TaskCenterCancelTarget::CustomRemoval(cid)),
+                name: ::timeline::CUSTOM_REMOVAL_TASK_LABEL.to_owned(),
+                pct: phase.progress_pct(),
+                desc: ::timeline::format_custom_removal_task_desc(phase),
             });
         }
     }
@@ -1564,6 +1584,7 @@ pub(super) fn show_player_panel(
                 canvas_h,
                 display_timeline_sample_secs,
                 state,
+                ui_state,
                 cleartype_text,
             );
 
@@ -6127,9 +6148,37 @@ fn paint_timeline_composited_layers(
             }
         }
 
+        let custom_rmbg_sig = (clip.meta.basic_fx.custom_removal_enabled
+            && clip.meta.basic_fx.custom_removal_applied
+            && !clip.meta.basic_fx.custom_removal_strokes.is_empty())
+            .then(|| clip.custom_removal_mask_signature(&asset.path));
+        if let Some(csig) = custom_rmbg_sig
+            && asset.kind == MediaAssetKind::Photo
+            && !ui_state
+                .custom_removal_photo_textures
+                .contains_key(&(clip.id, csig))
+        {
+            let png_path = super::custom_removal_engine::custom_removal_photo_path(csig);
+            if super::auto_removal_engine::has_valid_auto_removal_cache(&png_path) {
+                load_custom_removal_photo_texture(ui.ctx(), ui_state, clip.id, csig, &png_path);
+            }
+        }
         let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
-            rmbg_sig
-                .and_then(|s| ui_state.auto_removal_photo_textures.get(&(clip.id, s)).cloned())
+            custom_rmbg_sig
+                .and_then(|s| {
+                    ui_state
+                        .custom_removal_photo_textures
+                        .get(&(clip.id, s))
+                        .cloned()
+                })
+                .or_else(|| {
+                    rmbg_sig.and_then(|s| {
+                        ui_state
+                            .auto_removal_photo_textures
+                            .get(&(clip.id, s))
+                            .cloned()
+                    })
+                })
                 .or_else(|| {
                     fx_sig.and_then(|s| ui_state.video_fx_photo_textures.get(&(clip.id, s)).cloned())
                 })
@@ -6254,6 +6303,8 @@ fn paint_timeline_composited_layers(
             if let Some(ref tex) = preview_tex {
                 let has_visible_canvas = clip.meta.basic_fx.canvas_enabled
                     && clip.meta.basic_fx.canvas_mode_idx > 0;
+                let needs_custom_rmbg_alpha = custom_rmbg_sig.is_some()
+                    && asset.kind == MediaAssetKind::Video;
                 let needs_rmbg_alpha = clip.quick_tools.auto_removal
                     && asset.kind == MediaAssetKind::Video
                     && using_processed
@@ -6273,6 +6324,22 @@ fn paint_timeline_composited_layers(
                         fgen,
                     );
                     (blended_id, Color32::WHITE)
+                } else if needs_custom_rmbg_alpha
+                    && let Some((fgen, ref src_ci)) = cur_layer_img
+                    && let Some(alpha_id) = resolve_custom_removal_alpha_texture(
+                        ui.ctx(),
+                        ui_state,
+                        clip,
+                        &asset.path,
+                        src_ci,
+                        fgen,
+                        src_time,
+                    )
+                {
+                    (
+                        alpha_id,
+                        Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
+                    )
                 } else if needs_rmbg_alpha
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                     && let Some(alpha_id) = resolve_auto_removal_alpha_texture(

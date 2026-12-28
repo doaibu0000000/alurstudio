@@ -51,6 +51,7 @@ pub fn show_video_inspector_panel(
     stabilize_progress_pct: Option<f32>,
     enhance_quality_phase: Option<::timeline::EnhanceQualityPhase>,
     auto_removal_phase: Option<::timeline::AutoRemovalPhase>,
+    custom_removal_phase: Option<::timeline::AutoRemovalPhase>,
     normalize_loudness_progress: Option<u8>,
     enhance_voice_progress: Option<f32>,
     isolate_voice_progress: Option<f32>,
@@ -442,14 +443,10 @@ pub fn show_video_inspector_panel(
                     &mut feedback,
                 );
             }
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
-                CornerRadius::ZERO,
-                Color32::from_rgb(0x37, 0x37, 0x37),
-            );
-            render_custom_removal_section(
+            let custom_checked = render_custom_removal_section(
                 ui,
                 state,
+                custom_removal_phase,
                 scroll_rect,
                 left_x,
                 right_x,
@@ -461,6 +458,26 @@ pub fn show_video_inspector_panel(
                 uv,
                 &mut feedback,
             );
+            let custom_applied = state
+                .selected_timeline_clip()
+                .is_some_and(|c| c.meta.basic_fx.custom_removal_applied);
+            if custom_checked && custom_applied && custom_removal_phase.is_none() {
+                y -= 4.0;
+                render_remove_bg_stroke_section(
+                    ui,
+                    state,
+                    scroll_rect,
+                    left_x,
+                    right_x,
+                    content_w,
+                    &mut y,
+                    panel_bg,
+                    editor_icons,
+                    cleartype_text,
+                    uv,
+                    &mut feedback,
+                );
+            }
             render_chroma_key_section(
                 ui,
                 state,

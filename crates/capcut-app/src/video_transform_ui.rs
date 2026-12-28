@@ -44,6 +44,12 @@ pub enum VideoBasicAction {
     ToggleAutoRemoval(bool),
     /// `Video > Remove BG > Stroke` checkbox / preset / slider changed while `Auto removal` is ON.
     RefreshAutoRemovalStroke,
+    /// `Video > Remove BG > Custom removal` checkbox toggled ON/OFF (`VideoMattingSettingSubView.qml`).
+    ToggleCustomRemoval(bool),
+    /// `Video > Remove BG > Custom removal > Apply` clicked (launches zero-reencode mask propagation).
+    ApplyCustomRemoval,
+    /// `Video > Remove BG > Custom removal` Reset (`↺`) clicked (clears strokes/mask & cancels job).
+    ResetCustomRemoval,
     /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
     RunAiRemove,
     /// `AI expand` -> `✦ Generate` clicked (local aspect canvas expansion).

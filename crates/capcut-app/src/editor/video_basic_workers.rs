@@ -26,6 +26,8 @@ use ::timeline::{parse_relight_presets_json, serialize_relight_presets_json};
 use ::timeline::{
     AUTO_REMOVAL_CANCELED_TOAST, AUTO_REMOVAL_COMPLETED_TOAST, AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
     AUTO_REMOVAL_FAILED_TOAST, AUTO_REMOVAL_TASK_LABEL, AutoRemovalPhase, AutoRemovalStrokeStyle,
+    CUSTOM_REMOVAL_CANCELED_TOAST, CUSTOM_REMOVAL_COMPLETED_TOAST,
+    CUSTOM_REMOVAL_EMPTY_STROKE_TOAST, CUSTOM_REMOVAL_FAILED_TOAST, CUSTOM_REMOVAL_TASK_LABEL,
     ENHANCE_QUALITY_APPLIED_TOAST, ENHANCE_QUALITY_CANCELED_TOAST, ENHANCE_QUALITY_FAILED_TOAST,
     ENHANCE_QUALITY_TASK_LABEL, EnhanceQualityPhase, RelightPresetRecord, STABILIZE_SWITCHED_TOAST,
     StabilizeTrajectory, TimelineClip, analyze_saliency_centers_luma,
@@ -103,6 +105,21 @@ pub enum VideoFxAsyncEvent {
     AutoRemovalFailed {
         clip_id: u64,
         rmbg_sig: u64,
+        message: String,
+    },
+    CustomRemovalPhaseChanged {
+        clip_id: u64,
+        mask_sig: u64,
+        phase: AutoRemovalPhase,
+    },
+    CustomRemovalReady {
+        clip_id: u64,
+        mask_sig: u64,
+        output: super::custom_removal_engine::CustomRemovalJobOutput,
+    },
+    CustomRemovalFailed {
+        clip_id: u64,
+        mask_sig: u64,
         message: String,
     },
     AutoReframeDone {
@@ -936,6 +953,189 @@ pub(super) fn cancel_auto_removal_for_clip(
     ui_state.timeline_still_key = None;
     ui_state.timeline_seek_dirty = true;
     ui_state.show_timeline_toast(AUTO_REMOVAL_CANCELED_TOAST, now);
+}
+
+/// Loads a cached RGBA cutout `.png` photo into `ui_state.custom_removal_photo_textures`.
+pub(super) fn load_custom_removal_photo_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    mask_sig: u64,
+    path: &Path,
+) {
+    if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let tex = ctx.load_texture(
+            format!("ed_crmbg_photo_{clip_id}_{mask_sig:016x}"),
+            color_img,
+            egui::TextureOptions::LINEAR,
+        );
+        ui_state
+            .custom_removal_photo_textures
+            .insert((clip_id, mask_sig), tex);
+    }
+}
+
+/// Triggers CapCut `10.1.0.4336` `Video > Remove BG > Custom removal > Apply` zero-reencode
+/// mask propagation worker (reporting integer `"Processing XX%"`, honoring cancel, caching
+/// compact `crmask_<sig>.gray` or `crmbg_<sig>.png`, and emitting `"Customized cutout applied"`).
+pub(super) fn trigger_custom_removal_for_clip(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    stroke_style: AutoRemovalStrokeStyle,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+) {
+    if let Some(prev_flag) = ui_state.custom_removal_cancel_flags.remove(&clip.id) {
+        prev_flag.store(true, Ordering::Relaxed);
+    }
+    ui_state
+        .custom_removal_in_flight
+        .retain(|(cid, _)| *cid != clip.id);
+
+    let fx = &clip.meta.basic_fx;
+    if !fx.custom_removal_enabled || !Path::new(&asset.path).is_file() {
+        ui_state.custom_removal_progress.remove(&clip.id);
+        return;
+    }
+    if fx.custom_removal_strokes.is_empty() {
+        ui_state.show_timeline_toast(CUSTOM_REMOVAL_EMPTY_STROKE_TOAST, now);
+        return;
+    }
+
+    let is_photo = asset.kind == MediaAssetKind::Photo;
+    let mask_sig = clip.custom_removal_mask_signature(&asset.path);
+
+    // 0. Instant persistent RAM / disk cache hit (`~1 ms`)!
+    if is_photo {
+        let png_path = super::custom_removal_engine::custom_removal_photo_path(mask_sig);
+        if super::auto_removal_engine::has_valid_auto_removal_cache(&png_path) {
+            ui_state
+                .custom_removal_photo_paths
+                .insert(mask_sig, png_path.clone());
+            load_custom_removal_photo_texture(ctx, ui_state, clip.id, mask_sig, &png_path);
+            if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip.id) {
+                c.meta.basic_fx.custom_removal_applied = true;
+            }
+            ui_state.custom_removal_progress.remove(&clip.id);
+            ui_state.custom_removal_alpha_textures.remove(&clip.id);
+            ui_state.task_center_last_finished = Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+            ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
+            return;
+        }
+    } else if let Some((meta, gray_path)) = ui_state
+        .custom_removal_video_masks
+        .get(&mask_sig)
+        .cloned()
+        .filter(|(_, p)| p.is_file())
+        .or_else(|| {
+            super::custom_removal_engine::load_valid_custom_removal_mask(
+                mask_sig,
+                Path::new(&asset.path),
+            )
+        })
+    {
+        ui_state
+            .custom_removal_video_masks
+            .insert(mask_sig, (meta, gray_path));
+        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip.id) {
+            c.meta.basic_fx.custom_removal_applied = true;
+        }
+        ui_state.custom_removal_progress.remove(&clip.id);
+        ui_state.custom_removal_alpha_textures.remove(&clip.id);
+        ui_state.task_center_last_finished = Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+        ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
+        return;
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    ui_state.custom_removal_in_flight.insert((clip.id, mask_sig));
+    ui_state
+        .custom_removal_progress
+        .insert(clip.id, AutoRemovalPhase::Queued);
+    ui_state
+        .custom_removal_cancel_flags
+        .insert(clip.id, Arc::clone(&cancel));
+
+    let tx = ensure_video_fx_async_sender(ui_state);
+    let clip_id = clip.id;
+    let spec = super::custom_removal_engine::CustomRemovalJobSpec {
+        source_path: PathBuf::from(&asset.path),
+        mask_sig,
+        is_photo,
+        src_width: asset.width,
+        src_height: asset.height,
+        src_fps: asset.fps,
+        duration_secs: asset.duration_secs.max(0.2),
+        anchor_secs: fx.custom_removal_anchor_secs,
+        strokes: fx.custom_removal_strokes.clone(),
+        stroke_style,
+    };
+    let ctx_clone = ctx.clone();
+
+    std::thread::spawn(move || {
+        let mut last_phase: Option<AutoRemovalPhase> = None;
+        let res = super::custom_removal_engine::execute_custom_removal_job(&spec, &cancel, |phase| {
+            if last_phase != Some(phase) {
+                last_phase = Some(phase);
+                let _ = tx.send(VideoFxAsyncEvent::CustomRemovalPhaseChanged {
+                    clip_id,
+                    mask_sig,
+                    phase,
+                });
+                ctx_clone.request_repaint();
+            }
+        });
+
+        if cancel.load(Ordering::Relaxed) {
+            let _ = tx.send(VideoFxAsyncEvent::CustomRemovalFailed {
+                clip_id,
+                mask_sig,
+                message: String::new(),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        match res {
+            Ok(output) => {
+                let _ = tx.send(VideoFxAsyncEvent::CustomRemovalReady {
+                    clip_id,
+                    mask_sig,
+                    output,
+                });
+            }
+            Err(_) => {
+                let _ = tx.send(VideoFxAsyncEvent::CustomRemovalFailed {
+                    clip_id,
+                    mask_sig,
+                    message: CUSTOM_REMOVAL_FAILED_TOAST.to_owned(),
+                });
+            }
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+/// Cancels an active `Custom removal` background job for `clip_id` (TaskCenter `[×]` / uncheck / reset).
+pub(super) fn cancel_custom_removal_for_clip(
+    clip_id: u64,
+    ui_state: &mut EditorUiState,
+    now: f64,
+    show_toast: bool,
+) {
+    if let Some(flag) = ui_state.custom_removal_cancel_flags.remove(&clip_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.custom_removal_progress.remove(&clip_id);
+    ui_state
+        .custom_removal_in_flight
+        .retain(|(cid, _)| *cid != clip_id);
+    if show_toast {
+        ui_state.show_timeline_toast(CUSTOM_REMOVAL_CANCELED_TOAST, now);
+    }
 }
 
 /// Loads a cached RGBA cutout `.png` photo into `ui_state.auto_removal_photo_textures`.
@@ -1944,12 +2144,68 @@ pub(super) fn handle_video_basic_action(
                     ui_state.timeline_clip_still_keys.remove(&cid);
                     ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
                 }
+                ui_state.custom_removal_alpha_textures.remove(&cid);
             }
             ui_state.timeline_still_key = None;
             ui_state.timeline_seek_dirty = true;
             if state.is_playing {
                 start_timeline_playback_engine(state, ui_state, ctx);
             }
+        }
+        VideoBasicAction::ToggleCustomRemoval(enabled) => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if enabled {
+                    // Mutually cancel any in-flight Auto removal on the same clip.
+                    if let Some(flag) = ui_state.auto_removal_cancel_flags.remove(&cid) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    ui_state.auto_removal_progress.remove(&cid);
+                    ui_state
+                        .auto_removal_in_flight
+                        .retain(|(c, _)| *c != cid);
+                } else {
+                    cancel_custom_removal_for_clip(cid, ui_state, now, false);
+                }
+                ui_state.custom_removal_alpha_textures.remove(&cid);
+                ui_state.timeline_clip_still_keys.remove(&cid);
+                ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
+            }
+            ui_state.custom_removal_live_anchor = None;
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+        }
+        VideoBasicAction::ApplyCustomRemoval => {
+            let stroke_style = state.current_remove_bg_stroke_style();
+            ui_state.active_remove_bg_stroke = stroke_style;
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    trigger_custom_removal_for_clip(
+                        &clip,
+                        &asset,
+                        stroke_style,
+                        state,
+                        ui_state,
+                        ctx,
+                        now,
+                    );
+                }
+            }
+        }
+        VideoBasicAction::ResetCustomRemoval => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                cancel_custom_removal_for_clip(cid, ui_state, now, false);
+                ui_state.custom_removal_alpha_textures.remove(&cid);
+                ui_state.timeline_clip_still_keys.remove(&cid);
+                ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
+            }
+            ui_state.custom_removal_live_anchor = None;
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
         }
         VideoBasicAction::RunAiRemove => {
             if let Some(clip) = state.selected_timeline_clip().cloned() {
@@ -2323,6 +2579,81 @@ pub(super) fn poll_video_basic_async(
                 if was_active {
                     ui_state.auto_removal_progress.remove(&clip_id);
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
+                    if !message.is_empty() {
+                        ui_state.show_timeline_toast(message, now);
+                    }
+                }
+            }
+            VideoFxAsyncEvent::CustomRemovalPhaseChanged {
+                clip_id,
+                mask_sig,
+                phase,
+            } => {
+                let cancelled = ui_state
+                    .custom_removal_cancel_flags
+                    .get(&clip_id)
+                    .is_some_and(|f| f.load(Ordering::Relaxed));
+                if !cancelled
+                    && ui_state
+                        .custom_removal_in_flight
+                        .contains(&(clip_id, mask_sig))
+                {
+                    ui_state.custom_removal_progress.insert(clip_id, phase);
+                }
+            }
+            VideoFxAsyncEvent::CustomRemovalReady {
+                clip_id,
+                mask_sig,
+                output,
+            } => {
+                let was_active = ui_state
+                    .custom_removal_in_flight
+                    .remove(&(clip_id, mask_sig));
+                match output {
+                    super::custom_removal_engine::CustomRemovalJobOutput::VideoMask {
+                        meta,
+                        gray_path,
+                    } => {
+                        ui_state
+                            .custom_removal_video_masks
+                            .insert(mask_sig, (meta, gray_path));
+                    }
+                    super::custom_removal_engine::CustomRemovalJobOutput::PhotoRgba { png_path } => {
+                        ui_state
+                            .custom_removal_photo_paths
+                            .insert(mask_sig, png_path.clone());
+                        load_custom_removal_photo_texture(
+                            ui.ctx(),
+                            ui_state,
+                            clip_id,
+                            mask_sig,
+                            &png_path,
+                        );
+                    }
+                }
+                ui_state.custom_removal_alpha_textures.remove(&clip_id);
+                if was_active {
+                    ui_state.custom_removal_progress.remove(&clip_id);
+                    ui_state.custom_removal_cancel_flags.remove(&clip_id);
+                    if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
+                        c.meta.basic_fx.custom_removal_applied = true;
+                    }
+                    ui_state.task_center_last_finished =
+                        Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+                    ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
+                }
+            }
+            VideoFxAsyncEvent::CustomRemovalFailed {
+                clip_id,
+                mask_sig,
+                message,
+            } => {
+                let was_active = ui_state
+                    .custom_removal_in_flight
+                    .remove(&(clip_id, mask_sig));
+                if was_active {
+                    ui_state.custom_removal_progress.remove(&clip_id);
+                    ui_state.custom_removal_cancel_flags.remove(&clip_id);
                     if !message.is_empty() {
                         ui_state.show_timeline_toast(message, now);
                     }

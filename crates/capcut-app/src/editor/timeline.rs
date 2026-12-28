@@ -5722,8 +5722,14 @@ pub(super) fn paint_timeline_clip(
                 let stab_processing = ui_state.stabilize_progress_pct.contains_key(&clip.id);
                 let enh_phase = ui_state.enhance_quality_progress.get(&clip.id).copied();
                 let rmbg_processing = ui_state.auto_removal_progress.contains_key(&clip.id);
-                if rmbg_processing {
-                    let rmbg_txt = ::timeline::AUTO_REMOVAL_CLIP_BANNER;
+                let custom_rmbg_processing =
+                    ui_state.custom_removal_progress.contains_key(&clip.id);
+                if rmbg_processing || custom_rmbg_processing {
+                    let rmbg_txt = if custom_rmbg_processing {
+                        ::timeline::CUSTOM_REMOVAL_CLIP_BANNER
+                    } else {
+                        ::timeline::AUTO_REMOVAL_CLIP_BANNER
+                    };
                     let rw = cleartype_text.measure_width(
                         ui,
                         rmbg_txt,

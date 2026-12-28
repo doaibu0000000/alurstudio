@@ -9804,6 +9804,7 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
                 None,
                 None,
                 None,
+                None,
                 &icons,
                 &mut ct,
             );
@@ -9931,6 +9932,7 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -10208,6 +10210,7 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
                 &mut ui_st.video_inspector_scroll_y,
                 &mut ui_st.video_inspector_tab_scroll_x,
                 &[],
+                None,
                 None,
                 None,
                 None,
@@ -27061,6 +27064,7 @@ fn capcut_10_stabilize_inspector_player_taskcenter_and_timeline_badge_parity() {
                     None,
                     None,
                     None,
+                    None,
                     &icons,
                     &mut ct,
                 );
@@ -27562,6 +27566,7 @@ fn capcut_10_enhance_quality_inspector_taskcenter_cancel_and_timeline_parity() {
                     &[],
                     None,
                     phase,
+                    None,
                     None,
                     None,
                     None,
@@ -28508,6 +28513,7 @@ fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_und
                     None,
                     None,
                     phase,
+                    None,
                     None,
                     None,
                     None,
@@ -33450,4 +33456,183 @@ fn capcut_10_reduce_noise_playback_wav_waveform_and_export_parity() {
     let _ = std::fs::remove_file(&disk_rn);
     ui_st.stop_playback();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn capcut_10_1_custom_removal_ui_brush_apply_and_export_e2e() {
+    use crate::export_dialog::{ExportSettings, build_ffmpeg_video_args, build_timeline_export_snapshot};
+    use crate::video_transform_ui::VideoBasicAction;
+    use ::timeline::{AutoRemovalPhase, CustomRemovalStroke, CustomRemovalTool};
+
+    let tmp_dir = std::env::temp_dir().join("alurstudio_custom_removal_ui_e2e");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let src_mp4 = tmp_dir.join("custom_subject.mp4");
+    let _ = std::fs::remove_file(&src_mp4);
+
+    let gen_status = ::media::hidden_ffmpeg()
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=#121828:s=320x180:r=24:d=0.6",
+            "-vf",
+            "drawbox=x=110:y=35:w=100:h=110:color=#F08A24:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&src_mp4)
+        .status()
+        .expect("ffmpeg e2e source");
+    assert!(gen_status.success());
+
+    let mut st = EditorWorkspaceState::new_project("CustomRmbgE2E", "C:/Drafts");
+    let mid = st.add_imported_media(
+        src_mp4.to_string_lossy().into_owned(),
+        "CustomClip".into(),
+        MediaAssetKind::Video,
+        0.6,
+        320,
+        180,
+        24.0,
+        "15:00:00".into(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 0.6, "15:00:01".into())
+        .expect("video clip");
+    st.select_single_timeline_clip(cid);
+    st.video_inspector_tab = VideoInspectorTab::Video;
+    st.video_sub_tab = capcut_core::editor::VideoBasicSubTab::RemoveBg;
+
+    // 1. Enabling Custom removal mutually disables Auto removal & expands the section.
+    assert!(st.set_auto_removal_enabled(true));
+    assert!(st.set_custom_removal_enabled(true));
+    assert!(!st.timeline_clips[0].quick_tools.auto_removal);
+    assert!(st.timeline_clips[0].meta.basic_fx.custom_removal_enabled);
+    assert!(st.custom_removal_expanded);
+
+    // 2. Render Remove BG inspector with live `Processing 76%` summary (matching CapCut screenshot).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let insp_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 560.0));
+    let mut ui_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = video_inspector::show_video_inspector_panel(
+            ui,
+            insp_rect,
+            &mut st,
+            &mut ui_st.video_inspector_scroll_y,
+            &mut ui_st.video_inspector_tab_scroll_x,
+            &[],
+            None,
+            None,
+            None,
+            Some(AutoRemovalPhase::Processing(76)),
+            None,
+            None,
+            None,
+            None,
+            &icons,
+            &mut ct,
+        );
+    });
+    ui_out.textures_delta.clear();
+
+    // 3. Paint a Smart brush stroke & click Apply -> runs zero-reencode worker cleanly!
+    st.timeline_clips[0].meta.basic_fx.custom_removal_anchor_secs = 0.25;
+    st.timeline_clips[0].meta.basic_fx.custom_removal_strokes.push(CustomRemovalStroke {
+        tool: CustomRemovalTool::SmartBrush as u8,
+        radius_norm: 0.05,
+        points: vec![[0.5, 0.5]],
+    });
+    let mask_sig = st.timeline_clips[0].custom_removal_mask_signature(&src_mp4.to_string_lossy());
+    let (gp, mp) = custom_removal_engine::custom_removal_mask_paths(mask_sig);
+    let _ = std::fs::remove_file(&gp);
+    let _ = std::fs::remove_file(&mp);
+
+    handle_video_basic_action(
+        VideoBasicAction::ApplyCustomRemoval,
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        1.0,
+    );
+    assert!(
+        ui_st.custom_removal_in_flight.contains(&(cid, mask_sig)),
+        "ApplyCustomRemoval must launch zero-reencode background worker"
+    );
+
+    let start = std::time::Instant::now();
+    let mut now = 1.1;
+    while !ui_st.custom_removal_video_masks.contains_key(&mask_sig) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "Timed out waiting for Custom removal worker"
+        );
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(now),
+                ..Default::default()
+            },
+            |ui| {
+                poll_video_basic_async(ui, &mut st, &mut ui_st);
+            },
+        );
+        out.textures_delta.clear();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        now += 0.02;
+    }
+
+    assert!(st.timeline_clips[0].meta.basic_fx.custom_removal_applied);
+    assert!(ui_st.custom_removal_progress.is_empty());
+    assert_eq!(
+        ui_st.task_center_last_finished.as_ref().map(|(l, _)| l.as_str()),
+        Some(::timeline::CUSTOM_REMOVAL_TASK_LABEL)
+    );
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(::timeline::CUSTOM_REMOVAL_COMPLETED_TOAST)
+    );
+
+    // 4. Export consumes zero-reencode `.gray` mask stream directly via FFmpeg `alphamerge`!
+    let snap = build_timeline_export_snapshot(&st);
+    assert!(
+        snap.clip_basic_fx[0].auto_removal_mask.is_some(),
+        "Export snapshot must mount custom removal .gray mask stream"
+    );
+    let export_args = build_ffmpeg_video_args(
+        &snap,
+        &ExportSettings::default(),
+        &[true],
+        std::path::Path::new("C:/tmp/export_custom_rmbg_test.mp4"),
+    );
+    assert!(
+        export_args
+            .iter()
+            .any(|a| a.contains(&format!("crmask_{mask_sig:016x}.gray"))),
+        "Export FFmpeg args must consume crmask_{mask_sig:016x}.gray directly"
+    );
+
+    // 5. Reset clears strokes & applied state cleanly.
+    assert!(st.reset_custom_removal());
+    handle_video_basic_action(
+        VideoBasicAction::ResetCustomRemoval,
+        &mut st,
+        &mut ui_st,
+        &ctx,
+        3.0,
+    );
+    assert!(st.timeline_clips[0].meta.basic_fx.custom_removal_strokes.is_empty());
+    assert!(!st.timeline_clips[0].meta.basic_fx.custom_removal_applied);
+
+    let _ = std::fs::remove_file(&gp);
+    let _ = std::fs::remove_file(&mp);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

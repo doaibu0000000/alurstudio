@@ -2513,12 +2513,15 @@ pub fn render_remove_bg_stroke_section(
     }
 }
 
-/// Renders CapCut 10.0 `Video > Remove BG > Custom removal` (`[✓] Custom removal ▲` + `↺`,
-/// 4 brush/eraser buttons with vertical divider, `Size` slider, and `Apply`).
+/// Renders CapCut `10.1.0.4336` `Video > Remove BG > Custom removal`
+/// (`VideoMattingSettingSubView.qml`: `[✓] Custom removal ▲` + `"Processing XX%"` + `↺`,
+/// 4 exact REA SVG tool buttons `Smart brush 💎✓` / `Smart eraser 💎✓` | `Brush` / `Eraser`,
+/// `Size` slider `1..=100` default `20`, and `Apply` button).
 #[allow(clippy::too_many_arguments)]
 pub fn render_custom_removal_section(
     ui: &mut egui::Ui,
     state: &mut EditorWorkspaceState,
+    custom_removal_phase: Option<::timeline::AutoRemovalPhase>,
     scroll_rect: Rect,
     left_x: f32,
     right_x: f32,
@@ -2529,7 +2532,7 @@ pub fn render_custom_removal_section(
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
     feedback: &mut VideoInspectorFeedback,
-) {
+) -> bool {
     let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
     let div_color = Color32::from_rgb(0x37, 0x37, 0x37);
 
@@ -2539,29 +2542,41 @@ pub fn render_custom_removal_section(
         div_color,
     );
 
+    let chk_state = state
+        .custom_removal_inspector_summary()
+        .unwrap_or(if state.custom_removal_enabled {
+            UniformScaleCheckState::Checked
+        } else {
+            UniformScaleCheckState::Unchecked
+        });
+    let mut is_checked = chk_state == UniformScaleCheckState::Checked;
+    state.custom_removal_enabled = is_checked;
+
     let hdr_h = if state.custom_removal_expanded { 40.0 } else { 44.0 };
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.custom_removal_enabled {
-        UniformScaleCheckState::Checked
-    } else {
-        UniformScaleCheckState::Unchecked
-    };
     if let Some(next_enabled) =
         paint_section_checkbox(ui, "ed_vcustrem_chk", chk_rect, scroll_rect, chk_state)
     {
-        state.custom_removal_enabled = next_enabled;
-        if next_enabled {
-            state.custom_removal_expanded = true;
+        if state.set_custom_removal_enabled(next_enabled) {
+            is_checked = next_enabled;
+        } else {
+            state.custom_removal_enabled = next_enabled;
+            if next_enabled {
+                state.custom_removal_expanded = true;
+            }
+            is_checked = next_enabled;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::ToggleCustomRemoval(next_enabled));
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
-    let lbl_w = cleartype_text.measure_width(ui, "Custom removal", 11.5, CtWeight::Medium, text_primary, panel_bg);
-    cleartype_text.paint_left_center_w(ui, Pos2::new(lbl_x, hdr_cy), "Custom removal", 11.5, CtWeight::Medium, text_primary, panel_bg);
+    let lbl = ::timeline::CUSTOM_REMOVAL_LABEL;
+    let lbl_w = cleartype_text.measure_width(ui, lbl, 11.5, CtWeight::Medium, text_primary, panel_bg);
+    cleartype_text.paint_left_center_w(ui, Pos2::new(lbl_x, hdr_cy), lbl, 11.5, CtWeight::Medium, text_primary, panel_bg);
     let caret_x = (lbl_x + lbl_w + 8.0).round();
     paint_small_caret(ui.painter(), Pos2::new(caret_x, hdr_cy), state.custom_removal_expanded, Color32::from_rgb(0xA4, 0xA4, 0xAC));
     let fold_hit = Rect::from_min_max(
@@ -2594,41 +2609,99 @@ pub fn render_custom_removal_section(
     };
     ui.painter().image(editor_icons.insp_reset.id(), reset_r, uv, rtint);
     if rresp.is_some_and(|r| r.clicked()) {
-        state.custom_removal_tool = 0;
-        state.custom_removal_size = 20.0;
+        let _ = state.reset_custom_removal();
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::ResetCustomRemoval);
+    }
+
+    // Right-aligned live CapCut summary (`"Queued for processing"` / `"Processing 76%"`) left of `↺`.
+    let summary_text = ::timeline::format_custom_removal_summary(custom_removal_phase);
+    if !summary_text.is_empty() {
+        let summary_col = Color32::from_rgb(0x9A, 0x9A, 0xA2);
+        let sw = cleartype_text.measure_width(
+            ui,
+            &summary_text,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
+        let min_x = (caret_x + 14.0).round();
+        let sx = (reset_r.min.x - 10.0 - sw).max(min_x).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(sx, hdr_cy),
+            &summary_text,
+            11.0,
+            CtWeight::Regular,
+            summary_col,
+            panel_bg,
+        );
     }
 
     *y += hdr_h;
     if !state.custom_removal_expanded {
-        return;
+        return is_checked;
     }
 
-    let controls_enabled = state.custom_removal_enabled;
+    let clip_fx = state.selected_timeline_clip().map(|c| &c.meta.basic_fx);
+    let active_tool = clip_fx.map_or(state.custom_removal_tool, |f| f.custom_removal_tool);
+    let active_size = clip_fx.map_or(state.custom_removal_size, |f| f.custom_removal_size);
+    state.custom_removal_tool = active_tool;
+    state.custom_removal_size = active_size.clamp(
+        ::timeline::CUSTOM_REMOVAL_SIZE_MIN,
+        ::timeline::CUSTOM_REMOVAL_SIZE_MAX,
+    );
+
+    let controls_enabled = is_checked;
+    let is_processing = custom_removal_phase.is_some();
     let fg_color = if controls_enabled {
         text_primary
     } else {
         Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
     };
 
-    // --- 4 Tool buttons: Smart brush (💎), Smart eraser (💎) | Brush, Eraser ---
+    // CapCut `VideoMattingSettingSubView.qml:1409`: `Alt+P` toggles Smart brush <-> Smart eraser.
+    if controls_enabled
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::P))
+    {
+        let toggled = ::timeline::toggle_custom_removal_alt_tool(active_tool);
+        state.custom_removal_tool = toggled;
+        let _ = state.mutate_selected_basic_fx(false, |b| b.custom_removal_tool = toggled);
+    }
+
+    // --- 4 Tool buttons: Smart brush (💎✓), Smart eraser (💎✓) | Brush, Eraser ---
+    // Exact CapCut `10.1.0.4336` REA SVG textures (`aiRoto.svg`, `aiEraser.svg`, `generalRoto.svg`, `eraser.svg`).
     let tools_y = y.round();
     let offsets = [0.0_f32, 42.0, 96.0, 138.0];
-    let tips = ["Smart brush", "Smart eraser", "Brush", "Eraser"];
+    let tips = ::timeline::CUSTOM_REMOVAL_TOOL_TIPS;
+    let tool_tex_ids = [
+        editor_icons.rmbg_smart_brush.id(),
+        editor_icons.rmbg_smart_eraser.id(),
+        editor_icons.rmbg_brush.id(),
+        editor_icons.rmbg_eraser.id(),
+    ];
     for idx in 0..4u8 {
         if idx == 2 {
-            let sx = left_x + 81.0;
+            let sx = (left_x + 81.0).round();
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(sx, tools_y + 5.0), Vec2::new(1.0, 16.0)),
+                Rect::from_min_size(Pos2::new(sx, tools_y + 8.0), Vec2::new(1.0, 10.0)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x3F, 0x3F, 0x45),
             );
         }
-        let brect = Rect::from_min_size(Pos2::new(left_x + offsets[idx as usize], tools_y), Vec2::splat(26.0));
-        let selected = state.custom_removal_tool == idx;
+        let brect = Rect::from_min_size(
+            Pos2::new((left_x + offsets[idx as usize]).round(), tools_y),
+            Vec2::splat(26.0),
+        );
+        let selected = active_tool == idx;
         let bhit = brect.intersect(scroll_rect);
         let bresp = if controls_enabled && bhit.is_positive() {
-            Some(ui.interact(bhit, egui::Id::NULL.with(("ed_vcustrem_tool", idx)), Sense::click()).on_hover_text(tips[idx as usize]))
+            Some(
+                ui.interact(bhit, egui::Id::NULL.with(("ed_vcustrem_tool", idx)), Sense::click())
+                    .on_hover_text(tips[idx as usize]),
+            )
         } else {
             None
         };
@@ -2636,96 +2709,112 @@ pub fn render_custom_removal_section(
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let bbg = if selected {
+        let bbg = if selected && controls_enabled {
             Color32::from_rgb(0x12, 0x12, 0x14)
         } else if hovered {
             Color32::from_rgb(0x44, 0x44, 0x49)
         } else {
             Color32::from_rgb(0x38, 0x38, 0x3C)
         };
-        ui.painter().rect_filled(brect, CornerRadius::same(5), bbg);
+        ui.painter().rect_filled(brect, CornerRadius::same(4), bbg);
 
-        let c = brect.center();
-        let ic = if controls_enabled { Color32::from_rgb(0xE8, 0xE8, 0xEE) } else { Color32::from_rgba_unmultiplied(0xE8, 0xE8, 0xEE, 85) };
-        let st = Stroke::new(1.3, ic);
-        if idx == 0 || idx == 1 {
-            for d in [0.0_f32, 3.0, 6.0] {
-                ui.painter().circle_filled(Pos2::new(c.x - 6.2 + d, c.y - 6.2), 0.85, ic);
-            }
-            for d in [3.0_f32, 6.0, 9.0] {
-                ui.painter().circle_filled(Pos2::new(c.x - 6.2, c.y - 6.2 + d), 0.85, ic);
-            }
-        }
-        if idx == 0 || idx == 2 {
-            let ox = if idx == 0 { 0.5 } else { -0.5 };
-            let oy = if idx == 0 { 1.0 } else { 0.5 };
-            let handle = vec![
-                Pos2::new(c.x + ox + 1.0, c.y + oy - 1.5),
-                Pos2::new(c.x + ox + 5.0, c.y + oy - 5.6),
-                Pos2::new(c.x + ox + 6.2, c.y + oy - 4.2),
-                Pos2::new(c.x + ox + 2.5, c.y + oy + 0.1),
-            ];
-            ui.painter().add(egui::Shape::closed_line(handle, st));
-            let nib = vec![
-                Pos2::new(c.x + ox + 0.5, c.y + oy - 0.5),
-                Pos2::new(c.x + ox + 1.8, c.y + oy + 1.2),
-                Pos2::new(c.x + ox + 0.2, c.y + oy + 4.2),
-                Pos2::new(c.x + ox - 3.4, c.y + oy + 5.0),
-                Pos2::new(c.x + ox - 4.0, c.y + oy + 4.2),
-                Pos2::new(c.x + ox - 2.4, c.y + oy + 1.0),
-            ];
-            ui.painter().add(egui::Shape::closed_line(nib, st));
+        let icon_rect = Rect::from_center_size(brect.center(), Vec2::splat(16.0));
+        let icon_tint = if controls_enabled {
+            Color32::WHITE
         } else {
-            let pts = vec![
-                Pos2::new(c.x + 1.2, c.y - 5.4),
-                Pos2::new(c.x + 6.2, c.y - 0.4),
-                Pos2::new(c.x - 0.2, c.y + 5.4),
-                Pos2::new(c.x - 5.2, c.y + 0.4),
-            ];
-            ui.painter().add(egui::Shape::closed_line(pts, st));
-            ui.painter().line_segment([Pos2::new(c.x - 2.2, c.y - 2.2), Pos2::new(c.x + 2.6, c.y + 2.6)], st);
-        }
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 85)
+        };
+        ui.painter()
+            .image(tool_tex_ids[idx as usize], icon_rect, uv, icon_tint);
+
         if idx == 0 || idx == 1 {
             ui.painter().image(
-                editor_icons.proj_vip_diamond.id(),
-                Rect::from_min_size(Pos2::new(brect.max.x - 7.0, brect.min.y - 3.0), Vec2::splat(12.0)),
+                editor_icons.voiceover_vip_subscribed.id(),
+                Rect::from_min_size(
+                    Pos2::new(brect.max.x - 6.0, brect.min.y - 3.0),
+                    Vec2::splat(12.0),
+                ),
                 uv,
-                Color32::WHITE,
+                if controls_enabled {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 110)
+                },
             );
         }
         if bresp.is_some_and(|r| r.clicked()) {
             state.custom_removal_tool = idx;
+            let _ = state.mutate_selected_basic_fx(false, |b| b.custom_removal_tool = idx);
             feedback.pause_playback = true;
         }
     }
     *y += 38.0;
 
     let mut sz = state.custom_removal_size;
-    paint_relight_slider(ui, "ed_vcustrem_sz", "Size", &mut sz, 20.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+    let prev_sz = sz;
+    paint_relight_slider(
+        ui,
+        "ed_vcustrem_sz",
+        "Size",
+        &mut sz,
+        ::timeline::CUSTOM_REMOVAL_SIZE_DEFAULT,
+        None,
+        scroll_rect,
+        left_x,
+        right_x,
+        y,
+        panel_bg,
+        fg_color,
+        controls_enabled,
+        cleartype_text,
+        state,
+        feedback,
+    );
+    sz = sz.clamp(
+        ::timeline::CUSTOM_REMOVAL_SIZE_MIN,
+        ::timeline::CUSTOM_REMOVAL_SIZE_MAX,
+    );
     state.custom_removal_size = sz;
+    if (sz - prev_sz).abs() > 0.05 {
+        let _ = state.mutate_selected_basic_fx(false, |b| b.custom_removal_size = sz);
+    }
 
-    let btn_w = 76.0;
-    let btn_r = Rect::from_min_size(Pos2::new((right_x - btn_w).round(), y.round()), Vec2::new(btn_w, 26.0));
+    let btn_w = 78.0;
+    let btn_r = Rect::from_min_size(
+        Pos2::new((right_x - btn_w).round(), y.round()),
+        Vec2::new(btn_w, 24.0),
+    );
+    let apply_enabled = controls_enabled && !is_processing;
     let bhit = btn_r.intersect(scroll_rect);
-    let bresp = if controls_enabled && bhit.is_positive() {
+    let bresp = if apply_enabled && bhit.is_positive() {
         Some(ui.interact(bhit, egui::Id::NULL.with("ed_vcustrem_apply"), Sense::click()))
     } else {
         None
     };
-    if bresp.as_ref().is_some_and(egui::Response::hovered) {
+    let apply_hovered = bresp.as_ref().is_some_and(egui::Response::hovered);
+    if apply_hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let bbg = if bresp.as_ref().is_some_and(egui::Response::hovered) {
+    let bbg = if apply_hovered {
         Color32::from_rgb(0x46, 0x46, 0x4C)
+    } else if apply_enabled {
+        Color32::from_rgb(0x36, 0x36, 0x3C)
     } else {
-        Color32::from_rgb(0x34, 0x34, 0x3A)
+        Color32::from_rgb(0x2E, 0x2E, 0x33)
+    };
+    let apply_fg = if apply_enabled {
+        Color32::from_rgb(0xEA, 0xEA, 0xF0)
+    } else {
+        Color32::from_rgb(0x74, 0x74, 0x7C)
     };
     ui.painter().rect_filled(btn_r, CornerRadius::same(4), bbg);
-    cleartype_text.paint_center_w(ui, btn_r.center(), "Apply", 11.0, CtWeight::Medium, Color32::from_rgb(0x98, 0x98, 0xA0), bbg);
+    cleartype_text.paint_center_w(ui, btn_r.center(), "Apply", 11.0, CtWeight::Medium, apply_fg, bbg);
     if bresp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::ApplyCustomRemoval);
     }
     *y += 38.0;
+    is_checked
 }
 
 /// Renders CapCut 10.0 `Video > Remove BG > Chroma key` (`[✓] Chroma key ▲` + `↺` + `< ◇ >`,

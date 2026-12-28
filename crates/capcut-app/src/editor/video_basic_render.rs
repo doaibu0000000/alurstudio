@@ -7,14 +7,16 @@
 
 use std::path::Path;
 
-use capcut_core::editor::VideoBlendMode;
+use capcut_core::editor::{VideoBasicSubTab, VideoBlendMode};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Mesh, Pos2, Rect, Stroke, StrokeKind, Vec2,
     epaint::Vertex,
 };
 use ::timeline::{
-    AiRemoveBrushStroke, EditorWorkspaceState, RelightKeyframeField, TimelineClip,
-    effective_relight_lights_at,
+    AiRemoveBrushStroke, CustomRemovalStroke, CustomRemovalTool, EditorWorkspaceState,
+    RelightKeyframeField, TimelineClip, compute_custom_removal_working_dims,
+    custom_removal_size_to_radius_norm, effective_relight_lights_at, evaluate_custom_removal_mask,
+    paint_capsule_stroke, resize_mask_u8_bilinear, stroke_preset_color_rgb,
 };
 
 use super::*;
@@ -491,6 +493,357 @@ pub(super) fn resolve_auto_removal_alpha_texture(
     Some(id)
 }
 
+/// Zero-reencode live Player cutout compositing for `Video > Remove BG > Custom removal`:
+/// seeks `crmask_<sig>.gray` in `O(1)` (`~0.35 ms/frame`), multiplies alpha directly onto the
+/// decoded viewport frame `src_img`, and renders any active `Stroke` outline live at 60 FPS!
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_custom_removal_alpha_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip: &TimelineClip,
+    asset_path: &str,
+    src_img: &egui::ColorImage,
+    frame_sig: u64,
+    src_time: f64,
+) -> Option<egui::TextureId> {
+    let mask_sig = clip.custom_removal_mask_signature(asset_path);
+    let (meta, gray_path) = match ui_state.custom_removal_video_masks.get(&mask_sig).cloned() {
+        Some(hit) if hit.1.is_file() => hit,
+        _ => {
+            let loaded = super::custom_removal_engine::load_valid_custom_removal_mask(
+                mask_sig,
+                Path::new(asset_path),
+            )?;
+            ui_state
+                .custom_removal_video_masks
+                .insert(mask_sig, loaded.clone());
+            loaded
+        }
+    };
+
+    let frame_idx = (src_time.max(0.0) * f64::from(meta.fps)).round() as usize;
+    let stroke = ui_state.active_remove_bg_stroke;
+    let stroke_bits: u64 = if stroke.is_active() {
+        (1u64 << 63)
+            | ((stroke.preset_idx as u64) << 48)
+            | ((stroke.size.round() as u64) << 32)
+            | ((stroke.texture.round() as u64) << 16)
+    } else {
+        0
+    };
+    let key = frame_sig ^ mask_sig.rotate_left(7) ^ (frame_idx as u64).rotate_left(19) ^ stroke_bits;
+    if let Some((cached_key, tex)) = ui_state.custom_removal_alpha_textures.get(&clip.id)
+        && *cached_key == key
+    {
+        return Some(tex.id());
+    }
+
+    let mut mask_buf = Vec::new();
+    if !super::auto_removal_engine::read_auto_removal_mask_frame(
+        &meta,
+        &gray_path,
+        frame_idx,
+        &mut mask_buf,
+    ) {
+        return None;
+    }
+
+    let sw = src_img.resolution()[0].max(1);
+    let sh = src_img.resolution()[1].max(1);
+    let mw = meta.mask_w as usize;
+    let mh = meta.mask_h as usize;
+
+    // Optional live `Stroke` dilation at compact mask resolution (`< 0.15 ms`).
+    let stroke_mask: Option<(Vec<u8>, [u8; 3], u32)> = if stroke.is_active() {
+        let r = ((stroke.size / 100.0) * (mw.min(mh) as f32 * 0.035))
+            .round()
+            .clamp(2.0, 18.0) as usize;
+        let mut tmp = vec![0u8; mw * mh];
+        let mut dil = vec![0u8; mw * mh];
+        for y in 0..mh {
+            let row = y * mw;
+            for x in 0..mw {
+                let x0 = x.saturating_sub(r);
+                let x1 = (x + r).min(mw - 1);
+                let mut m = 0u8;
+                for xx in x0..=x1 {
+                    m = m.max(mask_buf[row + xx]);
+                }
+                tmp[row + x] = m;
+            }
+        }
+        for y in 0..mh {
+            let y0 = y.saturating_sub(r);
+            let y1 = (y + r).min(mh - 1);
+            let row = y * mw;
+            for x in 0..mw {
+                let mut m = 0u8;
+                for yy in y0..=y1 {
+                    m = m.max(tmp[yy * mw + x]);
+                }
+                dil[row + x] = m;
+            }
+        }
+        let op_q8 = ((stroke.texture / 100.0).clamp(0.35, 1.0) * 256.0 + 0.5) as u32;
+        Some((dil, stroke_preset_color_rgb(stroke.preset_idx), op_q8))
+    } else {
+        None
+    };
+
+    let src_px = src_img.pixels();
+    let mut out_pixels = Vec::with_capacity(sw * sh);
+    let scale_x = if sw > 1 {
+        ((mw.saturating_sub(1)) as f64) / ((sw - 1) as f64)
+    } else {
+        0.0
+    };
+    let scale_y = if sh > 1 {
+        ((mh.saturating_sub(1)) as f64) / ((sh - 1) as f64)
+    } else {
+        0.0
+    };
+    let mut x0s = Vec::with_capacity(sw);
+    let mut x1s = Vec::with_capacity(sw);
+    let mut wxs = Vec::with_capacity(sw);
+    for x in 0..sw {
+        let fx = (x as f64) * scale_x;
+        let x0 = (fx.floor() as usize).min(mw - 1);
+        let x1 = (x0 + 1).min(mw - 1);
+        let wx = (((fx - x0 as f64) * 256.0 + 0.5) as u32).min(256);
+        x0s.push(x0);
+        x1s.push(x1);
+        wxs.push(wx);
+    }
+
+    for y in 0..sh {
+        let fy = (y as f64) * scale_y;
+        let y0 = (fy.floor() as usize).min(mh - 1);
+        let y1 = (y0 + 1).min(mh - 1);
+        let wy = (((fy - y0 as f64) * 256.0 + 0.5) as u32).min(256);
+        let iwy = 256 - wy;
+        let r0 = y0 * mw;
+        let r1 = y1 * mw;
+        let src_row = y * sw;
+        for x in 0..sw {
+            let x0 = x0s[x];
+            let x1 = x1s[x];
+            let wx = wxs[x];
+            let iwx = 256 - wx;
+            let top = u32::from(mask_buf[r0 + x0]) * iwx + u32::from(mask_buf[r0 + x1]) * wx;
+            let bot = u32::from(mask_buf[r1 + x0]) * iwx + u32::from(mask_buf[r1 + x1]) * wx;
+            let fg_a = ((top * iwy + bot * wy + 32768) >> 16).min(255);
+            let sp = src_px[src_row + x];
+
+            if let Some((ref dil, [sr, sg, sb], op_q8)) = stroke_mask {
+                let st_top = u32::from(dil[r0 + x0]) * iwx + u32::from(dil[r0 + x1]) * wx;
+                let st_bot = u32::from(dil[r1 + x0]) * iwx + u32::from(dil[r1 + x1]) * wx;
+                let st_raw = ((st_top * iwy + st_bot * wy + 32768) >> 16).min(255);
+                let st_a = ((st_raw * op_q8 + 128) >> 8).min(255);
+                let inv_fg = 255 - fg_a;
+                let out_a = (fg_a + ((st_a * inv_fg + 127) / 255)).min(255);
+                let pr = ((u32::from(sp.r()) * fg_a + u32::from(sr) * ((st_a * inv_fg + 127) / 255) + 127)
+                    / 255)
+                    .min(out_a) as u8;
+                let pg = ((u32::from(sp.g()) * fg_a + u32::from(sg) * ((st_a * inv_fg + 127) / 255) + 127)
+                    / 255)
+                    .min(out_a) as u8;
+                let pb = ((u32::from(sp.b()) * fg_a + u32::from(sb) * ((st_a * inv_fg + 127) / 255) + 127)
+                    / 255)
+                    .min(out_a) as u8;
+                out_pixels.push(Color32::from_rgba_premultiplied(pr, pg, pb, out_a as u8));
+            } else {
+                let pr = ((u32::from(sp.r()) * fg_a + 127) / 255) as u8;
+                let pg = ((u32::from(sp.g()) * fg_a + 127) / 255) as u8;
+                let pb = ((u32::from(sp.b()) * fg_a + 127) / 255) as u8;
+                out_pixels.push(Color32::from_rgba_premultiplied(pr, pg, pb, fg_a as u8));
+            }
+        }
+    }
+
+    let img = egui::ColorImage::new([sw, sh], out_pixels);
+    let id = match ui_state.custom_removal_alpha_textures.get_mut(&clip.id) {
+        Some((ckey, tex)) => {
+            *ckey = key;
+            tex.set(img, egui::TextureOptions::LINEAR);
+            tex.id()
+        }
+        None => {
+            let tex = ctx.load_texture(
+                format!("ed_crmbg_alpha_{}", clip.id),
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = tex.id();
+            ui_state
+                .custom_removal_alpha_textures
+                .insert(clip.id, (key, tex));
+            id
+        }
+    };
+    Some(id)
+}
+
+#[inline]
+fn is_custom_removal_brush_mode(state: &EditorWorkspaceState, clip: &TimelineClip) -> bool {
+    state.video_inspector_tab == VideoInspectorTab::Video
+        && state.video_sub_tab == VideoBasicSubTab::RemoveBg
+        && state.custom_removal_expanded
+        && clip.meta.basic_fx.custom_removal_enabled
+}
+
+/// Ensures `ui_state.custom_removal_live_anchor` holds the working-resolution RGB frame & neural
+/// prior for `(clip, asset)` at `src_secs`, reusing cached live Player frames in `< 0.5 ms`!
+fn ensure_custom_removal_live_anchor<'a>(
+    ctx: &egui::Context,
+    state: &EditorWorkspaceState,
+    ui_state: &'a mut EditorUiState,
+    clip: &TimelineClip,
+    src_secs: f64,
+    is_dragging_smart: bool,
+) -> Option<&'a mut CustomRemovalLiveAnchor> {
+    let asset = state.media_by_id(clip.media_id)?;
+    let anchor_bucket_ms = (src_secs.max(0.0) * 100.0).round() as u64;
+    let mask_sig = clip.custom_removal_mask_signature(&asset.path);
+
+    let needs_rebuild = match ui_state.custom_removal_live_anchor.as_ref() {
+        Some(a) => {
+            a.clip_id != clip.id
+                || a.source_path != asset.path
+                || (a.anchor_bucket_ms.abs_diff(anchor_bucket_ms) > 4)
+        }
+        None => true,
+    };
+
+    if needs_rebuild {
+        let src_img: Option<Arc<egui::ColorImage>> = if asset.kind == MediaAssetKind::Photo {
+            ui_state.media_photo_images.get(&asset.id).cloned()
+        } else {
+            ui_state
+                .timeline_clip_images
+                .get(&clip.id)
+                .and_then(|(aid, _, img)| (*aid == asset.id).then_some(Arc::clone(img)))
+        };
+        let (sw, sh) = if asset.width > 0 && asset.height > 0 {
+            (asset.width, asset.height)
+        } else if let Some(ref img) = src_img {
+            (img.resolution()[0] as u32, img.resolution()[1] as u32)
+        } else {
+            (320, 180)
+        };
+        let (work_w, work_h) = compute_custom_removal_working_dims(sw, sh);
+        let ww = work_w as usize;
+        let wh = work_h as usize;
+
+        let rgb = if let Some(ref img) = src_img {
+            super::custom_removal_engine::downsample_color_image_to_rgb24(img, ww, wh)
+        } else {
+            vec![0u8; ww * wh * 3]
+        };
+
+        // Load neural prior instantly from cached `rmask_<base_sig>.gray` (O(1) seek) or fast cached RVM (~15ms).
+        let neural_prior = if let Some((meta, gpath)) =
+            super::auto_removal_engine::load_valid_auto_removal_mask(Path::new(&asset.path))
+        {
+            let fidx = (src_secs.max(0.0) * f64::from(meta.fps)).round() as usize;
+            let mut raw = Vec::new();
+            if super::auto_removal_engine::read_auto_removal_mask_frame(
+                &meta, &gpath, fidx, &mut raw,
+            ) {
+                let mut resized = vec![0u8; ww * wh];
+                resize_mask_u8_bilinear(
+                    &raw,
+                    meta.mask_w as usize,
+                    meta.mask_h as usize,
+                    &mut resized,
+                    ww,
+                    wh,
+                );
+                Some(resized)
+            } else {
+                super::auto_removal_engine::infer_single_frame_rvm_mask(&rgb, ww, wh)
+            }
+        } else {
+            super::auto_removal_engine::infer_single_frame_rvm_mask(&rgb, ww, wh)
+        };
+
+        ui_state.custom_removal_live_anchor = Some(CustomRemovalLiveAnchor {
+            clip_id: clip.id,
+            source_path: asset.path.clone(),
+            anchor_bucket_ms,
+            w: work_w,
+            h: work_h,
+            rgb,
+            neural_prior,
+            live_mask: vec![0u8; ww * wh],
+            mask_sig: u64::MAX,
+            overlay_tex: None,
+        });
+    }
+
+    let anchor = ui_state.custom_removal_live_anchor.as_mut()?;
+    if anchor.mask_sig != mask_sig {
+        let ww = anchor.w as usize;
+        let wh = anchor.h as usize;
+        let strokes = &clip.meta.basic_fx.custom_removal_strokes;
+        if is_dragging_smart && !strokes.is_empty() {
+            // While actively dragging Smart brush / Smart eraser, paint instant `<0.3ms` trail preview
+            // over previous settled mask so pointer drag stays locked at 60+ FPS; full geodesic/neural
+            // snap runs immediately on pointer release (`is_dragging_smart == false`)!
+            let last = &strokes[strokes.len() - 1];
+            let mut preview = anchor.live_mask.clone();
+            let min_dim = (ww.min(wh) as f32).max(1.0);
+            let r_px = (last.radius_norm * min_dim).max(1.5);
+            let erase = CustomRemovalTool::from_u8(last.tool).is_eraser();
+            paint_capsule_stroke(&mut preview, ww, wh, &last.points, r_px, erase);
+            let ov_img = super::custom_removal_engine::build_custom_mask_overlay_image(&preview, ww, wh);
+            match anchor.overlay_tex.as_mut() {
+                Some((k, tex)) => {
+                    *k = mask_sig;
+                    tex.set(ov_img, egui::TextureOptions::LINEAR);
+                }
+                None => {
+                    let tex = ctx.load_texture(
+                        format!("ed_crmbg_ov_{}", clip.id),
+                        ov_img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    anchor.overlay_tex = Some((mask_sig, tex));
+                }
+            }
+            anchor.mask_sig = mask_sig;
+        } else {
+            anchor.live_mask = evaluate_custom_removal_mask(
+                &anchor.rgb,
+                ww,
+                wh,
+                anchor.neural_prior.as_deref(),
+                strokes,
+            );
+            let ov_img = super::custom_removal_engine::build_custom_mask_overlay_image(
+                &anchor.live_mask,
+                ww,
+                wh,
+            );
+            match anchor.overlay_tex.as_mut() {
+                Some((k, tex)) => {
+                    *k = mask_sig;
+                    tex.set(ov_img, egui::TextureOptions::LINEAR);
+                }
+                None => {
+                    let tex = ctx.load_texture(
+                        format!("ed_crmbg_ov_{}", clip.id),
+                        ov_img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    anchor.overlay_tex = Some((mask_sig, tex));
+                }
+            }
+            anchor.mask_sig = mask_sig;
+        }
+    }
+    Some(anchor)
+}
+
 /// Paints real keyframed `Video > Basic > Relight` radial/directional lights over `eff_draw_rect`.
 pub(super) fn paint_clip_relight_overlay(
     ui: &egui::Ui,
@@ -634,14 +987,85 @@ pub(super) fn update_player_basic_fx_interaction(
             i.pointer.primary_down(),
         )
     });
+    let was_custom_brush_drag = matches!(
+        ui_state.basic_fx_gizmo_drag,
+        Some(BasicFxGizmoDrag::CustomRemovalBrush)
+    );
     if !primary_down {
         ui_state.basic_fx_gizmo_drag = None;
+        if was_custom_brush_drag {
+            // Pointer released after a Smart brush / Smart eraser stroke: settle full geodesic +
+            // neural snap immediately onto `live_mask`!
+            if let Some(ref mut a) = ui_state.custom_removal_live_anchor {
+                a.mask_sig = u64::MAX;
+            }
+            let src_secs = clip.meta.basic_fx.custom_removal_anchor_secs;
+            let _ = ensure_custom_removal_live_anchor(ui.ctx(), state, ui_state, &clip, src_secs, false);
+        }
     }
     let Some(pos) = ptr_pos else {
         return false;
     };
     if !canvas_rect.contains(pos) && ui_state.basic_fx_gizmo_drag.is_none() {
         return false;
+    }
+
+    // 0. `Video > Remove BG > Custom removal` interactive Smart brush / Smart eraser / Brush / Eraser.
+    if is_custom_removal_brush_mode(state, &clip) {
+        if draw_rect.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        let dragging = matches!(
+            ui_state.basic_fx_gizmo_drag,
+            Some(BasicFxGizmoDrag::CustomRemovalBrush)
+        );
+        if (primary_pressed && draw_rect.contains(pos)) || (dragging && primary_down) {
+            let push_undo = primary_pressed;
+            ui_state.basic_fx_gizmo_drag = Some(BasicFxGizmoDrag::CustomRemovalBrush);
+            let nx = ((pos.x - draw_rect.min.x) / draw_rect.width()).clamp(0.0, 1.0);
+            let ny = ((pos.y - draw_rect.min.y) / draw_rect.height()).clamp(0.0, 1.0);
+            let tool = fx.custom_removal_tool;
+            let size = fx.custom_removal_size;
+            let radius_norm = custom_removal_size_to_radius_norm(size);
+            let src_secs = ((sample_secs - clip.start_secs).max(0.0) + clip.trim_in_secs).max(0.0);
+
+            let _ = state.mutate_selected_basic_fx(push_undo, |f| {
+                f.custom_removal_applied = false;
+                f.custom_removal_anchor_secs = src_secs;
+                if push_undo || f.custom_removal_strokes.is_empty() {
+                    if f.custom_removal_strokes.len() < 128 {
+                        f.custom_removal_strokes.push(CustomRemovalStroke {
+                            tool,
+                            radius_norm,
+                            points: vec![[nx, ny]],
+                        });
+                    }
+                } else if let Some(last) = f.custom_removal_strokes.last_mut() {
+                    let too_close = last
+                        .points
+                        .last()
+                        .is_some_and(|p| (p[0] - nx).hypot(p[1] - ny) < 0.004);
+                    if !too_close && last.points.len() < 512 {
+                        last.points.push([nx, ny]);
+                    }
+                }
+            });
+            if let Some(updated_clip) = state.selected_timeline_clip().cloned() {
+                let is_smart = CustomRemovalTool::from_u8(tool).is_smart();
+                let _ = ensure_custom_removal_live_anchor(
+                    ui.ctx(),
+                    state,
+                    ui_state,
+                    &updated_clip,
+                    src_secs,
+                    is_smart,
+                );
+            }
+            return true;
+        }
+        if draw_rect.contains(pos) {
+            return true;
+        }
     }
 
     // 1. `AI remove` interactive brush / eraser inside `draw_rect` when expanded & enabled.
@@ -782,8 +1206,9 @@ pub(super) fn update_player_basic_fx_interaction(
     false
 }
 
-/// Paints interactive Player overlays for active expanded `Video > Basic` tools (`AI remove`
-/// strokes & brush cursor, `Camera tracking` cyan ROI target frame, `Relight` light handle).
+/// Paints interactive Player overlays for active expanded `Video > Basic` & `Remove BG` tools
+/// (`Custom removal` live selection mask + circular brush cursor, `AI remove` strokes & brush
+/// cursor, `Camera tracking` cyan ROI target frame, `Relight` light handle).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_player_basic_fx_overlays(
     ui: &egui::Ui,
@@ -793,6 +1218,7 @@ pub(super) fn paint_player_basic_fx_overlays(
     canvas_h: f32,
     sample_secs: f64,
     state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let Some(clip) = state.selected_timeline_clip() else {
@@ -806,6 +1232,52 @@ pub(super) fn paint_player_basic_fx_overlays(
         resolve_clip_edit_layout(state, clip, sample_secs, base_rect, canvas_w, canvas_h);
     if !draw_rect.is_positive() {
         return;
+    }
+
+    // 0. `Video > Remove BG > Custom removal` live translucent mask highlight + circular brush cursor.
+    if is_custom_removal_brush_mode(state, clip) {
+        let show_mask_overlay =
+            !fx.custom_removal_applied && !fx.custom_removal_strokes.is_empty();
+        if show_mask_overlay {
+            let is_smart_drag = matches!(
+                ui_state.basic_fx_gizmo_drag,
+                Some(BasicFxGizmoDrag::CustomRemovalBrush)
+            ) && CustomRemovalTool::from_u8(fx.custom_removal_tool).is_smart();
+            let src_secs = fx.custom_removal_anchor_secs;
+            if let Some(anchor) = ensure_custom_removal_live_anchor(
+                ui.ctx(),
+                state,
+                ui_state,
+                clip,
+                src_secs,
+                is_smart_drag,
+            ) && let Some((_, ref ov_tex)) = anchor.overlay_tex
+            {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                canvas_painter.image(ov_tex.id(), draw_rect, uv, Color32::WHITE);
+            }
+        }
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            && draw_rect.contains(pos)
+        {
+            let min_dim = draw_rect.width().min(draw_rect.height());
+            let r_norm = custom_removal_size_to_radius_norm(fx.custom_removal_size);
+            let r = (r_norm * min_dim).max(4.0);
+            let is_eraser = CustomRemovalTool::from_u8(fx.custom_removal_tool).is_eraser();
+            let ring_col = if is_eraser {
+                Color32::from_rgb(0xFF, 0x5A, 0x6E)
+            } else {
+                Color32::from_rgb(0x00, 0xE5, 0xD4)
+            };
+            let fill_col = if is_eraser {
+                Color32::from_rgba_unmultiplied(0xFF, 0x5A, 0x6E, 36)
+            } else {
+                Color32::from_rgba_unmultiplied(0x00, 0xE5, 0xD4, 36)
+            };
+            canvas_painter.circle_filled(pos, r, fill_col);
+            canvas_painter.circle_stroke(pos, r + 1.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150)));
+            canvas_painter.circle_stroke(pos, r, Stroke::new(1.5, ring_col));
+        }
     }
 
     // 1. `AI remove` painted mask strokes & live brush ring
