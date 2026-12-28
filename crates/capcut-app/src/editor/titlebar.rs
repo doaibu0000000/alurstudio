@@ -1407,6 +1407,7 @@ pub(super) fn show_title_bar(
     }
 
     // Auto-saved indicator (`Auto saved: HH:MM:SS`) next to `Menu v` after importing media.
+    let mut left_cluster_end_x = menu_rect.max.x;
     if let Some(ref saved_hms) = state.auto_saved_time {
         let chk_center = Pos2::new((menu_rect.max.x + 18.0).round(), cy);
         ui.painter()
@@ -1426,87 +1427,29 @@ pub(super) fn show_title_bar(
             Stroke::new(1.3, Color32::from_rgb(0x18, 0x1A, 0x1D)),
         );
         let saved_label = format!("Auto saved: {saved_hms}");
-        cleartype_text.paint_left_center_w(
+        let saved_x = (chk_center.x + 10.0).round();
+        let saved_w = cleartype_text.measure_width(
             ui,
-            Pos2::new((chk_center.x + 10.0).round(), cy),
             &saved_label,
             10.5,
             CtWeight::Regular,
             Color32::from_rgb(0x8A, 0x8C, 0x92),
             bg,
         );
-    }
-
-    // --- CENTER AREA: Editable project title (`1211`) ---
-    let center_x = rect.center().x.round();
-    if ui_state.editing_title {
-        let edit_w = 140.0;
-        let edit_rect = Rect::from_center_size(Pos2::new(center_x, cy), Vec2::new(edit_w, 22.0));
-        ui.painter().rect(
-            edit_rect,
-            CornerRadius::same(4),
-            Color32::from_rgb(0x2B, 0x2B, 0x2F),
-            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
-            StrokeKind::Inside,
-        );
-        let mut child_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(edit_rect.shrink2(Vec2::new(6.0, 2.0))),
-        );
-        let te = egui::TextEdit::singleline(&mut ui_state.title_draft)
-            .frame(egui::Frame::NONE)
-            .align(egui::Align2::CENTER_CENTER)
-            .font(FontId::new(11.5, FontFamily::Proportional))
-            .text_color(Color32::WHITE);
-        let resp = child_ui.add(te);
-        if !resp.has_focus() {
-            resp.request_focus();
-        }
-        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter))
-            || (ui.input(|i| i.pointer.primary_pressed())
-                && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !edit_rect.contains(p)));
-        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if commit {
-            state.rename_project(&ui_state.title_draft);
-            ui_state.editing_title = false;
-        } else if cancel {
-            ui_state.editing_title = false;
-        }
-    } else {
-        let title_w = cleartype_text
-            .measure_width(
-                ui,
-                &state.details.name,
-                11.5,
-                CtWeight::SemiBold,
-                rgb(EditorPalette::TEXT_PRIMARY),
-                bg,
-            )
-            .clamp(24.0, 160.0);
-        let title_rect = Rect::from_center_size(Pos2::new(center_x, cy), Vec2::new(title_w + 14.0, 22.0));
-        let title_resp = ui.interact(title_rect, egui::Id::NULL.with("ed_title_label"), Sense::click());
-        let title_fg = if title_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Text);
-            Color32::WHITE
-        } else {
-            rgb(EditorPalette::TEXT_PRIMARY)
-        };
-        cleartype_text.paint_center_w(
+        cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(center_x, cy),
-            &state.details.name,
-            11.5,
-            CtWeight::SemiBold,
-            title_fg,
+            Pos2::new(saved_x, cy),
+            &saved_label,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x8A, 0x8C, 0x92),
             bg,
         );
-        if title_resp.clicked() {
-            ui_state.editing_title = true;
-            ui_state.title_draft = state.details.name.clone();
-        }
+        left_cluster_end_x = saved_x + saved_w;
     }
 
     // --- RIGHT CLUSTER: [Layout v] [Shortcuts] [Pro] [+ 500] [Share] [Export] | [-] [□] [×] ---
+    // Rendered before the center title so the title pill & rename box know exact collision-free bounds.
     // `WinTitleBarButtons.qml` + `LVWindow.qml`: `32×32`, `spacing: 0`, `radius: 6`, `rightMargin: 2` (1px inside border).
     let mut cursor_x = (rect.max.x - 2.0).round();
 
@@ -1865,6 +1808,171 @@ pub(super) fn show_title_bar(
         ui_state.menu_open = false;
         ui_state.pro_popup_open = false;
         ui_state.credits_popup_open = false;
+    }
+
+    // --- CENTER AREA: Editable project title (`1228`) ---
+    // Uses exact collision-free bounds between the left cluster and right cluster, auto-growing
+    // smoothly as the user types and left-align scrolling cleanly past `max_box_w` so the active
+    // caret and newly typed characters are never clipped or hidden.
+    let center_x = rect.center().x.round();
+    let max_box_w = compute_titlebar_center_max_width(rect, left_cluster_end_x, layout_rect.min.x);
+    if ui_state.editing_title {
+        let title_font = FontId::new(11.5, FontFamily::Proportional);
+        let draft_text_w = ui
+            .painter()
+            .layout_no_wrap(ui_state.title_draft.clone(), title_font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let edit_w = compute_titlebar_edit_width(draft_text_w, max_box_w);
+        let edit_rect = Rect::from_center_size(Pos2::new(center_x, cy), Vec2::new(edit_w, 24.0));
+        ui.painter().rect(
+            edit_rect,
+            CornerRadius::same(4),
+            Color32::from_rgb(0x1F, 0x1F, 0x23),
+            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+            StrokeKind::Inside,
+        );
+        let inner_rect = Rect::from_min_max(
+            Pos2::new((edit_rect.min.x + 8.0).round(), (edit_rect.min.y + 2.0).round()),
+            Pos2::new((edit_rect.max.x - 8.0).round(), (edit_rect.max.y - 2.0).round()),
+        );
+        let clip_rect = Rect::from_min_max(
+            Pos2::new((edit_rect.min.x + 6.0).round(), edit_rect.min.y + 1.0),
+            Pos2::new((edit_rect.max.x - 5.0).round(), edit_rect.max.y - 1.0),
+        );
+        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+        child_ui.set_clip_rect(clip_rect);
+        {
+            let visuals = &mut child_ui.style_mut().visuals;
+            visuals.extreme_bg_color = Color32::TRANSPARENT;
+            visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 84);
+            // `egui` uses `selection.stroke.color` as the foreground text color of selected glyphs.
+            visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+            visuals.text_cursor.stroke = Stroke::new(1.5, Color32::WHITE);
+        }
+
+        let te_id = egui::Id::NULL.with("ed_title_edit_input");
+        if ui_state.title_edit_select_all {
+            child_ui.memory_mut(|m| m.request_focus(te_id));
+            let mut te_state = egui::text_edit::TextEditState::default();
+            let char_len = ui_state.title_draft.chars().count();
+            te_state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(char_len),
+            )));
+            te_state.store(child_ui.ctx(), te_id);
+            ui_state.title_edit_select_all = false;
+        }
+
+        let te = egui::TextEdit::singleline(&mut ui_state.title_draft)
+            .id(te_id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(inner_rect.width())
+            .align(egui::Align2::LEFT_CENTER)
+            .char_limit(120)
+            .font(title_font)
+            .text_color(Color32::WHITE);
+        let resp = child_ui.add(te);
+        if !resp.has_focus() {
+            resp.request_focus();
+        }
+
+        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || (ui.input(|i| i.pointer.primary_pressed())
+                && ui
+                    .input(|i| i.pointer.interact_pos())
+                    .is_some_and(|p| !edit_rect.contains(p)));
+        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if commit {
+            if !state.rename_project(&ui_state.title_draft) {
+                ui_state.show_toast("Project name cannot be empty", now);
+            }
+            ui_state.editing_title = false;
+            ui_state.title_edit_select_all = false;
+        } else if cancel {
+            ui_state.editing_title = false;
+            ui_state.title_edit_select_all = false;
+        }
+    } else {
+        let max_label_w = (max_box_w - 16.0).max(48.0);
+        let disp_name = text_yours_ui::fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            &state.details.name,
+            11.5,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            bg,
+            max_label_w,
+        );
+        let is_truncated = disp_name != state.details.name;
+        let disp_w = cleartype_text
+            .measure_width(
+                ui,
+                &disp_name,
+                11.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                bg,
+            )
+            .min(max_label_w);
+        let pill_w = (disp_w + 16.0).clamp(40.0, max_box_w).round();
+        let title_rect = Rect::from_center_size(Pos2::new(center_x, cy), Vec2::new(pill_w, 24.0));
+        let title_resp =
+            ui.interact(title_rect, egui::Id::NULL.with("ed_title_label"), Sense::click());
+        let hovered = title_resp.hovered();
+        let (title_fg, title_bg) = if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+            let hover_bg = Color32::from_rgb(0x2B, 0x2B, 0x30);
+            ui.painter().rect(
+                title_rect,
+                CornerRadius::same(4),
+                hover_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x4A)),
+                StrokeKind::Inside,
+            );
+            (Color32::WHITE, hover_bg)
+        } else {
+            (rgb(EditorPalette::TEXT_PRIMARY), bg)
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(center_x, cy),
+            &disp_name,
+            11.5,
+            CtWeight::SemiBold,
+            title_fg,
+            title_bg,
+        );
+        if hovered
+            && !ui_state.menu_open
+            && !ui_state.layout_menu_open
+            && !ui_state.pro_popup_open
+            && !ui_state.credits_popup_open
+        {
+            let tip = if is_truncated {
+                format!("{} (Click to rename)", state.details.name)
+            } else {
+                "Rename project".to_owned()
+            };
+            paint_instant_lv_tooltip(
+                ui,
+                Pos2::new(title_rect.center().x, title_rect.max.y),
+                ui.ctx().content_rect(),
+                &tip,
+                cleartype_text,
+            );
+        }
+        if title_resp.clicked() {
+            ui_state.menu_open = false;
+            ui_state.layout_menu_open = false;
+            ui_state.pro_popup_open = false;
+            ui_state.credits_popup_open = false;
+            ui_state.editing_title = true;
+            ui_state.title_draft = state.details.name.clone();
+            ui_state.title_edit_select_all = true;
+        }
     }
 
     // Popups anchored to titlebar buttons.
@@ -3478,5 +3586,160 @@ pub(super) fn show_modify_dialog(
     } else if close {
         ui_state.modify_draft = None;
         ui_state.modify_dialog_open = false;
+    }
+}
+
+/// Computes the maximum symmetric width around `titlebar_rect.center().x` that never collides
+/// with the left cluster (`Menu v` / `Auto saved:`) or the right cluster (`Layout v`..`Close`).
+pub(super) fn compute_titlebar_center_max_width(
+    titlebar_rect: Rect,
+    left_cluster_end_x: f32,
+    right_cluster_start_x: f32,
+) -> f32 {
+    const SAFE_GAP: f32 = 16.0;
+    const MIN_W: f32 = 120.0;
+    const MAX_W: f32 = 380.0;
+    let center_x = titlebar_rect.center().x.round();
+    let left_avail = (center_x - (left_cluster_end_x + SAFE_GAP)).max(0.0);
+    let right_avail = ((right_cluster_start_x - SAFE_GAP) - center_x).max(0.0);
+    let symmetric_w = (left_avail.min(right_avail) * 2.0).floor();
+    symmetric_w.clamp(MIN_W, MAX_W)
+}
+
+/// Computes the live auto-growing rename input width (`160..=max_box_w`) so typed characters
+/// remain fully visible as the project title grows, then smoothly scrolls once at `max_box_w`.
+pub(super) fn compute_titlebar_edit_width(draft_text_w: f32, max_box_w: f32) -> f32 {
+    let min_w = 160.0_f32.min(max_box_w);
+    (draft_text_w + 26.0).clamp(min_w, max_box_w).round()
+}
+
+#[cfg(test)]
+mod titlebar_rename_tests {
+    use super::*;
+
+    #[test]
+    fn titlebar_center_width_stays_collision_free_and_auto_grows() {
+        let min_bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 42.0));
+        // Left cluster ends at 315px (with Auto saved), right cluster starts at 821px.
+        let max_min = compute_titlebar_center_max_width(min_bar, 315.0, 821.0);
+        assert!(
+            max_min >= 300.0 && max_min <= 380.0,
+            "expected generous collision-free width at 1268px, got {max_min}"
+        );
+        // Verify symmetric bounds never touch either cluster.
+        let cx = min_bar.center().x.round();
+        assert!(cx - max_min * 0.5 >= 315.0 + 16.0);
+        assert!(cx + max_min * 0.5 <= 821.0 - 16.0);
+
+        // Short name uses comfortable 160px minimum; longer names grow smoothly up to max_min.
+        assert_eq!(compute_titlebar_edit_width(28.0, max_min), 160.0);
+        assert_eq!(compute_titlebar_edit_width(180.0, max_min), 206.0);
+        assert_eq!(compute_titlebar_edit_width(500.0, max_min), max_min.round());
+    }
+
+    #[test]
+    fn titlebar_rename_selects_all_scrolls_long_typing_and_commits_or_cancels() {
+        let ctx = egui::Context::default();
+        let mut state = EditorWorkspaceState::new_project("1228", "C:/Drafts");
+        let mut ui_state = EditorUiState::default();
+        let sidebar_icons = SidebarIconTextures::load(&ctx);
+        let editor_icons = EditorIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+        let bar_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 42.0));
+
+        let mut step = |state: &mut EditorWorkspaceState,
+                        ui_state: &mut EditorUiState,
+                        events: Vec<egui::Event>| {
+            let mut cmd = None;
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_title_bar(
+                        ui,
+                        bar_rect,
+                        state,
+                        ui_state,
+                        None,
+                        &sidebar_icons,
+                        &editor_icons,
+                        &mut cleartype_text,
+                        false,
+                        &mut cmd,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Enter edit mode (simulating click on title pill).
+        ui_state.editing_title = true;
+        ui_state.title_draft = state.details.name.clone();
+        ui_state.title_edit_select_all = true;
+        step(&mut state, &mut ui_state, vec![]);
+        assert!(ui_state.editing_title);
+        assert!(!ui_state.title_edit_select_all);
+
+        // 2. Verify full initial text was selected so typing replaces it cleanly.
+        let te_id = egui::Id::NULL.with("ed_title_edit_input");
+        let te_state = egui::TextEdit::load_state(&ctx, te_id).expect("title TextEdit state");
+        let sel = te_state
+            .cursor
+            .char_range()
+            .expect("initial select-all cursor range");
+        assert_eq!(sel.sorted_cursors()[0].index, egui::text::CharIndex(0));
+        assert_eq!(sel.sorted_cursors()[1].index, egui::text::CharIndex(4));
+
+        // 3. Type a long 45-character project name and verify all characters arrive & stay intact.
+        let long_name = "Video_Tutorial_Editing_AlurStudio_Final_Cut_99";
+        step(
+            &mut state,
+            &mut ui_state,
+            vec![egui::Event::Text(long_name.to_owned())],
+        );
+        assert_eq!(ui_state.title_draft, long_name);
+
+        // 4. Commit with Enter and verify state.details.name updates and edit mode closes.
+        step(
+            &mut state,
+            &mut ui_state,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ui_state.editing_title);
+        assert_eq!(state.details.name, long_name);
+
+        // 5. Re-enter edit mode, type gibberish, press Escape -> must cancel cleanly.
+        ui_state.editing_title = true;
+        ui_state.title_draft = state.details.name.clone();
+        ui_state.title_edit_select_all = true;
+        step(&mut state, &mut ui_state, vec![]);
+        step(
+            &mut state,
+            &mut ui_state,
+            vec![egui::Event::Text("ShouldCancel".to_owned())],
+        );
+        step(
+            &mut state,
+            &mut ui_state,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ui_state.editing_title);
+        assert_eq!(state.details.name, long_name);
     }
 }
