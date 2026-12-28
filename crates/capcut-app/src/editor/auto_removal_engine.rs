@@ -23,7 +23,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use ::timeline::{
@@ -966,14 +966,56 @@ fn process_neural_chunk(
             return Err("canceled".to_owned());
         }
         let local = idx - start;
-        let can_skip_this = allow_adaptive_stride
+        let can_skip_two = allow_adaptive_stride
+            && local > 0
+            && idx + 2 < total
+            && !out_masks[local - 1].is_empty()
+            && compute_frame_mad(&chunk.frames[idx - 1], &chunk.frames[idx]) < 4.5
+            && compute_frame_mad(&chunk.frames[idx], &chunk.frames[idx + 1]) < 4.5
+            && compute_frame_mad(&chunk.frames[idx + 1], &chunk.frames[idx + 2]) < 4.5;
+
+        let can_skip_one = !can_skip_two
+            && allow_adaptive_stride
             && local > 0
             && idx + 1 < total
             && !out_masks[local - 1].is_empty()
-            && compute_frame_mad(&chunk.frames[idx - 1], &chunk.frames[idx]) < 6.5
-            && compute_frame_mad(&chunk.frames[idx], &chunk.frames[idx + 1]) < 6.5;
+            && compute_frame_mad(&chunk.frames[idx - 1], &chunk.frames[idx]) < 6.8
+            && compute_frame_mad(&chunk.frames[idx], &chunk.frames[idx + 1]) < 6.8;
 
-        if can_skip_this {
+        if can_skip_two {
+            // Smooth talking-head span: infer frame `idx + 2` and edge-snap interpolate `idx` & `idx + 1`!
+            let mut end_mask = Vec::new();
+            run_keyframe(
+                sess,
+                idx + 2,
+                Some(idx - 1),
+                &mut frames_since_reset,
+                &mut end_mask,
+            )?;
+            let mut mid0 = vec![0u8; hw];
+            interpolate_alpha_color_affinity(
+                &chunk.frames[idx - 1],
+                &out_masks[local - 1],
+                &chunk.frames[idx],
+                &chunk.frames[idx + 2],
+                &end_mask,
+                &mut mid0,
+            );
+            let mut mid1 = vec![0u8; hw];
+            interpolate_alpha_color_affinity(
+                &chunk.frames[idx],
+                &mid0,
+                &chunk.frames[idx + 1],
+                &chunk.frames[idx + 2],
+                &end_mask,
+                &mut mid1,
+            );
+            out_masks[local] = mid0;
+            out_masks[local + 1] = mid1;
+            out_masks[local + 2] = end_mask;
+            frames_inferred.fetch_add(3, Ordering::Relaxed);
+            idx += 3;
+        } else if can_skip_one {
             // Infer frame `idx + 1` first, then edge-snap interpolate frame `idx`.
             let next_local = local + 1;
             let mut next_mask = Vec::new();
@@ -1010,22 +1052,98 @@ fn process_neural_chunk(
     Ok(out_masks)
 }
 
+/// Persistent single-frame `RvmOnnxSession` reused by interactive `Custom removal > Smart brush`
+/// so human-subject lock-on runs in `~12–20 ms` without reloading the 15 MB ONNX model.
+static INTERACTIVE_RVM_SESSION: OnceLock<Mutex<Option<RvmOnnxSession>>> = OnceLock::new();
+
+/// Runs one fast neural RVM pass on a compact `w × h` RGB24 frame (`~12–20 ms` on CPU) using the
+/// cached persistent ONNX session when already installed on disk. Returns `None` if ONNX/RVM is
+/// not yet installed locally (interactive Smart brush falls back cleanly to geodesic segmentation).
+#[must_use]
+pub fn infer_single_frame_rvm_mask(rgb: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    if w < 16 || h < 16 || rgb.len() < w * h * 3 || !is_rvm_runtime_installed() {
+        return None;
+    }
+    let lock = INTERACTIVE_RVM_SESSION.get_or_init(|| {
+        let dll = super::onnx_rvm::rvm_onnx_dll_path();
+        let model = super::onnx_rvm::rvm_model_path();
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads = (cpus / 2).clamp(2, 6) as i32;
+        Mutex::new(RvmOnnxSession::open_with_threads(&dll, &model, threads).ok())
+    });
+    let mut guard = lock.lock().ok()?;
+    let sess = guard.as_mut()?;
+    sess.reset_recurrent_state();
+    let ds = compute_auto_removal_neural_ds_ratio(w as u32, h as u32);
+    let mut out = vec![0u8; w * h];
+    sess.infer_alpha_u8(rgb, w, h, ds, &mut out).ok()?;
+    // Second quick recurrent convergence step tightens hair/shoulder matte cleanly (~8ms).
+    let _ = sess.infer_alpha_u8(rgb, w, h, ds, &mut out);
+    Some(out)
+}
+
+/// Ensures the source-keyed compact `.gray` neural alpha mask stream (`rmask_<base_sig>.gray`)
+/// exists on disk (reusing it in `O(1)` if cached, else running multi-core parallel RVM with
+/// **zero** 1080p MP4 re-encoding). Shared by both `Auto removal` and neural-guided `Custom removal`.
 #[allow(clippy::too_many_arguments)]
-fn run_video_matting_parallel<F>(
-    spec: &AutoRemovalJobSpec,
-    tmp_out: &Path,
+pub fn ensure_auto_removal_mask_only<F>(
+    source_path: &Path,
+    src_w: u32,
+    src_h: u32,
+    fps: f32,
+    duration_secs: f64,
+    progress_end: f32,
+    cancel: &AtomicBool,
+    on_phase: &mut F,
+) -> Result<(AutoRemovalMaskMeta, PathBuf), String>
+where
+    F: FnMut(AutoRemovalPhase),
+{
+    if let Some(hit) = load_valid_auto_removal_mask(source_path) {
+        return Ok(hit);
+    }
+    let had_runtime = is_rvm_runtime_installed();
+    let infer_stage: u8 = if had_runtime { 2 } else { 1 };
+    let (dll_path, model_path) = ensure_rvm_runtime_ready(cancel, |dl_pct| {
+        if !had_runtime {
+            let pct = map_auto_removal_progress(0, dl_pct);
+            on_phase(AutoRemovalPhase::DownloadingModel(pct));
+        }
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("canceled".to_owned());
+    }
+    run_video_matting_mask_phase(
+        source_path,
+        &dll_path,
+        &model_path,
+        src_w,
+        src_h,
+        fps,
+        duration_secs,
+        infer_stage,
+        progress_end,
+        cancel,
+        on_phase,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_matting_mask_phase<F>(
+    source_path: &Path,
     dll_path: &Path,
     model_path: &Path,
     src_w: u32,
     src_h: u32,
-    out_w: u32,
-    out_h: u32,
     fps: f32,
     duration_secs: f64,
     infer_stage: u8,
+    progress_end: f32,
     cancel: &AtomicBool,
     on_phase: &mut F,
-) -> Result<(), String>
+) -> Result<(AutoRemovalMaskMeta, PathBuf), String>
 where
     F: FnMut(AutoRemovalPhase),
 {
@@ -1039,12 +1157,14 @@ where
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
+    // Match physical CPU cores (`cpus / 2`, 2 intra-op threads each) to avoid L3 cache thrashing
+    // across 12×45 MB ONNX arenas on hyperthreaded desktop CPUs.
     let num_workers = if total_frames < 48 {
         1
     } else {
-        cpus.clamp(2, 12)
+        (cpus / 2).clamp(2, 6)
     };
-    let intra_threads: i32 = if num_workers >= 4 { 1 } else { 2 };
+    let intra_threads: i32 = 2;
 
     // Open all worker ORT sessions in parallel (sharing one global `OrtEnv`).
     let sessions: Vec<RvmOnnxSession> = std::thread::scope(|s| -> Result<Vec<RvmOnnxSession>, String> {
@@ -1066,9 +1186,12 @@ where
         return Err("canceled".to_owned());
     }
 
-    let src_len = std::fs::metadata(&spec.source_path).map(|m| m.len()).unwrap_or(0);
-    let base_sig = TimelineClip::auto_removal_base_signature(&spec.source_path.to_string_lossy());
+    let src_len = std::fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
+    let base_sig = TimelineClip::auto_removal_base_signature(&source_path.to_string_lossy());
     let (gray_path, meta_path) = auto_removal_mask_paths(base_sig);
+    if let Some(parent) = gray_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let tmp_gray_path = gray_path.with_extension("gray.tmp");
     let _ = std::fs::remove_file(&tmp_gray_path);
 
@@ -1078,15 +1201,12 @@ where
     const CHUNK_FRAMES: usize = 36;
     const WARMUP_FRAMES: usize = 4;
 
-    // Phase 1 (0..78%): Dedicate 100% of CPU cores purely to zero-copy parallel RVM inference +
-    // raw `.gray` alpha mask streaming (zero pipe contention with 1080p decode/encode!).
     let pipe_res: Result<usize, String> = std::thread::scope(|scope| {
         let (chunk_tx, chunk_rx) = mpsc::sync_channel::<NeuralChunk>(num_workers + 2);
         let shared_chunk_rx = Arc::new(Mutex::new(chunk_rx));
         let (done_tx, done_rx) = mpsc::channel::<Result<CompletedMaskChunk, String>>();
 
-        // Stage 1: Single sequential low-res FFmpeg decoder producing overlapping chunks.
-        let dec_source = spec.source_path.clone();
+        let dec_source = source_path.to_path_buf();
         let dec_cancel = cancel;
         let dec_failed = Arc::clone(&worker_failed);
         let dec_handle = scope.spawn(move || -> Result<(), String> {
@@ -1176,7 +1296,6 @@ where
             Ok(())
         });
 
-        // Stage 2: Parallel multi-core RVM worker threads pulling chunks dynamically.
         for mut sess in sessions {
             let rx = Arc::clone(&shared_chunk_rx);
             let tx = done_tx.clone();
@@ -1228,7 +1347,6 @@ where
         }
         drop(done_tx);
 
-        // Stage 3 (Main thread): Reorder chunks & write compact `.gray` mask stream directly.
         let mut mask_writer = BufWriter::with_capacity(
             4 * 1024 * 1024,
             File::create(&tmp_gray_path).map_err(|e| format!("create mask cache: {e}"))?,
@@ -1262,8 +1380,8 @@ where
                 break;
             }
             let inf_done = frames_inferred.load(Ordering::Relaxed).min(total_frames);
-            let local_pct = (inf_done as f32 / total_frames as f32) * 78.0;
-            let mapped = map_auto_removal_progress(infer_stage, local_pct.clamp(0.0, 78.0));
+            let local_pct = (inf_done as f32 / total_frames as f32) * progress_end;
+            let mapped = map_auto_removal_progress(infer_stage, local_pct.clamp(0.0, progress_end));
             if mapped > last_reported_pct {
                 last_reported_pct = mapped;
                 on_phase(AutoRemovalPhase::Processing(mapped));
@@ -1307,7 +1425,7 @@ where
         }
         dec_join?;
         if written_frames == 0 {
-            return Err("No frames decoded for Auto removal".to_owned());
+            return Err("No frames decoded for neural matting".to_owned());
         }
         Ok(written_frames)
     });
@@ -1333,6 +1451,41 @@ where
         src_len,
     };
     let _ = write_auto_removal_mask_meta(&meta_path, &mask_meta);
+    Ok((mask_meta, gray_path))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_matting_parallel<F>(
+    spec: &AutoRemovalJobSpec,
+    tmp_out: &Path,
+    dll_path: &Path,
+    model_path: &Path,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    fps: f32,
+    duration_secs: f64,
+    infer_stage: u8,
+    cancel: &AtomicBool,
+    on_phase: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(AutoRemovalPhase),
+{
+    let (mask_meta, gray_path) = run_video_matting_mask_phase(
+        &spec.source_path,
+        dll_path,
+        model_path,
+        src_w,
+        src_h,
+        fps,
+        duration_secs,
+        infer_stage,
+        78.0,
+        cancel,
+        on_phase,
+    )?;
 
     // Phase 2 (78..99%): Ultra-fast native FFmpeg AVX2 `alphamerge+overlay` + `-c:a copy` (~5s at 1080p!).
     recomposite_video_from_mask_cache(

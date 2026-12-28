@@ -317,6 +317,10 @@ pub struct EditorIconTextures {
     pub kf_add_hovered: TextureHandle,
     pub kf_added_unhovered: TextureHandle,
     pub kf_added_hovered: TextureHandle,
+    pub rmbg_smart_brush: TextureHandle,
+    pub rmbg_smart_eraser: TextureHandle,
+    pub rmbg_brush: TextureHandle,
+    pub rmbg_eraser: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -675,6 +679,10 @@ impl EditorIconTextures {
             kf_add_hovered: upload("ed_kf_add_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_HOVERED),
             kf_added_unhovered: upload("ed_kf_added_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_UNHOVERED),
             kf_added_hovered: upload("ed_kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
+            rmbg_smart_brush: upload_linear("ed_rmbg_smart_brush", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_BRUSH),
+            rmbg_smart_eraser: upload_linear("ed_rmbg_smart_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_ERASER),
+            rmbg_brush: upload_linear("ed_rmbg_brush", 16.0, 16.0, 16, 16, OPS_RMBG_BRUSH),
+            rmbg_eraser: upload_linear("ed_rmbg_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_ERASER),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
@@ -2950,6 +2958,66 @@ const OPS_VOICEOVER_WIN_CLOSE: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.1.0.4336 REA SVG: `FunctionPanel/resources/Video/aiRoto.svg` (`16×16`, Smart brush)
+const OPS_RMBG_SMART_BRUSH: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M1 13.5V11.99", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M1 10.48V8.97", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M1 7.46V5.95", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M1 4.44V2.93", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M1 1.42V1H2.09", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M3.60 1H5.11", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M6.62 1H8.13", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M9.64 1H11.15", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke {
+        path: "M5.73864 10.017C6.84274 8.91286 8.63285 8.91286 9.73695 10.017C10.8395 11.1196 10.8356 12.9166 9.72997 14.0222C9.20489 14.5473 8.53909 14.9268 7.81927 15.1123C7.10499 15.2964 6.34938 15.2929 5.63908 15.1002L3.44581 14.505L4.25744 13.1318C4.35873 12.9605 4.43977 12.7779 4.49895 12.5879L4.85946 11.43C5.01798 10.9208 5.29781 10.4578 5.67488 10.0807L5.73864 10.017Z",
+        width: 1.131,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M14.2819 8.13741L14.6818 8.53724L14.848 8.37102L14.8474 8.13595L14.2819 8.13741ZM14.2682 2.82007L14.8336 2.81861L14.8301 1.45848L13.8684 2.42024L14.2682 2.82007ZM12.4074 10.012L11.8842 10.2266L12.2066 11.0124L12.8072 10.4118L12.4074 10.012ZM9.74178 7.34648L9.34194 6.94665L8.74131 7.54728L9.52719 7.86963L9.74178 7.34648ZM14.8474 8.13595L14.8336 2.81861L13.7027 2.82153L13.7165 8.13887L14.8474 8.13595ZM12.8072 10.4118L14.6818 8.53724L13.8821 7.73758L12.0075 9.61216L12.8072 10.4118ZM10.9364 8.81753C11.364 9.24519 11.6804 9.72975 11.8842 10.2266L12.9305 9.79739C12.6691 9.16005 12.2682 8.55 11.736 8.01786L10.9364 8.81753ZM9.52719 7.86963C10.0241 8.07343 10.5087 8.38983 10.9364 8.81753L11.736 8.01786C11.2038 7.48569 10.5937 7.08477 9.95636 6.82333L9.52719 7.86963ZM13.8684 2.42024L9.34194 6.94665L10.1416 7.74631L14.668 3.2199L13.8684 2.42024Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.1.0.4336 REA SVG: `FunctionPanel/resources/Video/aiEraser.svg` (`16×16`, Smart eraser)
+const OPS_RMBG_SMART_ERASER: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M0.72 15.32V13.81", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M0.72 12.30V10.79", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M0.72 9.28V7.77", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M0.72 6.26V4.75", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M0.72 3.24V1.73", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M0.72 1H2.23", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M3.74 1H5.25", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M6.76 1H8.27", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M9.78 1H11.29", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M12.80 1H14.31", width: 1.2, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::FillEvenOdd {
+        path: "M16 9.95166L10.4263 4.37793L1.94451 12.8597L4.43172 15.3469L10.6048 15.3469L16 9.95166ZM7.03324 9.22497L10.4263 5.83195L14.546 9.95165L11.153 13.3447L7.03324 9.22497ZM6.30623 9.95198L3.39853 12.8597L4.85759 14.3187L10.1789 14.3187L10.4259 14.0717L6.30623 9.95198Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.1.0.4336 REA SVG: `FunctionPanel/resources/Video/generalRoto.svg` (`16×16`, Brush)
+const OPS_RMBG_BRUSH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M4.73864 9.01696C5.84274 7.91286 7.63285 7.91286 8.73695 9.01696C9.83954 10.1196 9.83559 11.9166 8.72997 13.0222C8.20489 13.5473 7.53909 13.9268 6.81927 14.1123C6.10499 14.2964 5.34938 14.2929 4.63908 14.1002L2.44581 13.505L3.25744 12.1318C3.35873 11.9605 3.43977 11.7779 3.49895 11.5879L3.85946 10.43C4.01798 9.92081 4.29781 9.45779 4.67488 9.08072L4.73864 9.01696Z",
+        width: 1.131,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M13.2819 7.13741L13.6818 7.53724L13.848 7.37102L13.8474 7.13595L13.2819 7.13741ZM13.2682 1.82007L13.8336 1.81861L13.8301 0.458476L12.8684 1.42024L13.2682 1.82007ZM11.4074 9.01199L10.8842 9.22659L11.2066 10.0124L11.8072 9.41182L11.4074 9.01199ZM8.74178 6.34648L8.34194 5.94665L7.74131 6.54728L8.52719 6.86963L8.74178 6.34648ZM13.8474 7.13595L13.8336 1.81861L12.7027 1.82153L12.7165 7.13887L13.8474 7.13595ZM11.8072 9.41182L13.6818 7.53724L12.8821 6.73758L11.0075 8.61216L11.8072 9.41182ZM9.93636 7.81753C10.364 8.24519 10.6804 8.72975 10.8842 9.22659L11.9305 8.79739C11.6691 8.16005 11.2682 7.55 10.736 7.01786L9.93636 7.81753ZM8.52719 6.86963C9.02407 7.07343 9.50866 7.38983 9.93636 7.81753L10.736 7.01786C10.2038 6.48569 9.59375 6.08477 8.95636 5.82333L8.52719 6.86963ZM12.8684 1.42024L8.34194 5.94665L9.14161 6.74631L13.668 2.2199L12.8684 1.42024Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.1.0.4336 REA SVG: `FunctionPanel/resources/Video/eraser.svg` (`16×16`, Eraser)
+const OPS_RMBG_ERASER: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M15.9806 7.45606L9.92188 1.39734L0.702082 10.6171L3.40571 13.3208L10.1159 13.3208L15.9806 7.45606ZM6.23363 6.66612L9.92188 2.97787L14.4001 7.45606L10.7118 11.1443L6.23363 6.66612ZM5.44336 7.45639L2.28262 10.6171L3.86864 12.2032L9.65297 12.2032L9.92155 11.9346L5.44336 7.45639Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
 // CapCut 10.0 REA SVG: `VipBiz/core/component/resources/cc/svip/svip_subscribed_small.svg` (`12×12`)
 const OPS_VOICEOVER_VIP_SUBSCRIBED: &[DrawOp] = &[
     DrawOp::FillMultiLinearGradient {
@@ -3927,6 +3995,10 @@ mod tests {
             ("text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
             ("text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
             ("filter_funnel_icon", 14.0, 10.0, 14, 10, OPS_FILTER_FUNNEL_ICON),
+            ("rmbg_smart_brush", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_BRUSH),
+            ("rmbg_smart_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_ERASER),
+            ("rmbg_brush", 16.0, 16.0, 16, 16, OPS_RMBG_BRUSH),
+            ("rmbg_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_ERASER),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);

@@ -953,9 +953,95 @@ impl EditorWorkspaceState {
                 let track = self.timeline_clips[pos].track_index;
                 if !self.is_track_locked(track) {
                     self.timeline_clips[pos].quick_tools.auto_removal = enabled;
+                    if enabled {
+                        self.timeline_clips[pos].meta.basic_fx.custom_removal_enabled = false;
+                    }
                 }
             }
         }
+        if enabled {
+            self.custom_removal_enabled = false;
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Computes CapCut `10.1.0.4336` `Video > Remove BG > Custom removal` checkbox state across selected clips.
+    #[must_use]
+    pub fn custom_removal_inspector_summary(&self) -> Option<UniformScaleCheckState> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        if clips.is_empty() {
+            return None;
+        }
+        let mut any_on = false;
+        let mut any_off = false;
+        for clip in &clips {
+            if clip.meta.basic_fx.custom_removal_enabled {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+        }
+        Some(match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        })
+    }
+
+    /// Toggles `Video > Remove BG > Custom removal` across selected unlocked clips with full undo support.
+    pub fn set_custom_removal_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].meta.basic_fx.custom_removal_enabled = enabled;
+                    if enabled {
+                        self.timeline_clips[pos].quick_tools.auto_removal = false;
+                    }
+                }
+            }
+        }
+        self.custom_removal_enabled = enabled;
+        if enabled {
+            self.custom_removal_expanded = true;
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Resets `Video > Remove BG > Custom removal` strokes, applied state, tool, and size
+    /// across selected unlocked clips with atomic Undo support (matching CapCut `resetCustomMatting`).
+    pub fn reset_custom_removal(&mut self) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    let fx = &mut self.timeline_clips[pos].meta.basic_fx;
+                    fx.custom_removal_strokes.clear();
+                    fx.custom_removal_applied = false;
+                    fx.custom_removal_tool = 0;
+                    fx.custom_removal_size = crate::custom_removal::CUSTOM_REMOVAL_SIZE_DEFAULT;
+                    fx.custom_removal_anchor_secs = 0.0;
+                }
+            }
+        }
+        self.custom_removal_tool = 0;
+        self.custom_removal_size = crate::custom_removal::CUSTOM_REMOVAL_SIZE_DEFAULT;
         let changed = self.timeline_clips != prev;
         if changed {
             self.record_timeline_undo_snapshot(prev);

@@ -2041,7 +2041,28 @@ pub fn build_timeline_export_snapshot_for_clips(
         let mut inline_vf_filters = Vec::new();
         if include_video {
             let mut used_cache = false;
-            if clip.quick_tools.auto_removal {
+            if clip.meta.basic_fx.custom_removal_enabled
+                && clip.meta.basic_fx.custom_removal_applied
+                && !clip.meta.basic_fx.custom_removal_strokes.is_empty()
+            {
+                let mask_sig = clip.custom_removal_mask_signature(&asset.path);
+                if is_photo {
+                    let png_path =
+                        crate::editor::custom_removal_engine::custom_removal_photo_path(mask_sig);
+                    if crate::editor::auto_removal_engine::has_valid_auto_removal_cache(&png_path) {
+                        resolved_path = png_path;
+                    }
+                } else if let Some((meta, gray_path)) =
+                    crate::editor::custom_removal_engine::load_valid_custom_removal_mask(
+                        mask_sig,
+                        Path::new(&asset.path),
+                    )
+                {
+                    // Zero-reencode lossless Export: feed compact `.gray` mask directly into
+                    // FFmpeg `alphamerge` over full-resolution original RGB (CapCut parity).
+                    auto_removal_mask = Some((gray_path, meta.mask_w, meta.mask_h, meta.fps));
+                }
+            } else if clip.quick_tools.auto_removal {
                 let stroke = state.current_remove_bg_stroke_style();
                 let rmbg_sig = clip.auto_removal_signature(&asset.path, stroke);
                 let rmbg_cached = crate::editor::auto_removal_engine::auto_removal_cache_path(

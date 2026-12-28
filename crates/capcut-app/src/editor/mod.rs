@@ -43,6 +43,7 @@ mod audio_extract_worker;
 mod audio_library_ui;
 mod auto_captions_engine;
 pub(crate) mod auto_removal_engine;
+pub(crate) mod custom_removal_engine;
 mod caption_inspector_ui;
 mod color_picker_ui;
 mod text_glow_shader;
@@ -899,6 +900,24 @@ pub struct EditorUiState {
     pub auto_removal_cache: HashMap<u64, std::path::PathBuf>,
     /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, rmbg_sig)`.
     pub auto_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Live CapCut `10.1.0.4336` `Video > Remove BG > Custom removal` phase per `clip_id`
+    /// (`Queued` -> `Processing(1..=99)` -> `"Processing XX%"`).
+    pub custom_removal_progress: HashMap<u64, ::timeline::AutoRemovalPhase>,
+    /// Active `(clip_id, mask_sig)` custom removal propagation jobs currently running.
+    pub custom_removal_in_flight: HashSet<(u64, u64)>,
+    /// Per-clip cooperative cancellation flags for active `Custom removal` workers.
+    pub custom_removal_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// Cached zero-reencode `.gray` video mask streams keyed by `clip.custom_removal_mask_signature`.
+    pub custom_removal_video_masks:
+        HashMap<u64, (auto_removal_engine::AutoRemovalMaskMeta, std::path::PathBuf)>,
+    /// Cached RGBA cutout `.png` paths for Photo clips keyed by `mask_sig`.
+    pub custom_removal_photo_paths: HashMap<u64, std::path::PathBuf>,
+    /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, mask_sig)`.
+    pub custom_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Live Player zero-reencode alpha-cutout textures per `clip_id` (`(cache_key, TextureHandle)`).
+    pub custom_removal_alpha_textures: HashMap<u64, (u64, egui::TextureHandle)>,
+    /// Interactive anchor frame cache for sub-5ms `Smart brush`/`Smart eraser`/`Brush`/`Eraser` preview.
+    pub custom_removal_live_anchor: Option<CustomRemovalLiveAnchor>,
     /// Live CapCut 10.0 `Audio > Basic > Normalize loudness` EBU R128 analysis progress (`0..=100%`).
     pub normalize_loudness_progress: HashMap<u64, u8>,
     /// Cached EBU R128 integrated loudness (LUFS) keyed by `clip.loudness_analysis_signature`.
@@ -979,10 +998,26 @@ pub struct EditorUiState {
     basic_fx_gizmo_drag: Option<BasicFxGizmoDrag>,
 }
 
-/// Active interactive drag mode for expanded `Video > Basic` Player overlays.
+/// Interactive working-resolution anchor cache for `Video > Remove BG > Custom removal`
+/// Player brushing (`Smart brush`, `Smart eraser`, `Brush`, `Eraser`).
+pub struct CustomRemovalLiveAnchor {
+    pub clip_id: u64,
+    pub source_path: String,
+    pub anchor_bucket_ms: u64,
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+    pub neural_prior: Option<Vec<u8>>,
+    pub live_mask: Vec<u8>,
+    pub mask_sig: u64,
+    pub overlay_tex: Option<(u64, egui::TextureHandle)>,
+}
+
+/// Active interactive drag mode for expanded `Video > Basic` / `Remove BG` Player overlays.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum BasicFxGizmoDrag {
     AiRemoveBrush,
+    CustomRemovalBrush,
     CameraRoiMove { offset: Vec2 },
     CameraRoiResize,
     RelightLight(usize),
@@ -1991,6 +2026,9 @@ pub fn show_editor_workspace(
             let auto_removal_phase = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.auto_removal_progress.get(cid).copied());
+            let custom_removal_phase = selected_ids_for_insp
+                .iter()
+                .find_map(|cid| ui_state.custom_removal_progress.get(cid).copied());
             let normalize_progress_pct = selected_ids_for_insp
                 .iter()
                 .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied());
@@ -2025,6 +2063,7 @@ pub fn show_editor_workspace(
                 stabilize_progress_pct,
                 enhance_quality_phase,
                 auto_removal_phase,
+                custom_removal_phase,
                 normalize_progress_pct,
                 enhance_voice_progress_pct,
                 isolate_voice_progress_pct,

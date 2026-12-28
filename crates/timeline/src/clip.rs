@@ -710,6 +710,18 @@ pub struct VideoBasicEffects {
     pub canvas_color_rgb: [u8; 3],
     pub canvas_pattern_idx: usize,
     pub canvas_brand_image_path: Option<String>,
+
+    // --- Custom removal (`Video > Remove BG > Custom removal`, `VideoMattingSettingSubView.qml`) ---
+    pub custom_removal_enabled: bool,
+    pub custom_removal_applied: bool,
+    /// `0` = Smart brush, `1` = Smart eraser, `2` = Brush, `3` = Eraser.
+    pub custom_removal_tool: u8,
+    /// Brush diameter slider `1.0..=100.0` (CapCut default `20.0`).
+    pub custom_removal_size: f32,
+    /// Source timestamp (seconds) where the user painted the anchor custom mask.
+    pub custom_removal_anchor_secs: f64,
+    /// Ordered Smart brush / Smart eraser / Brush / Eraser strokes on the anchor frame.
+    pub custom_removal_strokes: Vec<crate::custom_removal::CustomRemovalStroke>,
 }
 
 impl Default for VideoBasicEffects {
@@ -766,6 +778,12 @@ impl Default for VideoBasicEffects {
             canvas_color_rgb: [0x1A, 0x1A, 0x1E],
             canvas_pattern_idx: 0,
             canvas_brand_image_path: None,
+            custom_removal_enabled: false,
+            custom_removal_applied: false,
+            custom_removal_tool: 0,
+            custom_removal_size: crate::custom_removal::CUSTOM_REMOVAL_SIZE_DEFAULT,
+            custom_removal_anchor_secs: 0.0,
+            custom_removal_strokes: Vec::new(),
         }
     }
 }
@@ -1187,6 +1205,40 @@ impl TimelineClip {
         for &b in source_path.as_bytes() {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// Computes a deterministic content-addressed FNV-1a cache key for the clip's
+    /// `Video > Remove BG > Custom removal` `.gray` alpha mask stream (`crmask_<sig>.gray`)
+    /// or photo RGBA cutout (`crmbg_<sig>.png`). Keyed by `source_path`, quantized anchor time,
+    /// and every painted stroke so re-applying or re-opening a project hits disk cache in `O(1)`.
+    #[must_use]
+    pub fn custom_removal_mask_signature(&self, source_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        let fx = &self.meta.basic_fx;
+        mix_bytes(&mut h, b"custom_removal_mask_v1:");
+        mix_bytes(&mut h, source_path.as_bytes());
+        let anchor_ms = (fx.custom_removal_anchor_secs.max(0.0) * 100.0).round() as u64;
+        mix_bytes(&mut h, &anchor_ms.to_le_bytes());
+        mix_bytes(&mut h, &(fx.custom_removal_strokes.len() as u32).to_le_bytes());
+        for st in &fx.custom_removal_strokes {
+            mix_bytes(&mut h, &[st.tool]);
+            let r_q = (st.radius_norm * 10000.0).round() as u32;
+            mix_bytes(&mut h, &r_q.to_le_bytes());
+            mix_bytes(&mut h, &(st.points.len() as u32).to_le_bytes());
+            for pt in &st.points {
+                let x_q = (pt[0].clamp(0.0, 1.0) * 4096.0).round() as u16;
+                let y_q = (pt[1].clamp(0.0, 1.0) * 4096.0).round() as u16;
+                mix_bytes(&mut h, &x_q.to_le_bytes());
+                mix_bytes(&mut h, &y_q.to_le_bytes());
+            }
         }
         h
     }
