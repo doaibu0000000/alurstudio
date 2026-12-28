@@ -896,6 +896,10 @@ pub struct ExportClipBasicFx {
     /// Pre-rendered neural `Enhance voice` (`Kim_Vocal_2 + GTCRN`) 48 kHz WAV cache when ready
     /// on disk, ensuring Export audio matches live Timeline playback 1:1.
     pub enhanced_audio_path: Option<PathBuf>,
+    /// Reusable raw grayscale alpha mask stream (`rmask_<base_sig>.gray`, `mask_w`, `mask_h`,
+    /// `fps`) attached for `Auto removal` video overlays / Canvas backdrops so Export preserves
+    /// true alpha transparency via FFmpeg `alphamerge`.
+    pub auto_removal_mask: Option<(PathBuf, u32, u32, f32)>,
 }
 
 impl Default for ExportClipBasicFx {
@@ -921,6 +925,7 @@ impl Default for ExportClipBasicFx {
             voice_changer_af_48k: None,
             voice_changer_af_44k: None,
             enhanced_audio_path: None,
+            auto_removal_mask: None,
         }
     }
 }
@@ -1979,6 +1984,7 @@ pub fn build_timeline_export_snapshot_for_clips(
         // otherwise compute inline FFmpeg fallback filters so Export never drops an enabled effect.
         let is_photo = asset.kind == MediaAssetKind::Photo;
         let mut resolved_path = PathBuf::from(&asset.path);
+        let mut auto_removal_mask: Option<(PathBuf, u32, u32, f32)> = None;
         let mut inline_vf_filters = Vec::new();
         if include_video {
             let mut used_cache = false;
@@ -1988,7 +1994,34 @@ pub fn build_timeline_export_snapshot_for_clips(
                 let rmbg_cached = crate::editor::auto_removal_engine::auto_removal_cache_path(
                     rmbg_sig, is_photo,
                 );
-                if crate::editor::auto_removal_engine::has_valid_auto_removal_cache(&rmbg_cached) {
+                let has_lower_visual = state.timeline_clips.iter().any(|other| {
+                    other.id != clip.id
+                        && !other.disabled
+                        && !state.is_track_hidden(other.track_index)
+                        && other.track_index < clip.track_index
+                        && other.start_secs < s + d
+                        && other.end_secs() > s
+                        && state.media_by_id(other.media_id).is_some_and(|oa| {
+                            matches!(oa.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                                && !other.quick_tools.is_extracted_audio
+                        })
+                });
+                let has_visible_canvas = clip.meta.basic_fx.canvas_enabled
+                    && clip.meta.basic_fx.canvas_mode_idx > 0;
+                let needs_overlay_alpha = !is_photo && (has_lower_visual || has_visible_canvas);
+                if needs_overlay_alpha
+                    && !stroke.is_active()
+                    && let Some((meta, gray_path)) =
+                        crate::editor::auto_removal_engine::load_valid_auto_removal_mask(
+                            Path::new(&asset.path),
+                        )
+                {
+                    // Use original un-premultiplied RGB + raw alpha mask `alphamerge` for zero-halo
+                    // transparent overlays over lower tracks or Canvas backdrops (CapCut parity).
+                    auto_removal_mask = Some((gray_path, meta.mask_w, meta.mask_h, meta.fps));
+                } else if crate::editor::auto_removal_engine::has_valid_auto_removal_cache(
+                    &rmbg_cached,
+                ) {
                     resolved_path = rmbg_cached;
                 }
             }
@@ -2232,6 +2265,7 @@ pub fn build_timeline_export_snapshot_for_clips(
             voice_changer_af_48k: clip.active_voice_changer_ffmpeg(48_000),
             voice_changer_af_44k: clip.active_voice_changer_ffmpeg(44_100),
             enhanced_audio_path,
+            auto_removal_mask,
         };
 
         entries.push((
@@ -2516,10 +2550,12 @@ pub fn build_ffmpeg_video_args(
                 });
             let has_opacity_alpha =
                 bfx.blend_mode == VideoBlendMode::Default && bfx.blend_opacity < 0.999;
+            let has_rmbg_mask = bfx.auto_removal_mask.is_some();
             let clip_needs_alpha = use_rle_rgba
                 || clip.transform.rotate_deg.abs() > 0.05
                 || clip_has_alpha_ext
-                || has_opacity_alpha;
+                || has_opacity_alpha
+                || has_rmbg_mask;
             let clip_fmt = if use_rle_rgba {
                 "rgba"
             } else if clip_needs_alpha {
@@ -2550,12 +2586,62 @@ pub fn build_ffmpeg_video_args(
             } else {
                 format!("{},", pre_filters.join(","))
             };
-            let mut vf = format!(
-                "{src_stream_label}{pre_chain}scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}"
-            );
-            if clip.mirror_h {
-                vf.push_str(",hflip");
-            }
+            let mut vf = if let Some((ref mask_path, mw, mh, mfps)) = bfx.auto_removal_mask {
+                let mask_in = next_input_idx;
+                next_input_idx += 1;
+                args.extend([
+                    "-f".to_owned(),
+                    "rawvideo".to_owned(),
+                    "-pix_fmt".to_owned(),
+                    "gray".to_owned(),
+                    "-s".to_owned(),
+                    format!("{mw}x{mh}"),
+                    "-r".to_owned(),
+                    format!("{mfps:.4}"),
+                    "-ss".to_owned(),
+                    format!("{:.4}", clip.trim_in_secs),
+                    "-t".to_owned(),
+                    format!("{src_read_dur:.4}"),
+                    "-i".to_owned(),
+                    mask_path.to_string_lossy().into_owned(),
+                ]);
+                let mut mask_vf = format!("[{mask_in}:v]");
+                if !bfx.crop.is_full() {
+                    let cw = (bfx.crop.right - bfx.crop.left).clamp(0.05, 1.0);
+                    let ch = (bfx.crop.bottom - bfx.crop.top).clamp(0.05, 1.0);
+                    mask_vf.push_str(&format!(
+                        "crop=trunc(iw*{cw:.4}/2)*2:trunc(ih*{ch:.4}/2)*2:trunc(iw*{:.4}):trunc(ih*{:.4}),",
+                        bfx.crop.left, bfx.crop.top
+                    ));
+                }
+                mask_vf.push_str(&format!(
+                    "scale={scaled_w}:{scaled_h}:flags=bicubic,format=gray"
+                ));
+                if clip.mirror_h {
+                    mask_vf.push_str(",hflip");
+                }
+                mask_vf.push_str(&format!("[rmm{idx}]"));
+                filter_parts.push(mask_vf);
+
+                let mut rgb_vf = format!(
+                    "{src_stream_label}{pre_chain}scale={scaled_w}:{scaled_h}:flags=lanczos,format=rgba"
+                );
+                if clip.mirror_h {
+                    rgb_vf.push_str(",hflip");
+                }
+                rgb_vf.push_str(&format!("[rmrgb{idx}]"));
+                filter_parts.push(rgb_vf);
+
+                format!("[rmrgb{idx}][rmm{idx}]alphamerge,format={clip_fmt}")
+            } else {
+                let mut base_vf = format!(
+                    "{src_stream_label}{pre_chain}scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}"
+                );
+                if clip.mirror_h {
+                    base_vf.push_str(",hflip");
+                }
+                base_vf
+            };
             if clip.transform.rotate_deg.abs() > 0.05 {
                 let rad = clip.transform.rotate_deg.to_radians();
                 vf.push_str(&format!(

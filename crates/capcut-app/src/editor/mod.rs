@@ -967,6 +967,9 @@ pub struct EditorUiState {
     pub canvas_pattern_textures: HashMap<usize, egui::TextureHandle>,
     pub canvas_brand_textures: HashMap<String, egui::TextureHandle>,
     pub blend_composite_cache: Option<(u64, (u64, u64), egui::TextureHandle)>,
+    pub auto_removal_alpha_textures: HashMap<u64, (u64, egui::TextureHandle)>,
+    pub auto_removal_mask_cache:
+        HashMap<String, Option<(auto_removal_engine::AutoRemovalMaskMeta, std::path::PathBuf)>>,
     pub timeline_clip_images: HashMap<u64, (u64, u64, Arc<egui::ColorImage>)>,
     pub media_photo_images: HashMap<u64, Arc<egui::ColorImage>>,
     pub blend_frame_gen: u64,

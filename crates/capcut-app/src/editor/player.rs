@@ -6252,6 +6252,12 @@ fn paint_timeline_composited_layers(
                 };
 
             if let Some(ref tex) = preview_tex {
+                let has_visible_canvas = clip.meta.basic_fx.canvas_enabled
+                    && clip.meta.basic_fx.canvas_mode_idx > 0;
+                let needs_rmbg_alpha = clip.quick_tools.auto_removal
+                    && asset.kind == MediaAssetKind::Video
+                    && using_processed
+                    && (prev_layer_img.is_some() || has_visible_canvas);
                 let (paint_tex_id, paint_tint) = if eff_mode != capcut_core::editor::VideoBlendMode::Default
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                 {
@@ -6267,6 +6273,22 @@ fn paint_timeline_composited_layers(
                         fgen,
                     );
                     (blended_id, Color32::WHITE)
+                } else if needs_rmbg_alpha
+                    && let Some((fgen, ref src_ci)) = cur_layer_img
+                    && let Some(alpha_id) = resolve_auto_removal_alpha_texture(
+                        ui.ctx(),
+                        ui_state,
+                        clip,
+                        &asset.path,
+                        src_ci,
+                        fgen,
+                        src_time,
+                    )
+                {
+                    (
+                        alpha_id,
+                        Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
+                    )
                 } else {
                     (
                         tex.id(),

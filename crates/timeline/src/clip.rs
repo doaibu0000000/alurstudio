@@ -1152,7 +1152,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0100_0000_01b3);
             }
         };
-        mix_bytes(&mut h, b"auto_removal_rvm_v1:");
+        mix_bytes(&mut h, b"auto_removal_rvm_v2:");
         mix_bytes(&mut h, source_path.as_bytes());
         mix_bytes(&mut h, &self.trim_in_secs.to_bits().to_le_bytes());
         mix_bytes(&mut h, &self.trim_out_secs.to_bits().to_le_bytes());
@@ -1170,6 +1170,23 @@ impl TimelineClip {
             mix_bytes(&mut h, &(stroke.texture.round() as u16).to_le_bytes());
         } else {
             mix_bytes(&mut h, &[0u8]);
+        }
+        h
+    }
+
+    /// Computes the source-only FNV-1a signature for the reusable neural alpha mask cache
+    /// (`rmask_<base_sig>.gray`), independent of `Feather`, `Expand`, `Stroke`, and clip trim so
+    /// parameter tweaks re-composite instantaneously without re-running neural inference.
+    #[must_use]
+    pub fn auto_removal_base_signature(source_path: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in b"auto_removal_mask_v2:" {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in source_path.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
         }
         h
     }
