@@ -840,69 +840,6 @@ impl egui::TextBuffer for MarkerTimeBuffer<'_> {
     }
 }
 
-/// Builds a CapCut `TimeMarkEditDialog.qml:147-149` single-line `LayoutJob` where unselected text
-/// renders in `#EAEAEF` (`White0_Text_Primary`) and actively selected text renders in dark `#18181A`
-/// (`Indigo0`) on top of an inline `#E2E2E6` highlight painted BEHIND the glyphs (`TextFormat::background`),
-/// while `visuals.selection.bg_fill` is `TRANSPARENT` so egui never paints an opaque rect OVER the text!
-#[allow(clippy::too_many_arguments)]
-pub(super) fn layout_marker_input_text(
-    ctx: &egui::Context,
-    te_id: egui::Id,
-    text: &str,
-    font: FontId,
-    normal_fg: Color32,
-    selected_fg: Color32,
-    selected_bg: Color32,
-    force_select_all: bool,
-) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let normal_fmt = egui::TextFormat::simple(font.clone(), normal_fg);
-    let mut sel_fmt = egui::TextFormat::simple(font, selected_fg);
-    sel_fmt.background = selected_bg;
-
-    let sel_range = if force_select_all && !text.is_empty() {
-        Some((0, text.chars().count()))
-    } else if ctx.memory(|m| m.has_focus(te_id)) {
-        egui::TextEdit::load_state(ctx, te_id)
-            .and_then(|st| st.cursor.char_range())
-            .map(|r| {
-                let [a, b] = r.sorted_cursors();
-                let lo: usize = a.index.into();
-                let hi: usize = b.index.into();
-                (lo, hi)
-            })
-            .filter(|(a, b)| a < b)
-    } else {
-        None
-    };
-
-    if let Some((lo_ch, hi_ch)) = sel_range {
-        let mut lo_b = text.len();
-        let mut hi_b = text.len();
-        for (ci, (bi, _)) in text.char_indices().enumerate() {
-            if ci == lo_ch {
-                lo_b = bi;
-            }
-            if ci == hi_ch {
-                hi_b = bi;
-                break;
-            }
-        }
-        if lo_b > 0 {
-            job.append(&text[..lo_b], 0.0, normal_fmt.clone());
-        }
-        if hi_b > lo_b {
-            job.append(&text[lo_b..hi_b], 0.0, sel_fmt);
-        }
-        if hi_b < text.len() {
-            job.append(&text[hi_b..], 0.0, normal_fmt);
-        }
-    } else {
-        job.append(text, 0.0, normal_fmt);
-    }
-    job
-}
-
 /// Renders CapCut `10.1.0.4336` `TimeMarkEditDialog.qml` (`350 × 150 + 6px` downward triangle,
 /// verified pixel-for-pixel against `v2_04..v2_22` & `TimeMarkEditDialog.qml`).
 #[allow(clippy::too_many_arguments)]
@@ -1024,33 +961,20 @@ fn show_marker_edit_dialog(
             let title_font = FontId::new(11.0, FontFamily::Proportional);
             let mut title_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(r1.shrink2(Vec2::new(6.0, 2.0))));
-            // Keep `selection.bg_fill` TRANSPARENT so egui never paints an opaque rect OVER glyphs;
-            // `layout_marker_input_text` paints `#E2E2E6` BEHIND dark `#18181A` selected glyphs!
-            title_ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
-            title_ui.visuals_mut().selection.stroke = Stroke::NONE;
+            // Exact `egui::text_selection::visuals::paint_text_selection` + `TimeMarkEditDialog.qml:148-149`:
+            // `selection.bg_fill` paints `#E2E2E6` BEHIND glyphs, and `selection.stroke.color` sets the
+            // selected glyph vertex color to dark `#18181A` (`Stroke::NONE` would set alpha = 0!).
+            title_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            title_ui.visuals_mut().selection.stroke = Stroke::new(1.0, COL_SEL_FG);
             title_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
-            let title_ctx = ui.ctx().clone();
-            let title_force_sel = dlg.focus_title_once && dlg.select_all_title_once;
-            let mut title_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                let job = layout_marker_input_text(
-                    &title_ctx,
-                    title_id,
-                    buf.as_str(),
-                    title_font.clone(),
-                    COL_TEXT,
-                    COL_SEL_FG,
-                    COL_SEL_BG,
-                    title_force_sel,
-                );
-                ui.fonts_mut(|f| f.layout_job(job))
-            };
             let mut title_buf_guard = MarkerTitleBuffer(&mut dlg.title_buf);
             let title_resp = title_ui.add(
                 egui::TextEdit::singleline(&mut title_buf_guard)
                     .id(title_id)
                     .frame(egui::Frame::NONE)
+                    .font(title_font)
+                    .text_color(COL_TEXT)
                     .char_limit(CAPCUT_MARKER_TITLE_MAX_LEN)
-                    .layouter(&mut title_layouter)
                     .desired_width(r1.width() - 12.0),
             );
             if dlg.focus_title_once {
@@ -1148,32 +1072,18 @@ fn show_marker_edit_dialog(
             let scrubbing_time = dlg.time_drag.is_some_and(|(_, _, moved)| moved);
             let mut time_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(r2.shrink2(Vec2::new(6.0, 2.0))));
-            time_ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
-            time_ui.visuals_mut().selection.stroke = Stroke::NONE;
+            time_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            time_ui.visuals_mut().selection.stroke = Stroke::new(1.0, COL_SEL_FG);
             time_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
-            let time_ctx = ui.ctx().clone();
-            let time_force_sel = dlg.focus_time_once && dlg.select_all_time_once;
-            let mut time_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                let job = layout_marker_input_text(
-                    &time_ctx,
-                    time_id,
-                    buf.as_str(),
-                    time_font.clone(),
-                    COL_TEXT,
-                    COL_SEL_FG,
-                    COL_SEL_BG,
-                    time_force_sel,
-                );
-                ui.fonts_mut(|f| f.layout_job(job))
-            };
             let mut time_buf_guard = MarkerTimeBuffer(&mut dlg.time_buf);
             let tr = time_ui.add(
                 egui::TextEdit::singleline(&mut time_buf_guard)
                     .id(time_id)
                     .frame(egui::Frame::NONE)
+                    .font(time_font)
+                    .text_color(COL_TEXT)
                     .char_limit(11)
                     .interactive(!scrubbing_time)
-                    .layouter(&mut time_layouter)
                     .desired_width(r2.width() - 12.0),
             );
             if tr.double_clicked() {

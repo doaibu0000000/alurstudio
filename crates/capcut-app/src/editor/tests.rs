@@ -34105,24 +34105,101 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
     assert_eq!(dlg_after.time_buf, "00:00:12:00");
     assert!(ui_st.marker_ui.active_drag_preview_secs().is_none());
 
-    // Verify `layout_marker_input_text` paints bright `#E2E2E6` highlight BEHIND dark `#18181A`
-    // selected glyphs (never obscured by an opaque selection rect!) & `MarkerTitleBuffer` freezes
-    // cleanly at 40 chars with zero blink/overflow.
-    let sel_job = marker_ui::layout_marker_input_text(
-        &ctx,
-        egui::Id::NULL.with("ed_mark_title_sel_test"),
-        "Marker 01",
-        FontId::new(11.0, FontFamily::Proportional),
-        Color32::from_rgb(0xEA, 0xEA, 0xEF),
-        Color32::from_rgb(0x18, 0x18, 0x1A),
-        Color32::from_rgb(0xE2, 0xE2, 0xE6),
-        true,
+    // Release Row 2 drag cleanly, then verify REAL rendered egui `TextEdit` galley vertices when
+    // `TimeMarkEditDialog` opens with `"Marker 02"` selected all: selected glyph vertices MUST be
+    // dark `#18181A` (never TRANSPARENT!) and selection highlight quad MUST be `#E2E2E6` behind glyphs!
+    let mut r2_rel = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+    r2_rel.events.push(egui::Event::PointerButton {
+        pos: Pos2::new(row2_pt.x + 30.0, row2_pt.y),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out_r2rel = ctx.run_ui(r2_rel, |ui| {
+        marker_ui::show_marker_floating_overlays(ui, win, 30.0, 30.0, None, &mut st, &mut ui_st, &mut ct);
+    });
+    out_r2rel.textures_delta.clear();
+
+    ui_st.marker_ui.open_edit_dialog(&st, ruler_mid, fixed_anchor, 30.0);
+    // Frame A opens & focuses + sets select-all range; Frame B renders the focused selection galley.
+    let mut out_sel_a = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            marker_ui::show_marker_floating_overlays(ui, win, 30.0, 30.0, None, &mut st, &mut ui_st, &mut ct);
+        },
     );
-    assert_eq!(sel_job.sections.len(), 1);
-    assert_eq!(sel_job.sections[0].format.color, Color32::from_rgb(0x18, 0x18, 0x1A));
-    assert_eq!(
-        sel_job.sections[0].format.background,
-        Color32::from_rgb(0xE2, 0xE2, 0xE6)
+    out_sel_a.textures_delta.clear();
+    let mut out_sel_b = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            marker_ui::show_marker_floating_overlays(ui, win, 30.0, 30.0, None, &mut st, &mut ui_st, &mut ct);
+        },
+    );
+    out_sel_b.textures_delta.clear();
+    fn scan_selected_galley(
+        shape: &egui::Shape,
+        saw_bright_sel_bg: &mut bool,
+        saw_dark_glyphs: &mut bool,
+        saw_transparent_vertex: &mut bool,
+    ) {
+        match shape {
+            egui::Shape::Text(ts) if ts.galley.text() == "Marker 02" => {
+                for pr in &ts.galley.rows {
+                    for v in &pr.row.visuals.mesh.vertices {
+                        if v.color.a() == 0 {
+                            *saw_transparent_vertex = true;
+                        } else if v.color.r() >= 120 && v.color.g() >= 120 && v.color.b() >= 120 {
+                            *saw_bright_sel_bg = true;
+                        } else if v.color.r() <= 40 && v.color.g() <= 40 && v.color.b() <= 40 {
+                            *saw_dark_glyphs = true;
+                        }
+                    }
+                }
+            }
+            egui::Shape::Vec(children) => {
+                for ch in children {
+                    scan_selected_galley(
+                        ch,
+                        saw_bright_sel_bg,
+                        saw_dark_glyphs,
+                        saw_transparent_vertex,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut saw_bright_sel_bg = false;
+    let mut saw_dark_glyphs = false;
+    let mut saw_transparent_vertex = false;
+    for cs in &out_sel_b.shapes {
+        scan_selected_galley(
+            &cs.shape,
+            &mut saw_bright_sel_bg,
+            &mut saw_dark_glyphs,
+            &mut saw_transparent_vertex,
+        );
+    }
+    assert!(
+        saw_bright_sel_bg,
+        "Selected title must emit bright #E2E2E6 highlight quad"
+    );
+    assert!(
+        saw_dark_glyphs,
+        "Selected title glyph vertices must be dark #18181A (legible on white highlight!)"
+    );
+    assert!(
+        !saw_transparent_vertex,
+        "Selected title glyphs must NEVER be alpha=0 transparent!"
     );
     let mut raw_title = "a".repeat(40);
     {
