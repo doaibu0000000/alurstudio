@@ -13,8 +13,8 @@
 //!   timecode, 5 exact CapCut color swatches, and crisp white-on-cyan `Done` / `Delete` buttons.
 
 use ::timeline::{
-    CAPCUT_MARKER_COLORS_RGB, TimelineMarker, format_marker_smpte, parse_marker_smpte,
-    sanitize_marker_title,
+    CAPCUT_MARKER_COLORS_RGB, CAPCUT_MARKER_TITLE_MAX_LEN, TimelineMarker, format_marker_smpte,
+    parse_marker_smpte,
 };
 
 use super::*;
@@ -754,22 +754,115 @@ fn show_marker_context_menu(
     }
 }
 
+/// Strict CapCut `TimeMarkEditDialog.qml:146,161` `egui::TextBuffer` enforcing `maximumLength: 40`
+/// and `/^[^/:*?<>|\\]*$/` BEFORE insertion so holding down keys at 40 chars (or pressing forbidden
+/// symbols) returns `0` — keeping the cursor & text box 100% frozen with zero blink/scroll jitter.
+pub(super) struct MarkerTitleBuffer<'a>(pub(super) &'a mut String);
+
+impl egui::TextBuffer for MarkerTitleBuffer<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        let cur_chars = self.0.chars().count();
+        let remaining = CAPCUT_MARKER_TITLE_MAX_LEN.saturating_sub(cur_chars);
+        if remaining == 0 {
+            return 0;
+        }
+        let filtered: String = text
+            .chars()
+            .filter(|c| !matches!(c, '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\\' | '\r' | '\n'))
+            .take(remaining)
+            .collect();
+        if filtered.is_empty() {
+            return 0;
+        }
+        let inserted = filtered.chars().count();
+        let byte_idx: usize = self.byte_index_from_char_index(char_index).into();
+        self.0.insert_str(byte_idx, &filtered);
+        inserted
+    }
+
+    fn delete_char_range(&mut self, char_range: std::ops::Range<egui::text::CharIndex>) {
+        self.0.delete_char_range(char_range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<MarkerTitleBuffer<'static>>()
+    }
+}
+
+/// Strict CapCut `TimeMarkEditDialog.qml:198` `egui::TextBuffer` enforcing `/^[0-9:]*$/` and
+/// `HH:MM:SS:FF` (`11` chars max) BEFORE insertion with zero blink/scroll jitter.
+struct MarkerTimeBuffer<'a>(&'a mut String);
+
+impl egui::TextBuffer for MarkerTimeBuffer<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        const MAX_TIME_CHARS: usize = 11;
+        let cur_chars = self.0.chars().count();
+        let remaining = MAX_TIME_CHARS.saturating_sub(cur_chars);
+        if remaining == 0 {
+            return 0;
+        }
+        let filtered: String = text
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == ':')
+            .take(remaining)
+            .collect();
+        if filtered.is_empty() {
+            return 0;
+        }
+        let inserted = filtered.chars().count();
+        let byte_idx: usize = self.byte_index_from_char_index(char_index).into();
+        self.0.insert_str(byte_idx, &filtered);
+        inserted
+    }
+
+    fn delete_char_range(&mut self, char_range: std::ops::Range<egui::text::CharIndex>) {
+        self.0.delete_char_range(char_range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<MarkerTimeBuffer<'static>>()
+    }
+}
+
 /// Builds a CapCut `TimeMarkEditDialog.qml:147-149` single-line `LayoutJob` where unselected text
 /// renders in `#EAEAEF` (`White0_Text_Primary`) and actively selected text renders in dark `#18181A`
-/// (`Indigo0`) on top of the bright `#E2E2E6` selection highlight (`v2_04`, `v2_12`).
-fn layout_marker_input_text(
+/// (`Indigo0`) on top of an inline `#E2E2E6` highlight painted BEHIND the glyphs (`TextFormat::background`),
+/// while `visuals.selection.bg_fill` is `TRANSPARENT` so egui never paints an opaque rect OVER the text!
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_marker_input_text(
     ctx: &egui::Context,
     te_id: egui::Id,
     text: &str,
     font: FontId,
     normal_fg: Color32,
     selected_fg: Color32,
+    selected_bg: Color32,
+    force_select_all: bool,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let normal_fmt = egui::TextFormat::simple(font.clone(), normal_fg);
-    let sel_fmt = egui::TextFormat::simple(font, selected_fg);
+    let mut sel_fmt = egui::TextFormat::simple(font, selected_fg);
+    sel_fmt.background = selected_bg;
 
-    let sel_range = if ctx.memory(|m| m.has_focus(te_id)) {
+    let sel_range = if force_select_all && !text.is_empty() {
+        Some((0, text.chars().count()))
+    } else if ctx.memory(|m| m.has_focus(te_id)) {
         egui::TextEdit::load_state(ctx, te_id)
             .and_then(|st| st.cursor.char_range())
             .map(|r| {
@@ -931,10 +1024,13 @@ fn show_marker_edit_dialog(
             let title_font = FontId::new(11.0, FontFamily::Proportional);
             let mut title_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(r1.shrink2(Vec2::new(6.0, 2.0))));
-            title_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            // Keep `selection.bg_fill` TRANSPARENT so egui never paints an opaque rect OVER glyphs;
+            // `layout_marker_input_text` paints `#E2E2E6` BEHIND dark `#18181A` selected glyphs!
+            title_ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             title_ui.visuals_mut().selection.stroke = Stroke::NONE;
             title_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
             let title_ctx = ui.ctx().clone();
+            let title_force_sel = dlg.focus_title_once && dlg.select_all_title_once;
             let mut title_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
                 let job = layout_marker_input_text(
                     &title_ctx,
@@ -943,13 +1039,17 @@ fn show_marker_edit_dialog(
                     title_font.clone(),
                     COL_TEXT,
                     COL_SEL_FG,
+                    COL_SEL_BG,
+                    title_force_sel,
                 );
                 ui.fonts_mut(|f| f.layout_job(job))
             };
+            let mut title_buf_guard = MarkerTitleBuffer(&mut dlg.title_buf);
             let title_resp = title_ui.add(
-                egui::TextEdit::singleline(&mut dlg.title_buf)
+                egui::TextEdit::singleline(&mut title_buf_guard)
                     .id(title_id)
                     .frame(egui::Frame::NONE)
+                    .char_limit(CAPCUT_MARKER_TITLE_MAX_LEN)
                     .layouter(&mut title_layouter)
                     .desired_width(r1.width() - 12.0),
             );
@@ -966,9 +1066,9 @@ fn show_marker_edit_dialog(
                         st_te.store(ui.ctx(), title_id);
                     }
                 }
+                ui.ctx().request_repaint();
             }
             if title_resp.changed() {
-                dlg.title_buf = sanitize_marker_title(&dlg.title_buf);
                 let _ = state.update_marker_title(dlg.marker_id, &dlg.title_buf, false);
             }
 
@@ -1048,10 +1148,11 @@ fn show_marker_edit_dialog(
             let scrubbing_time = dlg.time_drag.is_some_and(|(_, _, moved)| moved);
             let mut time_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(r2.shrink2(Vec2::new(6.0, 2.0))));
-            time_ui.visuals_mut().selection.bg_fill = COL_SEL_BG;
+            time_ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             time_ui.visuals_mut().selection.stroke = Stroke::NONE;
             time_ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, COL_CYAN);
             let time_ctx = ui.ctx().clone();
+            let time_force_sel = dlg.focus_time_once && dlg.select_all_time_once;
             let mut time_layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
                 let job = layout_marker_input_text(
                     &time_ctx,
@@ -1060,13 +1161,17 @@ fn show_marker_edit_dialog(
                     time_font.clone(),
                     COL_TEXT,
                     COL_SEL_FG,
+                    COL_SEL_BG,
+                    time_force_sel,
                 );
                 ui.fonts_mut(|f| f.layout_job(job))
             };
+            let mut time_buf_guard = MarkerTimeBuffer(&mut dlg.time_buf);
             let tr = time_ui.add(
-                egui::TextEdit::singleline(&mut dlg.time_buf)
+                egui::TextEdit::singleline(&mut time_buf_guard)
                     .id(time_id)
                     .frame(egui::Frame::NONE)
+                    .char_limit(11)
                     .interactive(!scrubbing_time)
                     .layouter(&mut time_layouter)
                     .desired_width(r2.width() - 12.0),
@@ -1092,14 +1197,7 @@ fn show_marker_edit_dialog(
                     st_te.cursor.set_char_range(Some(range));
                     st_te.store(ui.ctx(), time_id);
                 }
-            }
-            if tr.changed() {
-                dlg.time_buf = dlg
-                    .time_buf
-                    .chars()
-                    .filter(|c| c.is_ascii_digit() || *c == ':')
-                    .take(12)
-                    .collect();
+                ui.ctx().request_repaint();
             }
             if tr.lost_focus() && dlg.time_drag.is_none() {
                 if let Some(parsed) = parse_marker_smpte(&dlg.time_buf, fps)

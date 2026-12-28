@@ -4932,12 +4932,21 @@ fn capcut_10_1_markers_colors_clip_scope_split_undo_and_10k_ologn_perf() {
     assert_eq!(m3_rec.title, "Marker 03");
     assert_eq!(m3_rec.color_idx, 2);
 
-    // Monotonic counter never resets after deletion (`Marker 03` deleted -> next is `Marker 04`).
+    // Monotonic counter never resets after deletion (`Marker 03` deleted -> next is `Marker 04`)
+    // AND normal `Add marker (M)` ALWAYS defaults back to Cyan (`0`) even after recoloring a
+    // marker to Purple (`4`) or using `Alt+M` (`v2_05` -> `v2_10` CapCut 10.1 parity)!
+    assert!(st.update_marker_color(m1, 4, true));
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m1).unwrap().color_idx,
+        4
+    );
     assert!(st.delete_marker_by_id(m3));
     let m4 = st.add_timeline_marker(false);
+    let m4_rec = st.timeline_markers.iter().find(|m| m.id == m4).unwrap();
+    assert_eq!(m4_rec.title, "Marker 04");
     assert_eq!(
-        st.timeline_markers.iter().find(|m| m.id == m4).unwrap().title,
-        "Marker 04"
+        m4_rec.color_idx, 0,
+        "Normal Add marker (M) must always return to default Cyan (#00C1CD) after editing color to Purple"
     );
 
     // Rename, recolor, move & Undo/Redo atomically!

@@ -34105,6 +34105,44 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
     assert_eq!(dlg_after.time_buf, "00:00:12:00");
     assert!(ui_st.marker_ui.active_drag_preview_secs().is_none());
 
+    // Verify `layout_marker_input_text` paints bright `#E2E2E6` highlight BEHIND dark `#18181A`
+    // selected glyphs (never obscured by an opaque selection rect!) & `MarkerTitleBuffer` freezes
+    // cleanly at 40 chars with zero blink/overflow.
+    let sel_job = marker_ui::layout_marker_input_text(
+        &ctx,
+        egui::Id::NULL.with("ed_mark_title_sel_test"),
+        "Marker 01",
+        FontId::new(11.0, FontFamily::Proportional),
+        Color32::from_rgb(0xEA, 0xEA, 0xEF),
+        Color32::from_rgb(0x18, 0x18, 0x1A),
+        Color32::from_rgb(0xE2, 0xE2, 0xE6),
+        true,
+    );
+    assert_eq!(sel_job.sections.len(), 1);
+    assert_eq!(sel_job.sections[0].format.color, Color32::from_rgb(0x18, 0x18, 0x1A));
+    assert_eq!(
+        sel_job.sections[0].format.background,
+        Color32::from_rgb(0xE2, 0xE2, 0xE6)
+    );
+    let mut raw_title = "a".repeat(40);
+    {
+        use egui::TextBuffer as _;
+        let mut buf = marker_ui::MarkerTitleBuffer(&mut raw_title);
+        assert_eq!(
+            buf.insert_text("xyz", egui::text::CharIndex(40)),
+            0,
+            "At 40-char limit must insert 0 chars"
+        );
+    }
+    assert_eq!(raw_title.len(), 40);
+    let mut filter_title = String::new();
+    {
+        use egui::TextBuffer as _;
+        let mut buf = marker_ui::MarkerTitleBuffer(&mut filter_title);
+        assert_eq!(buf.insert_text("ok/bad:name*?", egui::text::CharIndex(0)), 9);
+    }
+    assert_eq!(filter_title, "okbadname");
+
     // Also render right-click clip marker context menu cleanly.
     ui_st.marker_ui.close_popups();
     ui_st.marker_ui.context_menu = Some(marker_ui::MarkerContextMenuState {
