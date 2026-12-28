@@ -569,6 +569,7 @@ pub struct EditorUiState {
     pub screen_recorder: crate::screen_recorder_ui::ScreenRecorderState,
     pub editing_title: bool,
     pub title_draft: String,
+    pub title_edit_select_all: bool,
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
     pub text_tree_scroll_y: f32,
