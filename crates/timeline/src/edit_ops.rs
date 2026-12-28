@@ -823,7 +823,21 @@ impl EditorWorkspaceState {
             quick_tools: right_tools,
             meta: clip.meta.clone_for_split(),
         };
+        let prev_markers = self.timeline_markers.clone();
         self.timeline_clips.insert(idx + 1, right);
+        self.distribute_clip_markers_after_split(
+            clip.id,
+            right_id,
+            split_src,
+            clip.quick_tools.reversed,
+        );
+        if self.timeline_markers != prev_markers
+            && let Some(undo_idx) = self.timeline_undo_stack.len().checked_sub(1)
+        {
+            self.marker_undo_stack.retain(|(i, _)| *i < undo_idx);
+            self.marker_undo_stack.push((undo_idx, prev_markers));
+            self.marker_redo_stack.clear();
+        }
         self.select_single_timeline_clip(right_id);
         true
     }
@@ -977,7 +991,21 @@ impl EditorWorkspaceState {
             quick_tools: right_tools,
             meta: clip.meta.clone_for_split(),
         };
+        let prev_markers = self.timeline_markers.clone();
         self.timeline_clips.insert(idx + 1, right);
+        self.distribute_clip_markers_after_split(
+            clip.id,
+            right_id,
+            split_src,
+            clip.quick_tools.reversed,
+        );
+        if self.timeline_markers != prev_markers
+            && let Some(undo_idx) = self.timeline_undo_stack.len().checked_sub(1)
+        {
+            self.marker_undo_stack.retain(|(i, _)| *i < undo_idx);
+            self.marker_undo_stack.push((undo_idx, prev_markers));
+            self.marker_redo_stack.clear();
+        }
         // CapCut 10.0 `Split (B)` (`media_1797166246972_188006fc.mp4` `split_10_12.png` vs `frame_20..22`):
         // if the split clip was selected, advance selection to its newly created right piece;
         // if it was unselected, leave existing selection untouched.
@@ -1609,18 +1637,6 @@ impl EditorWorkspaceState {
         created_ids
     }
 
-    /// Toggles a ruler marker at `timeline_playhead_secs`: removes an existing marker within `0.05s`
-    /// (returning `false`) or adds a new marker (returning `true`).
-    pub fn toggle_timeline_marker_at_playhead(&mut self) -> bool {
-        if let Some(idx) = self.timeline_marker_near(self.timeline_playhead_secs, 0.05) {
-            self.timeline_markers.remove(idx);
-            false
-        } else {
-            self.add_timeline_marker(false);
-            true
-        }
-    }
-
     /// Flips horizontal mirror (`Mirror`, `mirror_1.svg`) on the selected unlocked visual clip(s)
     /// as an undoable edit.
     pub fn mirror_selected_timeline_clip(&mut self) -> bool {
@@ -1982,27 +1998,6 @@ impl EditorWorkspaceState {
         }
         self.timeline_clips[idx].quick_tools = after;
         true
-    }
-
-    /// `Add marker (M)` / `Add marker with new color (Alt+M)`: places or recolors a ruler marker
-    /// at `timeline_playhead_secs`.
-    pub fn add_timeline_marker(&mut self, next_color: bool) {
-        if next_color {
-            self.next_marker_color_idx = (self.next_marker_color_idx + 1) % 6;
-        }
-        let t = self.timeline_playhead_secs.max(0.0);
-        let color = self.next_marker_color_idx;
-        if let Some((_, existing_col)) = self
-            .timeline_markers
-            .iter_mut()
-            .find(|(mt, _)| (*mt - t).abs() < 0.02)
-        {
-            *existing_col = color;
-        } else {
-            self.timeline_markers.push((t, color));
-            self.timeline_markers
-                .sort_by(|a, b| a.0.total_cmp(&b.0));
-        }
     }
 
     /// Trims a Timeline clip's left or right edge and compacts subsequent main-track clips when
@@ -2857,6 +2852,7 @@ impl EditorWorkspaceState {
         let undo_idx = self.timeline_undo_stack.len();
         let redo_idx = self.timeline_redo_stack.len();
         self.caption_redo_stack.retain(|(i, _)| *i < redo_idx);
+        self.marker_redo_stack.retain(|(i, _)| *i < redo_idx);
         let clips_changed = self.timeline_clips != prev;
         self.timeline_redo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = prev;
@@ -2891,8 +2887,31 @@ impl EditorWorkspaceState {
             }
         }
 
+        let mut markers_changed = false;
+        while self
+            .marker_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > undo_idx)
+        {
+            self.marker_undo_stack.pop();
+        }
+        if self
+            .marker_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == undo_idx)
+        {
+            if let Some((_, prev_marks)) = self.marker_undo_stack.pop() {
+                markers_changed = self.timeline_markers != prev_marks;
+                self.marker_redo_stack
+                    .push((redo_idx, self.timeline_markers.clone()));
+                self.timeline_markers = prev_marks;
+            }
+        }
+
         self.sync_overlay_tracks();
-        if !clips_changed && captions_changed {
+        if !clips_changed && markers_changed && !captions_changed {
+            // Preserve current clip selection when undoing a marker-only action.
+        } else if !clips_changed && captions_changed {
             self.selected_timeline_clip_id = None;
             self.selected_timeline_clip_ids.clear();
             if !restored_caption_ids.is_empty() {
@@ -2912,7 +2931,7 @@ impl EditorWorkspaceState {
         true
     }
 
-    /// Redoes the last undone Timeline edit (`Ctrl+Shift+Z`), including synchronized caption steps.
+    /// Redoes the last undone Timeline edit (`Ctrl+Shift+Z`), including synchronized caption & marker steps.
     pub fn redo_timeline(&mut self) -> bool {
         let Some(next) = self.timeline_redo_stack.pop() else {
             return false;
@@ -2920,6 +2939,7 @@ impl EditorWorkspaceState {
         let redo_idx = self.timeline_redo_stack.len();
         let undo_idx = self.timeline_undo_stack.len();
         self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
+        self.marker_undo_stack.retain(|(i, _)| *i < undo_idx);
         let clips_changed = self.timeline_clips != next;
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = next;
@@ -2945,8 +2965,31 @@ impl EditorWorkspaceState {
             }
         }
 
+        let mut markers_changed = false;
+        while self
+            .marker_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > redo_idx)
+        {
+            self.marker_redo_stack.pop();
+        }
+        if self
+            .marker_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == redo_idx)
+        {
+            if let Some((_, next_marks)) = self.marker_redo_stack.pop() {
+                markers_changed = self.timeline_markers != next_marks;
+                self.marker_undo_stack
+                    .push((undo_idx, self.timeline_markers.clone()));
+                self.timeline_markers = next_marks;
+            }
+        }
+
         self.sync_overlay_tracks();
-        if !clips_changed && captions_changed {
+        if !clips_changed && markers_changed && !captions_changed {
+            // Preserve current clip selection when redoing a marker-only action.
+        } else if !clips_changed && captions_changed {
             let valid = self.selected_caption_clip_ids_effective();
             self.set_caption_clip_selection(valid);
         } else if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {

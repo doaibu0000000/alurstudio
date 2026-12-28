@@ -444,6 +444,7 @@ pub(super) fn show_timeline_panel(
     }
 
     if let Some((item, anchor)) = left_clicked {
+        ui_state.marker_ui.close_popups();
         let mut cache_dirty = false;
         match item {
             TimelineLeftItem::Undo => {
@@ -1369,7 +1370,6 @@ pub(super) fn show_timeline_panel(
             origin_x,
             px_per_sec,
             timeline_fps,
-            &state.timeline_markers,
             cleartype_text,
         );
         // Paint CapCut 10.0 `SelectRangeMask` cyan In/Out range bar on ruler (`Range >`).
@@ -1407,10 +1407,26 @@ pub(super) fn show_timeline_panel(
                     .rect_filled(pr, CornerRadius::ZERO, Color32::from_rgb(0x29, 0xCC, 0x7A));
             }
         }
+        // Interactive CapCut 10.1 Ruler Markers (`TimelineTimeMarkItem.qml`, `fromSegment: false`).
+        let ruler_marker_clip = Rect::from_min_max(
+            Pos2::new(tl_canvas.header_divider.max.x, tb_rect.max.y),
+            Pos2::new(rect.max.x - 4.0, tb_rect.max.y + RULER_HEIGHT_EXPANDED),
+        );
+        marker_ui::paint_and_interact_ruler_markers(
+            ui,
+            ruler_marker_clip,
+            rect,
+            origin_x,
+            px_per_sec,
+            f64::from(timeline_fps),
+            state,
+            ui_state,
+        );
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
+    ui_state.marker_ui.visible_clip_anchors.clear();
     let (over_any_clip, track_header_tip, cutting_axis_clip_band) = if has_track_content {
-        show_main_track_content(
+        let content_res = show_main_track_content(
             ui,
             rect,
             &tl_canvas,
@@ -1428,7 +1444,23 @@ pub(super) fn show_timeline_panel(
             },
             tl_pointer,
             fold_hovered,
-        )
+        );
+        // Interactive CapCut 10.1 Clip-Attached Markers (`TimelineTimeMarkItem.qml`, `fromSegment: true`).
+        let tracks_marker_clip = Rect::from_min_max(
+            Pos2::new(tl_canvas.header_divider.max.x, tl_canvas.header_divider.min.y),
+            Pos2::new(rect.max.x - 4.0, rect.max.y - 10.0),
+        );
+        marker_ui::paint_and_interact_clip_markers(
+            ui,
+            tracks_marker_clip,
+            rect,
+            origin_x,
+            px_per_sec,
+            f64::from(timeline_fps),
+            state,
+            ui_state,
+        );
+        content_res
     } else {
         ui_state.timeline_marquee = None;
         ui_state.directional_group_drag = None;
@@ -1481,6 +1513,8 @@ pub(super) fn show_timeline_panel(
         && pointer_pos.is_some_and(|p| cur_stem_hit.intersect(playhead_clip).contains(p));
     let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
     let scrub_blocked = ui_state.media_click_over_popup
+        || ui_state.marker_ui.consumed_pointer_this_frame
+        || ui_state.marker_ui.is_modal_open()
         || fold_hovered
         || ui_state.trimming_clip.is_some()
         || ui_state.trimming_caption.is_some()
@@ -1911,6 +1945,18 @@ pub(super) fn show_timeline_panel(
         show_track_fold_menu_popup(ui, state, ui_state, cleartype_text);
     }
 
+    // CapCut 10.1 Marker floating overlays (instant `%1\n%2` tooltip, right-click `LVMenu`,
+    // and `350×(150+6)` `TimeMarkEditDialog.qml` popover).
+    marker_ui::show_marker_floating_overlays(
+        ui,
+        ui.ctx().content_rect(),
+        px_per_sec,
+        f64::from(timeline_fps),
+        state,
+        ui_state,
+        cleartype_text,
+    );
+
     // CapCut 10.0 `VEToast.qml` white capsule pill centered over the Timeline panel (`3.0s`).
     show_timeline_white_toast(ui, rect, tl_canvas.playhead_head.min.y, ui_state, cleartype_text);
 
@@ -2045,6 +2091,11 @@ pub(super) fn show_timeline_clips_pass(
         if !vis.is_positive() && !trimming_this_clip {
             continue;
         }
+        ui_state.marker_ui.visible_clip_anchors.push((
+            clip.id,
+            clip_rect,
+            clip.disabled || state.is_track_hidden(clip.track_index),
+        ));
         let is_currently_selected = !track_locked && state.is_timeline_clip_selected(clip.id);
         let minimal_mode = TrackHeightMode::is_minimal_clip_height(clip_rect.height());
         let is_audio_only =

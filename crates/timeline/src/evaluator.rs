@@ -729,39 +729,4 @@ impl EditorWorkspaceState {
             .into_iter()
             .find(|&p| p > time_secs + 1e-3)
     }
-
-    /// Finds a Timeline ruler marker within `eps` seconds of `time_secs`.
-    #[must_use]
-    pub fn timeline_marker_near(&self, time_secs: f64, eps: f64) -> Option<usize> {
-        self.timeline_markers
-            .iter()
-            .position(|(mt, _)| (*mt - time_secs).abs() <= eps)
-    }
-
-    /// Returns `true` when `timeline_playhead_secs` sits on an existing ruler marker (`<= 0.05s`),
-    /// switching CapCut 10.0's marker toolbar button to `Delete marker(M)` (`marker_delete.svg`).
-    #[must_use]
-    pub fn has_timeline_marker_at_playhead(&self) -> bool {
-        self.timeline_marker_near(self.timeline_playhead_secs, 0.05)
-            .is_some()
-    }
-
-    /// `Go to previous marker (Alt+Shift+M)`: returns the nearest marker strictly before `time_secs`.
-    #[must_use]
-    pub fn prev_marker_before(&self, time_secs: f64) -> Option<f64> {
-        self.timeline_markers
-            .iter()
-            .rev()
-            .find(|&&(t, _)| t < time_secs - 1e-3)
-            .map(|&(t, _)| t)
-    }
-
-    /// `Go to next marker (Shift+M)`: returns the nearest marker strictly after `time_secs`.
-    #[must_use]
-    pub fn next_marker_after(&self, time_secs: f64) -> Option<f64> {
-        self.timeline_markers
-            .iter()
-            .find(|&&(t, _)| t > time_secs + 1e-3)
-            .map(|&(t, _)| t)
-    }
 }

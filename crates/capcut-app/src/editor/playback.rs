@@ -1270,8 +1270,11 @@ pub(super) fn dispatch_editor_shortcuts(
         state.add_timeline_marker(true);
         ui_state.show_toast("Marker added with new color", now);
     } else if pressed("tl_add_marker") {
-        state.add_timeline_marker(false);
-        ui_state.show_toast("Marker added at playhead", now);
+        let added = state.toggle_timeline_marker_at_playhead();
+        ui_state.show_toast(
+            if added { "Marker added" } else { "Marker deleted" },
+            now,
+        );
     }
 
     let active_bindings = &sc.active_map().bindings;

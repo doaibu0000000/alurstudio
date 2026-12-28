@@ -256,9 +256,15 @@ pub struct EditorWorkspaceState {
     pub caption_undo_stack: Vec<(usize, Vec<CaptionClip>)>,
     /// Synchronized caption redo snapshots paired by `timeline_redo_stack` index.
     pub caption_redo_stack: Vec<(usize, Vec<CaptionClip>)>,
-    /// Timeline ruler markers `(time_secs, color_idx)` placed via `M` / `Alt+M`.
-    pub timeline_markers: Vec<(f64, u8)>,
-    /// Rotating marker color palette index (`0..6`) advanced by `Alt+M` (`Add marker with new color`).
+    /// Synchronized marker undo snapshots paired by `timeline_undo_stack` index (`Ctrl+Z`).
+    pub marker_undo_stack: Vec<(usize, Vec<crate::markers::TimelineMarker>)>,
+    /// Synchronized marker redo snapshots paired by `timeline_redo_stack` index (`Ctrl+Shift+Z`).
+    pub marker_redo_stack: Vec<(usize, Vec<crate::markers::TimelineMarker>)>,
+    /// Sorted Timeline Ruler (`clip_id: None`) & Clip (`clip_id: Some(id)`) markers (`M` / `Alt+M`).
+    pub timeline_markers: Vec<crate::markers::TimelineMarker>,
+    /// Monotonic ID allocator for `TimelineMarker`.
+    pub next_marker_id: u64,
+    /// Rotating CapCut 5-color marker palette index (`0..5`) advanced by `Alt+M`.
     pub next_marker_color_idx: u8,
     /// Active Timeline In/Out range selection (`Range > In point (I) / Out point (O) / Select by clip (Shift+X)`).
     pub timeline_range_in: Option<f64>,
@@ -481,7 +487,10 @@ impl EditorWorkspaceState {
             timeline_redo_stack: Vec::new(),
             caption_undo_stack: Vec::new(),
             caption_redo_stack: Vec::new(),
+            marker_undo_stack: Vec::new(),
+            marker_redo_stack: Vec::new(),
             timeline_markers: Vec::new(),
+            next_marker_id: 1,
             next_marker_color_idx: 0,
             timeline_range_in: None,
             timeline_range_out: None,
