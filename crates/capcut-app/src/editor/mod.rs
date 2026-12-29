@@ -63,6 +63,7 @@ mod font_sync_win;
 pub(crate) mod audio_translator_worker;
 pub(crate) mod enhance_voice_worker;
 pub(crate) mod isolate_voice_worker;
+pub(crate) mod reverse_worker;
 mod loudness_normalize_worker;
 mod marker_ui;
 mod onnx_enhance_voice;
@@ -523,6 +524,12 @@ pub struct EditorUiState {
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
     /// Active background multi-core `Split scenes` job (`Splitting scenes... XX%`).
     split_scenes_job: Option<split_scenes::SplitScenesJob>,
+    /// Active background parallel chunked `Reverse` job (`Reversing clip... XX%`).
+    reverse_clip_job: Option<reverse_worker::ReverseClipJob>,
+    /// Cached reversed video+audio `.mp4` paths keyed by `TimelineClip::reverse_video_signature`.
+    pub(super) reverse_video_cache: HashMap<u64, std::path::PathBuf>,
+    /// Active `VEListView.currentIndex` (`0..=3`, default `0` = `Freeze`) inside `moreActionPopup`.
+    pub more_actions_highlight_idx: usize,
     /// Speculative background pre-recognition manager warmed while `Auto captions` panel is open.
     auto_caption_pre_recognizer: auto_captions_engine::AutoCaptionPreRecognizer,
     /// Cached GPU texture for the 50 fps AlurStudio loading animation (`LVLoadingDialog.qml`).
@@ -1827,6 +1834,7 @@ pub fn show_editor_workspace(
         || ui_state.media_delete_confirm.open
         || ui_state.auto_caption_job.is_some()
         || ui_state.split_scenes_job.is_some()
+        || ui_state.reverse_clip_job.is_some()
         || ui_state.editing_caption_clip.is_some()
         || ui_state.screen_recorder.is_active()
         || ui_state.font_picker.open
@@ -2574,6 +2582,7 @@ pub fn show_editor_workspace(
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
     captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
     split_scenes::poll_and_show_split_scenes_modal(ui, full, state, ui_state, brand_mark, cleartype_text);
+    reverse_worker::poll_and_show_reverse_modal(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     poll_timeline_context_async(ui, state, ui_state);
     poll_video_basic_async(ui, state, ui_state);

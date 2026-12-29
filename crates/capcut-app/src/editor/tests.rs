@@ -34827,3 +34827,361 @@ fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() 
         );
     }
 }
+
+#[test]
+fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() {
+    let ctx = egui::Context::default();
+    let editor_icons = EditorIconTextures::load(&ctx);
+    let mut cleartype_text = ClearTypeTextCache::default();
+
+    let tmp_dir = std::env::temp_dir().join("alurstudio_test_frmr_e2e");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let src_mp4 = tmp_dir.join("color_sweep_3s.mp4");
+    let src_str = src_mp4.to_string_lossy().into_owned();
+
+    // Generate a real 3.0s 320x180 30fps video: first 1.5s RED + 440Hz tone, last 1.5s BLUE + 880Hz tone.
+    let has_ffmpeg = media::hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x180:r=30:d=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:r=30:d=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000:duration=1.5",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]concat=n=2:v=0:a=1[a]",
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            &src_str,
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_ffmpeg {
+        return;
+    }
+
+    let mut st = EditorWorkspaceState::new_project("CapCut101FRMR_E2E", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let vid = st.add_imported_media(
+        src_str.clone(),
+        "color_sweep_3s.mp4".to_owned(),
+        MediaAssetKind::Video,
+        3.0,
+        320,
+        180,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(vid, 0.0, 1.0, "12:00:01".to_owned())
+        .expect("placed clip");
+    st.select_single_timeline_clip(cid);
+
+    // 1. Render `MoreActions` popup and verify exact CapCut 10.1 geometry (`240×156`, default index 0),
+    //    plus `Mirror` and `Rotate` keep popup OPEN while `Reverse` / `Freeze` close popup!
+    let anchor = Rect::from_min_size(Pos2::new(260.0, 500.0), Vec2::splat(24.0));
+    let tb_rect = Rect::from_min_size(Pos2::new(0.0, 496.0), Vec2::new(1280.0, 32.0));
+    st.timeline_playhead_secs = 1.0;
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::MoreActions);
+    ui_st.left_tb_popup_anchor = Some(anchor);
+    ui_st.more_actions_highlight_idx = 0;
+
+    // Warm up egui Area (pass 0: sizing pass, pass 1: visible widget registration),
+    // then click Mirror row (idx=2) -> popup stays open!
+    let mirror_click_pos = Pos2::new(anchor.min.x + 60.0, tb_rect.max.y + 2.0 + 6.0 + 2.0 * 36.0 + 18.0);
+    for warm_t in [0.93, 0.96] {
+        let mut warm_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(warm_t),
+                events: vec![egui::Event::PointerMoved(mirror_click_pos)],
+                ..Default::default()
+            },
+            |ui| {
+                if let (Some(it), Some(an)) =
+                    (ui_st.left_tb_popup_item, ui_st.left_tb_popup_anchor)
+                {
+                    timeline_toolbar::show_left_toolbar_hover_popup(
+                        ui,
+                        it,
+                        an,
+                        tb_rect,
+                        &mut st,
+                        &mut ui_st,
+                        &editor_icons,
+                        &mut cleartype_text,
+                        warm_t,
+                    );
+                }
+            },
+        );
+        warm_out.textures_delta.clear();
+    }
+    for (pressed, t) in [(true, 1.0), (false, 1.02)] {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(t),
+                events: vec![
+                    egui::Event::PointerMoved(mirror_click_pos),
+                    egui::Event::PointerButton {
+                        pos: mirror_click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                if let (Some(it), Some(an)) =
+                    (ui_st.left_tb_popup_item, ui_st.left_tb_popup_anchor)
+                {
+                    timeline_toolbar::show_left_toolbar_hover_popup(
+                        ui,
+                        it,
+                        an,
+                        tb_rect,
+                        &mut st,
+                        &mut ui_st,
+                        &editor_icons,
+                        &mut cleartype_text,
+                        t,
+                    );
+                }
+            },
+        );
+        out.textures_delta.clear();
+    }
+    assert!(
+        st.timeline_clips[0].quick_tools.mirror_h,
+        "clicking Mirror in MoreActions popup must toggle mirror_h (popup={:?} anchor={:?} hi={} can_tf={} sel={:?} mirror_pos={:?})",
+        ui_st.left_tb_popup_item,
+        ui_st.left_tb_popup_anchor,
+        ui_st.more_actions_highlight_idx,
+        st.can_mirror_or_rotate_selected_timeline_clip(),
+        st.selected_timeline_clip_id,
+        mirror_click_pos,
+    );
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::MoreActions),
+        "CapCut 10.1 keeps MoreActions popup OPEN after clicking Mirror"
+    );
+
+    // Click Rotate row (idx=3) twice -> 0 -> 90 -> 180 and popup stays OPEN!
+    let rotate_click_pos = Pos2::new(anchor.min.x + 60.0, tb_rect.max.y + 2.0 + 6.0 + 3.0 * 36.0 + 18.0);
+    for click_i in 0..2 {
+        let base_t = 1.10 + (click_i as f64) * 0.10;
+        for (pressed, t) in [(true, base_t), (false, base_t + 0.02)] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                    time: Some(t),
+                    events: vec![
+                        egui::Event::PointerMoved(rotate_click_pos),
+                        egui::Event::PointerButton {
+                            pos: rotate_click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    if let (Some(it), Some(an)) =
+                        (ui_st.left_tb_popup_item, ui_st.left_tb_popup_anchor)
+                    {
+                        timeline_toolbar::show_left_toolbar_hover_popup(
+                            ui,
+                            it,
+                            an,
+                            tb_rect,
+                            &mut st,
+                            &mut ui_st,
+                            &editor_icons,
+                            &mut cleartype_text,
+                            t,
+                        );
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+    }
+    assert!(
+        (st.timeline_clips[0].transform.rotate_deg - 180.0).abs() < 1e-4,
+        "two Rotate clicks must accumulate 0 -> 90 -> 180°"
+    );
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::MoreActions),
+        "CapCut 10.1 keeps MoreActions popup OPEN after clicking Rotate"
+    );
+
+    // 2. Real parallel Reverse worker + modal completion + pixel proof (RED->BLUE becomes BLUE->RED!).
+    // Clear any leftover cache for this test file so we test full generation end-to-end.
+    let mut probe_clip = st.timeline_clips[0].clone();
+    probe_clip.quick_tools.reversed_source_range = Some((0.0, 3.0));
+    let expected_sig = probe_clip.reverse_video_signature(&src_str);
+    let _ = std::fs::remove_file(reverse_worker::reverse_video_cache_path(expected_sig));
+
+    assert!(reverse_worker::trigger_reverse_action(
+        &mut st,
+        &mut ui_st,
+        ctx.clone(),
+        2.0
+    ));
+    assert!(ui_st.reverse_clip_job.is_some(), "Reverse job must spawn");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut t = 2.02;
+    while ui_st.reverse_clip_job.is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        t += 0.05;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(t),
+                ..Default::default()
+            },
+            |ui| {
+                reverse_worker::poll_and_show_reverse_modal(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)),
+                    &mut st,
+                    &mut ui_st,
+                    None,
+                    &mut cleartype_text,
+                );
+            },
+        );
+        out.textures_delta.clear();
+    }
+    assert!(ui_st.reverse_clip_job.is_none(), "Reverse job must finish cleanly");
+    assert!(st.timeline_clips[0].quick_tools.reversed, "clip must be marked reversed");
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(reverse_worker::TOAST_REVERSE_COMPLETED)
+    );
+
+    // Verify reversed .mp4 starts BLUE (original ended BLUE!) and live video+audio specs point to it!
+    let (rev_path, rev_in, rev_out) = reverse_worker::resolve_cached_reverse_media(
+        &st.timeline_clips[0],
+        &src_str,
+        Some(&ui_st),
+    )
+    .expect("cached reversed media must resolve");
+    assert!((rev_in - 0.0).abs() < 1e-4 && (rev_out - 3.0).abs() < 1e-4);
+    let first_rev_frame =
+        media::decode_video_frame_at(&rev_path, 0.1, Some((80, 45))).expect("decode reversed frame 0");
+    let mid_off = (22 * 80 + 40) * 4;
+    let (r, _g, b) = (
+        first_rev_frame.rgba[mid_off],
+        first_rev_frame.rgba[mid_off + 1],
+        first_rev_frame.rgba[mid_off + 2],
+    );
+    assert!(
+        b > 180 && r < 60,
+        "reversed video must start BLUE (original tail), got rgb=({r},{_g},{b})"
+    );
+
+    let asset = st.media_by_id(vid).unwrap().clone();
+    let vspec = playback::build_timeline_video_spec(&st.timeline_clips[0], &asset, (320, 180), &ui_st)
+        .expect("video playback spec");
+    assert_eq!(vspec.path, rev_path.to_string_lossy());
+    let aspecs = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert_eq!(aspecs.len(), 1);
+    assert_eq!(aspecs[0].path, rev_path.to_string_lossy());
+
+    // 3. Freeze in the middle of the reversed clip (`t=1.0s` -> source = 2.0s = BLUE!)
+    st.select_single_timeline_clip(cid);
+    st.timeline_playhead_secs = 1.0;
+    assert!(reverse_worker::trigger_freeze_action(&mut st, &mut ui_st, 3.0));
+    assert_eq!(st.timeline_clips.len(), 3);
+    let frozen_clip = &st.timeline_clips[1];
+    assert!(frozen_clip.is_frozen());
+    assert!(
+        (timeline_layout::compute_timeline_tile_source_secs(frozen_clip, 0.0, 44.0, 200.0, 60.0) - 2.0)
+            .abs()
+            < 1e-4
+    );
+    assert!(
+        (timeline_layout::compute_timeline_tile_source_secs(frozen_clip, 3.0, 44.0, 200.0, 60.0) - 2.0)
+            .abs()
+            < 1e-4,
+        "every filmstrip tile of a frozen clip must show the exact frozen frame"
+    );
+    // Live playback spec for frozen clip must carry `frozen_frame_secs = Some(2.0)` and zero audio!
+    let f_vspec = playback::build_timeline_video_spec(frozen_clip, &asset, (320, 180), &ui_st)
+        .expect("frozen video spec");
+    assert!((f_vspec.frozen_frame_secs.unwrap() - 2.0).abs() < 1e-4);
+    let aspecs_with_freeze = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
+    assert!(
+        aspecs_with_freeze.iter().all(|s| s.clip_id != frozen_clip.id),
+        "frozen clip must have no audio stream during playback"
+    );
+
+    // 4. Real Export of the combined Reversed + Frozen + Mirrored + Rotated timeline!
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(snap.clips.len(), 3);
+    assert!(snap.clip_basic_fx[1].frozen_frame_secs.is_some());
+    assert!(!snap.clips[1].include_audio, "frozen clip must export silent");
+    let out_mp4 = tmp_dir.join("export_frmr_verified.mp4");
+    let settings = crate::export_dialog::ExportSettings::default();
+    let audio_flags = vec![true, false, true];
+    let ff_args =
+        crate::export_dialog::build_ffmpeg_video_args(&snap, &settings, &audio_flags, &out_mp4);
+    let exp_status = media::hidden_command("ffmpeg")
+        .args(&ff_args)
+        .status()
+        .expect("run ffmpeg export");
+    assert!(exp_status.success(), "FFmpeg export with Freeze+Reverse+Mirror+Rotate must succeed");
+    assert!(
+        std::fs::metadata(&out_mp4).is_ok_and(|m| m.len() > 2048),
+        "exported video must be valid and non-empty"
+    );
+
+    // 5. 2nd Reverse click on a reversed clip un-reverses immediately with exact `"Reverse canceled"` toast!
+    let left_rev_id = st.timeline_clips[0].id;
+    st.select_single_timeline_clip(left_rev_id);
+    assert!(reverse_worker::trigger_reverse_action(
+        &mut st,
+        &mut ui_st,
+        ctx.clone(),
+        4.0
+    ));
+    assert!(!st.timeline_clips[0].quick_tools.reversed);
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(reverse_worker::TOAST_REVERSE_CANCELED)
+    );
+
+    let _ = std::fs::remove_file(&rev_path);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

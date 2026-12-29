@@ -136,8 +136,8 @@ pub(super) fn compute_timeline_left_toolbar_layout(
     }
 }
 
-/// Paints a CapCut 10.0 `MainTimelineToolbarPopup.qml` `#303030` surface (`r=4`, double border
-/// `0.5px #000000` outer + `0.5px #3E3E40` inner + subtle drop shadow).
+/// Paints a CapCut 10.1 `MainTimelineToolbarPopup.qml` `#303030` surface (`r=4`, double border
+/// `0.5px #242424` outer + `0.5px #3E3E40` inner + subtle drop shadow).
 pub(super) fn paint_toolbar_popup_surface(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(
         rect.expand(3.0).translate(Vec2::new(0.0, 2.0)),
@@ -148,7 +148,7 @@ pub(super) fn paint_toolbar_popup_surface(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x15)),
+        Stroke::new(1.0, Color32::from_rgb(0x24, 0x24, 0x24)),
         StrokeKind::Outside,
     );
     painter.rect_stroke(
@@ -286,7 +286,10 @@ pub(super) fn show_left_toolbar_hover_popup(
         .map(|c| c.quick_tools)
         .unwrap_or_default();
     let (popup_w, popup_h): (f32, f32) = match item {
-        TimelineLeftItem::MoreActions => (160.0, 152.0),
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml` `moreActionPopup`
+        // (`totalWidth: 240`, `totalHeight: 4 * 36 + 12 = 156`, `topMargin: 6`, `bottomMargin: 6`,
+        // `leftMargin: 4`, `rightMargin: 4`).
+        TimelineLeftItem::MoreActions => (240.0, 156.0),
         TimelineLeftItem::RemoveBackground => {
             if qt.auto_removal { (240.0, 114.0) } else { (240.0, 88.0) }
         }
@@ -339,6 +342,7 @@ pub(super) fn show_left_toolbar_hover_popup(
     egui::Area::new(egui::Id::NULL.with("ed_tl_left_hover_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup_pos)
+        .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
@@ -346,62 +350,148 @@ pub(super) fn show_left_toolbar_hover_popup(
 
             match item {
                 TimelineLeftItem::MoreActions => {
-                    let rows: [(&str, &egui::TextureHandle, &str, bool); 4] = [
-                        ("more_freeze", &editor_icons.tl_freeze, "Freeze", false),
-                        ("more_reverse", &editor_icons.tl_reverse, "Reverse", qt.reversed),
-                        ("more_mirror", &editor_icons.tl_mirror, "Mirror", qt.mirror_h),
-                        ("more_rotate", &editor_icons.tl_rotate, "Rotate", false),
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:303-402` (`moreActionPopup`)
+                    // + `VECreator.dll` `0x181676e65..0x1816770a0` & `0x18290cbd0..0x18290cfeb`:
+                    // - 4 rows (`Freeze`, `Reverse`, `Mirror`, `Rotate`), `height: 36`, `r: 4`,
+                    //   `topMargin: 6`, `leftMargin/rightMargin: 4`, highlight `#3B3B3B` (`Fill_Background_Level5`).
+                    // - `24×24` icon at `leftMargin: 4`, `11.0px Regular` label at `image.right + 4`.
+                    // - Disabled rows render at `opacity: 0.2` (e.g. `Freeze` when playhead outside clip
+                    //   or on a frozen segment; `Reverse` on frozen segment or while reversing).
+                    // - Clicking `Freeze` or `Reverse` closes popup (`delayClose(false)`); clicking
+                    //   `Mirror` or `Rotate` keeps popup open (`MainTimelineToolbarPopup.qml:393-397`).
+                    let can_freeze = state.can_freeze_selected_timeline_clip();
+                    let can_reverse = state.can_reverse_selected_timeline_clip()
+                        && ui_state.reverse_clip_job.is_none();
+                    let can_transform = state.can_mirror_or_rotate_selected_timeline_clip();
+                    let rows: [(&str, &egui::TextureHandle, &str, &str, bool); 4] = [
+                        ("more_freeze", &editor_icons.tl_freeze, "Freeze", "tl_freeze", can_freeze),
+                        ("more_reverse", &editor_icons.tl_reverse, "Reverse", "tl_reverse", can_reverse),
+                        ("more_mirror", &editor_icons.tl_mirror, "Mirror", "tl_mirror", can_transform),
+                        ("more_rotate", &editor_icons.tl_rotate, "Rotate", "tl_rotate", can_transform),
                     ];
-                    for (idx, (rid, icon, label, active)) in rows.into_iter().enumerate() {
+                    let more_hover_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+                    let disabled_fg = Color32::from_rgb(0x56, 0x56, 0x58);
+                    let disabled_icon_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 51);
+
+                    // Keyboard navigation (`ArrowUp` / `ArrowDown` / `Enter` / `Space` / `Escape`)
+                    let mut kb_activate: Option<usize> = None;
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        ui_state.more_actions_highlight_idx =
+                            (ui_state.more_actions_highlight_idx + 1) % rows.len();
+                    } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        ui_state.more_actions_highlight_idx =
+                            (ui_state.more_actions_highlight_idx + rows.len() - 1) % rows.len();
+                    } else if ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                    }) {
+                        let hi = ui_state.more_actions_highlight_idx.min(rows.len() - 1);
+                        if rows[hi].4 {
+                            kb_activate = Some(hi);
+                        }
+                    }
+
+                    let mut triggered_idx: Option<usize> = kb_activate;
+                    for (idx, (rid, icon, label, shortcut_id, enabled)) in
+                        rows.into_iter().enumerate()
+                    {
                         let rrect = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 36.0),
+                            Pos2::new(rect.min.x + 4.0, rect.min.y + 6.0 + (idx as f32) * 36.0),
                             Vec2::new(rect.width() - 8.0, 36.0),
                         );
-                        let resp = ui.interact(rrect, egui::Id::NULL.with(rid), Sense::click());
-                        let rbg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(rrect, CornerRadius::same(4), row_hover);
-                            row_hover
+                        let resp = ui.interact(
+                            rrect,
+                            egui::Id::NULL.with(rid),
+                            if enabled { Sense::click() } else { Sense::hover() },
+                        );
+                        if resp.hovered() {
+                            if enabled {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                ui_state.more_actions_highlight_idx = idx;
+                            } else {
+                                ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                            }
+                        }
+                        let is_current = ui_state.more_actions_highlight_idx == idx;
+                        let rbg = if is_current {
+                            ui.painter()
+                                .rect_filled(rrect, CornerRadius::same(4), more_hover_bg);
+                            more_hover_bg
                         } else {
                             bg
                         };
                         let icon_rect = Rect::from_min_size(
-                            Pos2::new(rrect.min.x + 8.0, rrect.min.y + 6.0),
+                            Pos2::new(rrect.min.x + 4.0, rrect.min.y + 6.0),
                             Vec2::splat(24.0),
                         );
-                        let tint = if active { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
-                        ui.painter().image(icon.id(), icon_rect, uv, tint);
+                        let icon_tint = if enabled {
+                            Color32::WHITE
+                        } else {
+                            disabled_icon_tint
+                        };
+                        let text_fg = if enabled { fg_primary } else { disabled_fg };
+                        ui.painter().image(icon.id(), icon_rect, uv, icon_tint);
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(icon_rect.max.x + 8.0, rrect.center().y.round()),
+                            Pos2::new(icon_rect.max.x + 4.0, rrect.center().y.round()),
                             label,
-                            11.5,
+                            11.0,
                             CtWeight::Regular,
-                            if active { rgb(EditorPalette::BRAND_CYAN) } else { fg_primary },
+                            text_fg,
                             rbg,
                         );
-                        if resp.clicked() {
-                            match idx {
-                                0 => {
-                                    if state.freeze_selected_timeline_clip_at_playhead() {
-                                        ui_state.reset_player_cache();
-                                        ui_state.show_toast("Freeze frame inserted", now);
-                                        close_now = true;
-                                    }
-                                }
-                                1 => {
-                                    if state.toggle_reverse_selected_timeline_clip() {
-                                        ui_state.reset_player_cache();
-                                    }
-                                }
-                                2 => {
-                                    let _ = state.mirror_selected_timeline_clip();
-                                }
-                                3 => {
-                                    let _ = state.rotate_selected_timeline_clip_90();
-                                }
-                                _ => {}
+                        let sc_txt = crate::shortcuts_dialog::format_keys_text(
+                            ui_state.shortcuts_state.binding_for(shortcut_id),
+                        );
+                        if !sc_txt.is_empty() {
+                            let sc_w = cleartype_text.measure_width(
+                                ui,
+                                &sc_txt,
+                                11.0,
+                                CtWeight::Regular,
+                                text_fg,
+                                rbg,
+                            );
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new((rrect.max.x - 8.0 - sc_w).round(), rrect.center().y.round()),
+                                &sc_txt,
+                                11.0,
+                                CtWeight::Regular,
+                                text_fg,
+                                rbg,
+                            );
+                        }
+                        if enabled && resp.clicked() {
+                            triggered_idx = Some(idx);
+                        }
+                    }
+
+                    if let Some(idx) = triggered_idx {
+                        match idx {
+                            0 => {
+                                let _ = super::reverse_worker::trigger_freeze_action(
+                                    state,
+                                    ui_state,
+                                    now,
+                                );
+                                close_now = true;
                             }
+                            1 => {
+                                let _ = super::reverse_worker::trigger_reverse_action(
+                                    state,
+                                    ui_state,
+                                    ui.ctx().clone(),
+                                    now,
+                                );
+                                close_now = true;
+                            }
+                            2 => {
+                                let _ = state.mirror_selected_timeline_clip();
+                            }
+                            3 => {
+                                let _ = state.rotate_selected_timeline_clip_90();
+                            }
+                            _ => {}
                         }
                     }
                 }

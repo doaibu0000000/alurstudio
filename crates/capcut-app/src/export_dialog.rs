@@ -922,6 +922,11 @@ pub struct ExportClipBasicFx {
     /// `fps`) attached for `Auto removal` video overlays / Canvas backdrops so Export preserves
     /// true alpha transparency via FFmpeg `alphamerge`.
     pub auto_removal_mask: Option<(PathBuf, u32, u32, f32)>,
+    /// Fixed source timestamp in seconds when this segment is a `Freeze` still-frame segment.
+    pub frozen_frame_secs: Option<f64>,
+    /// Inline FFmpeg `reverse`/`areverse` fallback when clip is reversed without a pre-cached
+    /// reversed `.mp4` on disk (cached reversed clips substitute the reversed file directly).
+    pub reversed: bool,
 }
 
 impl Default for ExportClipBasicFx {
@@ -948,6 +953,8 @@ impl Default for ExportClipBasicFx {
             voice_changer_af_44k: None,
             enhanced_audio_path: None,
             auto_removal_mask: None,
+            frozen_frame_secs: None,
+            reversed: false,
         }
     }
 }
@@ -2313,6 +2320,22 @@ pub fn build_timeline_export_snapshot_for_clips(
         if let Some(fill_af) = clip.active_fill_channel_filter() {
             inline_af_filters.push(fill_af.to_owned());
         }
+        let frozen_frame_secs = clip.quick_tools.frozen_frame_secs;
+        let include_audio = include_audio && frozen_frame_secs.is_none();
+        let mut effective_trim_in_secs = clip.trim_in_secs.max(0.0);
+        let mut export_reversed = clip.quick_tools.reversed && frozen_frame_secs.is_none();
+        if export_reversed
+            && resolved_path == PathBuf::from(&asset.path)
+            && let Some((rev_in, _rev_out)) = clip.reversed_media_window()
+        {
+            let rev_sig = clip.reverse_video_signature(&asset.path);
+            let rev_disk = crate::editor::reverse_worker::reverse_video_cache_path(rev_sig);
+            if crate::editor::reverse_worker::has_valid_reverse_cache(&rev_disk) {
+                resolved_path = rev_disk;
+                effective_trim_in_secs = rev_in.max(0.0);
+                export_reversed = false;
+            }
+        }
         let export_fx = ExportClipBasicFx {
             blend_mode: eff_blend.effective_mode(),
             blend_opacity: eff_blend.effective_opacity(),
@@ -2342,6 +2365,8 @@ pub fn build_timeline_export_snapshot_for_clips(
             voice_changer_af_44k: clip.active_voice_changer_ffmpeg(44_100),
             enhanced_audio_path,
             auto_removal_mask,
+            frozen_frame_secs,
+            reversed: export_reversed,
         };
 
         entries.push((
@@ -2350,7 +2375,7 @@ pub fn build_timeline_export_snapshot_for_clips(
                 kind: asset.kind,
                 track_index: clip.track_index,
                 start_secs: s,
-                trim_in_secs: clip.trim_in_secs.max(0.0),
+                trim_in_secs: effective_trim_in_secs,
                 duration_secs: d,
                 volume_linear,
                 include_video,
@@ -2504,6 +2529,15 @@ pub fn build_ffmpeg_video_args(
         });
         let src_read_dur = (clip.duration_secs * f64::from(clip_speed)).max(0.05);
 
+        let clip_frozen_secs = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .and_then(|fx| fx.frozen_frame_secs);
+        let clip_reversed = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
+
         if clip.kind == MediaAssetKind::Photo {
             // `-framerate 1` avoids decoding & scaling static photos at 25fps before overlay/fps,
             // cutting photo-slideshow export time ~3× while keeping exact frame timing.
@@ -2514,6 +2548,13 @@ pub fn build_ffmpeg_video_args(
                 "1".to_owned(),
                 "-t".to_owned(),
                 format!("{:.4}", clip.duration_secs),
+                "-i".to_owned(),
+                clip.path.to_string_lossy().into_owned(),
+            ]);
+        } else if let Some(frozen_t) = clip_frozen_secs {
+            args.extend([
+                "-ss".to_owned(),
+                format!("{:.4}", frozen_t.max(0.0)),
                 "-i".to_owned(),
                 clip.path.to_string_lossy().into_owned(),
             ]);
@@ -2675,6 +2716,14 @@ pub fn build_ffmpeg_video_args(
             };
 
             let mut pre_filters: Vec<String> = Vec::new();
+            if clip_frozen_secs.is_some() {
+                pre_filters.push(format!(
+                    "trim=start_frame=0:end_frame=1,tpad=stop_mode=clone:stop_duration={:.4},fps={fps_expr},trim=duration={:.4}",
+                    clip.duration_secs, clip.duration_secs
+                ));
+            } else if clip_reversed {
+                pre_filters.push("reverse".to_owned());
+            }
             if let Some(cf) = build_ffmpeg_crop_filter(bfx.crop, clip.source_w, clip.source_h) {
                 pre_filters.push(cf);
             }
@@ -2860,8 +2909,9 @@ pub fn build_ffmpeg_video_args(
             } else {
                 in_idx
             };
+            let rev_af = if clip_reversed { "areverse," } else { "" };
             filter_parts.push(format!(
-                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
                 clip.volume_linear
             ));
             a_labels.push(alabel);
@@ -3186,8 +3236,13 @@ pub fn build_ffmpeg_audio_args(
         )
         .map(|f| format!("{f},"))
         .unwrap_or_default();
+        let clip_reversed = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
+        let rev_af = if clip_reversed { "areverse," } else { "" };
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);
@@ -3267,6 +3322,7 @@ pub fn build_ffmpeg_gif_args(
             )
         });
         let src_read_dur = (clip.duration_secs * f64::from(clip_speed)).max(0.05);
+        let gif_bfx = snapshot.clip_basic_fx.get(idx).cloned().unwrap_or_default();
         if clip.kind == MediaAssetKind::Photo {
             args.extend([
                 "-framerate".to_owned(),
@@ -3275,6 +3331,13 @@ pub fn build_ffmpeg_gif_args(
                 "1".to_owned(),
                 "-t".to_owned(),
                 format!("{:.4}", clip.duration_secs),
+                "-i".to_owned(),
+                clip.path.to_string_lossy().into_owned(),
+            ]);
+        } else if let Some(frozen_t) = gif_bfx.frozen_frame_secs {
+            args.extend([
+                "-ss".to_owned(),
+                format!("{:.4}", frozen_t.max(0.0)),
                 "-i".to_owned(),
                 clip.path.to_string_lossy().into_owned(),
             ]);
@@ -3289,9 +3352,20 @@ pub fn build_ffmpeg_gif_args(
             ]);
         }
 
-        let gif_bfx = snapshot.clip_basic_fx.get(idx).cloned().unwrap_or_default();
-        let gif_crop_prefix = build_ffmpeg_crop_filter(gif_bfx.crop, clip.source_w, clip.source_h)
-            .map_or_else(String::new, |cf| format!("{cf},"));
+        let mut gif_time_prefix = String::new();
+        if gif_bfx.frozen_frame_secs.is_some() {
+            gif_time_prefix.push_str(&format!(
+                "trim=start_frame=0:end_frame=1,tpad=stop_mode=clone:stop_duration={:.4},fps={fps},trim=duration={:.4},",
+                clip.duration_secs, clip.duration_secs
+            ));
+        } else if gif_bfx.reversed {
+            gif_time_prefix.push_str("reverse,");
+        }
+        let gif_crop_prefix = format!(
+            "{gif_time_prefix}{}",
+            build_ffmpeg_crop_filter(gif_bfx.crop, clip.source_w, clip.source_h)
+                .map_or_else(String::new, |cf| format!("{cf},"))
+        );
         let (mut vf, ox, oy) = if clip.source_w > 0 && clip.source_h > 0 {
             let sx = (clip.transform.scale_x / 100.0).clamp(0.05, 8.0);
             let sy = if clip.transform.uniform_scale {

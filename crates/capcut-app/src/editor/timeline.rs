@@ -424,6 +424,11 @@ pub(super) fn show_timeline_panel(
             || (ui_state.left_tb_popup_last_open_at > 0.0
                 && (now - ui_state.left_tb_popup_last_open_at) <= 0.50)
         {
+            if rich_item == TimelineLeftItem::MoreActions
+                && ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions)
+            {
+                ui_state.more_actions_highlight_idx = 0;
+            }
             ui_state.left_tb_popup_item = Some(rich_item);
             ui_state.left_tb_popup_anchor = Some(rich_anchor);
             ui_state.left_tb_popup_leave_since = None;
@@ -436,6 +441,11 @@ pub(super) fn show_timeline_panel(
             }
             let elapsed = now - ui_state.left_tb_popup_hover_since;
             if elapsed >= 0.20 {
+                if rich_item == TimelineLeftItem::MoreActions
+                    && ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions)
+                {
+                    ui_state.more_actions_highlight_idx = 0;
+                }
                 ui_state.left_tb_popup_item = Some(rich_item);
                 ui_state.left_tb_popup_anchor = Some(rich_anchor);
                 ui_state.left_tb_popup_leave_since = None;
@@ -499,6 +509,11 @@ pub(super) fn show_timeline_panel(
             TimelineLeftItem::MoreActions
             | TimelineLeftItem::EnhanceVisuals
             | TimelineLeftItem::EnhanceAudio => {
+                if item == TimelineLeftItem::MoreActions
+                    && ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions)
+                {
+                    ui_state.more_actions_highlight_idx = 0;
+                }
                 ui_state.left_tb_popup_item = Some(item);
                 ui_state.left_tb_popup_anchor = Some(anchor);
                 ui_state.left_tb_popup_leave_since = None;
@@ -2133,6 +2148,7 @@ pub(super) fn show_timeline_clips_pass(
         };
         let has_audio_strip = !minimal_mode
             && asset.kind != MediaAssetKind::Photo
+            && !clip.is_frozen()
             && !clip.quick_tools.audio_extracted;
         let clip_waveform_size = state.track_waveform_size(clip.track_index);
         let wave_h = if !has_audio_strip {
@@ -5708,6 +5724,7 @@ pub(super) fn paint_timeline_clip(
     };
     let has_audio_wave = !minimal_mode
         && !clip.quick_tools.audio_extracted
+        && !clip.is_frozen()
         && asset.kind != MediaAssetKind::Photo;
     let bottom_band_h = if minimal_mode {
         0.0
@@ -6351,8 +6368,20 @@ pub(super) fn paint_timeline_clip(
                 let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
                 let mut wave_mesh = egui::Mesh::default();
                 while dx < dx_end {
-                    let t0 = wave_start_secs + f64::from(dx / safe_pps) * speed_scale;
-                    let t1 = wave_start_secs + f64::from((dx + 2.0) / safe_pps) * speed_scale;
+                    let off0 = f64::from(dx / safe_pps) * speed_scale;
+                    let off1 = f64::from((dx + 2.0) / safe_pps) * speed_scale;
+                    let (t0, t1) = if clip.quick_tools.reversed {
+                        let wave_end_secs = if peaks_are_clip_trimmed {
+                            wave_span_secs
+                        } else {
+                            clip.trim_out_secs
+                        };
+                        let lo = (wave_end_secs - off1).max(0.0);
+                        let hi = (wave_end_secs - off0).max(lo);
+                        (lo, hi)
+                    } else {
+                        (wave_start_secs + off0, wave_start_secs + off1)
+                    };
                     let f0 = (t0 / wave_span_secs).clamp(0.0, 0.999999);
                     let f1 = (t1 / wave_span_secs).clamp(f0, 1.0);
                     let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);

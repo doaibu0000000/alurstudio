@@ -355,6 +355,10 @@ pub struct ClipQuickTools {
     pub mirror_h: bool,
     /// Reverse playback toggle (`Reverse`, `reverse_1.svg`).
     pub reversed: bool,
+    /// Source `[trim_in, trim_out]` window captured when the cached reversed `.mp4` was built,
+    /// so subsequent splits/trims on a reversed clip map cleanly into the single reversed media
+    /// file without re-encoding (`None` when not reversed or using direct fallback).
+    pub reversed_source_range: Option<(f64, f64)>,
     /// Optional fixed source timestamp when this segment is a Freeze frame (`Freeze`, `freeze_1.svg`).
     pub frozen_frame_secs: Option<f64>,
     /// Auto background removal (`Remove background`, `auto_removal2.svg`).
@@ -408,6 +412,7 @@ impl Default for ClipQuickTools {
         Self {
             mirror_h: false,
             reversed: false,
+            reversed_source_range: None,
             frozen_frame_secs: None,
             auto_removal: false,
             auto_removal_feather: 0,
@@ -1693,6 +1698,61 @@ impl TimelineClip {
     pub fn duration_secs(&self) -> f64 {
         let speed = f64::from(self.meta.speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX));
         (self.source_span_secs() / speed).max(0.1)
+    }
+
+    /// Returns `true` when this clip is a `Freeze` still-frame segment (`frozen_frame_secs.is_some()`).
+    #[must_use]
+    pub const fn is_frozen(&self) -> bool {
+        self.quick_tools.frozen_frame_secs.is_some()
+    }
+
+    /// Resolves the linear playback window `(rev_in, rev_out)` inside the clip's cached reversed
+    /// `.mp4` (built over `reversed_source_range`), allowing subsequent trims/splits on a reversed
+    /// clip to play directly from the single cached reversed media without re-encoding.
+    #[must_use]
+    pub fn reversed_media_window(&self) -> Option<(f64, f64)> {
+        if !self.quick_tools.reversed {
+            return None;
+        }
+        let (base_in, base_out) = self
+            .quick_tools
+            .reversed_source_range
+            .unwrap_or((self.trim_in_secs, self.trim_out_secs));
+        let base_span = (base_out - base_in).max(0.05);
+        let rev_in = (base_out - self.trim_out_secs).clamp(0.0, base_span);
+        let rev_out = (base_out - self.trim_in_secs).clamp((rev_in + 0.01).min(base_span), base_span);
+        Some((rev_in, rev_out))
+    }
+
+    /// Deterministic content+range signature for the cached reversed `.mp4` built for this clip.
+    #[must_use]
+    pub fn reverse_video_signature(&self, asset_path: &str) -> u64 {
+        let (base_in, base_out) = self
+            .quick_tools
+            .reversed_source_range
+            .unwrap_or((self.trim_in_secs, self.trim_out_secs));
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, b"rev_v1");
+        mix(&mut h, asset_path.as_bytes());
+        if let Ok(meta) = std::fs::metadata(asset_path) {
+            mix(&mut h, &meta.len().to_le_bytes());
+            if let Ok(mt) = meta.modified()
+                && let Ok(dur) = mt.duration_since(std::time::UNIX_EPOCH)
+            {
+                mix(&mut h, &dur.as_secs().to_le_bytes());
+            }
+        }
+        let in_ms = (base_in.max(0.0) * 1000.0).round() as i64;
+        let out_ms = (base_out.max(base_in) * 1000.0).round() as i64;
+        mix(&mut h, &in_ms.to_le_bytes());
+        mix(&mut h, &out_ms.to_le_bytes());
+        h
     }
 
     /// Active FFmpeg `-af` audio speed filter for `Audio > Speed` at `sample_rate` Hz.
