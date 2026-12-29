@@ -860,6 +860,13 @@ impl HomeMarqueeSelectState {
     }
 }
 
+/// Pending CapCut `10.1.0.4336` `moveToRecycleBinConfirmCom` (`LVAlertDialog`) target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingMoveToTrash {
+    Single(String),
+    Selected,
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
@@ -877,6 +884,7 @@ pub struct HomeWorkspaceState {
     pub multi_ctx_menu: Option<Pos2>,
     pub selected_project_ids: std::collections::HashSet<String>,
     pub marquee_select: HomeMarqueeSelectState,
+    pub pending_move_to_trash: Option<PendingMoveToTrash>,
     pub renaming_project_id: Option<String>,
     pub rename_project_draft: String,
     pub rename_project_focus_req: bool,
@@ -1034,6 +1042,9 @@ pub fn show_workspace(
     }
     if home_state.trash_window_open {
         show_trash_window(ui, home_state, sidebar_icons, cleartype_text);
+    }
+    if home_state.pending_move_to_trash.is_some() {
+        show_move_to_trash_confirm_modal(ui, home_state, cleartype_text);
     }
     show_home_toast_pill(ui, area, home_state, cleartype_text);
     action
@@ -3133,6 +3144,7 @@ fn show_projects_section(
     let typing_text = ui.ctx().egui_wants_keyboard_input() || state.renaming_project_id.is_some();
     let modal_open = state.trash_window_open
         || state.invite_modal_open
+        || state.pending_move_to_trash.is_some()
         || state.project_ctx_menu.is_some()
         || state.project_view_menu_open;
     if !typing_text && !modal_open {
@@ -3151,8 +3163,7 @@ fn show_projects_section(
                     || i.key_pressed(egui::Key::Delete)
                     || i.key_pressed(egui::Key::Backspace)
             }) {
-                let now = ui.input(|i| i.time);
-                trash_selected_projects(state, now);
+                state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
             }
         }
     }
@@ -3173,6 +3184,7 @@ fn show_projects_section(
         && state.renaming_project_id.is_none()
         && state.project_ctx_menu.is_none()
         && state.multi_ctx_menu.is_none()
+        && state.pending_move_to_trash.is_none()
         && !state.project_view_menu_open
         && !state.trash_window_open
         && !state.invite_modal_open;
@@ -3265,6 +3277,7 @@ fn show_projects_section(
     let allow_card_interact = allow_item_interact
         && state.project_ctx_menu.is_none()
         && state.multi_ctx_menu.is_none()
+        && state.pending_move_to_trash.is_none()
         && !state.marquee_select.active
         && !state.marquee_select.suppress_click
         && !ptr_in_multi_bar;
@@ -3913,7 +3926,7 @@ fn show_projects_section(
                     state.show_toast(msg, now);
                 }
                 HomeDraftMenuAction::Delete => {
-                    trash_selected_projects(state, now);
+                    state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
                 }
                 _ => {}
             }
@@ -4081,10 +4094,8 @@ fn show_projects_section(
                     }
                 }
                 HomeDraftMenuAction::Delete => {
-                    if timeline::move_project_to_trash(&root, &ctx_menu.draft_id).is_ok() {
-                        state.refresh_projects(&root);
-                        state.show_toast("Moved to Trash", now);
-                    }
+                    state.pending_move_to_trash =
+                        Some(PendingMoveToTrash::Single(ctx_menu.draft_id.clone()));
                 }
             }
         }
@@ -4425,9 +4436,247 @@ fn show_multi_operation_bar(
         };
         state.show_toast(msg, now);
     } else if delete_clicked {
-        trash_selected_projects(state, now);
+        state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
     } else if cancel_clicked {
         state.clear_project_selection();
+    }
+}
+
+/// Renders CapCut `10.1.0.4336`'s exact `moveToRecycleBinConfirmCom` (`LVAlertDialog.qml`,
+/// `280×202`, `#262626`, `radius: 8`, centered yellow warning triangle + AlurStudio badge,
+/// `"Move to Trash?"`, `"Items moved to Trash will appear here and be\ndeleted after 30 days."`,
+/// `[OK] [Cancel]`) over a full-window translucent scrim.
+fn show_move_to_trash_confirm_modal(
+    ui: &egui::Ui,
+    state: &mut HomeWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let Some(pending) = state.pending_move_to_trash.clone() else {
+        return;
+    };
+    let full_rect = ui.ctx().content_rect();
+    let mut confirm_clicked = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut cancel_clicked = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+    // Full-window modal dim scrim (`Order::Tooltip`, sits over the floating `N selected` pill).
+    egui::Area::new(egui::Id::NULL.with("home_move_to_trash_scrim"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(full_rect.min)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (r, _) = ui.allocate_exact_size(full_rect.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(
+                r,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            );
+        });
+
+    let modal_w = 280.0;
+    let modal_h = 202.0;
+    let modal_pos = Pos2::new(
+        (full_rect.center().x - modal_w * 0.5).round(),
+        (full_rect.center().y - modal_h * 0.5).round(),
+    );
+    let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26); // `LVColor.Fill_Background_Level3`
+    let sub_fg = Color32::from_rgb(0x9E, 0x9E, 0x9E); // `LVColor.Text_Tertiary` (5.65:1 PASS)
+
+    egui::Area::new(egui::Id::NULL.with("home_move_to_trash_dialog"))
+        .order(egui::Order::Debug)
+        .fixed_pos(modal_pos)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
+            let painter = ui.painter();
+
+            let shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+            };
+            painter.add(shadow.as_shape(rect, CornerRadius::same(8)));
+            painter.rect_filled(rect, CornerRadius::same(8), modal_bg);
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x40)),
+                egui::StrokeKind::Inside,
+            );
+
+            // Exact `LVAlertDialog.qml` `alertLogo` (`64×64` at `y = +16`, horizontally centered):
+            // rounded yellow warning triangle + white `!` + bottom-right AlurStudio white square badge.
+            let icon_center = Pos2::new((rect.center().x - 2.0).round(), (rect.min.y + 46.0).round());
+            let tri_pts_raw = [
+                Pos2::new(icon_center.x, icon_center.y - 26.0),
+                Pos2::new(icon_center.x + 29.0, icon_center.y + 22.0),
+                Pos2::new(icon_center.x - 29.0, icon_center.y + 22.0),
+            ];
+            let mut rounded_tri = Vec::with_capacity(24);
+            let corner_r = 5.0_f32;
+            for i in 0..3 {
+                let prev = tri_pts_raw[(i + 2) % 3];
+                let curr = tri_pts_raw[i];
+                let next = tri_pts_raw[(i + 1) % 3];
+                let v1 = (prev - curr).normalized();
+                let v2 = (next - curr).normalized();
+                let p_start = curr + v1 * corner_r;
+                let p_end = curr + v2 * corner_r;
+                for s in 0..=6 {
+                    let t = (s as f32) / 6.0;
+                    let mt = 1.0 - t;
+                    rounded_tri.push(Pos2::new(
+                        mt * mt * p_start.x + 2.0 * mt * t * curr.x + t * t * p_end.x,
+                        mt * mt * p_start.y + 2.0 * mt * t * curr.y + t * t * p_end.y,
+                    ));
+                }
+            }
+            painter.add(egui::Shape::convex_polygon(
+                rounded_tri,
+                Color32::from_rgb(0xF2, 0xB8, 0x18),
+                Stroke::new(2.0, Color32::from_rgb(0xFF, 0xEA, 0xA2)),
+            ));
+            // White `!` inside warning triangle
+            painter.rect_filled(
+                Rect::from_center_size(
+                    Pos2::new(icon_center.x, icon_center.y - 2.0),
+                    Vec2::new(3.8, 15.0),
+                ),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+            painter.circle_filled(
+                Pos2::new(icon_center.x, icon_center.y + 11.0),
+                2.2,
+                Color32::WHITE,
+            );
+            // Bottom-right white rounded-square badge (`26×26`, `r=6`) with AlurStudio brand mark
+            let badge_rect = Rect::from_min_size(
+                Pos2::new((icon_center.x + 4.0).round(), (icon_center.y + 1.0).round()),
+                Vec2::splat(26.0),
+            );
+            painter.rect_filled(badge_rect, CornerRadius::same(6), Color32::WHITE);
+            icons::draw_fallback_brand_mark(
+                painter,
+                badge_rect.shrink(4.5),
+                Color32::from_rgb(0x14, 0x14, 0x16),
+            );
+
+            // Title (`LVFont.H5Headline16` centered `#FFFFFF`)
+            let title_y = (rect.min.y + 104.0).round();
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), title_y),
+                "Move to Trash?",
+                16.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                modal_bg,
+            );
+
+            // Two-line subtitle (`LVFont.ButtonRegular11` `#9E9E9E` centered)
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), (rect.min.y + 127.0).round()),
+                "Items moved to Trash will appear here and be",
+                11.0,
+                CtWeight::Regular,
+                sub_fg,
+                modal_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), (rect.min.y + 141.0).round()),
+                "deleted after 30 days.",
+                11.0,
+                CtWeight::Regular,
+                sub_fg,
+                modal_bg,
+            );
+
+            // Bottom button row (`left/right/bottomMargin: 16`, `spacing: 8`, `120×24` each, `r=4`).
+            let btn_w = 120.0;
+            let btn_h = 24.0;
+            let btn_y = (rect.max.y - 16.0 - btn_h).round();
+            let ok_rect = Rect::from_min_size(
+                Pos2::new((rect.min.x + 16.0).round(), btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+            let cancel_rect = Rect::from_min_size(
+                Pos2::new((ok_rect.max.x + 8.0).round(), btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+
+            let ok_resp = ui.interact(
+                ok_rect,
+                egui::Id::NULL.with("home_move_to_trash_ok_btn"),
+                Sense::click(),
+            );
+            let ok_bg = if ok_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x19, 0xCE, 0xD9)
+            } else {
+                Color32::from_rgb(0x00, 0xC1, 0xCD)
+            };
+            painter.rect_filled(ok_rect, CornerRadius::same(4), ok_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                ok_rect.center().round(),
+                "OK",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0x0D, 0x0D, 0x0D), // 8.80:1 WCAG AAA contrast on `#00C1CD`
+                ok_bg,
+            );
+            if ok_resp.clicked() {
+                confirm_clicked = true;
+            }
+
+            let cancel_resp = ui.interact(
+                cancel_rect,
+                egui::Id::NULL.with("home_move_to_trash_cancel_btn"),
+                Sense::click(),
+            );
+            let cancel_bg = if cancel_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x5C, 0x5C, 0x60)
+            } else {
+                Color32::from_rgb(0x4F, 0x4F, 0x4F)
+            };
+            painter.rect_filled(cancel_rect, CornerRadius::same(4), cancel_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                cancel_rect.center().round(),
+                "Cancel",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                cancel_bg,
+            );
+            if cancel_resp.clicked() {
+                cancel_clicked = true;
+            }
+        });
+
+    if confirm_clicked {
+        let now = ui.input(|i| i.time);
+        state.pending_move_to_trash = None;
+        match pending {
+            PendingMoveToTrash::Single(draft_id) => {
+                let root = state.projects_root.clone();
+                if timeline::move_project_to_trash(&root, &draft_id).is_ok() {
+                    state.refresh_projects(&root);
+                    state.show_toast("Moved to Trash", now);
+                }
+            }
+            PendingMoveToTrash::Selected => {
+                trash_selected_projects(state, now);
+            }
+        }
+    } else if cancel_clicked {
+        state.pending_move_to_trash = None;
     }
 }
 
@@ -6457,7 +6706,7 @@ mod tests {
             "clicking bottom-right moreBtnBox must open HomePageDraftMenu"
         );
 
-        // Pressing `D` while context menu is open triggers Delete -> moves project to Trash.
+        // Pressing `D` while context menu is open opens the `Move to Trash?` confirmation dialog.
         let _ = run_frame(
             &mut home_state,
             vec![egui::Event::Key {
@@ -6470,6 +6719,25 @@ mod tests {
             0.20,
         );
         assert!(home_state.project_ctx_menu.is_none());
+        assert_eq!(
+            home_state.pending_move_to_trash,
+            Some(PendingMoveToTrash::Single("draft_test_1".to_owned()))
+        );
+        assert_eq!(home_state.saved_projects.len(), 1, "must wait for OK confirmation before deleting");
+
+        // Pressing `Enter` confirms `Move to Trash?` -> moves project to Trash.
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.26,
+        );
+        assert!(home_state.pending_move_to_trash.is_none());
         assert!(home_state.saved_projects.is_empty());
         assert_eq!(home_state.trashed_projects.len(), 1);
 
@@ -6576,7 +6844,7 @@ mod tests {
         assert!(!home_state.marquee_select.active);
         assert_eq!(home_state.selected_project_ids.len(), 2);
 
-        // Press `D` in multi-select mode -> moves BOTH selected projects to Trash & exits multi-select.
+        // Press `D` in multi-select mode -> opens `Move to Trash?` confirmation while keeping selection.
         let _ = run_frame(
             &mut home_state,
             vec![egui::Event::Key {
@@ -6588,6 +6856,51 @@ mod tests {
             }],
             0.22,
         );
+        assert_eq!(home_state.pending_move_to_trash, Some(PendingMoveToTrash::Selected));
+        assert_eq!(home_state.selected_project_ids.len(), 2);
+        assert_eq!(home_state.saved_projects.len(), 2);
+
+        // Press `Escape` -> cancels modal and keeps both projects & their selection intact.
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.26,
+        );
+        assert!(home_state.pending_move_to_trash.is_none());
+        assert_eq!(home_state.selected_project_ids.len(), 2);
+        assert_eq!(home_state.saved_projects.len(), 2);
+
+        // Trigger Delete again and press `Enter` -> confirms `Move to Trash?` and moves BOTH to Trash.
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.30,
+        );
+        assert_eq!(home_state.pending_move_to_trash, Some(PendingMoveToTrash::Selected));
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.34,
+        );
+        assert!(home_state.pending_move_to_trash.is_none());
         assert!(home_state.selected_project_ids.is_empty());
         assert!(home_state.saved_projects.is_empty());
         assert_eq!(home_state.trashed_projects.len(), 2);
