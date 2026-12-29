@@ -14,7 +14,8 @@
 //! - Saved Clip Presets (`Save preset`, pure JSON serialization without external crates)
 
 use capcut_core::editor::{
-    MediaAssetKind, ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoTransform,
+    AUDIO_SPEED_MAX, AUDIO_SPEED_MIN, MediaAssetKind, ScalarKeyframe, TransformKeyframes,
+    VideoBlendSettings, VideoTransform,
 };
 
 use crate::clip::{
@@ -441,9 +442,13 @@ pub fn default_variable_speed_curve() -> Vec<SpeedCurvePoint> {
 
 impl EditorWorkspaceState {
     fn push_clip_menu_undo(&mut self) {
+        let undo_idx = self.timeline_undo_stack.len();
+        self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
+        self.marker_undo_stack.retain(|(i, _)| *i < undo_idx);
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
         self.caption_redo_stack.clear();
+        self.marker_redo_stack.clear();
     }
 
     /// Captures attributes from the currently selected lead clip (`Copy attributes`, `Ctrl+Shift+C`).
@@ -874,8 +879,10 @@ impl EditorWorkspaceState {
         true
     }
 
-    /// Splits a timeline clip cleanly at real FFmpeg-detected source timestamps (`cut_source_secs`
-    /// in seconds relative to source media `0.0`) with a single atomic Undo snapshot.
+    /// Splits a timeline clip cleanly at detected source timestamps (`cut_source_secs` in seconds
+    /// relative to source media `0.0`) with a single atomic Undo snapshot. Preserves `speed_rate`,
+    /// `reversed` playback order, audio fade-in/fade-out edges, transform keyframes, and
+    /// clip-attached `TimelineMarker`s (synchronized with `marker_undo_stack`).
     /// Returns the total number of resulting clips (`0` if no valid interior cut points exist).
     pub fn split_timeline_clip_at_source_times(
         &mut self,
@@ -912,40 +919,124 @@ impl EditorWorkspaceState {
         bounds.extend(deduped);
         bounds.push(clip.trim_out_secs);
 
-        self.push_clip_menu_undo();
-        let total_parts = bounds.len() - 1;
-        self.timeline_clips[idx].trim_out_secs = bounds[1];
-
-        let mut created_ids = vec![clip.id];
-        let mut cursor_start = clip.start_secs + (bounds[1] - bounds[0]);
-        for p in 1..total_parts {
-            let seg_in = bounds[p];
-            let seg_out = bounds[p + 1];
-            let new_id = self.next_timeline_clip_id;
-            self.next_timeline_clip_id += 1;
-            let mut seg_tools = clip.quick_tools;
-            seg_tools.extracted_audio_clip_id = None;
-            self.timeline_clips.insert(
-                idx + p,
-                TimelineClip {
-                    id: new_id,
-                    media_id: clip.media_id,
-                    track_index: clip.track_index,
-                    start_secs: cursor_start,
-                    trim_in_secs: seg_in,
-                    trim_out_secs: seg_out,
-                    transform: clip.transform,
-                    transform_keyframes: TransformKeyframes::default(),
-                    blend: clip.blend,
-                    volume_db: clip.volume_db,
-                    disabled: clip.disabled,
-                    quick_tools: seg_tools,
-                    meta: clip.meta.clone_for_split(),
-                },
-            );
-            cursor_start += seg_out - seg_in;
-            created_ids.push(new_id);
+        // Build `(seg_in, seg_out)` intervals in left-to-right Timeline order.
+        // Reversed clips traverse source time from `trim_out_secs` down to `trim_in_secs`.
+        let mut intervals: Vec<(f64, f64)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+        if clip.quick_tools.reversed {
+            intervals.reverse();
         }
+
+        let rate = f64::from(clip.meta.speed_rate.clamp(AUDIO_SPEED_MIN, AUDIO_SPEED_MAX));
+        let total_parts = intervals.len();
+        let orig_fade_in = clip.meta.audio_basic.fade_in_secs;
+        let orig_fade_out = clip.meta.audio_basic.fade_out_secs;
+        let prev_markers = self.timeline_markers.clone();
+
+        self.push_clip_menu_undo();
+        let undo_idx = self.timeline_undo_stack.len().saturating_sub(1);
+
+        let mut remaining_kf = clip.transform_keyframes.clone();
+        let mut created_ids = Vec::with_capacity(total_parts);
+        let mut seg_ranges: Vec<(u64, f64, f64)> = Vec::with_capacity(total_parts);
+        let mut cursor_start = clip.start_secs;
+
+        for (p, &(seg_in, seg_out)) in intervals.iter().enumerate() {
+            let seg_tl_dur = ((seg_out - seg_in) / rate).max(0.1);
+            let seg_kf = if p + 1 < total_parts {
+                let (left_kf, right_kf) = remaining_kf.slice_for_split(seg_tl_dur);
+                remaining_kf = right_kf;
+                left_kf
+            } else {
+                std::mem::take(&mut remaining_kf)
+            };
+
+            if p == 0 {
+                let first = &mut self.timeline_clips[idx];
+                first.start_secs = cursor_start;
+                first.trim_in_secs = seg_in;
+                first.trim_out_secs = seg_out;
+                first.transform_keyframes = seg_kf;
+                first.meta.audio_basic.fade_in_secs = orig_fade_in.min(seg_tl_dur as f32);
+                first.meta.audio_basic.fade_out_secs = 0.0;
+                created_ids.push(clip.id);
+                seg_ranges.push((clip.id, seg_in, seg_out));
+            } else {
+                let new_id = self.next_timeline_clip_id;
+                self.next_timeline_clip_id += 1;
+                let mut seg_tools = clip.quick_tools;
+                seg_tools.extracted_audio_clip_id = None;
+                let mut seg_meta = clip.meta.clone_for_split();
+                seg_meta.audio_basic.fade_in_secs = 0.0;
+                seg_meta.audio_basic.fade_out_secs = if p + 1 == total_parts {
+                    orig_fade_out.min(seg_tl_dur as f32)
+                } else {
+                    0.0
+                };
+                self.timeline_clips.insert(
+                    idx + p,
+                    TimelineClip {
+                        id: new_id,
+                        media_id: clip.media_id,
+                        track_index: clip.track_index,
+                        start_secs: cursor_start,
+                        trim_in_secs: seg_in,
+                        trim_out_secs: seg_out,
+                        transform: clip.transform,
+                        transform_keyframes: seg_kf,
+                        blend: clip.blend,
+                        volume_db: clip.volume_db,
+                        disabled: clip.disabled,
+                        quick_tools: seg_tools,
+                        meta: seg_meta,
+                    },
+                );
+                created_ids.push(new_id);
+                seg_ranges.push((new_id, seg_in, seg_out));
+            }
+            cursor_start += seg_tl_dur;
+        }
+
+        // Redistribute clip-attached markers to whichever resulting scene segment owns their source
+        // timestamp, and record a synchronized marker undo snapshot if any marker changed owner.
+        let mut markers_changed = false;
+        for m in &mut self.timeline_markers {
+            if m.clip_id == Some(clip.id) {
+                let target_id = seg_ranges
+                    .iter()
+                    .find(|&&(_, s_in, s_out)| m.time_secs >= s_in - 1e-4 && m.time_secs < s_out - 1e-4)
+                    .or_else(|| {
+                        seg_ranges.iter().min_by(|&&(_, a_in, a_out), &&(_, b_in, b_out)| {
+                            let da = if m.time_secs < a_in {
+                                a_in - m.time_secs
+                            } else if m.time_secs > a_out {
+                                m.time_secs - a_out
+                            } else {
+                                0.0
+                            };
+                            let db = if m.time_secs < b_in {
+                                b_in - m.time_secs
+                            } else if m.time_secs > b_out {
+                                m.time_secs - b_out
+                            } else {
+                                0.0
+                            };
+                            da.total_cmp(&db)
+                        })
+                    })
+                    .map(|&(id, _, _)| id);
+                if let Some(new_cid) = target_id
+                    && new_cid != clip.id
+                {
+                    m.clip_id = Some(new_cid);
+                    markers_changed = true;
+                }
+            }
+        }
+        if markers_changed {
+            self.sort_timeline_markers();
+            self.marker_undo_stack.push((undo_idx, prev_markers));
+        }
+
         self.set_timeline_clip_selection(created_ids);
         total_parts
     }

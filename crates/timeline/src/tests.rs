@@ -5019,3 +5019,91 @@ fn capcut_10_1_markers_colors_clip_scope_split_undo_and_10k_ologn_perf() {
         "1,000 O(log N) queries over 10,000 markers must stay fast (<50ms), took {elapsed_ms:.2}ms"
     );
 }
+
+#[test]
+fn split_scenes_preserves_speed_reverse_fades_keyframes_and_clip_markers_atomically() {
+    let mut st = EditorWorkspaceState::new_project("SplitScenesParity", "C:/tmp");
+    let (v1, _) = st.upsert_imported_media(
+        "C:/tmp/scenes.mp4".to_owned(),
+        "scenes.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(v1, 0.0, 1.0, "10:00:00".to_owned())
+        .expect("place clip");
+
+    // 1. Speed = 2.0x (20s source -> 10s timeline), fade-in = 0.8s, fade-out = 1.2s,
+    //    plus two clip markers at source 2.0s (tl=1.0s) and 15.0s (tl=7.5s).
+    {
+        let c = st.timeline_clips.iter_mut().find(|c| c.id == cid).unwrap();
+        c.meta.speed_rate = 2.0;
+        c.meta.audio_basic.fade_in_secs = 0.8;
+        c.meta.audio_basic.fade_out_secs = 1.2;
+    }
+    st.select_single_timeline_clip(cid);
+    st.timeline_playhead_secs = 1.0; // source 2.0s
+    let m1 = st.add_timeline_marker(false);
+    st.timeline_playhead_secs = 7.5; // source 15.0s
+    let m2 = st.add_timeline_marker(false);
+
+    let parts = st.split_timeline_clip_at_source_times(cid, &[6.0, 12.0]);
+    assert_eq!(parts, 3);
+    assert_eq!(st.timeline_clips.len(), 3);
+
+    // Exact gapless Timeline durations at 2.0x speed: [0..3s], [3..6s], [6..10s].
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((st.timeline_clips[0].duration_secs() - 3.0).abs() < 1e-4);
+    assert!((st.timeline_clips[1].start_secs - 3.0).abs() < 1e-4);
+    assert!((st.timeline_clips[1].duration_secs() - 3.0).abs() < 1e-4);
+    assert!((st.timeline_clips[2].start_secs - 6.0).abs() < 1e-4);
+    assert!((st.timeline_clips[2].duration_secs() - 4.0).abs() < 1e-4);
+
+    // Fade-in kept ONLY on first part, fade-out kept ONLY on last part.
+    assert!((st.timeline_clips[0].meta.audio_basic.fade_in_secs - 0.8).abs() < 1e-4);
+    assert_eq!(st.timeline_clips[0].meta.audio_basic.fade_out_secs, 0.0);
+    assert_eq!(st.timeline_clips[1].meta.audio_basic.fade_in_secs, 0.0);
+    assert_eq!(st.timeline_clips[1].meta.audio_basic.fade_out_secs, 0.0);
+    assert_eq!(st.timeline_clips[2].meta.audio_basic.fade_in_secs, 0.0);
+    assert!((st.timeline_clips[2].meta.audio_basic.fade_out_secs - 1.2).abs() < 1e-4);
+
+    // Clip markers redistributed to owning segments at exact original Timeline timestamps!
+    let p0_id = st.timeline_clips[0].id;
+    let p2_id = st.timeline_clips[2].id;
+    let m1_after = st.timeline_markers.iter().find(|m| m.id == m1).unwrap().clone();
+    let m2_after = st.timeline_markers.iter().find(|m| m.id == m2).unwrap().clone();
+    assert_eq!(m1_after.clip_id, Some(p0_id));
+    assert_eq!(m2_after.clip_id, Some(p2_id));
+    assert!((st.marker_timeline_secs(&m1_after).unwrap() - 1.0).abs() < 1e-3);
+    assert!((st.marker_timeline_secs(&m2_after).unwrap() - 7.5).abs() < 1e-3);
+
+    // Single atomic Undo restores BOTH original clip and marker ownership!
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(
+        st.timeline_markers.iter().find(|m| m.id == m2).unwrap().clip_id,
+        Some(cid)
+    );
+
+    // 2. Reversed clip: source traverses [20..12], [12..6], [6..0] left-to-right on timeline!
+    st.timeline_clips[0].quick_tools.reversed = true;
+    let rev_parts = st.split_timeline_clip_at_source_times(cid, &[6.0, 12.0]);
+    assert_eq!(rev_parts, 3);
+    assert!((st.timeline_clips[0].trim_in_secs - 12.0).abs() < 1e-4);
+    assert!((st.timeline_clips[0].trim_out_secs - 20.0).abs() < 1e-4);
+    assert!((st.timeline_clips[1].trim_in_secs - 6.0).abs() < 1e-4);
+    assert!((st.timeline_clips[1].trim_out_secs - 12.0).abs() < 1e-4);
+    assert!((st.timeline_clips[2].trim_in_secs - 0.0).abs() < 1e-4);
+    assert!((st.timeline_clips[2].trim_out_secs - 6.0).abs() < 1e-4);
+    // Marker at source 15.0s belongs to part 0 ([12..20]), marker at source 2.0s belongs to part 2 ([0..6]).
+    let m1_rev = st.timeline_markers.iter().find(|m| m.id == m1).unwrap().clone();
+    let m2_rev = st.timeline_markers.iter().find(|m| m.id == m2).unwrap().clone();
+    assert_eq!(m2_rev.clip_id, Some(st.timeline_clips[0].id));
+    assert_eq!(m1_rev.clip_id, Some(st.timeline_clips[2].id));
+    assert!((st.marker_timeline_secs(&m2_rev).unwrap() - 2.5).abs() < 1e-3);
+    assert!((st.marker_timeline_secs(&m1_rev).unwrap() - 9.0).abs() < 1e-3);
+}

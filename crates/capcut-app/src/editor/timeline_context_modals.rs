@@ -17,8 +17,8 @@ pub use super::crop_modal::CropClipModalState;
 
 use super::timeline_context_workers::{
     ensure_clip_presets_loaded, ensure_tl_ctx_async_sender, launch_transcript_for_selected_clips,
-    persist_clip_presets, spawn_ai_extend_worker, spawn_clip_split_scenes_worker,
-    spawn_generate_audio_worker, AiExtendMethod, GenerateAudioKind,
+    persist_clip_presets, spawn_ai_extend_worker, spawn_generate_audio_worker, AiExtendMethod,
+    GenerateAudioKind,
 };
 use super::*;
 
@@ -287,21 +287,10 @@ pub(super) fn execute_editpilot_local_command(
         return "Opened Remove filler words view in Captions inspector.".to_owned();
     }
     if cmd.contains("scene") {
-        if let Some(clip) = state.selected_timeline_clip().cloned()
-            && let Some(asset) = state.media_by_id(clip.media_id).cloned()
-            && asset.kind == MediaAssetKind::Video
-            && std::path::Path::new(&asset.path).is_file()
+        if let Some(clip) = state.selected_timeline_clip()
+            && split_scenes::start_timeline_clip_split_scenes(state, ui_state, clip.id, ctx, now)
         {
-            let tx = ensure_tl_ctx_async_sender(ui_state);
-            spawn_clip_split_scenes_worker(
-                clip.id,
-                asset.path,
-                clip.trim_in_secs,
-                clip.duration_secs(),
-                tx,
-                ctx,
-            );
-            return "Running FFmpeg scene-change detection...".to_owned();
+            return "Splitting scenes...".to_owned();
         }
         return "Select an online video clip to split scenes.".to_owned();
     }

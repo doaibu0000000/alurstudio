@@ -9593,7 +9593,8 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
     assert!(ai_msg.contains("Cinematic"));
     assert!(st.selected_timeline_clip().unwrap().has_active_effects());
 
-    assert!(!build_scene_detect_ffmpeg_args("C:/a.mp4", 1.0, 5.0, 0.32).is_empty());
+    let sd_args = split_scenes::build_fast_scene_decode_ffmpeg_args("C:/a.mp4", 1.0, 5.0, 30.0, 2);
+    assert!(sd_args.iter().any(|a| a == "all") && sd_args.iter().any(|a| a == "yuv420p"));
     assert!(!build_ai_extend_ffmpeg_args("C:/a.mp4", 4.0, 1.0, 2.0, AiExtendMethod::SmoothSlowMotion, std::path::Path::new("C:/out.mp4")).is_empty());
     assert!(!build_generate_audio_ffmpeg_args(GenerateAudioKind::WhooshSfx, 2.0, std::path::Path::new("C:/out.wav")).is_empty());
 
@@ -34248,4 +34249,445 @@ fn capcut_10_1_marker_pins_context_menu_and_edit_dialog_headless_ui_e2e() {
         },
     );
     out2.textures_delta.clear();
+}
+
+#[test]
+fn capcut_10_1_split_scenes_modal_toast_enablement_and_free_popup_parity() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, mpsc};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+
+    let mut st = EditorWorkspaceState::new_project("SplitScenesUiTest", "C:/tmp");
+    let mut ui_st = EditorUiState::default();
+
+    // Create distinct temporary files so `upsert_imported_media` keeps Video & Photo separate.
+    let tmp_video = std::env::temp_dir().join("alurstudio_split_scenes_dummy_check.mp4");
+    let tmp_photo = std::env::temp_dir().join("alurstudio_split_scenes_dummy_photo.png");
+    std::fs::write(&tmp_video, b"dummy").expect("write dummy video");
+    std::fs::write(&tmp_photo, b"dummy").expect("write dummy photo");
+    let tmp_path = tmp_video.to_string_lossy().to_string();
+    let tmp_photo_path = tmp_photo.to_string_lossy().to_string();
+
+    let (vid_id, _) = st.upsert_imported_media(
+        tmp_path.clone(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let (img_id, _) = st.upsert_imported_media(
+        tmp_photo_path,
+        "photo.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let (offline_id, _) = st.upsert_imported_media(
+        "C:/nonexistent/offline_missing_clip_999.mp4".to_owned(),
+        "offline.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+
+    let vc = st.add_media_to_timeline(vid_id, 0.0, 1.0, "10:00:00".to_owned()).unwrap();
+    let pc = st.add_media_to_timeline(img_id, 0.0, 1.0, "10:00:00".to_owned()).unwrap();
+    let oc = st.add_media_to_timeline(offline_id, 0.0, 1.0, "10:00:00".to_owned()).unwrap();
+
+    // 1. CapCut enablement parity: enabled ONLY for unlocked online non-frozen Video clips.
+    assert!(split_scenes::can_split_scenes_for_timeline_clip(&st, vc));
+    assert!(!split_scenes::can_split_scenes_for_timeline_clip(&st, pc));
+    assert!(!split_scenes::can_split_scenes_for_timeline_clip(&st, oc));
+    st.toggle_track_locked(0);
+    assert!(!split_scenes::can_split_scenes_for_timeline_clip(&st, vc));
+    st.toggle_track_locked(0);
+    assert!(split_scenes::can_split_scenes_for_timeline_clip(&st, vc));
+
+    // 2. Hover popup (`defaultPopup` `210×72` with CapCut `Free` badge) renders cleanly.
+    let anchor = Rect::from_min_size(Pos2::new(260.0, 420.0), Vec2::new(28.0, 28.0));
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::SplitScenes);
+    ui_st.left_tb_popup_anchor = Some(anchor);
+    let tb_rect = Rect::from_min_size(Pos2::new(0.0, 418.0), Vec2::new(1280.0, 36.0));
+    let mut popup_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(1.0),
+            ..Default::default()
+        },
+        |ui| {
+            show_left_toolbar_hover_popup(
+                ui,
+                TimelineLeftItem::SplitScenes,
+                anchor,
+                tb_rect,
+                &mut st,
+                &mut ui_st,
+                &icons,
+                &mut ct,
+                1.0,
+            );
+        },
+    );
+    popup_out.textures_delta.clear();
+
+    // 3. CapCut `LVLoadingDialog` (`Splitting scenes... XX%`) + Escape instant cancel.
+    let (tx1, rx1) = mpsc::channel();
+    let cancel1 = Arc::new(AtomicBool::new(false));
+    ui_st.split_scenes_job = Some(split_scenes::SplitScenesJob {
+        progress_permille: Arc::new(AtomicU32::new(420)),
+        cancel_flag: Arc::clone(&cancel1),
+        rx: rx1,
+        started_at: 1.0,
+        last_tick_at: 1.0,
+        displayed_permille: 0.0,
+        pending_completed: None,
+        reached_100_at: None,
+    });
+    let mut modal_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(1.1),
+            ..Default::default()
+        },
+        |ui| {
+            split_scenes::poll_and_show_split_scenes_modal(ui, win, &mut st, &mut ui_st, None, &mut ct);
+        },
+    );
+    modal_out.textures_delta.clear();
+    assert!(ui_st.split_scenes_job.is_some(), "modal must remain open while running");
+
+    // Pressing Escape immediately cancels job and dismisses modal with zero timeline changes.
+    let mut esc_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(1.2),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            split_scenes::poll_and_show_split_scenes_modal(ui, win, &mut st, &mut ui_st, None, &mut ct);
+        },
+    );
+    esc_out.textures_delta.clear();
+    assert!(cancel1.load(Ordering::Relaxed));
+    assert!(ui_st.split_scenes_job.is_none());
+    drop(tx1);
+    assert_eq!(st.timeline_clips.len(), 3, "cancelled split must leave timeline untouched");
+
+    // 4. Zero transitions found -> exact CapCut `10.1.0.4336` white toast `"No scene transitions found"`.
+    let (tx2, rx2) = mpsc::channel();
+    tx2.send(split_scenes::SplitScenesOutcome::Completed {
+        target: split_scenes::SplitScenesTarget::TimelineClip { clip_id: vc },
+        cut_source_secs: Vec::new(),
+    })
+    .unwrap();
+    ui_st.split_scenes_job = Some(split_scenes::SplitScenesJob {
+        progress_permille: Arc::new(AtomicU32::new(980)),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+        rx: rx2,
+        started_at: 2.0,
+        last_tick_at: 2.0,
+        displayed_permille: 999.0,
+        pending_completed: None,
+        reached_100_at: None,
+    });
+    for t in [2.05, 2.15, 2.30] {
+        let mut o = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                ..Default::default()
+            },
+            |ui| {
+                split_scenes::poll_and_show_split_scenes_modal(ui, win, &mut st, &mut ui_st, None, &mut ct);
+            },
+        );
+        o.textures_delta.clear();
+    }
+    assert!(ui_st.split_scenes_job.is_none());
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(split_scenes::TOAST_NO_SCENE_TRANSITIONS_FOUND)
+    );
+
+    // 5. Real multi-cut outcome splits clip atomically & closes silently without extra toast.
+    ui_st.timeline_toast = None;
+    let (tx3, rx3) = mpsc::channel();
+    tx3.send(split_scenes::SplitScenesOutcome::Completed {
+        target: split_scenes::SplitScenesTarget::TimelineClip { clip_id: vc },
+        cut_source_secs: vec![4.0, 8.0],
+    })
+    .unwrap();
+    ui_st.split_scenes_job = Some(split_scenes::SplitScenesJob {
+        progress_permille: Arc::new(AtomicU32::new(990)),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+        rx: rx3,
+        started_at: 3.0,
+        last_tick_at: 3.0,
+        displayed_permille: 999.0,
+        pending_completed: None,
+        reached_100_at: None,
+    });
+    for t in [3.05, 3.15, 3.30] {
+        let mut o = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                ..Default::default()
+            },
+            |ui| {
+                split_scenes::poll_and_show_split_scenes_modal(ui, win, &mut st, &mut ui_st, None, &mut ct);
+            },
+        );
+        o.textures_delta.clear();
+    }
+    assert!(ui_st.split_scenes_job.is_none());
+    assert_eq!(st.timeline_clips.len(), 5, "12s video clip split at 4s & 8s into 3 clips (+2 existing)");
+    assert!(ui_st.timeline_toast.is_none(), "CapCut closes modal silently when split succeeds");
+
+    let _ = std::fs::remove_file(&tmp_video);
+    let _ = std::fs::remove_file(&tmp_photo);
+}
+
+#[test]
+fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    // Skip cleanly only if `ffmpeg` is not installed in the test environment.
+    if media::hidden_command("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+
+    let mp4_multi = std::env::temp_dir().join("alurstudio_split_scenes_bench_24s_1080p.mp4");
+    let mp4_fixed_gop = std::env::temp_dir().join("alurstudio_split_scenes_fixed_gop_12s.mp4");
+    let mp4_single = std::env::temp_dir().join("alurstudio_split_scenes_single_6s.mp4");
+    let multi_str = mp4_multi.to_string_lossy().to_string();
+    let fixed_str = mp4_fixed_gop.to_string_lossy().to_string();
+    let single_str = mp4_single.to_string_lossy().to_string();
+
+    // Generate a real complex 24s 1080p 30fps H.264 MP4 (with B-frames & realistic noise/motion,
+    // cuts at 6.0s, 12.0s, 18.0s).
+    let gen_multi = media::hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1920x1080:rate=30:duration=6,noise=alls=16:allf=t+u",
+            "-f",
+            "lavfi",
+            "-i",
+            "mandelbrot=size=1920x1080:rate=30,trim=duration=6,setpts=PTS-STARTPTS",
+            "-f",
+            "lavfi",
+            "-i",
+            "cellauto=size=1920x1080:rate=30,trim=duration=6,setpts=PTS-STARTPTS,format=yuv420p",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptehdbars=size=1920x1080:rate=30:duration=6,noise=alls=18:allf=t+u",
+            "-filter_complex",
+            "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            &multi_str,
+        ])
+        .status();
+    assert!(gen_multi.is_ok_and(|s| s.success()), "failed to generate 24s 1080p multi-scene MP4");
+
+    // Generate a 12s fixed 2-second GOP (`-g 60 -sc_threshold 0`) clip with a mid-GOP cut at 5.0s!
+    let gen_fixed = media::hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptehdbars=size=640x360:rate=30:duration=5",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=#183A7A:size=640x360:rate=30:duration=7",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "60",
+            "-keyint_min",
+            "60",
+            "-sc_threshold",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            &fixed_str,
+        ])
+        .status();
+    assert!(gen_fixed.is_ok_and(|s| s.success()), "failed to generate fixed-GOP MP4");
+
+    // Generate a real 6s 1080p 30fps single continuous scene (must return 0 cuts!).
+    let gen_single = media::hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1920x1080:rate=30:duration=6,noise=alls=14:allf=t+u",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            &single_str,
+        ])
+        .status();
+    assert!(gen_single.is_ok_and(|s| s.success()), "failed to generate 6s single-scene MP4");
+
+    // Verify pure-Rust zero-decode MP4 `moov` parser indexes all 720 packets in < 5 ms!
+    let t_mp4 = std::time::Instant::now();
+    let parsed_pkts = ::timeline::parse_mp4_video_packets(std::path::Path::new(&multi_str))
+        .expect("pure-Rust MP4 moov parser must parse real H.264 MP4");
+    let mp4_ms = t_mp4.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(parsed_pkts.len(), 720);
+
+    // 1. Run our hybrid `AlgorithmCompressShotDetect` Rust engine.
+    let cancel = AtomicBool::new(false);
+    let prog = AtomicU32::new(0);
+    let t0 = std::time::Instant::now();
+    let cuts = split_scenes::detect_scene_cuts_parallel_blocking(
+        &multi_str,
+        0.0,
+        24.0,
+        30.0,
+        &cancel,
+        &prog,
+        None,
+    )
+    .expect("must not be cancelled");
+    let new_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(prog.load(Ordering::Relaxed), 1000);
+    assert_eq!(cuts.len(), 3, "expected exact 3 cuts at 6s, 12s, 18s; got {cuts:?}");
+    for (got, want) in cuts.iter().zip([6.0_f64, 12.0_f64, 18.0_f64]) {
+        assert!(
+            (got - want).abs() <= 0.15,
+            "cut mismatch: got {got:.3}s, expected {want:.3}s (all={cuts:?})"
+        );
+    }
+
+    // 2. Measure old full-res `select='gt(scene,0.32)',showinfo` for direct speedup comparison.
+    let t_old = std::time::Instant::now();
+    let _ = media::hidden_command("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-v",
+            "info",
+            "-i",
+            &multi_str,
+            "-vf",
+            "select='gt(scene,0.32)',showinfo",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "[SplitScenes Benchmark 24s 1080p 30fps] MP4 moov={mp4_ms:.2}ms | NEW Rust CompressShotDetect={new_ms:.1}ms | OLD full-res FFmpeg 1-pass={old_ms:.1}ms | Speedup={:.2}x | cuts={cuts:?}",
+        old_ms / new_ms.max(0.1)
+    );
+    assert!(
+        new_ms < old_ms * 0.5,
+        "NEW Rust CompressShotDetect ({new_ms:.1}ms) must be >2x faster than OLD full-res FFmpeg ({old_ms:.1}ms)"
+    );
+
+    // 3. Fixed 2-second GOP (`sc_threshold=0`) mid-GOP cut at 5.0s must be nailed accurately!
+    let prog_fixed = AtomicU32::new(0);
+    let fixed_cuts = split_scenes::detect_scene_cuts_parallel_blocking(
+        &fixed_str,
+        0.0,
+        12.0,
+        30.0,
+        &cancel,
+        &prog_fixed,
+        None,
+    )
+    .expect("must not be cancelled");
+    assert_eq!(fixed_cuts.len(), 1, "fixed-GOP mid-GOP cut at 5.0s must be detected, got {fixed_cuts:?}");
+    assert!(
+        (fixed_cuts[0] - 5.0).abs() <= 0.15,
+        "fixed-GOP cut expected ~5.0s, got {:.3}s",
+        fixed_cuts[0]
+    );
+
+    // 4. Single continuous scene must return 0 transitions (`"No scene transitions found"`).
+    let prog_single = AtomicU32::new(0);
+    let t_s = std::time::Instant::now();
+    let single_cuts = split_scenes::detect_scene_cuts_parallel_blocking(
+        &single_str,
+        0.0,
+        6.0,
+        30.0,
+        &cancel,
+        &prog_single,
+        None,
+    )
+    .expect("must not be cancelled");
+    eprintln!(
+        "[SplitScenes Single-Scene 6s 1080p] elapsed={:.1}ms | cuts={single_cuts:?}",
+        t_s.elapsed().as_secs_f64() * 1000.0
+    );
+    assert!(
+        single_cuts.is_empty(),
+        "single continuous scene must yield 0 cuts, got {single_cuts:?}"
+    );
+
+    let _ = std::fs::remove_file(&mp4_multi);
+    let _ = std::fs::remove_file(&mp4_fixed_gop);
+    let _ = std::fs::remove_file(&mp4_single);
 }

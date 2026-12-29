@@ -162,10 +162,6 @@ pub enum MediaContextAsyncResult {
         media_id: u64,
         path: PathBuf,
     },
-    ScenesDetected {
-        media_id: u64,
-        cut_times_secs: Vec<f64>,
-    },
 }
 
 /// Computed enabled/disabled flags for all 10 Media context menu items matching
@@ -413,51 +409,6 @@ pub(super) fn poll_media_context_async(
                     }
                     ui_state.show_toast(format!("Linked media: {new_name}"), now);
                 }
-            }
-            MediaContextAsyncResult::ScenesDetected {
-                media_id,
-                cut_times_secs,
-            } => {
-                let Some(asset) = state.media_by_id(media_id).cloned() else {
-                    continue;
-                };
-                let dur = asset.duration_secs.max(0.2);
-                let mut bounds = Vec::with_capacity(cut_times_secs.len() + 2);
-                bounds.push(0.0_f64);
-                for t in cut_times_secs {
-                    if t > 0.25 && t < dur - 0.25 {
-                        if bounds.last().is_none_or(|&prev| t - prev >= 0.25) {
-                            bounds.push(t);
-                        }
-                    }
-                }
-                bounds.push(dur);
-
-                if bounds.len() <= 2 {
-                    ui_state.show_toast("No additional scene cuts detected in this clip", now);
-                    continue;
-                }
-                let was_empty = state.timeline_clips.is_empty();
-                let saved_hms = media_import::local_time_hms();
-                let mut placed = 0_usize;
-                for win in bounds.windows(2) {
-                    let in_r = (win[0] / dur).clamp(0.0, 0.99) as f32;
-                    let out_r = ((win[1] / dur) as f32).clamp((in_r + 0.01).min(1.0), 1.0);
-                    if state
-                        .add_media_to_timeline(media_id, in_r, out_r, saved_hms.clone())
-                        .is_some()
-                    {
-                        placed += 1;
-                    }
-                }
-                if was_empty && placed > 0 {
-                    let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
-                    state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
-                    ui_state.timeline_scroll_x = 0.0;
-                }
-                ui_state.reset_player_cache();
-                ui_state.ensure_asset_scrub_cache(&asset, ui.ctx().clone());
-                ui_state.show_toast(format!("Split into {placed} scenes on timeline"), now);
             }
         }
     }
@@ -1019,16 +970,13 @@ pub(super) fn show_media_context_menu(
                 pick_relink_media_file_async(missing_id, tx, ui.ctx().clone());
             }
             MediaContextMenuItem::SplitScenes => {
-                if let Some(asset) = state.media_by_id(lead_id) {
-                    let tx = ensure_media_ctx_async_sender(ui_state);
-                    detect_video_scenes_async(
-                        lead_id,
-                        asset.path.clone(),
-                        tx,
-                        ui.ctx().clone(),
-                    );
-                    ui_state.show_toast("Detecting scenes...", now);
-                }
+                let _ = split_scenes::start_media_asset_split_scenes(
+                    state,
+                    ui_state,
+                    lead_id,
+                    ui.ctx().clone(),
+                    now,
+                );
             }
             MediaContextMenuItem::ExportSelectedClips => {
                 if state.timeline_clips.is_empty() {
@@ -1715,44 +1663,6 @@ pub(super) fn pick_relink_media_file_async(
             let _ = tx.send(MediaContextAsyncResult::RelinkPicked { media_id, path });
             ctx.request_repaint();
         }
-    });
-}
-
-/// Runs FFmpeg scene-cut detection (`select='gt(scene,0.35)',showinfo`) in the background for
-/// `"Split scenes"` (`split_by_clip_point`).
-fn detect_video_scenes_async(
-    media_id: u64,
-    path: String,
-    tx: mpsc::Sender<MediaContextAsyncResult>,
-    ctx: egui::Context,
-) {
-    std::thread::spawn(move || {
-        let mut cuts = Vec::new();
-        if let Ok(out) = media::hidden_command("ffmpeg")
-            .args(["-hide_banner", "-i", &path, "-vf", "select='gt(scene,0.35)',showinfo", "-f", "null", "-"])
-            .output()
-        {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            for line in stderr.lines() {
-                if let Some(idx) = line.find("pts_time:") {
-                    let rest = &line[idx + "pts_time:".len()..];
-                    let num: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit() || *c == '.')
-                        .collect();
-                    if let Ok(t) = num.parse::<f64>() {
-                        if t.is_finite() && t > 0.0 {
-                            cuts.push(t);
-                        }
-                    }
-                }
-            }
-        }
-        let _ = tx.send(MediaContextAsyncResult::ScenesDetected {
-            media_id,
-            cut_times_secs: cuts,
-        });
-        ctx.request_repaint();
     });
 }
 

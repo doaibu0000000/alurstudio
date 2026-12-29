@@ -1476,20 +1476,15 @@ pub(super) fn dispatch_editor_shortcuts(
             spawn_replace_clip_picker_worker(cid, tx, ui.ctx().clone());
         }
     } else if pressed("tl_split_scenes")
-        && let Some(c) = state.selected_timeline_clip().cloned()
-        && let Some(a) = state.media_by_id(c.media_id).cloned()
-        && a.kind == MediaAssetKind::Video
+        && let Some(c) = state.selected_timeline_clip()
     {
-        let tx = ensure_tl_ctx_async_sender(ui_state);
-        spawn_clip_split_scenes_worker(
+        let _ = split_scenes::start_timeline_clip_split_scenes(
+            state,
+            ui_state,
             c.id,
-            a.path,
-            c.trim_in_secs,
-            c.duration_secs(),
-            tx,
             ui.ctx().clone(),
+            now,
         );
-        ui_state.show_timeline_toast("Detecting scenes...", now);
     }
 
     // --- Clipboard (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) ---
