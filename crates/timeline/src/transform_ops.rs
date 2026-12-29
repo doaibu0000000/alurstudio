@@ -917,6 +917,81 @@ impl EditorWorkspaceState {
         changed
     }
 
+    /// Toggles CapCut `10.1.0.4336` `MainTimeLineToolBarPopupViewModel::clickImageQuality`
+    /// (`VECreator.dll @ 0x182b90d30`) across selected unlocked timeline clips in one atomic
+    /// undo step, returning `(enhance_quality_changed_to, stabilize_changed_to)`:
+    /// - Enables `Enhance quality` if not all selected unlocked clips have it enabled.
+    /// - Enables `Stabilize` on non-photo clips if not all selected unlocked non-photo clips have it enabled.
+    /// - If every applicable feature in `Enhance visuals` was already enabled, disables both.
+    pub fn toggle_enhance_visuals_group(&mut self) -> (Option<bool>, Option<bool>) {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let targets: Vec<(usize, bool)> = sel_ids
+            .iter()
+            .filter_map(|id| {
+                let pos = self.timeline_clips.iter().position(|c| c.id == *id)?;
+                let track = self.timeline_clips[pos].track_index;
+                if self.is_track_locked(track) {
+                    return None;
+                }
+                let is_photo = self.effective_clip_kind(&self.timeline_clips[pos])
+                    == Some(capcut_core::editor::MediaAssetKind::Photo);
+                Some((pos, is_photo))
+            })
+            .collect();
+        if targets.is_empty() {
+            return (None, None);
+        }
+
+        let enh_all_on = targets
+            .iter()
+            .all(|&(pos, _)| self.timeline_clips[pos].quick_tools.enhance_quality);
+        let has_stabilizable = targets.iter().any(|&(_, is_photo)| !is_photo);
+        let stab_all_on = has_stabilizable
+            && targets
+                .iter()
+                .filter(|&&(_, is_photo)| !is_photo)
+                .all(|&(pos, _)| self.timeline_clips[pos].quick_tools.stabilize);
+
+        let prev = self.timeline_clips.clone();
+        let mut enh_next: Option<bool> = None;
+        let mut stab_next: Option<bool> = None;
+        let mut did_enable_any = false;
+
+        if !enh_all_on {
+            for &(pos, _) in &targets {
+                self.timeline_clips[pos].quick_tools.enhance_quality = true;
+            }
+            enh_next = Some(true);
+            did_enable_any = true;
+        }
+        if has_stabilizable && !stab_all_on {
+            for &(pos, is_photo) in &targets {
+                if !is_photo {
+                    self.timeline_clips[pos].quick_tools.stabilize = true;
+                }
+            }
+            stab_next = Some(true);
+            did_enable_any = true;
+        }
+        if !did_enable_any {
+            for &(pos, is_photo) in &targets {
+                self.timeline_clips[pos].quick_tools.enhance_quality = false;
+                if !is_photo {
+                    self.timeline_clips[pos].quick_tools.stabilize = false;
+                }
+            }
+            enh_next = Some(false);
+            if has_stabilizable {
+                stab_next = Some(false);
+            }
+        }
+
+        if self.timeline_clips != prev {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        (enh_next, stab_next)
+    }
+
     /// Computes CapCut 10.0 `Video > Remove BG > Auto removal` checkbox state across selected clips.
     #[must_use]
     pub fn auto_removal_inspector_summary(&self) -> Option<UniformScaleCheckState> {

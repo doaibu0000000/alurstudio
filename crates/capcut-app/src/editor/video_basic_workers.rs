@@ -511,6 +511,7 @@ pub(super) fn trigger_enhance_quality_for_clip(
         ui_state.enhance_quality_cache.insert(eq_sig, cached.clone());
         if let Some(sig) = fx_sig
             && is_enhance_quality_only_clip(clip, is_photo)
+            && (!clip.quick_tools.stabilize || is_photo)
         {
             ui_state.video_fx_cache.insert((clip.id, sig), cached.clone());
             if is_photo {
@@ -2521,7 +2522,14 @@ pub(super) fn poll_video_basic_async(
             } => {
                 let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
                 ui_state.enhance_quality_cache.insert(eq_sig, path.clone());
-                if let Some(sig) = fx_sig {
+                let clip_stabilize_on = state
+                    .timeline_clips
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .is_some_and(|c| c.quick_tools.stabilize);
+                if let Some(sig) = fx_sig
+                    && (!clip_stabilize_on || is_photo)
+                {
                     ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
                     if is_photo {
                         load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);

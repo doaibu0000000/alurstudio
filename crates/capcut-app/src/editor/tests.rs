@@ -35901,4 +35901,89 @@ fn capcut_10_1_enhance_visuals_popup_geometry_combos_progress_and_multi_feature_
         ui_st.left_tb_popup_item, None,
         "Second Escape must close the Enhance visuals popup"
     );
+
+    // 6. Direct HD (`tl_enhance_visuals`) toolbar button click matches `VECreator.dll @ 0x182b90d30`:
+    //    - Both ON -> clicking HD turns BOTH OFF, cancels active progress rings, keeps popup open.
+    //    - Both OFF -> clicking HD turns BOTH ON at once, keeps popup open with both combos visible.
+    //    - Partial ON (only Stabilize ON) -> clicking HD completes the group (turns Enhance quality ON).
+    click_at(&mut run_tl, &mut st, &mut ui_st, btn_rect.center());
+    assert!(!st.timeline_clips[0].quick_tools.stabilize);
+    assert!(!st.timeline_clips[0].quick_tools.enhance_quality);
+    assert!(ui_st.stabilize_progress_pct.is_empty());
+    assert!(ui_st.enhance_quality_progress.is_empty());
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::EnhanceVisuals),
+        "Clicking HD button must keep Enhance visuals popup open"
+    );
+
+    click_at(&mut run_tl, &mut st, &mut ui_st, btn_rect.center());
+    assert!(st.timeline_clips[0].quick_tools.stabilize);
+    assert!(st.timeline_clips[0].quick_tools.enhance_quality);
+    assert!(st.stabilize_expanded);
+    assert!(st.enhance_quality_expanded);
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::EnhanceVisuals)
+    );
+
+    // Single atomic Ctrl+Z undo reverts both features toggled by the HD click together.
+    assert!(st.undo_timeline());
+    assert!(!st.timeline_clips[0].quick_tools.stabilize);
+    assert!(!st.timeline_clips[0].quick_tools.enhance_quality);
+
+    // Partial ON (only Stabilize ON) -> clicking HD turns Enhance quality ON without turning Stabilize OFF.
+    assert!(st.set_stabilize_enabled(true));
+    assert!(!st.timeline_clips[0].quick_tools.enhance_quality);
+    click_at(&mut run_tl, &mut st, &mut ui_st, btn_rect.center());
+    assert!(st.timeline_clips[0].quick_tools.stabilize);
+    assert!(st.timeline_clips[0].quick_tools.enhance_quality);
+
+    // 7. Photo clip parity: `toggle_enhance_visuals_group()` never enables Stabilize on photos,
+    //    and clicking photo toolbar's `tl_enhance_quality` toggles Enhance quality + keeps popup open.
+    let photo_mid = st.add_imported_media(
+        "C:/nonexistent_ev_test/still.png".to_owned(),
+        "still.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1920,
+        30.0,
+        "14:20:05".to_owned(),
+    );
+    let photo_cid = st
+        .add_media_to_timeline(photo_mid, 6.0, 1.0, "14:20:06".to_owned())
+        .expect("photo clip added");
+    st.select_single_timeline_clip(photo_cid);
+    assert_eq!(st.toggle_enhance_visuals_group(), (Some(true), None));
+    assert!(!st.timeline_clips.iter().find(|c| c.id == photo_cid).unwrap().quick_tools.stabilize);
+    assert!(st.timeline_clips.iter().find(|c| c.id == photo_cid).unwrap().quick_tools.enhance_quality);
+    assert_eq!(st.toggle_enhance_visuals_group(), (Some(false), None));
+    assert!(!st.timeline_clips.iter().find(|c| c.id == photo_cid).unwrap().quick_tools.enhance_quality);
+
+    run_tl(&mut st, &mut ui_st, vec![]);
+    let eq_btn_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_enhance_quality"))
+        .expect("Enhance quality button visible for selected photo clip")
+        .rect;
+    click_at(&mut run_tl, &mut st, &mut ui_st, eq_btn_rect.center());
+    let photo_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == photo_cid)
+        .expect("photo clip present");
+    assert!(!photo_clip.quick_tools.stabilize);
+    assert!(photo_clip.quick_tools.enhance_quality);
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::EnhanceQuality)
+    );
+    click_at(&mut run_tl, &mut st, &mut ui_st, eq_btn_rect.center());
+    let photo_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == photo_cid)
+        .expect("photo clip present");
+    assert!(!photo_clip.quick_tools.stabilize);
+    assert!(!photo_clip.quick_tools.enhance_quality);
 }

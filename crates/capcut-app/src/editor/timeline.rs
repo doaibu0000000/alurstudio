@@ -506,13 +506,45 @@ pub(super) fn show_timeline_panel(
                     ui_state.show_toast("Select a video or photo clip to crop", now);
                 }
             }
-            TimelineLeftItem::MoreActions
-            | TimelineLeftItem::EnhanceVisuals
-            | TimelineLeftItem::EnhanceAudio => {
+            TimelineLeftItem::MoreActions | TimelineLeftItem::EnhanceAudio => {
                 if item == TimelineLeftItem::MoreActions
                     && ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions)
                 {
                     ui_state.more_actions_highlight_idx = 0;
+                }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
+            }
+            TimelineLeftItem::EnhanceVisuals => {
+                // Exact CapCut `10.1.0.4336` `MainTimeLineToolBarPopupViewModel::clickImageQuality`
+                // (`VECreator.dll @ 0x182b90d30`): clicking `HD` enables any disabled member of
+                // `{Enhance quality, Stabilize}` in parallel, or turns both OFF when both are on,
+                // while keeping the `Enhance visuals` popup open with live `TaskProgress` circles.
+                let (enh_next, stab_next) = state.toggle_enhance_visuals_group();
+                if let Some(enh_on) = enh_next {
+                    if enh_on {
+                        state.enhance_quality_expanded = true;
+                    }
+                    handle_video_basic_action(
+                        crate::video_transform_ui::VideoBasicAction::ToggleEnhanceQuality(enh_on),
+                        state,
+                        ui_state,
+                        ui.ctx(),
+                        now,
+                    );
+                }
+                if let Some(stab_on) = stab_next {
+                    if stab_on {
+                        state.stabilize_expanded = true;
+                    }
+                    handle_video_basic_action(
+                        crate::video_transform_ui::VideoBasicAction::ToggleStabilize(stab_on),
+                        state,
+                        ui_state,
+                        ui.ctx(),
+                        now,
+                    );
                 }
                 ui_state.left_tb_popup_item = Some(item);
                 ui_state.left_tb_popup_anchor = Some(anchor);
@@ -603,9 +635,24 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::EnhanceQuality => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.enhance_quality = !q.enhance_quality;
-                });
+                let next_on = !state
+                    .selected_timeline_clip()
+                    .is_some_and(|c| c.quick_tools.enhance_quality);
+                if state.set_enhance_quality_enabled(next_on) {
+                    if next_on {
+                        state.enhance_quality_expanded = true;
+                    }
+                    handle_video_basic_action(
+                        crate::video_transform_ui::VideoBasicAction::ToggleEnhanceQuality(next_on),
+                        state,
+                        ui_state,
+                        ui.ctx(),
+                        now,
+                    );
+                }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::AutoMarkBeats => {
                 let _ = state.mutate_selected_clip_quick_tools(true, |q| {
