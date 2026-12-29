@@ -267,6 +267,36 @@ pub(super) fn paint_popup_slider_row(
     None
 }
 
+/// Paints CapCut `10.1.0.4336` `PanelSettingsGroup.qml` `TaskProgress` (`16×16`,
+/// `radius = 6`, `lineWidth = 2`, track `#33FFFFFF`, round-capped clockwise white arc `#FFFFFF`).
+fn paint_panel_task_progress_circle(painter: &egui::Painter, rect: Rect, progress: f32) {
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.5 - 2.0).max(2.0);
+    let track_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x33);
+    painter.circle_stroke(center, radius, Stroke::new(2.0, track_col));
+
+    let p = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::TAU * p;
+    let end = start + sweep;
+    let pt_at = |angle: f32| Pos2::new(center.x + radius * angle.cos(), center.y + radius * angle.sin());
+    let start_pt = pt_at(start);
+    let end_pt = pt_at(end);
+    if sweep > 0.005 {
+        let steps = ((sweep / std::f32::consts::TAU) * 48.0).ceil().clamp(2.0, 48.0) as usize;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|i| pt_at(start + sweep * (i as f32 / steps as f32)))
+            .collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(2.0, Color32::WHITE)));
+    }
+    painter.circle_filled(start_pt, 1.0, Color32::WHITE);
+    painter.circle_filled(end_pt, 1.0, Color32::WHITE);
+}
+
 /// Interactive CapCut Desktop 10.0 `MainTimelineToolbarPopup.qml` hover/click popup rendered
 /// below the active left-toolbar button (`#303030`, `r=4`, double border `#000`/`#3E3E40`).
 #[allow(clippy::too_many_arguments)]
@@ -290,9 +320,9 @@ pub(super) fn show_left_toolbar_hover_popup(
         // (`totalWidth: 240`, `totalHeight: 4 * 36 + 12 = 156`, `topMargin: 6`, `bottomMargin: 6`,
         // `leftMargin: 4`, `rightMargin: 4`).
         TimelineLeftItem::MoreActions => (240.0, 156.0),
-        TimelineLeftItem::RemoveBackground => {
-            if qt.auto_removal { (240.0, 114.0) } else { (240.0, 88.0) }
-        }
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:408-468` `autoRemovalPopup`
+        // (`totalWidth: 240`, `totalHeight: 72`, `useCheck: false`, `TaskProgress` circle in top-right).
+        TimelineLeftItem::RemoveBackground => (240.0, 72.0),
         TimelineLeftItem::AutoAdjust => {
             if qt.auto_adjust { (240.0, 82.0) } else { (240.0, 88.0) }
         }
@@ -496,10 +526,15 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                 }
                 TimelineLeftItem::RemoveBackground => {
-                    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:408-468` (`autoRemovalPopup`)
+                    // + `PanelSettingsGroup.qml`: `240×72`, `topMargin: 8`, `leftMargin/rightMargin: 12`,
+                    // `titleBar.height: 22`, `useCheck: false`, `TaskProgress` (`16×16`) while
+                    // `KPending`/`KRunning`, and `standaloneUnderSummary` (`pc_auto_removal_info`).
+                    let title_cy = (rect.min.y + 19.0).round();
+                    let desc_fg = Color32::from_rgb(0xA4, 0xA4, 0xAA);
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(hdr.min.x + 12.0, hdr.center().y.round()),
+                        Pos2::new(rect.min.x + 12.0, title_cy),
                         "Remove background",
                         11.5,
                         CtWeight::SemiBold,
@@ -517,85 +552,72 @@ pub(super) fn show_left_toolbar_hover_popup(
                     ui.painter().image(
                         editor_icons.proj_vip_diamond.id(),
                         Rect::from_min_size(
-                            Pos2::new((hdr.min.x + 16.0 + title_w).round(), (hdr.center().y - 7.0).round()),
+                            Pos2::new(
+                                (rect.min.x + 16.0 + title_w).round(),
+                                (title_cy - 7.0).round(),
+                            ),
                             Vec2::splat(14.0),
                         ),
                         uv,
                         Color32::WHITE,
                     );
-                    let cb_rect = Rect::from_min_size(
-                        Pos2::new(hdr.max.x - 24.0, (hdr.center().y - 6.0).round()),
-                        Vec2::splat(12.0),
-                    );
-                    let cb_resp = ui.interact(cb_rect.expand(4.0), egui::Id::NULL.with("pop_ar_cb"), Sense::click());
-                    if cb_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    paint_popup_checkbox(ui.painter(), cb_rect, qt.auto_removal, editor_icons);
-                    if cb_resp.clicked() {
-                        let next_on = !qt.auto_removal;
-                        if state.set_auto_removal_enabled(next_on) {
-                            handle_video_basic_action(
-                                crate::video_transform_ui::VideoBasicAction::ToggleAutoRemoval(
-                                    next_on,
-                                ),
-                                state,
-                                ui_state,
-                                ui.ctx(),
-                                ui.input(|i| i.time),
-                            );
-                        }
-                    }
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
-                        CornerRadius::ZERO,
-                        divider_col,
-                    );
-                    if qt.auto_removal {
-                        let r1 = Rect::from_min_size(Pos2::new(rect.min.x, hdr.max.y + 6.0), Vec2::new(rect.width(), 32.0));
-                        if let Some(v) = paint_popup_slider_row(ui, "pop_ar_feather", r1, "Feather", i32::from(qt.auto_removal_feather), 0, 100, cleartype_text) {
-                            if state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_feather = v as u8) {
-                                handle_video_basic_action(
-                                    crate::video_transform_ui::VideoBasicAction::RefreshAutoRemovalStroke,
-                                    state,
-                                    ui_state,
-                                    ui.ctx(),
-                                    ui.input(|i| i.time),
+                    if let Some((phase, exact_pct)) = state.selected_timeline_clip().and_then(|c| {
+                        let phase = ui_state.auto_removal_progress.get(&c.id).copied()?;
+                        let pct = ui_state
+                            .auto_removal_progress_exact
+                            .get(&c.id)
+                            .copied()
+                            .unwrap_or_else(|| phase.progress_pct());
+                        Some((phase, pct))
+                    }) {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (title_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (exact_pct / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_ar_task_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = ::timeline::format_auto_removal_summary(Some(phase));
+                            if !tip.is_empty() {
+                                paint_instant_lv_tooltip(
+                                    ui,
+                                    Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                    win,
+                                    &tip,
+                                    cleartype_text,
                                 );
                             }
                         }
-                        let r2 = Rect::from_min_size(Pos2::new(rect.min.x, hdr.max.y + 38.0), Vec2::new(rect.width(), 32.0));
-                        if let Some(v) = paint_popup_slider_row(ui, "pop_ar_expand", r2, "Expand", i32::from(qt.auto_removal_expand), -20, 20, cleartype_text) {
-                            if state.mutate_selected_clip_quick_tools(false, |q| q.auto_removal_expand = v as i8) {
-                                handle_video_basic_action(
-                                    crate::video_transform_ui::VideoBasicAction::RefreshAutoRemovalStroke,
-                                    state,
-                                    ui_state,
-                                    ui.ctx(),
-                                    ui.input(|i| i.time),
-                                );
-                            }
-                        }
-                    } else {
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(rect.min.x + 12.0, hdr.max.y + 18.0),
-                            "Automatically detect human subjects",
-                            11.0,
-                            CtWeight::Regular,
-                            fg_muted,
-                            bg,
-                        );
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(rect.min.x + 12.0, hdr.max.y + 34.0),
-                            "and remove the background.",
-                            11.0,
-                            CtWeight::Regular,
-                            fg_muted,
-                            bg,
-                        );
                     }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 12.0, (rect.min.y + 41.0).round()),
+                        "Automatically detect human subjects and",
+                        11.0,
+                        CtWeight::Regular,
+                        desc_fg,
+                        bg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 12.0, (rect.min.y + 54.0).round()),
+                        "remove the background.",
+                        11.0,
+                        CtWeight::Regular,
+                        desc_fg,
+                        bg,
+                    );
                 }
                 TimelineLeftItem::AutoAdjust => {
                     let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));

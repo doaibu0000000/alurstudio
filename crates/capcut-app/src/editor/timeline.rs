@@ -5823,12 +5823,20 @@ pub(super) fn paint_timeline_clip(
             if !is_audio_only {
                 let stab_processing = ui_state.stabilize_progress_pct.contains_key(&clip.id);
                 let enh_phase = ui_state.enhance_quality_progress.get(&clip.id).copied();
-                let rmbg_processing = ui_state.auto_removal_progress.contains_key(&clip.id);
+                let rmbg_phase = ui_state.auto_removal_progress.get(&clip.id).copied();
+                let rmbg_processing = rmbg_phase.is_some();
                 let custom_rmbg_processing =
                     ui_state.custom_removal_progress.contains_key(&clip.id);
                 if rmbg_processing || custom_rmbg_processing {
-                    let rmbg_txt = if custom_rmbg_processing {
+                    let rmbg_txt_owned;
+                    let rmbg_txt: &str = if custom_rmbg_processing {
                         ::timeline::CUSTOM_REMOVAL_CLIP_BANNER
+                    } else if let Some(phase) = rmbg_phase {
+                        rmbg_txt_owned = ::timeline::format_auto_removal_clip_pill(
+                            phase,
+                            ui_state.auto_removal_progress_exact.get(&clip.id).copied(),
+                        );
+                        &rmbg_txt_owned
                     } else {
                         ::timeline::AUTO_REMOVAL_CLIP_BANNER
                     };
@@ -5843,12 +5851,12 @@ pub(super) fn paint_timeline_clip(
                     if cursor_x < vis_head.max.x {
                         let r_rect = Rect::from_min_size(
                             Pos2::new(cursor_x, pill_y),
-                            Vec2::new((rw + 6.0).round(), pill_h),
+                            Vec2::new((rw + 8.0).round(), pill_h),
                         );
                         ui.painter().rect_filled(r_rect, CornerRadius::same(2), pill_bg);
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(r_rect.min.x + 3.0, r_rect.center().y.round()),
+                            Pos2::new(r_rect.min.x + 4.0, r_rect.center().y.round()),
                             rmbg_txt,
                             10.0,
                             CtWeight::Regular,

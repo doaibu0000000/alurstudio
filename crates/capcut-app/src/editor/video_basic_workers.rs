@@ -95,6 +95,7 @@ pub enum VideoFxAsyncEvent {
         clip_id: u64,
         rmbg_sig: u64,
         phase: AutoRemovalPhase,
+        exact_pct: f32,
     },
     AutoRemovalReady {
         clip_id: u64,
@@ -828,6 +829,7 @@ pub(super) fn trigger_auto_removal_for_clip(
 
     if !clip.quick_tools.auto_removal || !Path::new(&asset.path).is_file() {
         ui_state.auto_removal_progress.remove(&clip.id);
+        ui_state.auto_removal_progress_exact.remove(&clip.id);
         return;
     }
 
@@ -850,6 +852,7 @@ pub(super) fn trigger_auto_removal_for_clip(
             load_auto_removal_photo_texture(ctx, ui_state, clip.id, rmbg_sig, &cached);
         }
         ui_state.auto_removal_progress.remove(&clip.id);
+        ui_state.auto_removal_progress_exact.remove(&clip.id);
         ui_state.timeline_clip_still_keys.remove(&clip.id);
         ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
         ui_state.timeline_still_key = None;
@@ -864,6 +867,7 @@ pub(super) fn trigger_auto_removal_for_clip(
     ui_state
         .auto_removal_progress
         .insert(clip.id, AutoRemovalPhase::Queued);
+    ui_state.auto_removal_progress_exact.insert(clip.id, 0.0);
     ui_state
         .auto_removal_cancel_flags
         .insert(clip.id, Arc::clone(&cancel));
@@ -886,18 +890,24 @@ pub(super) fn trigger_auto_removal_for_clip(
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
-        let mut last_phase: Option<AutoRemovalPhase> = None;
-        let res = super::auto_removal_engine::execute_auto_removal_job(&spec, &cancel, |phase| {
-            if last_phase != Some(phase) {
-                last_phase = Some(phase);
-                let _ = tx.send(VideoFxAsyncEvent::AutoRemovalPhaseChanged {
-                    clip_id,
-                    rmbg_sig,
-                    phase,
-                });
-                ctx_clone.request_repaint();
-            }
-        });
+        let mut last_sent: Option<(AutoRemovalPhase, u16)> = None;
+        let res = super::auto_removal_engine::execute_auto_removal_job_detailed(
+            &spec,
+            &cancel,
+            |phase, exact_pct| {
+                let tenths = (exact_pct.clamp(0.0, 99.9) * 10.0).round() as u16;
+                if last_sent != Some((phase, tenths)) {
+                    last_sent = Some((phase, tenths));
+                    let _ = tx.send(VideoFxAsyncEvent::AutoRemovalPhaseChanged {
+                        clip_id,
+                        rmbg_sig,
+                        phase,
+                        exact_pct,
+                    });
+                    ctx_clone.request_repaint();
+                }
+            },
+        );
 
         if cancel.load(Ordering::Relaxed) {
             let _ = tx.send(VideoFxAsyncEvent::AutoRemovalFailed {
@@ -941,6 +951,7 @@ pub(super) fn cancel_auto_removal_for_clip(
         flag.store(true, Ordering::Relaxed);
     }
     ui_state.auto_removal_progress.remove(&clip_id);
+    ui_state.auto_removal_progress_exact.remove(&clip_id);
     ui_state
         .auto_removal_in_flight
         .retain(|(cid, _)| *cid != clip_id);
@@ -2117,6 +2128,7 @@ pub(super) fn handle_video_basic_action(
                             flag.store(true, Ordering::Relaxed);
                         }
                         ui_state.auto_removal_progress.remove(&cid);
+                        ui_state.auto_removal_progress_exact.remove(&cid);
                         ui_state
                             .auto_removal_in_flight
                             .retain(|(c, _)| *c != cid);
@@ -2161,6 +2173,7 @@ pub(super) fn handle_video_basic_action(
                         flag.store(true, Ordering::Relaxed);
                     }
                     ui_state.auto_removal_progress.remove(&cid);
+                    ui_state.auto_removal_progress_exact.remove(&cid);
                     ui_state
                         .auto_removal_in_flight
                         .retain(|(c, _)| *c != cid);
@@ -2533,6 +2546,7 @@ pub(super) fn poll_video_basic_async(
                 clip_id,
                 rmbg_sig,
                 phase,
+                exact_pct,
             } => {
                 let cancelled = ui_state
                     .auto_removal_cancel_flags
@@ -2540,6 +2554,9 @@ pub(super) fn poll_video_basic_async(
                     .is_some_and(|f| f.load(Ordering::Relaxed));
                 if !cancelled && ui_state.auto_removal_in_flight.contains(&(clip_id, rmbg_sig)) {
                     ui_state.auto_removal_progress.insert(clip_id, phase);
+                    ui_state
+                        .auto_removal_progress_exact
+                        .insert(clip_id, exact_pct);
                 }
             }
             VideoFxAsyncEvent::AutoRemovalReady {
@@ -2557,6 +2574,7 @@ pub(super) fn poll_video_basic_async(
                 }
                 if was_active {
                     ui_state.auto_removal_progress.remove(&clip_id);
+                    ui_state.auto_removal_progress_exact.remove(&clip_id);
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
                     ui_state.task_center_last_finished =
                         Some((AUTO_REMOVAL_TASK_LABEL.to_owned(), now));
@@ -2578,6 +2596,7 @@ pub(super) fn poll_video_basic_async(
                 let was_active = ui_state.auto_removal_in_flight.remove(&(clip_id, rmbg_sig));
                 if was_active {
                     ui_state.auto_removal_progress.remove(&clip_id);
+                    ui_state.auto_removal_progress_exact.remove(&clip_id);
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
                     if !message.is_empty() {
                         ui_state.show_timeline_toast(message, now);

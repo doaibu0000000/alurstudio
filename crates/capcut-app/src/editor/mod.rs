@@ -914,6 +914,9 @@ pub struct EditorUiState {
     /// Live CapCut 10.0 `Video > Remove BG > Auto removal` phase per `clip_id`
     /// (`Queued` -> `DownloadingModel(1..=10)` -> `Processing(1..=99)`).
     pub auto_removal_progress: HashMap<u64, ::timeline::AutoRemovalPhase>,
+    /// Smooth 1-decimal percentage (`0.0..=99.9`) per `clip_id` for CapCut `10.1.0.4336`'s
+    /// `"Applying Auto cutout... 38.6%"` timeline clip pill and toolbar progress ring.
+    pub auto_removal_progress_exact: HashMap<u64, f32>,
     /// Active `(clip_id, rmbg_sig)` neural auto-removal passes currently running.
     pub auto_removal_in_flight: HashSet<(u64, u64)>,
     /// Per-clip cooperative cancellation flags for active `Auto removal` background workers.
