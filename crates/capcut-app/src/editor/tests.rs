@@ -71,30 +71,30 @@ fn default_media_and_attributes_layouts_match_capcut_schematics() {
 
 #[test]
 fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
-    // Narrow Vertical layout Timeline toolbar (~848×32): slider hidden, starts at `magnet`, total 281px, rightMargin 4px.
+    // Compact Vertical layout Timeline toolbar (`848×32`): adaptive uniform `6px` spacing (`239px`), slider hidden.
     let narrow_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
     let layout = compute_timeline_right_toolbar_layout(narrow_tb);
     assert!(layout.zoom_slider.is_none());
-    assert_eq!(layout.zoom_in.max.x - layout.magnet.min.x, 281.0);
+    assert_eq!(layout.zoom_in.max.x - layout.magnet.min.x, 239.0);
     assert_eq!(layout.zoom_in.max.x, narrow_tb.max.x - 4.0);
 
-    // Exact 12px uniform spacing (`toolRightButtons.spacing: 12`).
-    assert_eq!(layout.snapping.min.x - layout.magnet.max.x, 12.0);
-    assert_eq!(layout.linkage_main.min.x - layout.snapping.max.x, 12.0);
+    // Exact uniform 6px compact spacing at `848px`.
+    assert_eq!(layout.snapping.min.x - layout.magnet.max.x, 6.0);
+    assert_eq!(layout.linkage_main.min.x - layout.snapping.max.x, 6.0);
     assert_eq!(layout.linkage_arrow.min.x - layout.linkage_main.max.x, 1.0);
     assert_eq!(layout.linkage_arrow.width(), 13.0);
-    assert_eq!(layout.preview_main.min.x - layout.linkage_arrow.max.x, 12.0);
+    assert_eq!(layout.preview_main.min.x - layout.linkage_arrow.max.x, 6.0);
     assert_eq!(layout.preview_arrow.min.x - layout.preview_main.max.x, 1.0);
-    assert_eq!(layout.sep_right.min.x - layout.preview_arrow.max.x, 12.0);
-    assert_eq!(layout.zoom_fit.min.x - layout.sep_right.max.x, 12.0);
-    assert_eq!(layout.zoom_out.min.x - layout.zoom_fit.max.x, 12.0);
-    assert_eq!(layout.zoom_in.min.x - layout.zoom_out.max.x, 12.0);
+    assert_eq!(layout.sep_right.min.x - layout.preview_arrow.max.x, 6.0);
+    assert_eq!(layout.zoom_fit.min.x - layout.sep_right.max.x, 6.0);
+    assert_eq!(layout.zoom_out.min.x - layout.zoom_fit.max.x, 6.0);
+    assert_eq!(layout.zoom_in.min.x - layout.zoom_out.max.x, 6.0);
 
     // Right vertical divider is top-anchored (`y = tb.min.y`, `1×16`).
     assert_eq!(layout.sep_right.min.y, narrow_tb.min.y);
     assert_eq!(layout.sep_right.height(), 16.0);
 
-    // Wide Timeline toolbar (>= 944px, e.g. Default layout): 96px `VESlider` appears cleanly (`389px`).
+    // Wide Timeline toolbar (`1252px`, Default layout): airy `12px` spacing + `96px` `VESlider` (`389px`).
     let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
     let wide = compute_timeline_right_toolbar_layout(wide_tb);
     let slider = wide.zoom_slider.expect("zoom slider visible on wide timeline");
@@ -106,34 +106,35 @@ fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
 
 #[test]
 fn timeline_left_toolbar_layout_and_scroll_match_capcut_qml() {
-    // Full-width inline left toolbar (no `<`/`>` pill, no voiceover mic, no AI edit):
-    // Even at `848×32`, all 8 unselected items (`276px`) fit in one straight row with zero scroll!
+    // Compact Vertical layout (`848×32`): uniform `6px` spacing across header, left, and right!
     let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
     let right_tb = compute_timeline_right_toolbar_layout(tb);
     let empty_items = build_timeline_left_items(None);
     assert_eq!(empty_items.len(), 8);
     let left_0 = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &empty_items, 0.0);
 
-    assert_eq!(left_0.content_width, 276.0);
+    assert_eq!(left_0.content_width, 234.0);
     assert_eq!(left_0.add_btn.min.x, tb.min.x + 4.0);
-    assert_eq!(left_0.sep_1.min.x - left_0.add_btn.max.x, 8.0);
-    assert_eq!(left_0.select_combo.min.x - left_0.sep_1.max.x, 8.0);
+    assert_eq!(left_0.sep_1.min.x - left_0.add_btn.max.x, 6.0);
+    assert_eq!(left_0.select_combo.min.x - left_0.sep_1.max.x, 6.0);
     assert_eq!(left_0.select_combo.width(), 44.0);
-    assert_eq!(left_0.sep_2.min.x - left_0.select_combo.max.x, 8.0);
-    assert_eq!(left_0.viewport.min.x - left_0.sep_2.max.x, 8.0);
-    assert_eq!(left_0.item_rects[0].min.x - left_0.viewport.min.x, 8.0);
+    assert_eq!(left_0.sep_2.min.x - left_0.select_combo.max.x, 6.0);
+    assert_eq!(left_0.viewport.min.x - left_0.sep_2.max.x, 6.0);
+    assert_eq!(left_0.item_rects[0].min.x - left_0.viewport.min.x, 6.0);
     for i in 0..7 {
-        assert_eq!(left_0.item_rects[i + 1].min.x - left_0.item_rects[i].max.x, 12.0);
+        assert_eq!(left_0.item_rects[i + 1].min.x - left_0.item_rects[i].max.x, 6.0);
     }
     assert_eq!(left_0.max_scroll, 0.0);
     assert!(left_0.visible_mask.iter().all(|&v| v));
     assert!(left_0.item_rects[7].max.x <= left_0.viewport.max.x);
 
-    // Wide Timeline (`Default` layout `1252px`): all 8 unselected tools fit inline cleanly.
+    // Wide Timeline (`Default` layout `1252px`): full airy `12px` spacing & `8px` header spacing.
     let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
     let wide_right = compute_timeline_right_toolbar_layout(wide_tb);
     let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.magnet.min.x, &empty_items, 0.0);
+    assert_eq!(wide_left.content_width, 276.0);
     assert_eq!(wide_left.max_scroll, 0.0);
+    assert_eq!(wide_left.item_rects[1].min.x - wide_left.item_rects[0].max.x, 12.0);
     assert!(wide_left.item_rects[7].max.x <= wide_left.viewport.max.x);
 }
 
@@ -160,25 +161,41 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(audio_list[7], I::AutoMarkBeats);
     assert_eq!(audio_list[11], I::VocalIsolation);
 
-    // At Default desktop width (`1252px`), EVERY toolbar mode (including full 17-item Video)
-    // sits inline in one straight row with zero scroll and zero `<`/`>` pill!
-    let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
-    let wide_rt = compute_timeline_right_toolbar_layout(wide_tb);
-    for list in [&none_list, &video_list, &photo_list, &audio_list] {
-        let lay = compute_timeline_left_toolbar_layout(wide_tb, wide_rt.magnet.min.x, list, 0.0);
-        assert_eq!(lay.max_scroll, 0.0, "Full desktop toolbar must fit inline without scrolling");
-        assert!(lay.visible_mask.iter().all(|&v| v));
-        assert!(lay.item_rects.last().unwrap().max.x <= wide_rt.magnet.min.x - 12.0);
+    // At BOTH compact Vertical (`848px`, `780px`), slider threshold (`944px`), and wide desktop
+    // (`1252px`), EVERY toolbar mode (including ALL 17 Video tools!) fits 100% inline at once
+    // with ZERO hidden icons and ZERO horizontal jitter on Undo..Marker when switching selection!
+    for width in [780.0f32, 848.0, 944.0, 1024.0, 1252.0] {
+        let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(width, 32.0));
+        let rt = compute_timeline_right_toolbar_layout(tb);
+        let ref_none = compute_timeline_left_toolbar_layout(tb, rt.magnet.min.x, &none_list, 0.0);
+        for list in [&none_list, &video_list, &photo_list, &audio_list] {
+            let lay = compute_timeline_left_toolbar_layout(tb, rt.magnet.min.x, list, 0.0);
+            assert_eq!(
+                lay.max_scroll, 0.0,
+                "All {} tools must fit 100% inline at width={width}",
+                list.len()
+            );
+            assert!(
+                lay.visible_mask.iter().all(|&v| v),
+                "Every icon must be 100% visible at width={width}"
+            );
+            assert!(lay.item_rects.last().unwrap().max.x <= rt.magnet.min.x - 8.0);
+            for i in 0..7 {
+                assert_eq!(
+                    lay.item_rects[i].min.x, ref_none.item_rects[i].min.x,
+                    "Undo..Marker must stay horizontally rock-steady across selection changes at width={width}"
+                );
+            }
+        }
     }
 
-    // At narrow `848px` Vertical width, wheel stops still keep every rendered icon 100% whole
-    // and never collide with `magnet`.
-    let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
-    let right_tb = compute_timeline_right_toolbar_layout(tb);
-    let v0 = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &video_list, 0.0);
-    assert_eq!(v0.content_width, 577.0);
+    // Ultra-narrow fallback (`640px`): spacing holds cleanly at 4px floor and wheel scroll reveals
+    // all remaining icons without partial clipping or collision with `magnet`.
+    let tiny_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(640.0, 32.0));
+    let tiny_rt = compute_timeline_right_toolbar_layout(tiny_tb);
+    let v0 = compute_timeline_left_toolbar_layout(tiny_tb, tiny_rt.magnet.min.x, &video_list, 0.0);
     assert!(v0.max_scroll > 0.0);
-    let v_end = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &video_list, v0.max_scroll);
+    let v_end = compute_timeline_left_toolbar_layout(tiny_tb, tiny_rt.magnet.min.x, &video_list, v0.max_scroll);
     assert!(v_end.visible_mask[16], "Last button EnhanceAudio must be 100% visible at max_scroll");
     assert!(v_end.item_rects[16].max.x <= v_end.viewport.max.x + 0.5);
 
