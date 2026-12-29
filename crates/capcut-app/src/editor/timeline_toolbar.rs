@@ -70,11 +70,59 @@ impl TimelineLeftToolbarLayout {
     }
 }
 
-/// Computes exact physical-pixel rects for the dynamic left toolbar:
-/// - `toolHeaderButtons`: `leftMargin: 4`, `spacing: 8`, `add (24)`, `sep (1×16)`, `IconComboBox (44×24)`, `sep (1×16)`
-/// - `leftTabBar`: `leftMargin: 8`, `leftToolbarContent` `leftMargin: 8`, dynamic items (`24×24`
-///   button or `1×16` separator) at `spacing: 12`, spanning cleanly up to `right_toolbar_min_x - 12`
-///   so all tools sit inline in a single straight row without a `<`/`>` switch pill.
+/// Shared adaptive spacing profile for left + right Timeline toolbars so all 17 Video tools
+/// and all right-toolbar controls fit cleanly on compact/Vertical screens (`>= 780px`) without
+/// horizontal jitter when switching clip selections, while preserving airy `12px` spacing on wide
+/// desktop layouts (`>= 1100px`).
+#[derive(Debug, Clone, Copy)]
+struct TimelineToolbarSpacing {
+    header_spacing: f32,
+    left_pad: f32,
+    item_spacing: f32,
+    right_gap: f32,
+}
+
+fn compute_timeline_toolbar_spacing(tb_width: f32) -> TimelineToolbarSpacing {
+    if tb_width >= 1100.0 {
+        TimelineToolbarSpacing {
+            header_spacing: 8.0,
+            left_pad: 8.0,
+            item_spacing: 12.0,
+            right_gap: 12.0,
+        }
+    } else if tb_width >= 944.0 {
+        // Slider visible (`293px` right items + `385px` Video left items + `118px` fixed chrome = `796px`, 24 item gaps).
+        let s = ((tb_width - 796.0) / 24.0).floor().clamp(6.0, 12.0);
+        TimelineToolbarSpacing {
+            header_spacing: 6.0,
+            left_pad: 6.0,
+            item_spacing: s,
+            right_gap: 10.0,
+        }
+    } else if tb_width >= 800.0 {
+        // Compact/Vertical layout without slider (`197px` right items + `385px` Video left items + `118px` chrome = `700px`, 23 gaps).
+        // At `848px`: uniform `6px` spacing fits all 17 Video tools + 8 right tools simultaneously.
+        let s = ((tb_width - 700.0) / 23.0).floor().clamp(4.0, 10.0);
+        TimelineToolbarSpacing {
+            header_spacing: 6.0,
+            left_pad: 6.0,
+            item_spacing: s,
+            right_gap: 10.0,
+        }
+    } else {
+        // Ultra-compact fallback: safe `4px` floor keeps `24×24` hit targets cleanly separated (`>= 780px` fits all 17 Video tools).
+        TimelineToolbarSpacing {
+            header_spacing: 4.0,
+            left_pad: 4.0,
+            item_spacing: 4.0,
+            right_gap: 8.0,
+        }
+    }
+}
+
+/// Computes exact physical-pixel rects for the dynamic left toolbar using adaptive spacing
+/// (`4px..=12px`), spanning cleanly up to `right_toolbar_min_x - right_gap` so all tools sit
+/// inline in a single straight row even on compact Vertical screens (`>= 780px`).
 pub(super) fn compute_timeline_left_toolbar_layout(
     tb_rect: Rect,
     right_toolbar_min_x: f32,
@@ -82,43 +130,45 @@ pub(super) fn compute_timeline_left_toolbar_layout(
     scroll_x: f32,
 ) -> TimelineLeftToolbarLayout {
     const HEADER_LEFT_MARGIN: f32 = 4.0;
-    const HEADER_SPACING: f32 = 8.0;
     const BTN: f32 = 24.0;
     const COMBO_W: f32 = 44.0;
-    const LEFT_PAD: f32 = 8.0;
-    const ITEM_SPACING: f32 = 12.0;
+
+    let sp = compute_timeline_toolbar_spacing(tb_rect.width());
+    let header_spacing = sp.header_spacing;
+    let left_pad = sp.left_pad;
+    let item_spacing = sp.item_spacing;
 
     let btn_y = (tb_rect.min.y + 4.0).round();
     let sep_y = (tb_rect.min.y + 8.0).round();
     let mut x = (tb_rect.min.x + HEADER_LEFT_MARGIN).round();
 
     let add_btn = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + HEADER_SPACING;
+    x += BTN + header_spacing;
 
     let sep_1 = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
-    x += 1.0 + HEADER_SPACING;
+    x += 1.0 + header_spacing;
 
     let select_combo = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(COMBO_W, BTN));
-    x += COMBO_W + HEADER_SPACING;
+    x += COMBO_W + header_spacing;
 
     let sep_2 = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
-    let left_tab_min_x = (sep_2.max.x + 8.0).round();
+    let left_tab_min_x = (sep_2.max.x + header_spacing).round();
 
     let mut rel_min = Vec::with_capacity(items.len());
     let mut rel_max = Vec::with_capacity(items.len());
-    let mut rel_cursor = LEFT_PAD;
+    let mut rel_cursor = left_pad;
     for &item in items {
         let w = item.width_px();
         rel_min.push(rel_cursor);
         rel_max.push(rel_cursor + w);
-        rel_cursor += w + ITEM_SPACING;
+        rel_cursor += w + item_spacing;
     }
     let items_sum: f32 = items.iter().map(|it| it.width_px()).sum();
-    let content_width = items_sum + (items.len().saturating_sub(1) as f32) * ITEM_SPACING;
+    let content_width = items_sum + (items.len().saturating_sub(1) as f32) * item_spacing;
     let natural_end = rel_max.last().copied().unwrap_or(0.0);
 
     // Span directly across the full toolbar width up to the right toolbar (no center cap, no `<`/`>` pill).
-    let viewport_max_x = (right_toolbar_min_x - 12.0)
+    let viewport_max_x = (right_toolbar_min_x - sp.right_gap)
         .max(left_tab_min_x + BTN)
         .round();
     let viewport = Rect::from_min_max(
@@ -139,10 +189,10 @@ pub(super) fn compute_timeline_left_toolbar_layout(
             let tail_first = (0..=last_idx)
                 .find(|&i| {
                     !matches!(items[i], TimelineLeftItem::Separator)
-                        && (last_end - rel_min[i] + LEFT_PAD) <= usable_w + 0.5
+                        && (last_end - rel_min[i] + left_pad) <= usable_w + 0.5
                 })
                 .unwrap_or(last_idx);
-            (rel_min[tail_first] - LEFT_PAD).max(0.0).round()
+            (rel_min[tail_first] - left_pad).max(0.0).round()
         } else {
             0.0
         }
@@ -156,7 +206,7 @@ pub(super) fn compute_timeline_left_toolbar_layout(
             if matches!(item, TimelineLeftItem::Separator) {
                 continue;
             }
-            let s = (rel_min[i] - LEFT_PAD).max(0.0).round();
+            let s = (rel_min[i] - left_pad).max(0.0).round();
             if s > 0.5 && s < tail_scroll - 0.5 {
                 if item_scroll_stops.last().is_none_or(|&prev| (s - prev).abs() > 0.5) {
                     item_scroll_stops.push(s);
@@ -2778,54 +2828,59 @@ pub(super) struct TimelineRightToolbarLayout {
 }
 
 /// Computes exact physical-pixel rects for the right toolbar `Row`
-/// (`spacing: 12`, `rightMargin: 4`, `24×24` icon buttons, `38×24` split pills,
-/// top-anchored `1×16` vertical divider, and adaptive `96px` `VESlider` when `tb_rect.width() >= 944px`).
+/// (`rightMargin: 4`, `24×24` icon buttons, `38×24` split pills, top-anchored `1×16` vertical
+/// divider, adaptive `4px..=12px` spacing matching the left toolbar, and `96px` `VESlider` when
+/// `tb_rect.width() >= 944px`).
 pub(super) fn compute_timeline_right_toolbar_layout(tb_rect: Rect) -> TimelineRightToolbarLayout {
-    const SPACING: f32 = 12.0;
     const RIGHT_MARGIN: f32 = 4.0;
     const BTN: f32 = 24.0;
     const ARROW_W: f32 = 13.0;
     const SPLIT_GAP: f32 = 1.0;
     const SLIDER_W: f32 = 96.0;
+    let spacing = compute_timeline_toolbar_spacing(tb_rect.width()).item_spacing;
     let show_slider = tb_rect.width() >= 944.0;
-    let total_width = if show_slider { 389.0 } else { 281.0 };
+    let total_width = if show_slider {
+        293.0 + 8.0 * spacing
+    } else {
+        197.0 + 7.0 * spacing
+    };
 
     let btn_y = (tb_rect.min.y + 4.0).round();
     let sep_y = tb_rect.min.y.round();
     let mut x = (tb_rect.max.x - RIGHT_MARGIN - total_width).round();
 
     let magnet = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + SPACING;
+    x += BTN + spacing;
 
     let snapping = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + SPACING;
+    x += BTN + spacing;
 
     let linkage_main = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
     let linkage_arrow = Rect::from_min_size(
         Pos2::new(x + BTN + SPLIT_GAP, btn_y),
         Vec2::new(ARROW_W, BTN),
     );
-    x += BTN + SPLIT_GAP + ARROW_W + SPACING;
+    x += BTN + SPLIT_GAP + ARROW_W + spacing;
 
     let preview_main = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
     let preview_arrow = Rect::from_min_size(
         Pos2::new(x + BTN + SPLIT_GAP, btn_y),
         Vec2::new(ARROW_W, BTN),
     );
-    x += BTN + SPLIT_GAP + ARROW_W + SPACING;
+    x += BTN + SPLIT_GAP + ARROW_W + spacing;
 
     let sep_right = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
-    x += 1.0 + SPACING;
+    x += 1.0 + spacing;
 
     let zoom_fit = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + SPACING;
+    x += BTN + spacing;
 
     let zoom_out = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + SPACING;
+    x += BTN + spacing;
 
     let zoom_slider = if show_slider {
         let r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(SLIDER_W, BTN));
-        x += SLIDER_W + SPACING;
+        x += SLIDER_W + spacing;
         Some(r)
     } else {
         None
