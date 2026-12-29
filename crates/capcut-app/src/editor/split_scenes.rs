@@ -420,7 +420,9 @@ fn spawn_split_scenes_job(
 
     let p_bg = Arc::clone(&progress_permille);
     let c_bg = Arc::clone(&cancel_flag);
+    let cache_scope = super::active_project_cache_scope();
     thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         let outcome = match detect_scene_cuts_parallel_blocking(
             &path,
             trim_in_secs,

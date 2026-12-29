@@ -55,16 +55,10 @@ pub(crate) enum IsolateVoiceAsyncEvent {
     },
 }
 
-/// Content-addressed on-disk cache directory for `Isolate voice` dual-stem WAV files.
+/// Per-project content-addressed on-disk cache directory for `Isolate voice` dual-stem WAV files.
 #[must_use]
 pub(crate) fn isolate_voice_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("IsolateVoice")
+    super::project_cache_subdir("IsolateVoice")
 }
 
 /// Deterministic dual-stem cached WAV paths `(keep_vocal_wav, remove_vocal_wav)` keyed by
@@ -411,9 +405,11 @@ pub(super) fn sync_and_poll_isolate_voice(
                     .insert(clip_id, (stem_sig, Arc::clone(&cancel)));
                 ui_state.isolate_voice_progress.insert(clip_id, 0.1);
                 let (keep_wav, remove_wav) = isolate_voice_stem_paths(stem_sig);
+                let cache_scope = super::active_project_cache_scope();
                 let tx_job = tx.clone();
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
+                    super::pin_worker_thread_cache_scope(&cache_scope);
                     let res = if is_valid_cached_wav(&keep_wav) && is_valid_cached_wav(&remove_wav)
                     {
                         Ok(())

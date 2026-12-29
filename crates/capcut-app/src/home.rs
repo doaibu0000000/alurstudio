@@ -5724,7 +5724,14 @@ fn show_trash_window(
     let root = state.projects_root.clone();
     let now = ui.input(|i| i.time);
     if clear_all_clicked {
+        let trashed_ids: Vec<String> = timeline::list_trashed_projects(&root)
+            .into_iter()
+            .map(|p| p.draft_id)
+            .collect();
         if timeline::empty_trash(&root).is_ok() {
+            for id in trashed_ids {
+                crate::editor::delete_project_cache_dir(&id);
+            }
             state.refresh_projects(&root);
         }
     } else if let Some(id) = restore_id {
@@ -5734,6 +5741,7 @@ fn show_trash_window(
         }
     } else if let Some(id) = delete_id {
         if timeline::permanently_delete_trashed_project(&root, &id).is_ok() {
+            crate::editor::delete_project_cache_dir(&id);
             state.refresh_projects(&root);
         }
     }

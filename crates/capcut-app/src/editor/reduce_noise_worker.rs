@@ -36,16 +36,10 @@ pub(crate) enum ReduceNoiseAsyncEvent {
     },
 }
 
-/// Content-addressed on-disk cache directory for `Reduce noise` WAV clips.
+/// Per-project content-addressed on-disk cache directory for `Reduce noise` WAV clips.
 #[must_use]
 pub(crate) fn reduce_noise_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("ReduceNoise")
+    super::project_cache_subdir("ReduceNoise")
 }
 
 /// Deterministic cached WAV path for a `Reduce noise` signature.
@@ -255,9 +249,11 @@ pub(super) fn sync_and_poll_reduce_noise(
                     .reduce_noise_in_flight
                     .insert(clip_id, (sig, Arc::clone(&cancel)));
                 let out_wav = reduce_noise_cache_path(sig);
+                let cache_scope = super::active_project_cache_scope();
                 let tx_job = tx.clone();
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
+                    super::pin_worker_thread_cache_scope(&cache_scope);
                     let res = if is_valid_cached_wav(&out_wav) {
                         Ok(out_wav.clone())
                     } else {

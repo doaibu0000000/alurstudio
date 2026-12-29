@@ -142,16 +142,11 @@ pub(super) fn ensure_tl_ctx_async_sender(
     tx
 }
 
-/// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Render`.
+/// Resolves the active project's isolated `Render` proxy cache folder
+/// (`%LOCALAPPDATA%\AlurStudio\User Data\Cache\Projects\<draft_id>\Render`).
 #[must_use]
 pub(super) fn prerender_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("Render")
+    super::project_cache_subdir("Render")
 }
 
 /// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Config\clip_presets.json`.
@@ -609,7 +604,9 @@ pub(super) fn spawn_prerender_range_worker(
         .iter()
         .find(|c| c.include_video && c.start_secs < end_secs && c.start_secs + c.duration_secs > start_secs)
         .cloned();
+    let cache_scope = super::active_project_cache_scope();
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         let dir = prerender_cache_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             let _ = tx.send(TimelineContextAsyncResult::PrerenderFinished {

@@ -163,16 +163,11 @@ impl VideoFxFfmpegPlan {
     }
 }
 
-/// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Cache\VideoBasic`.
+/// Resolves the active project's isolated `VideoBasic` cache folder
+/// (`%LOCALAPPDATA%\AlurStudio\User Data\Cache\Projects\<draft_id>\VideoBasic`).
 #[must_use]
-pub(super) fn video_basic_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("VideoBasic")
+pub(crate) fn video_basic_cache_dir() -> PathBuf {
+    super::project_cache_subdir("VideoBasic")
 }
 
 /// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Config\relight_presets.json`.
@@ -317,11 +312,13 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
     let trim_in = clip.trim_in_secs.max(0.0);
     let clip_dur = (clip.trim_out_secs - clip.trim_in_secs).max(0.2);
     let dir = video_basic_cache_dir();
+    let cache_scope = super::active_project_cache_scope();
     let tmp_name = format!("stab_motion_{motion_sig:016x}.tmp.trf");
     let final_name = format!("stab_motion_{motion_sig:016x}.trf");
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             let _ = tx.send(VideoFxAsyncEvent::StabilizeFailed {
                 clip_id,
@@ -634,11 +631,13 @@ pub(super) fn trigger_enhance_quality_for_clip(
         params.ffmpeg_fast_video_vf_chain()
     };
     let dir = video_basic_cache_dir();
+    let cache_scope = super::active_project_cache_scope();
     let ext = if is_photo { "png" } else { "mp4" };
     let tmp_path = dir.join(format!("eq_{eq_sig:016x}.tmp.{ext}"));
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         if let Err(_) = std::fs::create_dir_all(&dir) {
             let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityFailed {
                 clip_id,
@@ -983,9 +982,11 @@ pub(super) fn trigger_auto_removal_for_clip(
         stroke,
         max_long_edge: AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
     };
+    let cache_scope = super::active_project_cache_scope();
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         let mut last_sent: Option<(AutoRemovalPhase, u16)> = None;
         let res = super::auto_removal_engine::execute_auto_removal_job_detailed(
             &spec,
@@ -1182,9 +1183,11 @@ pub(super) fn trigger_custom_removal_for_clip(
         strokes: fx.custom_removal_strokes.clone(),
         stroke_style,
     };
+    let cache_scope = super::active_project_cache_scope();
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         let mut last_phase: Option<AutoRemovalPhase> = None;
         let res = super::custom_removal_engine::execute_custom_removal_job(&spec, &cancel, |phase| {
             if last_phase != Some(phase) {
@@ -1570,9 +1573,11 @@ pub(super) fn trigger_video_fx_processing_for_clip(
     let clip_motion_sig = clip.stabilize_motion_signature(&asset.path);
     let src_path = asset.path.clone();
     let total_secs = asset.duration_secs.max(0.2);
+    let cache_scope = super::active_project_cache_scope();
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         if cancel.load(Ordering::Relaxed) {
             return;
         }
