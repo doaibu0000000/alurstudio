@@ -62,6 +62,13 @@ pub struct SidebarIconTextures {
     pub draft_cloud_sm: TextureHandle,
     pub draft_more_btn: TextureHandle,
     pub shortcut_key_d: TextureHandle,
+    pub draft_multi_selected: TextureHandle,
+    pub draft_multi_unselected: TextureHandle,
+    pub multi_cb_checked: TextureHandle,
+    pub multi_cb_partial: TextureHandle,
+    pub multi_bar_upload: TextureHandle,
+    pub multi_bar_delete: TextureHandle,
+    pub multi_bar_cancel: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -107,7 +114,7 @@ impl PrewarmedSidebarIcons {
             Rect(&'static str, f32, f32, usize, usize, &'static [DrawOp]),
         }
 
-        let specs: [Spec; 52] = [
+        let specs: [Spec; 59] = [
             Spec::Icon("sb_icon_home_normal", 16.0, out_size, HOME_NORMAL_OPS),
             Spec::Icon("sb_icon_home_selected", 16.0, out_size, HOME_SELECTED_OPS),
             Spec::Icon("sb_icon_templates_normal", 16.0, out_size, TEMPLATES_NORMAL_OPS),
@@ -160,6 +167,13 @@ impl PrewarmedSidebarIcons {
             Spec::Icon("draft_icon_cloud_sm", 18.0, sz_12, DRAFT_CLOUD_OPS),
             Spec::Icon("draft_icon_more", 18.0, sz_18, DRAFT_MORE_BTN_OPS),
             Spec::Rect("menu_shortcut_d", 24.0, 28.0, w_22, h_26, MENU_SHORTCUT_D_OPS),
+            Spec::Rect("draft_multi_selected", 18.0, 18.0, sz_18, sz_18, DRAFT_MULTI_SELECTED_OPS),
+            Spec::Rect("draft_multi_unselected", 18.0, 18.0, sz_18, sz_18, DRAFT_MULTI_UNSELECTED_OPS),
+            Spec::Rect("multi_cb_checked", 12.0, 12.0, sz_12, sz_12, MULTI_CB_CHECKED_OPS),
+            Spec::Rect("multi_cb_partial", 12.0, 12.0, sz_12, sz_12, MULTI_CB_PARTIAL_OPS),
+            Spec::Rect("multi_bar_upload", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_UPLOAD_OPS),
+            Spec::Rect("multi_bar_delete", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_DELETE_OPS),
+            Spec::Rect("multi_bar_cancel", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_CANCEL_OPS),
         ];
         let active = &specs[..];
         let workers = std::thread::available_parallelism()
@@ -209,7 +223,7 @@ impl SidebarIconTextures {
     /// Uploads pre-rasterized sidebar icon images directly into GPU textures (`< 1 ms`).
     pub fn from_prewarmed(ctx: &egui::Context, pre: PrewarmedSidebarIcons) -> Self {
         let target = desired_raster_size(ctx.pixels_per_point());
-        let pre = if pre.raster_size == target && pre.images.len() == 52 {
+        let pre = if pre.raster_size == target && pre.images.len() == 59 {
             pre
         } else {
             PrewarmedSidebarIcons::rasterize_parallel_at_size(target)
@@ -217,7 +231,7 @@ impl SidebarIconTextures {
         let mut it = pre.images.into_iter().map(|(id, img)| {
             ctx.load_texture(id, img, TextureOptions::NEAREST)
         });
-        let mut next = || it.next().expect("52 prewarmed sidebar icons");
+        let mut next = || it.next().expect("59 prewarmed sidebar icons");
         Self {
             raster_size: pre.raster_size,
             home_normal: next(),
@@ -272,6 +286,13 @@ impl SidebarIconTextures {
             draft_cloud_sm: next(),
             draft_more_btn: next(),
             shortcut_key_d: next(),
+            draft_multi_selected: next(),
+            draft_multi_unselected: next(),
+            multi_cb_checked: next(),
+            multi_cb_partial: next(),
+            multi_bar_upload: next(),
+            multi_bar_delete: next(),
+            multi_bar_cancel: next(),
         }
     }
 
@@ -678,6 +699,94 @@ const DRAFT_MORE_BTN_OPS: &[DrawOp] = &[
 const MENU_SHORTCUT_D_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     path: "M13.59 9.6C12.9 9.2 12.11 9 11.22 9H8.23V19.07H11.15C12.05 19.07 12.87 18.87 13.57 18.48C14.27 18.09 14.82 17.53 15.2 16.8C15.58 16.08 15.77 15.23 15.77 14.29V13.79C15.77 12.86 15.58 12.02 15.2 11.29C14.82 10.57 14.28 10 13.59 9.6ZM10.07 10.51H11.22C12.09 10.51 12.77 10.79 13.22 11.34C13.68 11.9 13.91 12.72 13.91 13.78V14.33C13.9 15.37 13.66 16.18 13.18 16.74C12.71 17.29 12.02 17.57 11.13 17.57H10.06V10.51H10.07Z",
     color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+// Exact CapCut `:/HomeScene/resources/multiselected.svg` (`18×18`: `rgba(0,0,0,0.5)` outer circle +
+// `#1AB5BE` inner circle `r=5.4` + `#FFFFFF` `1.35px` checkmark).
+const DRAFT_MULTI_SELECTED_OPS: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 9.0,
+        cy: 9.0,
+        rx: 9.0,
+        ry: 9.0,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
+    },
+    DrawOp::Ellipse {
+        cx: 9.0,
+        cy: 9.0,
+        rx: 5.4,
+        ry: 5.4,
+        color: Color32::from_rgb(0x1A, 0xB5, 0xBE),
+    },
+    DrawOp::Stroke {
+        path: "M5.9 9.0L8.1 11.2L12.1 7.2",
+        width: 1.35,
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/multiunselected.svg` (`18×18`: `rgba(0,0,0,0.5)` outer circle +
+// hollow `#FAFAFA` `0.9px` ring `r=4.9`).
+const DRAFT_MULTI_UNSELECTED_OPS: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 9.0,
+        cy: 9.0,
+        rx: 9.0,
+        ry: 9.0,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
+    },
+    DrawOp::Stroke {
+        path: "M9.0 4.0C11.7 4.0 13.9 6.2 13.9 8.9C13.9 11.6 11.7 13.8 9.0 13.8C6.3 13.8 4.1 11.6 4.1 8.9C4.1 6.2 6.3 4.0 9.0 4.0Z",
+        width: 0.9,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Rounded 12×12 `rx=4` checkbox path shared by `multi_selected.svg` & `part_selected.svg`.
+const MULTI_CB_BG_PATH: &str = "M4 0H8C10.2091 0 12 1.79086 12 4V8C12 10.2091 10.2091 12 8 12H4C1.79086 12 0 10.2091 0 8V4C0 1.79086 1.79086 0 4 0Z";
+
+// Exact CapCut `:/HomeScene/resources/multi_selected.svg` (`12×12`, `#00C1CD` fill + `#FAFAFA` check).
+const MULTI_CB_CHECKED_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: MULTI_CB_BG_PATH,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M9.07377 4.54893L5.43459 8.18812L3.42472 6.17825",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/part_selected.svg` (`12×12`, `#00C1CD` fill + `#FAFAFA` dash).
+const MULTI_CB_PARTIAL_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: MULTI_CB_BG_PATH,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M8.5733 6L3.42672 6",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/upload_icon.svg` (`24×24`, `#070709` cloud + up arrow).
+const MULTI_BAR_UPLOAD_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M15.3605 9.72488L15.3262 10.8448L16.4115 11.1237C17.8625 11.4965 18.9332 12.815 18.9332 14.3801C18.9332 16.2368 17.428 17.7419 15.5713 17.742L14.1714 17.742V17.7426H9.82851V17.742L8.42855 17.742C6.57187 17.7419 5.06675 16.2368 5.06675 14.3801C5.06675 12.8149 6.13767 11.4963 7.58883 11.1236L8.67418 10.8448L8.63993 9.72478C8.63886 9.6898 8.63832 9.65465 8.63832 9.61933C8.63832 7.7626 10.1435 6.25742 12.0002 6.25742C13.857 6.25742 15.3621 7.7626 15.3621 9.61933C15.3621 9.65467 15.3616 9.68986 15.3605 9.72488ZM15.5714 19.1426V19.142C18.2013 19.1419 20.3332 17.01 20.3332 14.3801C20.3332 12.1605 18.8147 10.2957 16.7599 9.7677C16.7614 9.71842 16.7621 9.66896 16.7621 9.61933C16.7621 6.9894 14.6302 4.85742 12.0002 4.85742C9.3703 4.85742 7.23832 6.9894 7.23832 9.61933C7.23832 9.66892 7.23908 9.71834 7.24058 9.76757C5.18552 10.2954 3.66675 12.1603 3.66675 14.3801C3.66675 17.0099 5.79865 19.1419 8.42851 19.142V19.1426H9.82851H14.1714H15.5714ZM12.6995 15.765L12.6995 11.8101L14.0299 13.1405L15.0198 12.1506L12.4945 9.6252H11.5045L8.97914 12.1506L9.96909 13.1405L11.2995 11.8101V15.765H12.6995Z",
+    color: Color32::from_rgb(0x07, 0x07, 0x09),
+}];
+
+// Exact CapCut `:/HomeScene/resources/delete.svg` (`24×24`, `#070709` trash bin).
+const MULTI_BAR_DELETE_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M12.7502 6.15509H18V7.65509H16.8964V17.3708L16.1464 18.1208H7.85363L7.10363 17.3708V7.65509H6V6.15509H11.2502V4.86719H12.7502V6.15509ZM8.60363 7.6582V16.6208H15.3964V7.6582H8.60363Z",
+    color: Color32::from_rgb(0x07, 0x07, 0x09),
+}];
+
+// Exact CapCut `:/HomeScene/resources/cancel.svg` (`24×24`, `#070709` solid circle with cutout `×`).
+const MULTI_BAR_CANCEL_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M12.311 19C16.177 19 19.311 15.866 19.311 12C19.311 8.13401 16.177 5 12.311 5C8.44504 5 5.31104 8.13401 5.31104 12C5.31104 15.866 8.44504 19 12.311 19ZM15.5339 9.62451L13.1609 11.9975L15.5347 14.3714L14.6862 15.2199L12.3123 12.846L9.93649 15.2219L9.08797 14.3734L11.4638 11.9975L9.08883 9.62253L9.93736 8.774L12.3123 11.149L14.6853 8.77598L15.5339 9.62451Z",
+    color: Color32::from_rgb(0x07, 0x07, 0x09),
 }];
 
 // Exact CapCut `:/HomeScene/resources/empty.svg` (100×66 timeline clip + offset playhead)
@@ -1623,5 +1732,25 @@ mod tests {
         let key_d = rasterize_linear_rect(24.0, 28.0, 22, 26, MENU_SHORTCUT_D_OPS);
         assert!(alpha_sum(&key_d) > 6_000);
         assert_eq!(pixel_alpha(&key_d, 11, 13), 0, "inner counter of D.svg must remain transparent");
+        // Home multi-select & floating action pill SVGs (`multiselected.svg`, `multiunselected.svg`,
+        // `multi_selected.svg`, `part_selected.svg`, `upload_icon.svg`, `delete.svg`, `cancel.svg`)
+        let ms = rasterize_linear_rect(18.0, 18.0, 18, 18, DRAFT_MULTI_SELECTED_OPS);
+        assert!(alpha_sum(&ms) > 35_000);
+        let mu = rasterize_linear_rect(18.0, 18.0, 18, 18, DRAFT_MULTI_UNSELECTED_OPS);
+        assert!(alpha_sum(&mu) > 25_000);
+        assert!(alpha_sum(&rasterize_linear_rect(12.0, 12.0, 12, 12, MULTI_CB_CHECKED_OPS)) > 25_000);
+        assert!(alpha_sum(&rasterize_linear_rect(12.0, 12.0, 12, 12, MULTI_CB_PARTIAL_OPS)) > 25_000);
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_UPLOAD_OPS)) > 15_000);
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_DELETE_OPS)) > 8_000);
+        let cancel = rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_CANCEL_OPS);
+        assert!(alpha_sum(&cancel) > 25_000);
+        assert!(
+            pixel_alpha(&cancel, 12, 12) < 20,
+            "center of X cutout in cancel.svg must be transparent"
+        );
+        assert!(
+            pixel_alpha(&cancel, 12, 7) > 200,
+            "solid dark circle body of cancel.svg must be opaque"
+        );
     }
 }
