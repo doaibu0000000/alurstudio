@@ -734,7 +734,7 @@ impl std::fmt::Debug for ProjectCoverTextureCache {
 
 impl ProjectCoverTextureCache {
     /// Lazily decodes `cover_path` (`draft_cover.png`), applies smooth 2× anti-aliased rounded
-    /// corners matching CapCut `EMRoundedImage { radius: 8 }`, and caches the GPU texture keyed
+    /// corners matching CapCut `EMRoundedImage { radius: 6 }`, and caches the GPU texture keyed
     /// by `(draft_id, modified_at_us)`.
     fn get_or_load(
         &mut self,
@@ -757,7 +757,7 @@ impl ProjectCoverTextureCache {
             return None;
         }
         let mut rgba = icon.rgba;
-        let r = ((w.min(h) as f32) * (8.0 / 124.0)).clamp(2.0, 24.0);
+        let r = ((w.min(h) as f32) * (6.0 / 124.0)).clamp(2.0, 24.0);
         apply_rounded_corner_alpha_mask(&mut rgba, w, h, r);
         let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
         let handle = ctx.load_texture(
@@ -2393,11 +2393,11 @@ fn show_main_home_content(
     let required_projects_h = if visible_count == 0 {
         if state.project_list_mode { 266.0 } else { 216.0 }
     } else if state.project_list_mode {
-        40.0 + 30.0 + (visible_count as f32) * 48.0 + 32.0
+        40.0 + 30.0 + (visible_count as f32) * 46.0 + 32.0
     } else {
-        let cols = (((content_w + 16.0) / (124.0 + 16.0)).floor() as usize).max(1);
+        let cols = (((content_w + 10.0) / (124.0 + 10.0)).floor() as usize).max(1);
         let rows = visible_count.div_ceil(cols);
-        40.0 + (rows as f32) * 176.0 + 32.0
+        42.0 + (rows as f32) * 174.0 + 32.0
     };
     let projects_h = (viewport_h - projects_top).max(required_projects_h);
     let total_h = projects_top + projects_h;
@@ -2970,6 +2970,7 @@ fn show_projects_section(
     }
 
     let visible_projects = state.visible_projects();
+    let allow_card_interact = allow_item_interact && state.project_ctx_menu.is_none();
     let mut open_project_id: Option<String> = None;
     let mut commit_rename: Option<(String, String)> = None;
     let mut cancel_rename = false;
@@ -3005,15 +3006,16 @@ fn show_projects_section(
             page_bg,
         );
     } else if state.project_list_mode {
-        // CapCut List View rows directly beneath the `All / Name / Size / Duration / Last edited` bar.
-        let list_top = (section_rect.min.y + 70.0).round();
-        let row_h = 44.0;
-        let row_gap = 4.0;
+        // Exact CapCut `HomePageDraftListItem.qml` List View rows (`height: 46`, `36×36` `r=4` cover
+        // with `12×12` `draft_cloud.svg` at `rightMargin: 2, topMargin: 2`, `White0A` hover).
+        let list_top = (section_rect.min.y + 68.0).round();
+        let row_h = 46.0;
         let modify_left = section_rect.max.x - 116.0;
         let duration_cx = (modify_left - 55.0 - 25.0).round();
         let size_cx = (modify_left - 55.0 - 50.0 - 80.0 - 26.0).round();
+        let show_cloud_badge = !state.project_sync_active;
         for (idx, proj) in visible_projects.iter().enumerate() {
-            let row_y = list_top + (idx as f32) * (row_h + row_gap);
+            let row_y = list_top + (idx as f32) * row_h;
             let row_rect = Rect::from_min_size(
                 Pos2::new(section_rect.min.x, row_y),
                 Vec2::new(section_rect.width(), row_h),
@@ -3022,27 +3024,36 @@ fn show_projects_section(
                 continue;
             }
             let is_renaming = state.renaming_project_id.as_deref() == Some(proj.draft_id.as_str());
+            let menu_open_for_row = state
+                .project_ctx_menu
+                .as_ref()
+                .is_some_and(|m| m.draft_id == proj.draft_id);
             let row_resp = ui.interact(
                 row_rect,
                 egui::Id::NULL.with(("home_proj_list_row", &proj.draft_id)),
-                if allow_item_interact && !is_renaming {
+                if allow_card_interact && !is_renaming {
                     Sense::click()
                 } else {
                     Sense::hover()
                 },
             );
-            let hovered = allow_item_interact && row_resp.hovered();
-            let row_bg = if hovered {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                let hb = Color32::from_rgb(0x1A, 0x1A, 0x1E);
-                ui.painter().rect_filled(row_rect, CornerRadius::same(6), hb);
-                hb
+            let hovered = allow_card_interact && row_resp.hovered();
+            let row_bg = if hovered || menu_open_for_row {
+                if hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    row_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgba_unmultiplied(250, 250, 250, 20), // exact CapCut `LVColor.White0A`
+                );
+                Color32::from_rgb(0x1D, 0x1D, 0x1E)
             } else {
                 page_bg
             };
 
             let thumb_rect = Rect::from_min_size(
-                Pos2::new(row_rect.min.x + 2.0, (row_rect.center().y - 18.0).round()),
+                Pos2::new((row_rect.min.x + 8.0).round(), (row_rect.center().y - 18.0).round()),
                 Vec2::splat(36.0),
             );
             paint_project_cover_thumb(
@@ -3052,13 +3063,31 @@ fn show_projects_section(
                 proj,
                 &mut state.project_cover_textures,
             );
+            if show_cloud_badge {
+                let cloud_rect = Rect::from_min_size(
+                    Pos2::new((thumb_rect.max.x - 2.0 - 12.0).round(), (thumb_rect.min.y + 2.0).round()),
+                    Vec2::splat(12.0),
+                );
+                ui.painter().image(
+                    sidebar_icons.draft_cloud_sm.id(),
+                    cloud_rect.translate(Vec2::new(0.0, 0.5)),
+                    uv,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 56),
+                );
+                ui.painter().image(
+                    sidebar_icons.draft_cloud_sm.id(),
+                    cloud_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+            }
 
             let name_x = (row_rect.min.x + 60.0).round();
             let name_max_w = (size_cx - 40.0 - name_x).max(80.0);
             if is_renaming {
                 let edit_rect = Rect::from_min_size(
-                    Pos2::new(name_x, (row_rect.center().y - 11.0).round()),
-                    Vec2::new(name_max_w.min(220.0), 22.0),
+                    Pos2::new(name_x, (row_rect.center().y - 10.0).round()),
+                    Vec2::new(name_max_w.min(220.0), 20.0),
                 );
                 paint_inline_project_rename(
                     ui,
@@ -3070,13 +3099,13 @@ fn show_projects_section(
                     &mut cancel_rename,
                 );
             } else {
-                let disp = fit_home_ellipsis(
+                let disp = fit_home_middle_ellipsis(
                     ui,
                     cleartype_text,
                     &proj.draft_name,
-                    12.0,
-                    CtWeight::Medium,
-                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    11.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xE0, 0xE0, 0xE0),
                     row_bg,
                     name_max_w,
                 );
@@ -3084,9 +3113,9 @@ fn show_projects_section(
                     ui,
                     Pos2::new(name_x, row_rect.center().y.round()),
                     &disp,
-                    12.0,
-                    CtWeight::Medium,
-                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    11.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xE0, 0xE0, 0xE0),
                     row_bg,
                 );
             }
@@ -3129,7 +3158,7 @@ fn show_projects_section(
                 row_bg,
             );
 
-            if !is_renaming && allow_item_interact {
+            if !is_renaming && allow_card_interact {
                 if row_resp.clicked() {
                     open_project_id = Some(proj.draft_id.clone());
                 } else if row_resp.secondary_clicked() {
@@ -3144,15 +3173,20 @@ fn show_projects_section(
             }
         }
     } else {
-        // Exact CapCut `10.1.0.4336` Home Grid View (Screenshot 5):
-        // `124×124` square `r=8` cover card, title directly below (`1229(1)` `#FAFAFA` 12px Medium),
-        // subtitle below title (`10.8M | 00:54` `#8E8E94` 10.5px Regular).
+        // Exact CapCut `10.1.0.4336` `HomePageDraftBoxItem.qml` Grid View:
+        // - `124×124` square `r=6` cover card (`cellWidth: 134` -> 10px gap, `cellHeight: 174`)
+        // - Top-right `18×18` `draft_cloud.svg` (`rightMargin: 8, topMargin: 8`) when Project sync is on
+        // - NO cyan hover outline; hovering the cover reveals the bottom-right `18×18` `r=9`
+        //   `LVColor.Alpha50B` circle (`moreBtnBox`, `bottomMargin: 4, rightMargin: 4`) with `more_btn.svg`
+        // - Title `topMargin: 4` below cover (`12px` SemiBold `#E0E0E0`, `ElideMiddle`),
+        //   metadata directly below (`11px` Regular `#8E8E94`, `"10.8M | 00:54"`).
         const CARD_W: f32 = 124.0;
-        const CARD_GAP_X: f32 = 16.0;
-        const ROW_H: f32 = 176.0;
-        let grid_top = (section_rect.min.y + 40.0).round();
+        const CARD_GAP_X: f32 = 10.0;
+        const ROW_H: f32 = 174.0;
+        let grid_top = (section_rect.min.y + 42.0).round();
         let cols = (((section_rect.width() + CARD_GAP_X) / (CARD_W + CARD_GAP_X)).floor() as usize)
             .max(1);
+        let show_cloud_badge = !state.project_sync_active;
 
         for (idx, proj) in visible_projects.iter().enumerate() {
             let col = idx % cols;
@@ -3162,82 +3196,108 @@ fn show_projects_section(
             let thumb_rect = Rect::from_min_size(Pos2::new(card_x, card_y), Vec2::splat(CARD_W));
             let card_full_rect = Rect::from_min_size(
                 Pos2::new(card_x, card_y),
-                Vec2::new(CARD_W, CARD_W + 38.0),
+                Vec2::new(CARD_W, CARD_W + 34.0),
             );
             if card_full_rect.max.y < clip_rect.min.y || card_full_rect.min.y > clip_rect.max.y {
                 continue;
             }
             let is_renaming = state.renaming_project_id.as_deref() == Some(proj.draft_id.as_str());
-            let dots_rect = Rect::from_min_size(
-                Pos2::new(thumb_rect.max.x - 28.0, thumb_rect.min.y + 6.0),
-                Vec2::splat(22.0),
+            let more_rect = Rect::from_min_size(
+                Pos2::new(
+                    (thumb_rect.max.x - 4.0 - 18.0).round(),
+                    (thumb_rect.max.y - 4.0 - 18.0).round(),
+                ),
+                Vec2::splat(18.0),
             );
 
+            let ptr_pos = ui.input(|i| i.pointer.latest_pos());
+            let thumb_hovered = allow_card_interact
+                && !is_renaming
+                && ptr_pos.is_some_and(|p| thumb_rect.contains(p));
+
+            // Register `card_resp` BEFORE `more_resp` so `moreBtnBox` sits on top in egui's
+            // hit-test order (later widgets win pointer hit-testing in the same layer).
             let card_resp = ui.interact(
                 card_full_rect,
                 egui::Id::NULL.with(("home_proj_card", &proj.draft_id)),
-                if allow_item_interact && !is_renaming {
+                if allow_card_interact && !is_renaming {
                     Sense::click()
                 } else {
                     Sense::hover()
                 },
             );
-            let menu_open_for_card = state
-                .project_ctx_menu
-                .as_ref()
-                .is_some_and(|m| m.draft_id == proj.draft_id);
-            let ptr_pos = ui.input(|i| i.pointer.latest_pos());
-            let hovered = allow_item_interact
-                && (card_resp.hovered()
-                    || menu_open_for_card
-                    || ptr_pos.is_some_and(|p| card_full_rect.contains(p)));
+
+            let mut more_clicked = false;
+            let mut more_hovered = false;
+            if thumb_hovered {
+                let more_resp = ui.interact(
+                    more_rect,
+                    egui::Id::NULL.with(("home_proj_more_btn", &proj.draft_id)),
+                    Sense::click(),
+                );
+                more_hovered = more_resp.hovered();
+                if more_resp.clicked() || more_resp.secondary_clicked() {
+                    let pos = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or_else(|| Pos2::new(more_rect.max.x - 4.0, more_rect.max.y));
+                    open_ctx_menu = Some(HomeProjectContextMenu {
+                        draft_id: proj.draft_id.clone(),
+                        pos,
+                    });
+                    more_clicked = true;
+                }
+            }
 
             paint_project_cover_thumb(
                 ui,
                 thumb_rect,
-                8,
+                6,
                 proj,
                 &mut state.project_cover_textures,
             );
 
-            if hovered && !is_renaming {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                ui.painter().rect_stroke(
-                    thumb_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.5, Color32::from_rgb(0x00, 0xC1, 0xCD)),
-                    egui::StrokeKind::Inside,
+            if show_cloud_badge {
+                let cloud_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (thumb_rect.max.x - 8.0 - 18.0).round(),
+                        (thumb_rect.min.y + 8.0).round(),
+                    ),
+                    Vec2::splat(18.0),
                 );
-                let dots_resp = ui.interact(
-                    dots_rect,
-                    egui::Id::NULL.with(("home_proj_dots", &proj.draft_id)),
-                    Sense::click(),
+                ui.painter().image(
+                    sidebar_icons.draft_cloud.id(),
+                    cloud_rect.translate(Vec2::new(0.0, 0.5)),
+                    uv,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 56),
                 );
-                let dots_bg = if dots_resp.hovered() || menu_open_for_card {
-                    Color32::from_rgba_unmultiplied(0x28, 0x28, 0x2C, 235)
-                } else {
-                    Color32::from_rgba_unmultiplied(0x14, 0x14, 0x18, 200)
-                };
-                ui.painter().rect_filled(dots_rect, CornerRadius::same(4), dots_bg);
-                for dx in [-4.5_f32, 0.0, 4.5] {
-                    ui.painter().circle_filled(
-                        Pos2::new(dots_rect.center().x + dx, dots_rect.center().y),
-                        1.3,
-                        Color32::WHITE,
-                    );
-                }
-                if dots_resp.clicked() {
-                    open_ctx_menu = Some(HomeProjectContextMenu {
-                        draft_id: proj.draft_id.clone(),
-                        pos: Pos2::new(dots_rect.min.x, dots_rect.max.y + 4.0),
-                    });
-                }
+                ui.painter().image(
+                    sidebar_icons.draft_cloud.id(),
+                    cloud_rect,
+                    uv,
+                    Color32::WHITE,
+                );
             }
 
-            let title_y = (thumb_rect.max.y + 13.0).round();
+            if thumb_hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let more_bg = if more_hovered {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 178)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 128) // exact CapCut `LVColor.Alpha50B`
+                };
+                ui.painter().circle_filled(more_rect.center(), 9.0, more_bg);
+                ui.painter().image(
+                    sidebar_icons.draft_more_btn.id(),
+                    more_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+
+            let title_y = (thumb_rect.max.y + 11.0).round();
             if is_renaming {
                 let edit_rect = Rect::from_min_size(
-                    Pos2::new(card_x, (thumb_rect.max.y + 4.0).round()),
+                    Pos2::new(card_x, (thumb_rect.max.y + 3.0).round()),
                     Vec2::new(CARD_W, 20.0),
                 );
                 paint_inline_project_rename(
@@ -3250,13 +3310,13 @@ fn show_projects_section(
                     &mut cancel_rename,
                 );
             } else {
-                let disp_title = fit_home_ellipsis(
+                let disp_title = fit_home_middle_ellipsis(
                     ui,
                     cleartype_text,
                     &proj.draft_name,
                     12.0,
-                    CtWeight::Medium,
-                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xE0, 0xE0, 0xE0),
                     page_bg,
                     CARD_W,
                 );
@@ -3265,29 +3325,29 @@ fn show_projects_section(
                     Pos2::new(card_x, title_y),
                     &disp_title,
                     12.0,
-                    CtWeight::Medium,
-                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xE0, 0xE0, 0xE0),
                     page_bg,
                 );
             }
 
-            let sub_y = (thumb_rect.max.y + 29.0).round();
+            let sub_y = (thumb_rect.max.y + 25.0).round();
             let sub_text = proj.card_subtitle();
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(card_x, sub_y),
                 &sub_text,
-                10.5,
+                11.0,
                 CtWeight::Regular,
                 Color32::from_rgb(0x8E, 0x8E, 0x94),
                 page_bg,
             );
 
-            if !is_renaming && allow_item_interact {
-                let clicked_dots = open_ctx_menu
-                    .as_ref()
-                    .is_some_and(|m| m.draft_id == proj.draft_id);
-                if card_resp.clicked() && !clicked_dots {
+            if !is_renaming && allow_card_interact && !more_clicked {
+                let click_in_thumb = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .is_some_and(|p| thumb_rect.contains(p) && !more_rect.contains(p));
+                if card_resp.clicked() && click_in_thumb {
                     open_project_id = Some(proj.draft_id.clone());
                 } else if card_resp.secondary_clicked() {
                     let pos = ui
@@ -3314,16 +3374,18 @@ fn show_projects_section(
         state.rename_project_focus_req = false;
     }
 
+    let opened_ctx_this_frame = open_ctx_menu.is_some();
     if let Some(menu) = open_ctx_menu {
         state.project_ctx_menu = Some(menu);
         state.project_view_menu_open = false;
     }
 
-    // Floating CapCut `#303030` `r=8` context menu (`Open`, `Rename`, `Duplicate`, `Move to Trash`).
+    // Exact CapCut `10.1.0.4336` `HomePageDraftMenu.qml` (`LVMenu` `#303030`, `r=8`, `w=137`, `h=141`):
+    // `Upload`, `Rename`, `1px #404040` divider, `Duplicate`, `Delete` + right-aligned `D.svg` shortcut.
     if let Some(ctx_menu) = state.project_ctx_menu.clone() {
         let screen = ui.ctx().content_rect();
-        let menu_w = 148.0;
-        let menu_h = 126.0;
+        let menu_w = 137.0;
+        let menu_h = 141.0;
         let pop_pos = Pos2::new(
             ctx_menu
                 .pos
@@ -3338,7 +3400,16 @@ fn show_projects_section(
         );
         let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(menu_w, menu_h));
         let mut close_ctx = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut chosen_action: Option<&'static str> = None;
+        let mut chosen_action: Option<HomeDraftMenuAction> = if ui.input(|i| {
+            i.key_pressed(egui::Key::D)
+                || i.key_pressed(egui::Key::Delete)
+                || i.key_pressed(egui::Key::Backspace)
+        }) {
+            close_ctx = true;
+            Some(HomeDraftMenuAction::Delete)
+        } else {
+            None
+        };
 
         egui::Area::new(egui::Id::NULL.with("home_project_context_menu"))
             .order(egui::Order::Foreground)
@@ -3347,73 +3418,92 @@ fn show_projects_section(
             .show(ui.ctx(), |ui| {
                 let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
                 let painter = ui.painter();
+                // Soft CapCut `LVMenu` `DropShadow` (`Alpha50B`)
                 painter.rect_filled(
-                    rect.translate(Vec2::new(0.0, 3.0)).expand(2.0),
+                    rect.translate(Vec2::new(0.0, 5.0)).expand(3.0),
                     CornerRadius::same(10),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 52),
+                );
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 2.0)).expand(1.5),
+                    CornerRadius::same(9),
                     Color32::from_rgba_unmultiplied(0, 0, 0, 72),
                 );
-                let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30); // `LVColor.Fill_Background_Level4`
                 painter.rect(
                     rect,
                     CornerRadius::same(8),
                     menu_bg,
-                    Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                    Stroke::new(1.0, Color32::from_rgb(0x1E, 0x1E, 0x20)), // `LVColor.Line_Level0`
                     egui::StrokeKind::Inside,
                 );
-                let mut y = rect.min.y + 4.0;
-                for &(key, label, is_danger, divider_before) in &[
-                    ("open", "Open", false, false),
-                    ("rename", "Rename", false, false),
-                    ("duplicate", "Duplicate", false, false),
-                    ("trash", "Move to Trash", true, true),
-                ] {
-                    if divider_before {
-                        painter.rect_filled(
+                painter.rect_stroke(
+                    rect.shrink(1.0),
+                    CornerRadius::same(7),
+                    Stroke::new(1.0, Color32::from_rgb(0x3B, 0x3B, 0x3E)), // `LVColor.Line_Level3`
+                    egui::StrokeKind::Inside,
+                );
+
+                let mut y = rect.min.y + 4.0; // `contentPadding (6) - menuSpacing/2 (2) = 4`
+                for item in HOME_DRAFT_MENU_ITEMS {
+                    if item.divider_before {
+                        paint_crisp_rect(
+                            painter,
                             Rect::from_min_size(
-                                Pos2::new(rect.min.x + 8.0, (y + 2.0).round()),
-                                Vec2::new(rect.width() - 16.0, 1.0),
+                                Pos2::new((rect.min.x + 6.0).round(), (y + 2.0).round()),
+                                Vec2::new(rect.width() - 12.0, 1.0),
                             ),
-                            CornerRadius::ZERO,
-                            Color32::from_rgb(0x40, 0x40, 0x44),
+                            Color32::from_rgb(0x40, 0x40, 0x40), // `LVColor.White0A` over `#303030`
                         );
-                        y += 6.0;
+                        y += 5.0; // `LVMenuSeparator`: `menuSpacing (4) + separatorLineHeight (1)`
                     }
                     let row = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 4.0, y),
-                        Vec2::new(rect.width() - 8.0, 28.0),
+                        Pos2::new(rect.min.x + 6.0, y),
+                        Vec2::new(rect.width() - 12.0, 32.0), // exact `menuItemHeight: 32`
                     );
                     let resp = ui.interact(
                         row,
-                        egui::Id::NULL.with(("home_proj_ctx_item", key)),
+                        egui::Id::NULL.with(("home_proj_ctx_item", item.key)),
                         Sense::click(),
                     );
                     let rbg = if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        let hb = Color32::from_rgb(0x44, 0x44, 0x48);
-                        painter.rect_filled(row, CornerRadius::same(4), hb);
+                        let hover_pill = row.shrink2(Vec2::new(0.0, 2.0)); // `menuSpacing / 2`
+                        let hb = Color32::from_rgb(0x42, 0x42, 0x46); // `Alpha8W_White_008` over `#303030`
+                        painter.rect_filled(hover_pill, CornerRadius::same(4), hb);
                         hb
                     } else {
                         menu_bg
                     };
-                    let fg = if is_danger && resp.hovered() {
-                        Color32::from_rgb(0xFF, 0x9A, 0x92)
-                    } else {
-                        Color32::from_rgb(0xFA, 0xFA, 0xFA)
-                    };
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new((row.min.x + 10.0).round(), row.center().y.round()),
-                        label,
+                        Pos2::new((rect.min.x + 14.0).round(), row.center().y.round()),
+                        item.label,
                         11.5,
-                        CtWeight::Regular,
-                        fg,
+                        CtWeight::SemiBold, // `LVFont.ButtonSemibold11`
+                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
                         rbg,
                     );
+                    if item.has_shortcut_d {
+                        let d_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 14.0 - 22.0).round(),
+                                (row.center().y - 13.0).round(),
+                            ),
+                            Vec2::new(22.0, 26.0), // exact `VEShortcutToolTipMenuItem` `height: 26`
+                        );
+                        painter.image(
+                            sidebar_icons.shortcut_key_d.id(),
+                            d_rect,
+                            uv,
+                            Color32::WHITE,
+                        );
+                    }
                     if resp.clicked() {
-                        chosen_action = Some(key);
+                        chosen_action = Some(item.action);
                         close_ctx = true;
                     }
-                    y += 28.0;
+                    y += 32.0;
                 }
             });
 
@@ -3427,8 +3517,10 @@ fn show_projects_section(
             let root = state.projects_root.clone();
             let now = ui.input(|i| i.time);
             match act {
-                "open" => open_project_id = Some(ctx_menu.draft_id.clone()),
-                "rename" => {
+                HomeDraftMenuAction::Upload => {
+                    state.show_toast("Project saved locally", now);
+                }
+                HomeDraftMenuAction::Rename => {
                     if let Some(p) = state
                         .saved_projects
                         .iter()
@@ -3439,22 +3531,21 @@ fn show_projects_section(
                         state.rename_project_focus_req = true;
                     }
                 }
-                "duplicate" => {
+                HomeDraftMenuAction::Duplicate => {
                     if timeline::duplicate_saved_project(&root, &ctx_menu.draft_id).is_ok() {
                         state.refresh_projects(&root);
                         state.show_toast("Project duplicated", now);
                     }
                 }
-                "trash" => {
+                HomeDraftMenuAction::Delete => {
                     if timeline::move_project_to_trash(&root, &ctx_menu.draft_id).is_ok() {
                         state.refresh_projects(&root);
                         state.show_toast("Moved to Trash", now);
                     }
                 }
-                _ => {}
             }
         }
-        if close_ctx || clicked_out {
+        if close_ctx || (!opened_ctx_this_frame && clicked_out) {
             state.project_ctx_menu = None;
         }
     }
@@ -3610,7 +3701,69 @@ fn paint_project_cover_thumb(
     }
 }
 
-fn fit_home_ellipsis(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeDraftMenuAction {
+    Upload,
+    Rename,
+    Duplicate,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HomeDraftMenuItemSpec {
+    key: &'static str,
+    label: &'static str,
+    action: HomeDraftMenuAction,
+    has_shortcut_d: bool,
+    divider_before: bool,
+}
+
+/// Exact CapCut `10.1.0.4336` `HomePageDraftMenu.qml` item list (4 rows + 1 divider between `Rename` & `Duplicate`).
+const HOME_DRAFT_MENU_ITEMS: [HomeDraftMenuItemSpec; 4] = [
+    HomeDraftMenuItemSpec {
+        key: "upload",
+        label: "Upload",
+        action: HomeDraftMenuAction::Upload,
+        has_shortcut_d: false,
+        divider_before: false,
+    },
+    HomeDraftMenuItemSpec {
+        key: "rename",
+        label: "Rename",
+        action: HomeDraftMenuAction::Rename,
+        has_shortcut_d: false,
+        divider_before: false,
+    },
+    HomeDraftMenuItemSpec {
+        key: "duplicate",
+        label: "Duplicate",
+        action: HomeDraftMenuAction::Duplicate,
+        has_shortcut_d: false,
+        divider_before: true,
+    },
+    HomeDraftMenuItemSpec {
+        key: "delete",
+        label: "Delete",
+        action: HomeDraftMenuAction::Delete,
+        has_shortcut_d: true,
+        divider_before: false,
+    },
+];
+
+/// Sanitizes inline project rename input to match CapCut `HomePageDraftBoxItem.qml` (`onTextChanged`):
+/// strips leading `.` characters, removes illegal filesystem characters (`\/:*?"<>|\r\n`), and
+/// enforces the 50-character `maxDraftNameCount` limit.
+fn sanitize_project_name_input(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n'))
+        .collect();
+    let no_leading_dots = stripped.trim_start_matches('.');
+    no_leading_dots.chars().take(50).collect()
+}
+
+/// CapCut `Text.ElideMiddle` helper (`HomePageDraftBoxItem.qml` `elide: Text.ElideMiddle`).
+fn fit_home_middle_ellipsis(
     ui: &egui::Ui,
     ct: &mut ClearTypeTextCache,
     text: &str,
@@ -3623,15 +3776,41 @@ fn fit_home_ellipsis(
     if ct.measure_width(ui, text, size, weight, fg, bg) <= max_w {
         return text.to_owned();
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let cand = format!("{}...", chars.iter().collect::<String>());
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 3 {
+        return "...".to_owned();
+    }
+    let mut keep = chars.len() - 1;
+    while keep >= 2 {
+        let left_len = keep.div_ceil(2);
+        let right_len = keep - left_len;
+        let mut cand = String::with_capacity(text.len());
+        for &c in &chars[..left_len] {
+            cand.push(c);
+        }
+        cand.push_str("...");
+        for &c in &chars[chars.len() - right_len..] {
+            cand.push(c);
+        }
         if ct.measure_width(ui, &cand, size, weight, fg, bg) <= max_w {
             return cand;
         }
+        keep -= 1;
     }
     "...".to_owned()
+}
+
+fn fit_home_ellipsis(
+    ui: &egui::Ui,
+    ct: &mut ClearTypeTextCache,
+    text: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> String {
+    fit_home_middle_ellipsis(ui, ct, text, size, weight, fg, bg, max_w)
 }
 
 fn paint_inline_project_rename(
@@ -3643,11 +3822,13 @@ fn paint_inline_project_rename(
     commit_rename: &mut Option<(String, String)>,
     cancel_rename: &mut bool,
 ) {
+    // Exact CapCut `HomePageDraftBoxItem.qml` `projTitle`: `height: 20, radius: 3`,
+    // `Fill_Background_Level3` (`#2B2B2E`), cyan `#00C1CD` caret, auto-select-all on trigger.
     ui.painter().rect(
         edit_rect,
-        CornerRadius::same(4),
-        Color32::from_rgb(0x1F, 0x1F, 0x24),
-        Stroke::new(1.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
+        CornerRadius::same(3),
+        Color32::from_rgb(0x2B, 0x2B, 0x2E),
+        Stroke::new(1.0, Color32::from_rgb(0x4A, 0x4A, 0x50)),
         egui::StrokeKind::Inside,
     );
     let inner = edit_rect.shrink2(Vec2::new(4.0, 2.0));
@@ -3655,23 +3836,33 @@ fn paint_inline_project_rename(
     {
         let vis = &mut child.style_mut().visuals;
         vis.extreme_bg_color = Color32::TRANSPARENT;
-        vis.selection.bg_fill = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 84);
+        vis.selection.bg_fill = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 96);
         vis.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        vis.text_cursor.stroke = Stroke::new(1.2, Color32::WHITE);
+        vis.text_cursor.stroke = Stroke::new(1.6, Color32::from_rgb(0x00, 0xC1, 0xCD));
     }
     let te_id = egui::Id::NULL.with(("home_proj_rename_edit", draft_id));
-    let resp = child.add(
-        egui::TextEdit::singleline(draft)
-            .id(te_id)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .desired_width(inner.width())
-            .char_limit(120)
-            .font(FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())))
-            .text_color(Color32::WHITE),
-    );
+    let output = egui::TextEdit::singleline(draft)
+        .id(te_id)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .desired_width(inner.width())
+        .char_limit(50)
+        .font(FontId::new(12.0, FontFamily::Name(BODY_FONT_FAMILY.into())))
+        .text_color(Color32::from_rgb(0xE0, 0xE0, 0xE0))
+        .show(&mut child);
+    let sanitized = sanitize_project_name_input(draft);
+    if sanitized != *draft {
+        *draft = sanitized;
+    }
     if *focus_req {
-        resp.request_focus();
+        output.response.request_focus();
+        let mut state = output.state;
+        let len = draft.chars().count();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(len),
+        )));
+        state.store(child.ctx(), output.response.id);
         *focus_req = false;
     }
     let commit = ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -3681,8 +3872,9 @@ fn paint_inline_project_rename(
                 .is_some_and(|p| !edit_rect.contains(p)));
     let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if commit {
-        if !draft.trim().is_empty() {
-            *commit_rename = Some((draft_id.to_owned(), draft.trim().to_owned()));
+        let trimmed = sanitize_project_name_input(draft).trim().to_owned();
+        if !trimmed.is_empty() {
+            *commit_rename = Some((draft_id.to_owned(), trimmed));
         } else {
             *cancel_rename = true;
         }
@@ -5416,5 +5608,141 @@ mod tests {
             "hover={hover_in:?} should brighten visibly over idle={idle_in:?}");
         let ratio = idle_in.b() as f32 / hover_in.b() as f32;
         assert!((ratio - 0.898).abs() < 0.015, "expected ~0.898 Alpha10B ratio, got {ratio}");
+    }
+
+    #[test]
+    fn home_draft_context_menu_matches_capcut_10_1_items_and_divider() {
+        let labels: Vec<&str> = HOME_DRAFT_MENU_ITEMS.iter().map(|i| i.label).collect();
+        assert_eq!(labels, vec!["Upload", "Rename", "Duplicate", "Delete"]);
+        let dividers: Vec<bool> = HOME_DRAFT_MENU_ITEMS
+            .iter()
+            .map(|i| i.divider_before)
+            .collect();
+        assert_eq!(dividers, vec![false, false, true, false]);
+        let shortcuts: Vec<bool> = HOME_DRAFT_MENU_ITEMS
+            .iter()
+            .map(|i| i.has_shortcut_d)
+            .collect();
+        assert_eq!(shortcuts, vec![false, false, false, true]);
+    }
+
+    #[test]
+    fn sanitize_project_name_matches_capcut_qml_rules() {
+        assert_eq!(sanitize_project_name_input("...1229(1)"), "1229(1)");
+        assert_eq!(sanitize_project_name_input("a/b\\c:d*e?f\"g<h>i|j\nk"), "abcdefghijk");
+        let long = "a".repeat(80);
+        assert_eq!(sanitize_project_name_input(&long).chars().count(), 50);
+    }
+
+    #[test]
+    fn home_card_more_button_and_d_shortcut_move_project_to_trash() {
+        let tmp = std::env::temp_dir().join(format!(
+            "alur_home_card_menu_test_{}",
+            timeline::now_unix_us()
+        ));
+        let root = tmp.to_string_lossy().into_owned();
+        let mut ws = timeline::EditorWorkspaceState::new_project("1229(1)", &root);
+        ws.draft_id = "draft_test_1".to_owned();
+        timeline::save_project_atomic(&mut ws).expect("save test project");
+
+        let ctx = egui::Context::default();
+        let mut account = AccountSummary::default();
+        let mut active_nav = SidebarNavItem::Home;
+        let mut more_tools_expanded = true;
+        let mut spaces_expanded = true;
+        let mut promo_slide = 0usize;
+        let mut home_state = HomeWorkspaceState::default();
+        home_state.refresh_projects(&root);
+        assert_eq!(home_state.saved_projects.len(), 1);
+        assert!(home_state.trashed_projects.is_empty());
+
+        let suite_textures = SuiteTextures::default();
+        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
+        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
+
+        let mut run_frame =
+            |hs: &mut HomeWorkspaceState, events: Vec<egui::Event>, time: f64| -> HomeAction {
+                let mut act = HomeAction::None;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
+                        act = show_workspace(
+                            ui,
+                            &mut account,
+                            &mut active_nav,
+                            &mut more_tools_expanded,
+                            &mut spaces_expanded,
+                            &mut promo_slide,
+                            hs,
+                            &suite_textures,
+                            &mut sidebar_icons,
+                            &mut cleartype_text,
+                            None,
+                        );
+                    });
+                });
+                out.textures_delta.clear();
+                act
+            };
+
+        // Card 0 cover rect sits at:
+        // left = 240, top = 44 + 180 + 42 = 266, size = 124×124 -> (240..364, 266..390).
+        // Bottom-right `moreBtnBox` (`18×18`, margins 4): x = 342..360, y = 368..386 -> center (351, 377).
+        let more_pt = Pos2::new(351.0, 377.0);
+        let a0 = run_frame(&mut home_state, vec![egui::Event::PointerMoved(more_pt)], 0.10);
+        assert_eq!(a0, HomeAction::None);
+        let a1 = run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: more_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.12,
+        );
+        assert_eq!(a1, HomeAction::None);
+        let a2 = run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: more_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.14,
+        );
+        // Clicking `...` must open context menu and NOT open the project!
+        assert_eq!(a2, HomeAction::None);
+        assert!(
+            home_state.project_ctx_menu.as_ref().is_some_and(|m| m.draft_id == "draft_test_1"),
+            "clicking bottom-right moreBtnBox must open HomePageDraftMenu"
+        );
+
+        // Pressing `D` while context menu is open triggers Delete -> moves project to Trash.
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.20,
+        );
+        assert!(home_state.project_ctx_menu.is_none());
+        assert!(home_state.saved_projects.is_empty());
+        assert_eq!(home_state.trashed_projects.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
