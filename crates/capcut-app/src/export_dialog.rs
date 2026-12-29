@@ -2002,13 +2002,7 @@ pub fn build_timeline_export_snapshot_for_clips(
     let mut entries: Vec<(ExportClipItem, ExportClipBasicFx)> = Vec::new();
     let mut min_start = f64::INFINITY;
     let mut max_end = 0.0_f64;
-    let fx_cache_dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("VideoBasic");
+    let fx_cache_dir = crate::editor::video_basic_workers::video_basic_cache_dir();
     for clip in &state.timeline_clips {
         if let Some(allowed) = filter_clip_ids
             && !allowed.contains(&clip.id)
@@ -3736,7 +3730,9 @@ fn start_export_job(
         stage_label: "Exporting".to_owned(),
     };
 
+    let cache_scope = crate::editor::active_project_cache_scope();
     std::thread::spawn(move || {
+        crate::editor::pin_worker_thread_cache_scope(&cache_scope);
         let out_dir = if settings.export_with_dir() {
             PathBuf::from(&settings.export_dir).join(clean_export_title_on_blur(&settings.title))
         } else {

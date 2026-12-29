@@ -68,16 +68,10 @@ pub(crate) enum AudioTranslatorAsyncEvent {
     },
 }
 
-/// Content-addressed on-disk cache directory for `Audio translator` dubbed WAV clips.
+/// Per-project content-addressed on-disk cache directory for `Audio translator` dubbed WAV clips.
 #[must_use]
 pub(crate) fn audio_translator_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("AudioTranslator")
+    super::project_cache_subdir("AudioTranslator")
 }
 
 /// Deterministic cached dubbed 48 kHz stereo PCM WAV path for a translation signature.
@@ -1419,9 +1413,11 @@ pub(super) fn start_audio_translator_for_selected_clips(
             .insert(clip_id, (sig, Arc::clone(&cancel)));
         ui_state.audio_translator_progress.insert(clip_id, 0.5);
 
+        let cache_scope = super::active_project_cache_scope();
         let tx_job = tx.clone();
         let ctx_job = ctx.clone();
         std::thread::spawn(move || {
+            super::pin_worker_thread_cache_scope(&cache_scope);
             let mut last_pct = 0.0_f32;
             let res = render_audio_translation_with_progress(
                 &src_path,

@@ -66,16 +66,11 @@ pub struct AutoRemovalMaskMeta {
     pub src_len: u64,
 }
 
-/// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Matting`.
+/// Resolves the active project's isolated `Matting` cache folder
+/// (`%LOCALAPPDATA%\AlurStudio\User Data\Cache\Projects\<draft_id>\Matting`).
 #[must_use]
 pub fn auto_removal_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("Matting")
+    super::project_cache_subdir("Matting")
 }
 
 /// Resolves the content-addressed cache path `rmbg_<sig>.mp4` / `rmbg_<sig>.png`.

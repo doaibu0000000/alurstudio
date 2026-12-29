@@ -47,16 +47,10 @@ pub(crate) enum EnhanceVoiceAsyncEvent {
     },
 }
 
-/// Content-addressed on-disk cache directory for enhanced voice WAV clips.
+/// Per-project content-addressed on-disk cache directory for enhanced voice WAV clips.
 #[must_use]
 pub(crate) fn enhance_voice_cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("AlurStudio")
-        .join("User Data")
-        .join("Cache")
-        .join("EnhanceVoice")
+    super::project_cache_subdir("EnhanceVoice")
 }
 
 /// Deterministic cached WAV path for an `Enhance voice` signature.
@@ -371,9 +365,11 @@ pub(super) fn sync_and_poll_enhance_voice(
                 ui_state.enhance_voice_progress.insert(clip_id, 0.0);
                 let out_wav = enhance_voice_cache_path(sig);
                 let (vocal_stem, bg_stem) = enhance_voice_stem_paths(stem_sig);
+                let cache_scope = super::active_project_cache_scope();
                 let tx_job = tx.clone();
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
+                    super::pin_worker_thread_cache_scope(&cache_scope);
                     let res = if is_valid_cached_wav(&out_wav) {
                         Ok(out_wav.clone())
                     } else {

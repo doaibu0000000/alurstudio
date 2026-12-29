@@ -36230,3 +36230,179 @@ fn capcut_10_1_deleting_processing_clip_cancels_all_tasks_and_restores_player_he
         "After deleting processing clip, Player header must immediately show Player-Timeline 01"
     );
 }
+
+#[test]
+fn capcut_10_1_new_project_isolates_all_feature_caches_and_reopen_reuses_same_draft() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "alur_per_proj_iso_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let media_path = tmp_dir.join("shared_clip_source.mp4");
+    std::fs::write(&media_path, vec![0xABu8; 2048]).expect("write synthetic media file");
+    let media_path_str = media_path.to_string_lossy().replace('\\', "/");
+
+    let build_project = |name: &str| {
+        let mut st = EditorWorkspaceState::new_project(name, "C:/Drafts");
+        let mid = st.add_imported_media(
+            media_path_str.clone(),
+            "shared_clip_source.mp4".to_owned(),
+            MediaAssetKind::Video,
+            12.0,
+            1920,
+            1080,
+            30.0,
+            "20:30:00".to_owned(),
+        );
+        let cid = st
+            .add_media_to_timeline(mid, 0.0, 1.0, "20:30:01".to_owned())
+            .expect("timeline clip");
+        st.select_single_timeline_clip(cid);
+        (st, cid)
+    };
+
+    // 1. Project A computes & caches video/matting/audio artifacts for `shared_clip_source.mp4`.
+    let (mut st_a, cid_a) = build_project("1229(20)");
+    set_active_project_cache_scope(&st_a.draft_id);
+    let _ = st_a.set_enhance_quality_level(capcut_core::editor::VideoEnhanceQualityLevel::Uhd);
+    assert!(st_a.set_enhance_quality_enabled(true));
+
+    let clip_a = st_a.timeline_clips.iter().find(|c| c.id == cid_a).unwrap().clone();
+    let asset_a = st_a.media_by_id(clip_a.media_id).unwrap().clone();
+    let eq_sig = clip_a.enhance_quality_signature(&asset_a.path);
+    let motion_sig = clip_a.stabilize_motion_signature(&asset_a.path);
+    let rmbg_sig = clip_a.auto_removal_signature(&asset_a.path, ::timeline::AutoRemovalStrokeStyle::default());
+    let ev_sig = clip_a.enhance_voice_signature(&asset_a.path);
+    let iso_stem_sig = clip_a.isolate_voice_stem_signature(&asset_a.path);
+    let rn_sig = clip_a.reduce_noise_signature(&asset_a.path);
+    let at_sig = 0xDEAD_BEEF_1234_5678u64;
+
+    let eq_a = enhance_quality_cache_path(eq_sig, false);
+    let trf_a = stabilize_trf_cache_path(motion_sig);
+    let rmbg_a = auto_removal_engine::auto_removal_cache_path(rmbg_sig, false);
+    let ev_a = enhance_voice_worker::enhance_voice_cache_path(ev_sig);
+    let iso_a = isolate_voice_worker::isolate_voice_mode_cache_path(iso_stem_sig, true);
+    let rn_a = reduce_noise_worker::reduce_noise_cache_path(rn_sig);
+    let at_a = audio_translator_worker::audio_translator_cache_path(at_sig);
+    let render_a = prerender_cache_dir();
+
+    for p in [&eq_a, &trf_a, &rmbg_a, &ev_a, &iso_a, &rn_a, &at_a] {
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("create project A cache dir");
+        }
+        std::fs::write(p, vec![0xCDu8; 512]).expect("write project A cache artifact");
+    }
+
+    let mut ui_a = EditorUiState::default();
+    assert_eq!(
+        resolve_clip_effective_video_path(&clip_a, &asset_a, &ui_a),
+        eq_a.to_string_lossy(),
+        "Project A must resolve its own cached Enhance quality output"
+    );
+    let exp_a = crate::export_dialog::build_timeline_export_snapshot(&st_a);
+    assert_eq!(exp_a.clips.len(), 1);
+    assert_eq!(exp_a.clips[0].path, eq_a);
+
+    // Leaving Project A (`Back to home page` / `+ Create project`) cancels all active workers.
+    let active_enh_flag = Arc::new(AtomicBool::new(false));
+    let active_ev_flag = Arc::new(AtomicBool::new(false));
+    ui_a.enhance_quality_cancel_flags.insert(cid_a, Arc::clone(&active_enh_flag));
+    ui_a.enhance_voice_in_flight.insert(cid_a, (ev_sig, Arc::clone(&active_ev_flag)));
+    cancel_all_project_workers(&mut ui_a);
+    assert!(active_enh_flag.load(Ordering::Relaxed));
+    assert!(active_ev_flag.load(Ordering::Relaxed));
+    assert!(ui_a.enhance_quality_cancel_flags.is_empty());
+    assert!(ui_a.enhance_voice_in_flight.is_empty());
+
+    // 2. Create brand-new Project B (`+ Create project`) importing the EXACT SAME video file:
+    //    every feature cache path is isolated under Project B's `draft_id` and starts completely empty!
+    let (mut st_b, cid_b) = build_project("1229(21)");
+    assert_ne!(st_a.draft_id, st_b.draft_id);
+    set_active_project_cache_scope(&st_b.draft_id);
+    let _ = st_b.set_enhance_quality_level(capcut_core::editor::VideoEnhanceQualityLevel::Uhd);
+    assert!(st_b.set_enhance_quality_enabled(true));
+
+    let eq_b = enhance_quality_cache_path(eq_sig, false);
+    let trf_b = stabilize_trf_cache_path(motion_sig);
+    let rmbg_b = auto_removal_engine::auto_removal_cache_path(rmbg_sig, false);
+    let ev_b = enhance_voice_worker::enhance_voice_cache_path(ev_sig);
+    let iso_b = isolate_voice_worker::isolate_voice_mode_cache_path(iso_stem_sig, true);
+    let rn_b = reduce_noise_worker::reduce_noise_cache_path(rn_sig);
+    let at_b = audio_translator_worker::audio_translator_cache_path(at_sig);
+    let render_b = prerender_cache_dir();
+
+    assert_ne!(eq_a, eq_b);
+    assert_ne!(trf_a, trf_b);
+    assert_ne!(rmbg_a, rmbg_b);
+    assert_ne!(ev_a, ev_b);
+    assert_ne!(iso_a, iso_b);
+    assert_ne!(rn_a, rn_b);
+    assert_ne!(at_a, at_b);
+    assert_ne!(render_a, render_b);
+    for p in [&eq_b, &trf_b, &rmbg_b, &ev_b, &iso_b, &rn_b, &at_b] {
+        assert!(!p.exists(), "New project cache must start empty: {}", p.display());
+    }
+
+    let clip_b = st_b.timeline_clips.iter().find(|c| c.id == cid_b).unwrap().clone();
+    let asset_b = st_b.media_by_id(clip_b.media_id).unwrap().clone();
+    let mut ui_b = EditorUiState::default();
+    assert_eq!(
+        resolve_clip_effective_video_path(&clip_b, &asset_b, &ui_b),
+        asset_b.path,
+        "New project must NOT reuse Project A's Enhance quality cache"
+    );
+    let exp_b = crate::export_dialog::build_timeline_export_snapshot(&st_b);
+    assert_eq!(exp_b.clips[0].path, std::path::PathBuf::from(&asset_b.path));
+
+    // Triggering Enhance quality in Project B starts fresh (`Waiting` / 0%) instead of instant `"Enhance quality applied"`.
+    let ctx = egui::Context::default();
+    trigger_enhance_quality_for_clip(&clip_b, &asset_b, &mut ui_b, &ctx, 10.0);
+    assert_eq!(
+        ui_b.enhance_quality_progress.get(&cid_b).copied(),
+        Some(::timeline::EnhanceQualityPhase::Waiting),
+        "New project Enhance quality must start fresh from Waiting / 0%"
+    );
+    assert!(
+        ui_b.timeline_toast.is_none(),
+        "New project must NOT immediately toast Enhance quality applied from another project's cache"
+    );
+    assert!(ui_b.enhance_quality_in_flight.contains(&(cid_b, eq_sig)));
+    cancel_all_project_workers(&mut ui_b);
+
+    // 3. Verify pinned worker thread isolation: a worker pinned to Project A still resolves
+    //    Project A's cache dir without mutating the main thread's active Project B scope.
+    let scope_a = sanitize_cache_scope_id(&st_a.draft_id);
+    let scope_b = sanitize_cache_scope_id(&st_b.draft_id);
+    let worker_eq = std::thread::spawn(move || {
+        pin_worker_thread_cache_scope(&scope_a);
+        enhance_quality_cache_path(eq_sig, false)
+    })
+    .join()
+    .expect("worker thread join");
+    assert_eq!(worker_eq, eq_a);
+    assert_eq!(active_project_cache_scope(), scope_b);
+
+    // 4. Reopening saved Project A (`draft_id = A`) immediately reuses Project A's own cache!
+    set_active_project_cache_scope(&st_a.draft_id);
+    let mut ui_a_reopen = EditorUiState::default();
+    trigger_enhance_quality_for_clip(&clip_a, &asset_a, &mut ui_a_reopen, &ctx, 20.0);
+    assert_eq!(ui_a_reopen.enhance_quality_cache.get(&eq_sig), Some(&eq_a));
+    assert!(
+        ui_a_reopen.enhance_quality_in_flight.is_empty(),
+        "Reopening saved Project A must reuse Project A's cached artifact with zero re-encoding"
+    );
+
+    // 5. Permanently deleting Project A removes ONLY Project A's cache dir.
+    if let Some(parent) = eq_b.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::write(&eq_b, b"proj_b_marker");
+    }
+    delete_project_cache_dir(&st_a.draft_id);
+    assert!(!project_cache_dir_for(&st_a.draft_id).exists());
+    assert!(eq_b.is_file(), "Deleting Project A must not affect Project B's cache");
+
+    delete_project_cache_dir(&st_b.draft_id);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

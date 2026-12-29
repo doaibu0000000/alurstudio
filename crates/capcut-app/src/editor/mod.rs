@@ -106,7 +106,7 @@ mod timeline_toolbar;
 mod titlebar;
 mod transitions_panel_ui;
 mod video_basic_render;
-mod video_basic_workers;
+pub(crate) mod video_basic_workers;
 #[cfg(test)]
 mod tests;
 
@@ -129,6 +129,294 @@ pub enum EditorCommand {
     BackToHome,
     NewProject,
     Quit,
+}
+
+// ============================================================================
+// CapCut 10.1.0.4336 Per-Project (`draft_id`) Cache Scope Isolation
+// ============================================================================
+//
+// CapCut Desktop `10.1.0.4336` (`VECreator.dll`) isolates every generated algorithm artifact
+// per draft (`<draft>/Resources/videoAlg/`, `<draft>/Resources/audioAlg/`, `<draft>/matting/`,
+// and per-draft keyed `Cache/stable/`). Every `+ Create project` / `Ctrl+N` gets a fresh
+// `draft_id` with an empty cache directory so `Enhance quality`, `Stabilize`, `Auto removal`,
+// `Custom removal`, `VideoFx`, `Enhance voice`, `Isolate voice`, `Reduce noise`,
+// `Audio translator`, `Auto captions`, `Split scenes`, and `Render` start from 0% even for the
+// exact same source media, while reopening the same saved project reuses its own saved cache.
+
+/// Sanitizes a `draft_id` into a safe single path segment for `Cache/Projects/<draft_id>/`.
+#[must_use]
+pub(crate) fn sanitize_cache_scope_id(draft_id: &str) -> String {
+    let trimmed = draft_id.trim();
+    if trimmed.is_empty() {
+        return "default".to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len().min(96));
+    for ch in trimmed.chars() {
+        if out.len() >= 96 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.chars().all(|c| c == '_') {
+        "default".to_owned()
+    } else {
+        out
+    }
+}
+
+#[cfg(not(test))]
+fn active_project_cache_scope_lock() -> &'static std::sync::RwLock<String> {
+    static SCOPE: std::sync::OnceLock<std::sync::RwLock<String>> = std::sync::OnceLock::new();
+    SCOPE.get_or_init(|| std::sync::RwLock::new("default".to_owned()))
+}
+
+std::thread_local! {
+    /// Per-thread pinned cache scope for background worker threads so a cancelled worker from
+    /// an outgoing project can never read or overwrite the newly opened project's scope.
+    static PINNED_THREAD_CACHE_SCOPE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_PROJECT_CACHE_SCOPE: std::cell::RefCell<String> = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TEST_SCOPE: AtomicU64 = AtomicU64::new(1);
+        let seq = NEXT_TEST_SCOPE.fetch_add(1, Ordering::Relaxed);
+        std::cell::RefCell::new(format!("test_t_{}_{}", std::process::id(), seq))
+    };
+}
+
+/// Pins a spawned background worker thread to the exact project cache scope captured at spawn time.
+pub(crate) fn pin_worker_thread_cache_scope(scope: &str) {
+    let clean = sanitize_cache_scope_id(scope);
+    PINNED_THREAD_CACHE_SCOPE.with(|cell| {
+        *cell.borrow_mut() = Some(clean);
+    });
+}
+
+/// Switches the active per-project cache scope to `draft_id` on the UI thread.
+pub(crate) fn set_active_project_cache_scope(draft_id: &str) {
+    let clean = sanitize_cache_scope_id(draft_id);
+    #[cfg(not(test))]
+    {
+        if let Ok(mut guard) = active_project_cache_scope_lock().write()
+            && *guard != clean
+        {
+            *guard = clean;
+        }
+    }
+    #[cfg(test)]
+    {
+        TEST_PROJECT_CACHE_SCOPE.with(|cell| {
+            let mut cur = cell.borrow_mut();
+            if *cur != clean {
+                *cur = clean;
+            }
+        });
+    }
+}
+
+/// Returns the active sanitized per-project cache scope ID (honoring any worker thread pin first).
+#[must_use]
+pub(crate) fn active_project_cache_scope() -> String {
+    if let Some(pinned) = PINNED_THREAD_CACHE_SCOPE.with(|cell| cell.borrow().clone()) {
+        return pinned;
+    }
+    #[cfg(not(test))]
+    {
+        active_project_cache_scope_lock()
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "default".to_owned())
+    }
+    #[cfg(test)]
+    {
+        TEST_PROJECT_CACHE_SCOPE.with(|cell| cell.borrow().clone())
+    }
+}
+
+/// Resolves the root folder storing isolated per-project caches:
+/// `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Projects` (or temp dir in unit tests).
+#[must_use]
+pub(crate) fn project_cache_root_dir() -> std::path::PathBuf {
+    #[cfg(not(test))]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("AlurStudio")
+            .join("User Data")
+            .join("Cache")
+            .join("Projects")
+    }
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join("alurstudio_test_project_cache")
+    }
+}
+
+/// Resolves the root cache folder for one specific `draft_id`.
+#[must_use]
+pub(crate) fn project_cache_dir_for(draft_id: &str) -> std::path::PathBuf {
+    project_cache_root_dir().join(sanitize_cache_scope_id(draft_id))
+}
+
+/// Resolves `<project_cache_root>/<active_draft_id>/<subdir>`.
+#[must_use]
+pub(crate) fn project_cache_subdir(subdir: &str) -> std::path::PathBuf {
+    project_cache_root_dir()
+        .join(active_project_cache_scope())
+        .join(subdir)
+}
+
+/// Permanently deletes all cached algorithm artifacts for `draft_id` (invoked when permanently
+/// deleting a trashed project or emptying Trash) and evicts its in-memory ASR/scene entries.
+pub(crate) fn delete_project_cache_dir(draft_id: &str) {
+    let scope = sanitize_cache_scope_id(draft_id);
+    let dir = project_cache_dir_for(&scope);
+    if dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    auto_captions_engine::clear_asr_cache_for_scope(&scope);
+    onnx_shot_detect::clear_scene_cache_for_scope(&scope);
+}
+
+/// Non-blocking startup GC that removes:
+/// 1. Orphaned `Cache/Projects/<draft_id>` directories belonging to permanently deleted, expired-trash,
+///    or unsaved abandoned projects.
+/// 2. Legacy global algorithm cache folders (`VideoBasic`, `Matting`, `EnhanceVoice`,
+///    `IsolateVoice`, `ReduceNoise`, `AudioTranslator`, `Render`, and `asr/cache`) left over from
+///    versions prior to per-project isolation.
+#[cfg(not(test))]
+pub(crate) fn cleanup_stale_project_caches_on_startup(
+    projects_root: String,
+    active_draft_id: String,
+) {
+    let _ = std::thread::Builder::new()
+        .name("alur-proj-cache-gc".to_owned())
+        .spawn(move || {
+            let mut live_scopes: HashSet<String> = HashSet::new();
+            live_scopes.insert(sanitize_cache_scope_id(&active_draft_id));
+            for p in ::timeline::list_saved_projects(&projects_root) {
+                live_scopes.insert(sanitize_cache_scope_id(&p.draft_id));
+            }
+            for p in ::timeline::list_trashed_projects(&projects_root) {
+                live_scopes.insert(sanitize_cache_scope_id(&p.draft_id));
+            }
+
+            let root = project_cache_root_dir();
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if live_scopes.contains(&name) {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else if path.is_file() {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+
+            // Reclaim legacy pre-isolation global algorithm cache folders (keep ExtractAudio,
+            // TtsAudio, AiExtend, GeneratedAudio, ExportTemp, and downloaded ML models intact).
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let cache_root = base.join("AlurStudio").join("User Data").join("Cache");
+            for legacy in [
+                "VideoBasic",
+                "Matting",
+                "EnhanceVoice",
+                "IsolateVoice",
+                "ReduceNoise",
+                "AudioTranslator",
+                "Render",
+            ] {
+                let legacy_dir = cache_root.join(legacy);
+                if legacy_dir.is_dir() {
+                    let _ = std::fs::remove_dir_all(&legacy_dir);
+                }
+            }
+            let legacy_asr_cache = base.join("AlurStudio").join("asr").join("cache");
+            if legacy_asr_cache.is_dir() {
+                let _ = std::fs::remove_dir_all(&legacy_asr_cache);
+            }
+        });
+}
+
+/// Immediately cancels every active background worker and stops playback/pre-render belonging to
+/// the outgoing project (called on `Back to home page`, `+ Create project`, `Open saved project`,
+/// and app exit so zero orphan FFmpeg/ONNX workers keep running or writing stale files).
+pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
+    use std::sync::atomic::Ordering;
+
+    ui_state.stop_playback();
+    ui_state.export_dialog.cancel_and_close();
+    if let Some(job) = ui_state.auto_caption_job.take() {
+        job.cancel();
+    }
+    ui_state.auto_caption_pre_recognizer.cancel_and_clear();
+    if let Some(job) = ui_state.split_scenes_job.take() {
+        job.cancel();
+    }
+    if let Some(job) = ui_state.reverse_clip_job.take() {
+        job.cancel();
+    }
+    for (_, flag) in ui_state.stabilize_cancel_flags.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, flag) in ui_state.enhance_quality_cancel_flags.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, flag) in ui_state.auto_removal_cancel_flags.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, flag) in ui_state.custom_removal_cancel_flags.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, flag) in ui_state.video_fx_cancel_flags.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, (_, flag)) in ui_state.enhance_voice_in_flight.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, (_, flag)) in ui_state.isolate_voice_in_flight.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, (_, flag)) in ui_state.reduce_noise_in_flight.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, (_, flag)) in ui_state.audio_translator_in_flight.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    for (_, (_, flag)) in ui_state.normalize_loudness_in_flight.drain() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.stabilize_in_flight.clear();
+    ui_state.stabilize_progress_pct.clear();
+    ui_state.stabilize_queued_clips.clear();
+    ui_state.enhance_quality_in_flight.clear();
+    ui_state.enhance_quality_progress.clear();
+    ui_state.enhance_quality_queued_clips.clear();
+    ui_state.auto_removal_in_flight.clear();
+    ui_state.auto_removal_progress.clear();
+    ui_state.auto_removal_progress_exact.clear();
+    ui_state.custom_removal_in_flight.clear();
+    ui_state.custom_removal_progress.clear();
+    ui_state.video_fx_in_flight.clear();
+    ui_state.video_fx_progress.clear();
+    ui_state.enhance_voice_progress.clear();
+    ui_state.isolate_voice_progress.clear();
+    ui_state.audio_translator_progress.clear();
+    ui_state.normalize_loudness_progress.clear();
 }
 
 /// Ephemeral UI interaction state owned by the Editor shell (popups, scroll offsets, dialogs).

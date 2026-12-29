@@ -63,6 +63,7 @@ static PREWARM_LAUNCHED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, PartialEq, Eq)]
 struct SceneCacheKey {
+    cache_scope: String,
     path: String,
     file_len: u64,
     mtime_nanos: u128,
@@ -71,6 +72,15 @@ struct SceneCacheKey {
 }
 
 static SCENE_RESULT_CACHE: OnceLock<Mutex<Vec<(SceneCacheKey, Vec<f64>)>>> = OnceLock::new();
+
+/// Evicts any cached in-memory scene-cut entries belonging to `scope`.
+pub(super) fn clear_scene_cache_for_scope(scope: &str) {
+    if let Some(cache) = SCENE_RESULT_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.retain(|(k, _)| k.cache_scope != scope);
+    }
+}
 
 /// Persistent directory holding downloaded neural scene-detection models (`%LOCALAPPDATA%\AlurStudio\scene_detect`).
 #[must_use]
@@ -136,6 +146,7 @@ fn make_scene_cache_key(path: &str, trim_in: f64, trim_out: f64) -> Option<Scene
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     Some(SceneCacheKey {
+        cache_scope: super::active_project_cache_scope(),
         path: path.to_owned(),
         file_len: md.len(),
         mtime_nanos,

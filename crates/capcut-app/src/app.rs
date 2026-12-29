@@ -162,7 +162,8 @@ impl AlurStudioApp {
         let sidebar_icons =
             svg_icons::SidebarIconTextures::from_prewarmed(&cc.egui_ctx, pre.sidebar_icons);
         let initial_name = timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
-        let editor_state = EditorWorkspaceState::new_project(initial_name, projects_root);
+        let editor_state = EditorWorkspaceState::new_project(initial_name, projects_root.clone());
+        editor::set_active_project_cache_scope(&editor_state.draft_id);
         let editor_ui = editor::EditorUiState::default();
         let mut project_autosave = project_persistence::ProjectAutoSaveManager::default();
         project_autosave.reset_for_workspace(&editor_state);
@@ -170,10 +171,16 @@ impl AlurStudioApp {
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
 
-        // Sweep any orphaned per-session Reverse temp folders left behind by previous app launches
-        // so fresh sessions never retain stale temp files on disk.
+        // Sweep any orphaned per-session Reverse temp folders & stale/legacy per-project caches
+        // left behind by previous app launches or expired Trash items.
         #[cfg(not(test))]
-        editor::reverse_worker::cleanup_stale_reverse_cache_on_startup();
+        {
+            editor::reverse_worker::cleanup_stale_reverse_cache_on_startup();
+            editor::cleanup_stale_project_caches_on_startup(
+                projects_root,
+                editor_state.draft_id.clone(),
+            );
+        }
 
         Self {
             screen: AppScreen::Home,
@@ -271,10 +278,12 @@ impl AlurStudioApp {
         if self.screen == AppScreen::Editor {
             self.flush_active_editor_project();
         }
+        editor::cancel_all_project_workers(&mut self.editor_ui);
         let projects_root = default_projects_root();
         let unique_name =
             timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
         self.editor_state = EditorWorkspaceState::new_project(unique_name, projects_root);
+        editor::set_active_project_cache_scope(&self.editor_state.draft_id);
         let preserved_shortcuts = self.take_preserved_shortcuts();
         self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
         self.project_autosave.reset_for_workspace(&self.editor_state);
@@ -285,7 +294,9 @@ impl AlurStudioApp {
         let projects_root = default_projects_root();
         match timeline::load_project_workspace(&projects_root, draft_id) {
             Ok(loaded_state) => {
+                editor::cancel_all_project_workers(&mut self.editor_ui);
                 self.editor_state = loaded_state;
+                editor::set_active_project_cache_scope(&self.editor_state.draft_id);
                 let preserved_shortcuts = self.take_preserved_shortcuts();
                 self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
                 self.editor_ui
@@ -303,6 +314,7 @@ impl AlurStudioApp {
 
     fn return_to_home(&mut self, ui: &egui::Ui, is_maximized: bool) {
         let saved = self.flush_active_editor_project();
+        editor::cancel_all_project_workers(&mut self.editor_ui);
         let projects_root = default_projects_root();
         self.home_state.refresh_projects(&projects_root);
         if saved {
@@ -1151,6 +1163,7 @@ impl eframe::App for AlurStudioApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.flush_active_editor_project();
+        editor::cancel_all_project_workers(&mut self.editor_ui);
         self.project_autosave.wait_idle();
     }
 }
@@ -1158,6 +1171,7 @@ impl eframe::App for AlurStudioApp {
 impl Drop for AlurStudioApp {
     fn drop(&mut self) {
         self.flush_active_editor_project();
+        editor::cancel_all_project_workers(&mut self.editor_ui);
         self.project_autosave.wait_idle();
     }
 }

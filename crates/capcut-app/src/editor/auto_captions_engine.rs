@@ -348,8 +348,10 @@ pub(super) fn spawn_auto_captions_job_with_pre(
     let st_bg = Arc::clone(&stage);
     let c_bg = Arc::clone(&cancel_flag);
     let is_lyrics = req.is_lyrics;
+    let cache_scope = super::active_project_cache_scope();
 
     thread::spawn(move || {
+        super::pin_worker_thread_cache_scope(&cache_scope);
         let outcome = run_auto_captions_pipeline(req, matched_pre, &p_bg, &st_bg, &c_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
@@ -671,9 +673,11 @@ fn spawn_speculative_pre_asr(
     let p_bg = Arc::clone(&progress_permille);
     let c_bg = Arc::clone(&cancel_flag);
     let sh_bg = Arc::clone(&shared);
+    let cache_scope = super::active_project_cache_scope();
     let _ = thread::Builder::new()
         .name("alur-silent-asr".to_owned())
         .spawn(move || {
+            super::pin_worker_thread_cache_scope(&cache_scope);
             let res = run_asr_batches_to_clips(
                 &sources,
                 &spoken_language,
@@ -2523,16 +2527,23 @@ pub(super) fn compute_pcm16_asr_cache_key(samples: &[i16], lang_code: &str, is_l
     h
 }
 
-type AsrCacheEntry = (u64, Vec<(f64, f64, String)>);
+type AsrCacheEntry = (String, u64, Vec<(f64, f64, String)>);
 
 fn asr_result_cache() -> &'static Mutex<Vec<AsrCacheEntry>> {
     static CACHE: OnceLock<Mutex<Vec<AsrCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Evicts any cached in-memory ASR transcript entries belonging to `scope`.
+pub(super) fn clear_asr_cache_for_scope(scope: &str) {
+    if let Ok(mut guard) = asr_result_cache().lock() {
+        guard.retain(|(s, _, _)| s != scope);
+    }
+}
+
 #[cfg(not(test))]
 fn asr_disk_cache_dir() -> PathBuf {
-    asr_cache_dir().join("cache")
+    super::project_cache_subdir("Asr")
 }
 
 fn escape_asr_tsv_text(text: &str) -> String {
@@ -2650,8 +2661,9 @@ fn save_asr_cache_to_dir(dir: &Path, key: u64, cues: &[(f64, f64, String)], mode
 }
 
 fn lookup_asr_cache(key: u64) -> Option<Vec<(f64, f64, String)>> {
+    let scope = super::active_project_cache_scope();
     if let Ok(guard) = asr_result_cache().lock()
-        && let Some((_, v)) = guard.iter().find(|(k, _)| *k == key)
+        && let Some((_, _, v)) = guard.iter().find(|(s, k, _)| s == &scope && *k == key)
     {
         return Some(v.clone());
     }
@@ -2661,7 +2673,7 @@ fn lookup_asr_cache(key: u64) -> Option<Vec<(f64, f64, String)>> {
             if guard.len() >= 16 {
                 guard.remove(0);
             }
-            guard.push((key, disk_cues.clone()));
+            guard.push((scope, key, disk_cues.clone()));
         }
         return Some(disk_cues);
     }
@@ -2669,12 +2681,13 @@ fn lookup_asr_cache(key: u64) -> Option<Vec<(f64, f64, String)>> {
 }
 
 fn store_asr_cache(key: u64, cues: &[(f64, f64, String)]) {
+    let scope = super::active_project_cache_scope();
     if let Ok(mut guard) = asr_result_cache().lock() {
-        guard.retain(|(k, _)| *k != key);
+        guard.retain(|(s, k, _)| !(s == &scope && *k == key));
         if guard.len() >= 16 {
             guard.remove(0);
         }
-        guard.push((key, cues.to_vec()));
+        guard.push((scope, key, cues.to_vec()));
     }
     #[cfg(not(test))]
     save_asr_cache_to_dir(&asr_disk_cache_dir(), key, cues, WHISPER_MODEL_FILE);
