@@ -626,7 +626,6 @@ pub enum TimelineLeftItem {
     Rotate,
     Separator,
     AiExtend,
-    AiEdit,
     SplitScenes,
     RemoveBackground,
     AutoAdjust,
@@ -658,7 +657,6 @@ impl TimelineLeftItem {
             self,
             Self::MoreActions
                 | Self::AiExtend
-                | Self::AiEdit
                 | Self::SplitScenes
                 | Self::RemoveBackground
                 | Self::AutoAdjust
@@ -691,7 +689,6 @@ impl TimelineLeftItem {
             Self::Rotate => "tl_rotate",
             Self::Separator => "tl_left_sep",
             Self::AiExtend => "tl_video_expand",
-            Self::AiEdit => "tl_ai_smart_edit",
             Self::SplitScenes => "tl_split_scenes",
             Self::RemoveBackground => "tl_auto_removal",
             Self::AutoAdjust => "tl_auto_adjust",
@@ -708,12 +705,10 @@ impl TimelineLeftItem {
     }
 }
 
-/// Returns the exact CapCut Desktop 10.0.0.4298 `MainTimeLineToolBarViewModel::updateLeftButtonList`
-/// (`VECreator.dll` `0x1829b5791..0x1829b6f9e`, `isNewToolbar == true`) item order for the active
-/// Timeline selection kind:
-/// - `None` (no clip selected / empty timeline): 9 buttons (`312px`)
-/// - `Video`: 17 buttons + 1 separator (`613px`)
-/// - `Photo`: 15 buttons + 1 separator (`541px`)
+/// Returns the Timeline left-toolbar item order for the active selection kind:
+/// - `None` (no clip selected / empty timeline): 8 buttons (`276px`)
+/// - `Video`: 16 buttons + 1 separator (`577px`)
+/// - `Photo`: 14 buttons + 1 separator (`505px`)
 /// - `Audio`: 12 buttons (`420px`)
 fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<TimelineLeftItem> {
     use TimelineLeftItem as I;
@@ -727,7 +722,6 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::Delete,
             I::Marker,
             I::AiExtend,
-            I::AiEdit,
         ],
         Some(MediaAssetKind::Video) => vec![
             I::Undo,
@@ -741,7 +735,6 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::MoreActions,
             I::Separator,
             I::AiExtend,
-            I::AiEdit,
             I::SplitScenes,
             I::RemoveBackground,
             I::AutoAdjust,
@@ -762,7 +755,6 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::Rotate,
             I::Separator,
             I::AiExtend,
-            I::AiEdit,
             I::EnhanceQuality,
             I::AutoAdjust,
             I::RemoveBackground,

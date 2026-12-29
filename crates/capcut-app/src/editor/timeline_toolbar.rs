@@ -1097,7 +1097,7 @@ pub(super) fn show_left_toolbar_hover_popup(
         | TimelineLeftItem::EnhanceVoice
         | TimelineLeftItem::ReduceNoise
         | TimelineLeftItem::EnhanceQuality => (240.0, 88.0),
-        TimelineLeftItem::AiExtend | TimelineLeftItem::AiEdit => (240.0, 74.0),
+        TimelineLeftItem::AiExtend => (240.0, 74.0),
         // Exact CapCut `10.1.0.4336` `VECreator.dll` `0x182a30e0d` (`desc == ""`) +
         // `MainTimeLineToolBarPopup.qml` `defaultPopup`: compact 1-line `Split scenes [Free]`.
         TimelineLeftItem::SplitScenes => (116.0, 36.0),
@@ -2545,19 +2545,12 @@ pub(super) fn show_left_toolbar_hover_popup(
                         cleartype_text,
                     );
                 }
-                TimelineLeftItem::AiExtend | TimelineLeftItem::AiEdit => {
-                    let (title, l1, l2) = match item {
-                        TimelineLeftItem::AiExtend => (
-                            "AI extend",
-                            "Drag to extend your clip from",
-                            "either end.",
-                        ),
-                        _ => (
-                            "AI edit",
-                            "Describe what to add, remove, or",
-                            "change in your images or videos.",
-                        ),
-                    };
+                TimelineLeftItem::AiExtend => {
+                    let (title, l1, l2) = (
+                        "AI extend",
+                        "Drag to extend your clip from",
+                        "either end.",
+                    );
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(rect.min.x + 12.0, rect.min.y + 18.0),

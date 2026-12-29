@@ -268,9 +268,6 @@ pub(super) fn show_timeline_panel(
                 TimelineLeftItem::AiExtend => {
                     (&editor_icons.tl_video_expand, false, true, "AI extend")
                 }
-                TimelineLeftItem::AiEdit => {
-                    (&editor_icons.tl_ai_smart_edit, false, true, "AI edit")
-                }
                 TimelineLeftItem::SplitScenes => {
                     (&editor_icons.tl_split_scenes, false, can_split_scenes, "Split scenes")
                 }
@@ -591,23 +588,6 @@ pub(super) fn show_timeline_panel(
                     };
                 } else {
                     ui_state.show_toast("Select a video over 2s to extend", now);
-                }
-            }
-            TimelineLeftItem::AiEdit => {
-                if let Some(c) = state.selected_timeline_clip().cloned()
-                    && matches!(
-                        state.effective_clip_kind(&c),
-                        Some(MediaAssetKind::Video | MediaAssetKind::Photo)
-                    )
-                {
-                    ui_state.ai_edit_panel = AiEditPanelState {
-                        open: true,
-                        clip_id: Some(c.id),
-                        prompt: String::new(),
-                        last_applied: None,
-                    };
-                } else {
-                    ui_state.show_toast("Add an image or video to the timeline first", now);
                 }
             }
             TimelineLeftItem::SplitScenes => {
