@@ -27,7 +27,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::UNIX_EPOCH;
@@ -62,19 +62,85 @@ pub(crate) const REVERSE_AUDIO_SAMPLE_RATE: u32 = 44_100;
 pub(crate) const EXPORT_INLINE_REVERSE_MAX_SECS: f64 = 6.0;
 const REVERSE_COMPLETION_HOLD_SECS: f64 = 0.008;
 
-/// Deterministic on-disk path for the pure-Rust reversed lossless WAV audio cache.
+/// Root temporary directory holding isolated per-project-session Reverse scratch folders.
 #[must_use]
-pub(crate) fn reverse_audio_cache_path(sig: u64) -> PathBuf {
-    std::env::temp_dir()
-        .join("alurstudio_reverse_cache")
-        .join(format!("rev_a_{sig:016x}.wav"))
+fn reverse_cache_root_dir() -> PathBuf {
+    std::env::temp_dir().join("alurstudio_reverse_cache")
 }
 
-/// Deterministic on-disk path for an Export long-clip GOP-reversed `.mp4` video cache.
+/// Per-project-session Reverse cache scope matching CapCut `10.1.0.4336`'s per-draft
+/// `##_draftpath_placeholder_..._##/<hash>.mp4` isolation:
+/// - Every newly created project (`+ Create project`, `Ctrl+N`, `Back to home`, or fresh app launch)
+///   gets a brand-new `session_id` and empty `cache_dir` (`%TEMP%/alurstudio_reverse_cache/s_<pid>_<seq>/`).
+/// - Never reuses stale cache files from a previous project or previous app session.
+/// - Automatically removes its session directory on `Drop` (project switch or app close).
+pub(crate) struct ReverseSessionScope {
+    pub(super) cache_dir: PathBuf,
+}
+
+impl Default for ReverseSessionScope {
+    fn default() -> Self {
+        static NEXT_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        Self {
+            cache_dir: reverse_cache_root_dir().join(format!("s_{pid}_{seq}")),
+        }
+    }
+}
+
+impl ReverseSessionScope {
+    /// Deterministic WAV path strictly scoped to this project session.
+    #[must_use]
+    pub(crate) fn audio_cache_path(&self, sig: u64) -> PathBuf {
+        self.cache_dir.join(format!("rev_a_{sig:016x}.wav"))
+    }
+}
+
+impl Drop for ReverseSessionScope {
+    fn drop(&mut self) {
+        if self.cache_dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.cache_dir);
+        }
+    }
+}
+
+/// Non-blocking startup sweep removing legacy global `rev_a_*.wav` / `rev_v_*.mp4` files and
+/// orphaned `s_<old_pid>_*` / `exp_<old_pid>` folders from exited app instances.
+#[cfg(not(test))]
+pub(crate) fn cleanup_stale_reverse_cache_on_startup() {
+    let cur_pid = std::process::id();
+    let cur_session_prefix = format!("s_{cur_pid}_");
+    let cur_exp_dir = format!("exp_{cur_pid}");
+    let _ = thread::Builder::new()
+        .name("alur-rev-cache-gc".to_owned())
+        .spawn(move || {
+            let root = reverse_cache_root_dir();
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                let name_s = name.to_string_lossy();
+                if name_s.starts_with(&cur_session_prefix) || name_s == cur_exp_dir {
+                    continue;
+                }
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        });
+}
+
+/// Deterministic on-disk path for an Export long-clip GOP-reversed `.mp4` video cache,
+/// isolated per process PID so closing & reopening the app starts clean.
 #[must_use]
 pub(crate) fn reverse_video_cache_path(sig: u64) -> PathBuf {
-    std::env::temp_dir()
-        .join("alurstudio_reverse_cache")
+    reverse_cache_root_dir()
+        .join(format!("exp_{}", std::process::id()))
         .join(format!("rev_v_{sig:016x}.mp4"))
 }
 
@@ -108,8 +174,9 @@ pub(crate) fn has_valid_reverse_cache(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= 128)
 }
 
-/// Resolves an existing cached pure-Rust reversed `.wav` audio file and its linear
-/// `[rev_in, rev_out]` window for live audio playback.
+/// Resolves an existing cached pure-Rust reversed `.wav` audio file strictly within the
+/// current project session (`ui_state.reverse_video_cache` / `ui_state.reverse_session`) and
+/// returns its linear `[rev_in, rev_out]` window for live audio playback.
 #[must_use]
 pub(super) fn resolve_cached_reverse_audio(
     clip: &TimelineClip,
@@ -121,15 +188,14 @@ pub(super) fn resolve_cached_reverse_audio(
     }
     let (rev_in, rev_out) = clip.reversed_media_window()?;
     let sig = clip.reverse_video_signature(asset_path);
-    let path = ui_state
-        .and_then(|ui| {
-            ui.reverse_video_cache
-                .get(&sig)
-                .filter(|p| has_valid_reverse_cache(p))
-                .cloned()
-        })
+    let ui = ui_state?;
+    let path = ui
+        .reverse_video_cache
+        .get(&sig)
+        .filter(|p| has_valid_reverse_cache(p))
+        .cloned()
         .or_else(|| {
-            let disk = reverse_audio_cache_path(sig);
+            let disk = ui.reverse_session.audio_cache_path(sig);
             has_valid_reverse_cache(&disk).then_some(disk)
         })?;
     Some((path, rev_in, rev_out))
@@ -252,9 +318,11 @@ pub(super) enum ReverseClipOutcome {
     Failed,
 }
 
-/// Active background `Reverse` job driving CapCut's `LVLoadingDialog` (`Reversing clip... XX%`).
+/// Active background `Reverse` job driving CapCut's `LVLoadingDialog` (`Reversing clip...\nXX%`).
 pub(super) struct ReverseClipJob {
     pub progress_permille: Arc<AtomicU32>,
+    pub completed_clips: Arc<AtomicU32>,
+    pub total_clips: usize,
     pub cancel_flag: Arc<AtomicBool>,
     pub active_pids: Arc<Mutex<Vec<u32>>>,
     pub rx: mpsc::Receiver<ReverseClipOutcome>,
@@ -263,6 +331,30 @@ pub(super) struct ReverseClipJob {
     pub displayed_permille: f32,
     pub pending_completed: Option<ReverseClipOutcome>,
     pub reached_100_at: Option<f64>,
+}
+
+impl Drop for ReverseClipJob {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Formats CapCut `10.1.0.4336`'s exact 2-line `LVLoadingDialog` progress text
+/// (`VECreator.dll` `0x1828f0731..0x1828f09ff`):
+/// - Single clip (`total_clips <= 1`): line 1 `"Reversing clip..."`, line 2 `"{pct}%"`
+/// - Multi-clip (`total_clips > 1`): line 1 `"Reversing clip..."`, line 2 `"{cur}/{total}"`
+#[must_use]
+pub(crate) fn format_reverse_progress_lines(
+    pct: u32,
+    completed_clips: u32,
+    total_clips: usize,
+) -> (&'static str, String) {
+    if total_clips > 1 {
+        let cur = (completed_clips as usize + 1).min(total_clips);
+        ("Reversing clip...", format!("{cur}/{total_clips}"))
+    } else {
+        ("Reversing clip...", format!("{}%", pct.min(100)))
+    }
 }
 
 impl ReverseClipJob {
@@ -880,19 +972,21 @@ pub(super) fn trigger_reverse_action(
         });
     }
 
-    // Instant <1ms fast path: every clip is either silent OR already has a warm reversed WAV cache!
-    let all_ready_instant = tasks
-        .iter()
-        .all(|t| !t.has_audio || has_valid_reverse_cache(&reverse_audio_cache_path(t.sig)));
-    if all_ready_instant {
+    // Instant <1ms fast path ONLY when every target clip was ALREADY reversed inside THIS
+    // project session (`ui_state.reverse_video_cache` / `ui_state.reverse_session`, matching
+    // CapCut `10.1.0.4336` per-draft `MaterialVideo::get_reverse_path()` at `0x182905e4b`).
+    // Creating a new project or restarting the app always starts with an empty session cache
+    // so Reverse runs fresh cleanly with the `Reversing clip...` loading modal.
+    let all_ready_in_this_session = tasks.iter().all(|t| {
+        ui_state
+            .reverse_video_cache
+            .get(&t.sig)
+            .is_some_and(|p| !t.has_audio || has_valid_reverse_cache(p))
+    });
+    if all_ready_in_this_session {
         let mut ids = Vec::with_capacity(tasks.len());
         let mut ranges = Vec::with_capacity(tasks.len());
         for t in &tasks {
-            if t.has_audio {
-                ui_state
-                    .reverse_video_cache
-                    .insert(t.sig, reverse_audio_cache_path(t.sig));
-            }
             ids.push(t.clip_id);
             ranges.push((t.clip_id, (t.trim_in, t.trim_out)));
         }
@@ -913,14 +1007,18 @@ pub(super) fn trigger_reverse_action(
     }
 
     let progress_permille = Arc::new(AtomicU32::new(0));
+    let completed_clips = Arc::new(AtomicU32::new(0));
+    let total_clips = tasks.len();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let active_pids = Arc::new(Mutex::new(Vec::<u32>::new()));
     let (tx, rx) = mpsc::channel();
 
     let p_bg = Arc::clone(&progress_permille);
+    let done_clips_bg = Arc::clone(&completed_clips);
     let c_bg = Arc::clone(&cancel_flag);
     let pids_bg = Arc::clone(&active_pids);
     let ctx_bg = ctx.clone();
+    let session_cache_dir = ui_state.reverse_session.cache_dir.clone();
 
     thread::spawn(move || {
         let total_n = tasks.len().max(1) as u32;
@@ -930,10 +1028,11 @@ pub(super) fn trigger_reverse_action(
             let base_p = (i as u32) * per_clip_w;
             if !t.has_audio {
                 p_bg.store((base_p + per_clip_w).min(990), Ordering::Relaxed);
+                done_clips_bg.store((i + 1) as u32, Ordering::Relaxed);
                 completed_entries.push((t.clip_id, t.sig, None, (t.trim_in, t.trim_out)));
                 continue;
             }
-            let out_wav = reverse_audio_cache_path(t.sig);
+            let out_wav = session_cache_dir.join(format!("rev_a_{:016x}.wav", t.sig));
             match reverse_audio_segment_pure_rust(
                 &t.source_path,
                 t.trim_in,
@@ -952,6 +1051,7 @@ pub(super) fn trigger_reverse_action(
                         ctx_bg.request_repaint();
                         return;
                     }
+                    done_clips_bg.store((i + 1) as u32, Ordering::Relaxed);
                     completed_entries.push((t.clip_id, t.sig, maybe_wav, (t.trim_in, t.trim_out)));
                 }
                 Err(()) => {
@@ -970,6 +1070,8 @@ pub(super) fn trigger_reverse_action(
 
     ui_state.reverse_clip_job = Some(ReverseClipJob {
         progress_permille,
+        completed_clips,
+        total_clips,
         cancel_flag,
         active_pids,
         rx,
@@ -1029,7 +1131,9 @@ pub(super) fn poll_and_show_reverse_modal(
     if let Some(job) = ui_state.reverse_clip_job.as_mut() {
         let pct = job.advance_display_progress(now);
         let is_finishing = job.pending_completed.is_some();
-        let label_txt = format!("Reversing clip... {pct}%");
+        let done_clips = job.completed_clips.load(Ordering::Relaxed);
+        let (title_line, progress_line) =
+            format_reverse_progress_lines(pct, done_clips, job.total_clips);
         let elapsed = (now - job.started_at).max(0.0);
         let frame_idx = crate::icons::loading_logo_frame_index(elapsed);
         if ui_state.loading_logo_frame != Some(frame_idx) || ui_state.loading_logo_tex.is_none() {
@@ -1087,7 +1191,7 @@ pub(super) fn poll_and_show_reverse_modal(
                 );
 
                 let logo_rect = Rect::from_center_size(
-                    Pos2::new(card.center().x.round(), (card.min.y + 56.0).round()),
+                    Pos2::new(card.center().x.round(), (card.min.y + 54.0).round()),
                     Vec2::splat(64.0),
                 );
                 if let Some(tex) = &ui_state.loading_logo_tex {
@@ -1098,18 +1202,30 @@ pub(super) fn poll_and_show_reverse_modal(
                     crate::icons::draw_fallback_brand_mark(ui.painter(), logo_rect, Color32::WHITE);
                 }
 
+                // Exact CapCut `10.1.0.4336` `VECreator.dll` `0x1828f0926` 2-line centered layout:
+                // Line 1: `"Reversing clip..."` (`dy=112`), Line 2: `"15%"` or `"1/3"` (`dy=130`).
+                let text_col = Color32::from_rgb(0x99, 0x99, 0x99);
                 cleartype_text.paint_center_w(
                     ui,
-                    Pos2::new(card.center().x.round(), (card.min.y + 114.0).round()),
-                    &label_txt,
-                    16.0,
+                    Pos2::new(card.center().x.round(), (card.min.y + 112.0).round()),
+                    title_line,
+                    14.5,
                     CtWeight::Medium,
-                    Color32::from_rgb(0x99, 0x99, 0x99),
+                    text_col,
+                    card_bg,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(card.center().x.round(), (card.min.y + 130.0).round()),
+                    &progress_line,
+                    14.5,
+                    CtWeight::Medium,
+                    text_col,
                     card_bg,
                 );
 
                 let c_btn = Rect::from_center_size(
-                    Pos2::new(card.center().x.round(), (card.min.y + 149.0).round()),
+                    Pos2::new(card.center().x.round(), (card.min.y + 166.0).round()),
                     Vec2::new(120.0, 22.0),
                 );
                 let cr = ui.interact(
@@ -1163,9 +1279,10 @@ pub(super) fn poll_and_show_reverse_modal(
         let mut ids = Vec::with_capacity(entries.len());
         let mut ranges = Vec::with_capacity(entries.len());
         for (clip_id, sig, maybe_wav, range) in entries {
-            if let Some(path) = maybe_wav {
-                ui_state.reverse_video_cache.insert(sig, path);
-            }
+            // Record signature in this project session's map (empty sentinel path for silent clips
+            // so re-reverse within the SAME project is instant while new projects always run fresh).
+            let cached_path = maybe_wav.unwrap_or_default();
+            ui_state.reverse_video_cache.insert(sig, cached_path);
             ids.push(clip_id);
             ranges.push((clip_id, range));
         }

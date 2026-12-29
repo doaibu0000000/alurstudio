@@ -35051,11 +35051,25 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
     assert_eq!(pcm_sample, vec![100, 110, 120, 130, 10, 20, 30, 40, 1, 2, 3, 4]);
     assert_eq!(media::mp4_has_audio_track(&src_mp4), Some(true));
 
-    // Clear any leftover cache for this test file so we test full cold generation end-to-end.
+    // Verify exact CapCut 10.1.0.4336 2-line LVLoadingDialog text formatting (VECreator.dll 0x1828f0926).
+    assert_eq!(
+        reverse_worker::format_reverse_progress_lines(15, 0, 1),
+        ("Reversing clip...", "15%".to_owned())
+    );
+    assert_eq!(
+        reverse_worker::format_reverse_progress_lines(100, 0, 1),
+        ("Reversing clip...", "100%".to_owned())
+    );
+    assert_eq!(
+        reverse_worker::format_reverse_progress_lines(40, 1, 3),
+        ("Reversing clip...", "2/3".to_owned())
+    );
+
+    // Every new EditorUiState has its own clean per-project Reverse session scope.
     let mut probe_clip = st.timeline_clips[0].clone();
     probe_clip.quick_tools.reversed_source_range = Some((0.0, 3.0));
     let expected_sig = probe_clip.reverse_video_signature(&src_str);
-    let _ = std::fs::remove_file(reverse_worker::reverse_audio_cache_path(expected_sig));
+    assert!(!ui_st.reverse_session.audio_cache_path(expected_sig).exists());
 
     let t_rev_start = std::time::Instant::now();
     assert!(reverse_worker::trigger_reverse_action(
@@ -35234,7 +35248,43 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         Some(reverse_worker::TOAST_REVERSE_CANCELED)
     );
 
-    let _ = std::fs::remove_file(&rev_wav_path);
+    // Verify Create project / new app session NEVER leaks previous project's Reverse cache!
+    let proj1_session_dir = ui_st.reverse_session.cache_dir.clone();
+    assert!(proj1_session_dir.is_dir(), "Project 1 session cache dir must exist while open");
+    drop(ui_st);
+    assert!(
+        !proj1_session_dir.exists(),
+        "dropping EditorUiState (Create project / Back to home / App close) must delete session cache dir"
+    );
+
+    let mut st2 = EditorWorkspaceState::new_project("FreshProject2", "C:/Projects");
+    let mut ui_st2 = EditorUiState::default();
+    let vid2 = st2.add_imported_media(
+        src_str.clone(),
+        "color_sweep_3s.mp4".to_owned(),
+        MediaAssetKind::Video,
+        3.0,
+        320,
+        180,
+        30.0,
+        "12:05:00".to_owned(),
+    );
+    let cid2 = st2
+        .add_media_to_timeline(vid2, 0.0, 1.0, "12:05:01".to_owned())
+        .expect("placed clip in project 2");
+    st2.select_single_timeline_clip(cid2);
+    assert!(reverse_worker::trigger_reverse_action(
+        &mut st2,
+        &mut ui_st2,
+        ctx.clone(),
+        5.0
+    ));
+    assert!(
+        ui_st2.reverse_clip_job.is_some(),
+        "new project created via Create project must ALWAYS run Reverse fresh with modal (never reuse Project 1 cache)"
+    );
+    drop(ui_st2);
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
@@ -35269,12 +35319,13 @@ fn extreme_zero_transcode_reverse_real_54s_video_benchmark() {
     let mut probe = st.timeline_clips[0].clone();
     probe.quick_tools.reversed_source_range = Some((probe.trim_in_secs, probe.trim_out_secs));
     let sig = probe.reverse_video_signature(&ref_str);
-    let wav_cache = reverse_worker::reverse_audio_cache_path(sig);
-    let _ = std::fs::remove_file(&wav_cache);
+    let wav_cache = ui_st.reverse_session.audio_cache_path(sig);
+    let session1_dir = ui_st.reverse_session.cache_dir.clone();
 
-    // 1. Cold uncached 53.6s 720x1280 video Reverse -> must complete in well under 0.6s!
+    // 1. Cold uncached 53.6s 720x1280 video Reverse -> must run modal & complete super fast!
     let t0 = std::time::Instant::now();
     assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 1.0));
+    assert!(ui_st.reverse_clip_job.is_some(), "fresh project must show Reversing clip... modal");
     let mut now = 1.02;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while ui_st.reverse_clip_job.is_some() && std::time::Instant::now() < deadline {
@@ -35310,16 +35361,40 @@ fn extreme_zero_transcode_reverse_real_54s_video_benchmark() {
         "53.6s cold zero-transcode reverse must finish well under 800ms, got {cold_ms:.1}ms"
     );
 
-    // 2. Un-reverse + warm cached re-reverse -> < 5 ms instant!
+    // 2. Same open project: Un-reverse + warm cached re-reverse -> < 5 ms instant (CapCut parity)!
     assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 2.0));
     assert!(!st.timeline_clips[0].quick_tools.reversed);
     let t_warm = std::time::Instant::now();
     assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 3.0));
     let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("[SUPER EXTREME REVERSE 53.6s CACHED] {warm_ms:.3} ms");
-    assert!(ui_st.reverse_clip_job.is_none(), "warm cache must commit instantaneously without modal");
+    eprintln!("[SUPER EXTREME REVERSE 53.6s SAME-PROJECT CACHED] {warm_ms:.3} ms");
+    assert!(ui_st.reverse_clip_job.is_none(), "same-project warm cache must commit instantaneously");
     assert!(st.timeline_clips[0].quick_tools.reversed);
-    assert!(warm_ms < 25.0, "cached re-reverse must be instant (<25ms), got {warm_ms:.3}ms");
+    assert!(warm_ms < 25.0, "same-project cached re-reverse must be instant (<25ms), got {warm_ms:.3}ms");
 
-    let _ = std::fs::remove_file(&wav_cache);
+    // 3. Simulate `+ Create project` / app close: Project 1 temp folder is deleted automatically,
+    //    and Project 2 runs Reverse completely fresh (showing `Reversing clip...` modal again)!
+    drop(ui_st);
+    assert!(!session1_dir.exists(), "Project 1 reverse session dir must be cleaned up on Drop");
+
+    let mut st2 = EditorWorkspaceState::new_project("ExtremeRev54s_NewProj", "C:/Projects");
+    let mut ui_st2 = EditorUiState::default();
+    let vid2 = st2.add_imported_media(
+        ref_str,
+        "clip_54s.mp4".to_owned(),
+        MediaAssetKind::Video,
+        dur,
+        w,
+        h,
+        fps,
+        "13:10:00".to_owned(),
+    );
+    let cid2 = st2.add_media_to_timeline(vid2, 0.0, 1.0, "13:10:01".to_owned()).unwrap();
+    st2.select_single_timeline_clip(cid2);
+    assert!(reverse_worker::trigger_reverse_action(&mut st2, &mut ui_st2, ctx.clone(), 4.0));
+    assert!(
+        ui_st2.reverse_clip_job.is_some(),
+        "Create project / reopened app MUST run Reverse fresh with modal instead of reusing previous session!"
+    );
+    drop(ui_st2);
 }
