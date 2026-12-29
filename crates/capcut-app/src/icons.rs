@@ -399,6 +399,226 @@ pub fn draw_heart_outline_icon(painter: &Painter, center: Pos2, color: Color32) 
     painter.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
 }
 
+/// Signed distance to a 2D triangle `(a, b, c)` (negative inside, positive outside).
+#[inline]
+fn sd_triangle_2d(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    let e0 = (b.0 - a.0, b.1 - a.1);
+    let e1 = (c.0 - b.0, c.1 - b.1);
+    let e2 = (a.0 - c.0, a.1 - c.1);
+    let v0 = (p.0 - a.0, p.1 - a.1);
+    let v1 = (p.0 - b.0, p.1 - b.1);
+    let v2 = (p.0 - c.0, p.1 - c.1);
+
+    let dot = |u: (f32, f32), v: (f32, f32)| u.0 * v.0 + u.1 * v.1;
+    let clamp01 = |t: f32| t.clamp(0.0, 1.0);
+    let t0 = clamp01(dot(v0, e0) / dot(e0, e0).max(1e-6));
+    let t1 = clamp01(dot(v1, e1) / dot(e1, e1).max(1e-6));
+    let t2 = clamp01(dot(v2, e2) / dot(e2, e2).max(1e-6));
+
+    let pq0 = (v0.0 - e0.0 * t0, v0.1 - e0.1 * t0);
+    let pq1 = (v1.0 - e1.0 * t1, v1.1 - e1.1 * t1);
+    let pq2 = (v2.0 - e2.0 * t2, v2.1 - e2.1 * t2);
+
+    let s = (e0.0 * e2.1 - e0.1 * e2.0).signum();
+    let d0 = (dot(pq0, pq0), s * (v0.0 * e0.1 - v0.1 * e0.0));
+    let d1 = (dot(pq1, pq1), s * (v1.0 * e1.1 - v1.1 * e1.0));
+    let d2 = (dot(pq2, pq2), s * (v2.0 * e2.1 - v2.1 * e2.0));
+    let min_d2 = d0.0.min(d1.0).min(d2.0);
+    let min_side = d0.1.min(d1.1).min(d2.1);
+    -min_d2.sqrt() * min_side.signum()
+}
+
+/// Signed distance to a rounded box centered at `(cx, cy)` with half-extents `(hx, hy)` and corner radius `r`.
+#[inline]
+fn sd_rounded_box_2d(p: (f32, f32), cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (p.0 - cx).abs() - (hx - r);
+    let qy = (p.1 - cy).abs() - (hy - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Signed distance to a vertical tapered capsule centered at `cx` from `y_top` (radius `r_top`)
+/// down to `y_bot` (radius `r_bot`).
+#[inline]
+fn sd_vertical_tapered_capsule(
+    p: (f32, f32),
+    cx: f32,
+    y_top: f32,
+    y_bot: f32,
+    r_top: f32,
+    r_bot: f32,
+) -> f32 {
+    let h = (y_bot - y_top).max(1e-4);
+    let px = (p.0 - cx).abs();
+    let py = p.1 - y_top;
+    let b = (r_top - r_bot) / h;
+    let a = (1.0 - b * b).max(0.0).sqrt();
+    let k = -b * px + a * py;
+    if k < 0.0 {
+        px.hypot(py) - r_top
+    } else if k > a * h {
+        px.hypot(py - h) - r_bot
+    } else {
+        a * px + b * py - r_top
+    }
+}
+
+#[inline]
+fn over_blend(dst: &mut [f32; 4], src: [f32; 4]) {
+    let sa = src[3].clamp(0.0, 1.0);
+    if sa <= 1e-5 {
+        return;
+    }
+    let out_a = sa + dst[3] * (1.0 - sa);
+    if out_a <= 1e-5 {
+        return;
+    }
+    for ch in 0..3 {
+        dst[ch] = (src[ch] * sa + dst[ch] * dst[3] * (1.0 - sa)) / out_a;
+    }
+    dst[3] = out_a;
+}
+
+/// Renders CapCut 10.1's `alertDialogIcon_oversea.png` (`64×64` logical canvas, `128×128` 2× DPI
+/// analytical 4×4 MSAA raster): rounded yellow gradient warning triangle (`#F8DB32 -> #E3AC04`),
+/// crisp `2.4px` pure-white outer rim, tapered white `!` with warm drop shadow, and bottom-right
+/// `31.2×31.2` `r=7.5` white rounded-square badge carrying AlurStudio's crisp dark brand mark.
+#[must_use]
+pub fn render_alert_dialog_icon_image() -> ColorImage {
+    const SIZE: usize = 128;
+    const SCALE: f32 = 64.0 / SIZE as f32;
+    const SUB: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+
+    let poly_arch = sample_closed_grid(ALUR_UPPER_ARCH, 10);
+    let poly_swoosh = sample_closed_grid(ALUR_LOWER_SWOOSH, 10);
+
+    // Exact `alertDialogIcon_oversea.png` (`256×256` ÷ 4) triangle vertices before corner rounding.
+    let tri_a = (31.5_f32, 13.0_f32);
+    let tri_b = (53.5_f32, 51.0_f32);
+    let tri_c = (9.5_f32, 51.0_f32);
+    let r_white = 7.4_f32;
+    let r_gold = 5.0_f32;
+
+    // Bottom-right white rounded-square badge (`32.0..63.2`, `31.2×31.2`, `r=7.5`) + AlurStudio mark.
+    let badge_cx = 47.6_f32;
+    let badge_cy = 47.6_f32;
+    let badge_half = 15.6_f32;
+    let badge_r = 7.5_f32;
+    let mark_min = 36.8_f32;
+    let mark_span = 21.6_f32;
+
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut acc = [0.0_f32; 4];
+            for &oy in &SUB {
+                let py = (y as f32 + oy) * SCALE;
+                for &ox in &SUB {
+                    let px = (x as f32 + ox) * SCALE;
+                    let mut sample = [0.0_f32; 4];
+
+                    // 1. Soft drop shadow beneath the outer rounded triangle.
+                    let d_tri_sh = sd_triangle_2d((px, py - 1.1), tri_a, tri_b, tri_c) - r_white;
+                    if d_tri_sh > -0.5 && d_tri_sh < 5.5 {
+                        let sh = ((-d_tri_sh.max(0.0) / 1.9).exp()) * 0.28;
+                        over_blend(&mut sample, [0.0, 0.0, 0.0, sh]);
+                    }
+
+                    // 2. Outer crisp `#F6F6F6` rounded triangle rim + inner `#F8DB32 -> #E3AC04` gradient.
+                    let d_tri = sd_triangle_2d((px, py), tri_a, tri_b, tri_c);
+                    let d_outer = d_tri - r_white;
+                    if d_outer <= 0.0 {
+                        over_blend(&mut sample, [0.965, 0.965, 0.965, 1.0]);
+                    }
+                    let d_inner = d_tri - r_gold;
+                    if d_inner <= 0.0 {
+                        let gt = ((py - 8.0) / 48.0).clamp(0.0, 1.0);
+                        let gr = (248.0 + (227.0 - 248.0) * gt) / 255.0;
+                        let gg = (219.0 + (172.0 - 219.0) * gt) / 255.0;
+                        let gb = (50.0 + (4.0 - 50.0) * gt) / 255.0;
+                        over_blend(&mut sample, [gr, gg, gb, 1.0]);
+
+                        // 3. Tapered white `!` + dot with subtle warm drop shadow inside the yellow triangle.
+                        let d_stem_sh = sd_vertical_tapered_capsule(
+                            (px, py - 1.1),
+                            31.5,
+                            22.0,
+                            39.2,
+                            3.3,
+                            1.55,
+                        );
+                        let d_dot_sh = (px - 31.5).hypot(py - 1.1 - 46.8) - 3.25;
+                        let d_ex_sh = d_stem_sh.min(d_dot_sh);
+                        if d_ex_sh < 3.5 {
+                            let sh = if d_ex_sh <= 0.0 {
+                                0.30
+                            } else {
+                                (-d_ex_sh / 1.15).exp() * 0.30
+                            };
+                            over_blend(&mut sample, [0.58, 0.38, 0.0, sh]);
+                        }
+
+                        let d_stem = sd_vertical_tapered_capsule(
+                            (px, py),
+                            31.5,
+                            22.0,
+                            39.2,
+                            3.3,
+                            1.55,
+                        );
+                        let d_dot = (px - 31.5).hypot(py - 46.8) - 3.25;
+                        if d_stem.min(d_dot) <= 0.0 {
+                            over_blend(&mut sample, [0.99, 0.99, 0.99, 1.0]);
+                        }
+                    }
+
+                    // 4. Subtle ambient shadow where the white rounded-square badge meets the triangle.
+                    let d_badge = sd_rounded_box_2d(
+                        (px, py),
+                        badge_cx,
+                        badge_cy,
+                        badge_half,
+                        badge_half,
+                        badge_r,
+                    );
+                    if d_badge > 0.0 && d_badge < 4.0 && d_outer <= 0.5 {
+                        let sh = (-d_badge / 1.4).exp() * 0.16;
+                        over_blend(&mut sample, [0.0, 0.0, 0.0, sh]);
+                    }
+
+                    // 5. Pure white `#FFFFFF` rounded-square app badge + AlurStudio `#070709` brand mark.
+                    if d_badge <= 0.0 {
+                        over_blend(&mut sample, [1.0, 1.0, 1.0, 1.0]);
+                        let gx = (px - mark_min) * (100.0 / mark_span);
+                        let gy = (py - mark_min) * (100.0 / mark_span);
+                        if (0.0..=100.0).contains(&gx)
+                            && (0.0..=100.0).contains(&gy)
+                            && (point_in_poly_f32(gx, gy, &poly_arch)
+                                || point_in_poly_f32(gx, gy, &poly_swoosh))
+                        {
+                            over_blend(&mut sample, [0.03, 0.03, 0.04, 1.0]);
+                        }
+                    }
+
+                    let a = sample[3];
+                    acc[0] += sample[0] * a;
+                    acc[1] += sample[1] * a;
+                    acc[2] += sample[2] * a;
+                    acc[3] += a;
+                }
+            }
+            let avg_a = (acc[3] / 16.0).clamp(0.0, 1.0);
+            let idx = (y * SIZE + x) * 4;
+            if avg_a > 1e-4 {
+                rgba[idx] = ((acc[0] / acc[3]).clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 1] = ((acc[1] / acc[3]).clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 2] = ((acc[2] / acc[3]).clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgba[idx + 3] = (avg_a * 255.0).round() as u8;
+            }
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([SIZE, SIZE], &rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,5 +722,35 @@ mod tests {
         assert!(c40 < c0 - 400 && c40 > c0 / 2, "frame 40 chasing gap mismatch: c0={c0}, c40={c40}");
         // Every non-transparent pixel stays pure premultiplied `#FFFFFF` (`r == g == b == a`, zero gray wash).
         assert!(f40.pixels().iter().filter(|p| p.a() > 0).all(|p| p.r() == p.a() && p.g() == p.a() && p.b() == p.a()));
+    }
+
+    #[test]
+    fn alert_dialog_icon_matches_capcut_64x64_composition_with_alurstudio_badge() {
+        let img = render_alert_dialog_icon_image();
+        assert_eq!(img.resolution(), [128, 128]);
+        let px = |x: usize, y: usize| img.pixels()[y * 128 + x];
+        // Outer top-left corner must be transparent
+        assert_eq!(px(2, 2).a(), 0);
+        // White triangle outer border near top tip (31.5, 7.0 -> 63, 14)
+        let rim = px(63, 14);
+        assert!(rim.a() > 220 && rim.r() > 230 && rim.g() > 230 && rim.b() > 230, "rim={rim:?}");
+        // Golden yellow interior on left slope of triangle (22, 42 -> 44, 84)
+        let gold = px(44, 84);
+        assert!(gold.a() == 255 && gold.r() > 220 && gold.g() > 165 && gold.b() < 60, "gold={gold:?}");
+        // Crisp white exclamation stem at center (31.5, 28 -> 63, 56)
+        let ex = px(63, 56);
+        assert!(ex.a() == 255 && ex.r() > 240 && ex.g() > 240 && ex.b() > 240, "ex={ex:?}");
+        // Bottom-right white rounded-square badge background (38, 38 -> 76, 76)
+        let badge = px(76, 76);
+        assert!(badge.a() == 255 && badge.r() > 245 && badge.g() > 245 && badge.b() > 245, "badge={badge:?}");
+        // Dark AlurStudio brand mark pixels present inside the white badge (`x=74..116, y=74..116`)
+        let dark_mark_px = (74..116)
+            .flat_map(|y| (74..116).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let c = px(x, y);
+                c.a() > 200 && c.r() < 30 && c.g() < 30 && c.b() < 30
+            })
+            .count();
+        assert!(dark_mark_px > 200, "expected crisp AlurStudio mark in badge, got {dark_mark_px}px");
     }
 }

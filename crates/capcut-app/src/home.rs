@@ -867,6 +867,18 @@ pub enum PendingMoveToTrash {
     Selected,
 }
 
+/// Lazily uploaded `128×128` 2× DPI `AlertDialogIcon` texture cache.
+#[derive(Default)]
+pub struct AlertDialogIconCache(Option<TextureHandle>);
+
+impl std::fmt::Debug for AlertDialogIconCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlertDialogIconCache")
+            .field("loaded", &self.0.is_some())
+            .finish()
+    }
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
@@ -885,6 +897,7 @@ pub struct HomeWorkspaceState {
     pub selected_project_ids: std::collections::HashSet<String>,
     pub marquee_select: HomeMarqueeSelectState,
     pub pending_move_to_trash: Option<PendingMoveToTrash>,
+    pub alert_dialog_icon: AlertDialogIconCache,
     pub renaming_project_id: Option<String>,
     pub rename_project_draft: String,
     pub rename_project_focus_req: bool,
@@ -4482,6 +4495,18 @@ fn show_move_to_trash_confirm_modal(
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26); // `LVColor.Fill_Background_Level3`
     let sub_fg = Color32::from_rgb(0x9E, 0x9E, 0x9E); // `LVColor.Text_Tertiary` (5.65:1 PASS)
 
+    let alert_tex_id = state
+        .alert_dialog_icon
+        .0
+        .get_or_insert_with(|| {
+            ui.ctx().load_texture(
+                "alur_alert_dialog_icon_64",
+                icons::render_alert_dialog_icon_image(),
+                TextureOptions::LINEAR,
+            )
+        })
+        .id();
+
     egui::Area::new(egui::Id::NULL.with("home_move_to_trash_dialog"))
         .order(egui::Order::Debug)
         .fixed_pos(modal_pos)
@@ -4502,70 +4527,26 @@ fn show_move_to_trash_confirm_modal(
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(8),
-                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x40)),
+                Stroke::new(1.0, Color32::from_rgb(0x32, 0x33, 0x33)), // exact CapCut border `#323333`
                 egui::StrokeKind::Inside,
             );
 
-            // Exact `LVAlertDialog.qml` `alertLogo` (`64×64` at `y = +16`, horizontally centered):
-            // rounded yellow warning triangle + white `!` + bottom-right AlurStudio white square badge.
-            let icon_center = Pos2::new((rect.center().x - 2.0).round(), (rect.min.y + 46.0).round());
-            let tri_pts_raw = [
-                Pos2::new(icon_center.x, icon_center.y - 26.0),
-                Pos2::new(icon_center.x + 29.0, icon_center.y + 22.0),
-                Pos2::new(icon_center.x - 29.0, icon_center.y + 22.0),
-            ];
-            let mut rounded_tri = Vec::with_capacity(24);
-            let corner_r = 5.0_f32;
-            for i in 0..3 {
-                let prev = tri_pts_raw[(i + 2) % 3];
-                let curr = tri_pts_raw[i];
-                let next = tri_pts_raw[(i + 1) % 3];
-                let v1 = (prev - curr).normalized();
-                let v2 = (next - curr).normalized();
-                let p_start = curr + v1 * corner_r;
-                let p_end = curr + v2 * corner_r;
-                for s in 0..=6 {
-                    let t = (s as f32) / 6.0;
-                    let mt = 1.0 - t;
-                    rounded_tri.push(Pos2::new(
-                        mt * mt * p_start.x + 2.0 * mt * t * curr.x + t * t * p_end.x,
-                        mt * mt * p_start.y + 2.0 * mt * t * curr.y + t * t * p_end.y,
-                    ));
-                }
-            }
-            painter.add(egui::Shape::convex_polygon(
-                rounded_tri,
-                Color32::from_rgb(0xF2, 0xB8, 0x18),
-                Stroke::new(2.0, Color32::from_rgb(0xFF, 0xEA, 0xA2)),
-            ));
-            // White `!` inside warning triangle
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(icon_center.x, icon_center.y - 2.0),
-                    Vec2::new(3.8, 15.0),
-                ),
-                CornerRadius::same(1),
+            // Exact `LVAlertDialog.qml` `alertLogo` (`64×64` centered at `y = +16`):
+            // supersampled analytical SDF yellow gradient warning triangle + white rim + tapered `!`
+            // + `31.2×31.2` bottom-right white rounded-square badge with AlurStudio brand mark.
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((rect.center().x - 32.0).round(), (rect.min.y + 16.0).round()),
+                Vec2::splat(64.0),
+            );
+            painter.image(
+                alert_tex_id,
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
-            );
-            painter.circle_filled(
-                Pos2::new(icon_center.x, icon_center.y + 11.0),
-                2.2,
-                Color32::WHITE,
-            );
-            // Bottom-right white rounded-square badge (`26×26`, `r=6`) with AlurStudio brand mark
-            let badge_rect = Rect::from_min_size(
-                Pos2::new((icon_center.x + 4.0).round(), (icon_center.y + 1.0).round()),
-                Vec2::splat(26.0),
-            );
-            painter.rect_filled(badge_rect, CornerRadius::same(6), Color32::WHITE);
-            icons::draw_fallback_brand_mark(
-                painter,
-                badge_rect.shrink(4.5),
-                Color32::from_rgb(0x14, 0x14, 0x16),
             );
 
-            // Title (`LVFont.H5Headline16` centered `#FFFFFF`)
-            let title_y = (rect.min.y + 104.0).round();
+            // Title (`LVFont.H5Headline16` centered `#FFFFFF`, `16px` below `64×64` icon)
+            let title_y = (rect.min.y + 105.0).round();
             cleartype_text.paint_center_w(
                 ui,
                 Pos2::new(rect.center().x.round(), title_y),
@@ -4579,7 +4560,7 @@ fn show_move_to_trash_confirm_modal(
             // Two-line subtitle (`LVFont.ButtonRegular11` `#9E9E9E` centered)
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(rect.center().x.round(), (rect.min.y + 127.0).round()),
+                Pos2::new(rect.center().x.round(), (rect.min.y + 128.0).round()),
                 "Items moved to Trash will appear here and be",
                 11.0,
                 CtWeight::Regular,
@@ -4588,7 +4569,7 @@ fn show_move_to_trash_confirm_modal(
             );
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(rect.center().x.round(), (rect.min.y + 141.0).round()),
+                Pos2::new(rect.center().x.round(), (rect.min.y + 142.0).round()),
                 "deleted after 30 days.",
                 11.0,
                 CtWeight::Regular,
@@ -4596,9 +4577,9 @@ fn show_move_to_trash_confirm_modal(
                 modal_bg,
             );
 
-            // Bottom button row (`left/right/bottomMargin: 16`, `spacing: 8`, `120×24` each, `r=4`).
+            // Exact `LVButton.qml` button row (`implicitHeight: 22`, `w=120`, `gap: 8`, `margin: 16`, `r=4`).
             let btn_w = 120.0;
-            let btn_h = 24.0;
+            let btn_h = 22.0;
             let btn_y = (rect.max.y - 16.0 - btn_h).round();
             let ok_rect = Rect::from_min_size(
                 Pos2::new((rect.min.x + 16.0).round(), btn_y),
@@ -4625,9 +4606,9 @@ fn show_move_to_trash_confirm_modal(
                 ui,
                 ok_rect.center().round(),
                 "OK",
-                11.5,
+                11.0,
                 CtWeight::SemiBold,
-                Color32::from_rgb(0x0D, 0x0D, 0x0D), // 8.80:1 WCAG AAA contrast on `#00C1CD`
+                Color32::WHITE, // exact CapCut `LVButton.qml` `LVColor.White0`
                 ok_bg,
             );
             if ok_resp.clicked() {
@@ -4650,9 +4631,9 @@ fn show_move_to_trash_confirm_modal(
                 ui,
                 cancel_rect.center().round(),
                 "Cancel",
-                11.5,
+                11.0,
                 CtWeight::SemiBold,
-                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                Color32::WHITE,
                 cancel_bg,
             );
             if cancel_resp.clicked() {
