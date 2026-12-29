@@ -446,21 +446,28 @@ pub(super) fn enhance_quality_cache_path(eq_sig: u64, is_photo: bool) -> PathBuf
     video_basic_cache_dir().join(format!("eq_{eq_sig:016x}.{ext}"))
 }
 
-/// Returns `true` when `clip` has `Enhance quality` enabled and NO other heavy FFmpeg
-/// pre-processing effects (so the dedicated CapCut 10.0 `Enhance quality` pipeline owns it).
+/// Returns `true` when `clip` has any combined-pipeline heavy `Video > Basic` effect other than
+/// `Stabilize` and `Enhance quality` (which compose independently: live UV stabilization over
+/// enhanced or raw media, matching CapCut `10.1.0.4336`'s independent `Stabilize` and
+/// `Enhance quality` workers).
 #[must_use]
-pub(super) fn is_enhance_quality_only_clip(clip: &TimelineClip, is_photo: bool) -> bool {
+pub(super) fn has_other_combined_video_fx(clip: &TimelineClip, is_photo: bool) -> bool {
     let q = &clip.quick_tools;
     let fx = &clip.meta.basic_fx;
-    q.enhance_quality
-        && !(q.stabilize && !is_photo)
-        && !q.reduce_image_noise
-        && !(q.optical_flow && !is_photo)
-        && !(fx.remove_flickers_enabled && !is_photo)
-        && !(fx.motion_blur_enabled && !is_photo)
-        && !(fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty())
-        && !(fx.ai_expand_enabled && fx.ai_expand_applied)
-        && !(fx.ai_remix_enabled && fx.ai_remix_local_style.is_some())
+    q.reduce_image_noise
+        || (q.optical_flow && !is_photo)
+        || (fx.remove_flickers_enabled && !is_photo)
+        || (fx.motion_blur_enabled && !is_photo)
+        || (fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty())
+        || (fx.ai_expand_enabled && fx.ai_expand_applied)
+        || (fx.ai_remix_enabled && fx.ai_remix_local_style.is_some())
+}
+
+/// Returns `true` when `Enhance quality` can run on its dedicated CapCut `10.1` pipeline
+/// (alone or alongside live-UV `Stabilize`, without other combined FFmpeg effects).
+#[must_use]
+pub(super) fn is_enhance_quality_only_clip(clip: &TimelineClip, is_photo: bool) -> bool {
+    clip.quick_tools.enhance_quality && !has_other_combined_video_fx(clip, is_photo)
 }
 
 /// Triggers CapCut `10.0.0.4298` `Video > Basic > Enhance quality` background processing
@@ -2009,9 +2016,11 @@ pub(super) fn handle_video_basic_action(
                         let msig = clip.stabilize_motion_signature(&asset.path);
                         ui_state.stabilize_in_flight.remove(&msig);
                     }
-                    // Also refresh combined cache if other heavy effects are active on this clip.
+                    // Refresh combined heavy cache only when another combined-pipeline effect is active.
                     let is_photo = asset.kind == MediaAssetKind::Photo;
-                    if let Some(plan) = build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
+                    if has_other_combined_video_fx(&clip, is_photo)
+                        && let Some(plan) =
+                            build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
                         && (!plan.vf_chain.is_empty() || plan.ai_expand_dims.is_some())
                     {
                         trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
@@ -2037,9 +2046,11 @@ pub(super) fn handle_video_basic_action(
                     if !ui_state.stabilize_trajectories.contains_key(&msig) {
                         trigger_stabilize_analysis_for_clip(&clip, &asset, ui_state, ctx, now);
                     }
-                    // Refresh combined heavy cache only when another heavy effect is also enabled.
+                    // Refresh combined heavy cache only when another combined-pipeline effect is active.
                     let is_photo = asset.kind == MediaAssetKind::Photo;
-                    if let Some(plan) = build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
+                    if has_other_combined_video_fx(&clip, is_photo)
+                        && let Some(plan) =
+                            build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
                         && (!plan.vf_chain.is_empty() || plan.ai_expand_dims.is_some())
                     {
                         trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
@@ -2076,7 +2087,10 @@ pub(super) fn handle_video_basic_action(
                         ui_state
                             .enhance_quality_in_flight
                             .retain(|(c, _)| *c != cid);
-                        if build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo).is_some() {
+                        if has_other_combined_video_fx(&clip, is_photo)
+                            && build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
+                                .is_some()
+                        {
                             trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
                         }
                     }

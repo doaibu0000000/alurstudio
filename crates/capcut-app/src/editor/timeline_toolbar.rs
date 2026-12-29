@@ -159,27 +159,307 @@ pub(super) fn paint_toolbar_popup_surface(painter: &egui::Painter, rect: Rect) {
     );
 }
 
-/// Paints a CapCut `12×12` checkbox inside `MainTimelineToolbarPopup.qml` (`#00C1CD` checked + SVG
-/// checkmark, or `#303030` fill with `#666668` stroke unchecked).
+/// Paints a CapCut `10.1.0.4336` `GroupCheckbox` (`12×12`, `r=3`: solid `#595959` unchecked,
+/// `#00C1CD` checked with crisp white checkmark, or `#00C1CD` with horizontal dash when mixed).
+pub(super) fn paint_popup_group_checkbox(
+    painter: &egui::Painter,
+    box_rect: Rect,
+    state: ::timeline::UniformScaleCheckState,
+    hovered: bool,
+    disabled: bool,
+    editor_icons: &EditorIconTextures,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    match state {
+        ::timeline::UniformScaleCheckState::Checked => {
+            let fill = if disabled {
+                Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 80)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            painter.rect_filled(box_rect, CornerRadius::same(3), fill);
+            let tint = if disabled {
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 110)
+            } else {
+                Color32::WHITE
+            };
+            painter.image(editor_icons.checkbox_checked.id(), box_rect, uv, tint);
+        }
+        ::timeline::UniformScaleCheckState::PartiallyChecked => {
+            let fill = if disabled {
+                Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 80)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            painter.rect_filled(box_rect, CornerRadius::same(3), fill);
+            let c = box_rect.center();
+            painter.line_segment(
+                [Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)],
+                Stroke::new(1.5, Color32::WHITE),
+            );
+        }
+        ::timeline::UniformScaleCheckState::Unchecked => {
+            let fill = if disabled {
+                Color32::from_rgb(0x3D, 0x3D, 0x3F)
+            } else if hovered {
+                Color32::from_rgb(0x6C, 0x6C, 0x70)
+            } else {
+                Color32::from_rgb(0x59, 0x59, 0x59)
+            };
+            painter.rect_filled(box_rect, CornerRadius::same(3), fill);
+        }
+    }
+}
+
+/// Paints a CapCut `10.1.0.4336` `12×12` checkbox inside `MainTimelineToolbarPopup.qml`.
 pub(super) fn paint_popup_checkbox(
     painter: &egui::Painter,
     box_rect: Rect,
     checked: bool,
     editor_icons: &EditorIconTextures,
 ) {
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    if checked {
-        painter.rect_filled(box_rect, CornerRadius::same(2), rgb(EditorPalette::BRAND_CYAN));
-        painter.image(editor_icons.checkbox_checked.id(), box_rect, uv, Color32::WHITE);
+    let state = if checked {
+        ::timeline::UniformScaleCheckState::Checked
     } else {
-        painter.rect_filled(box_rect, CornerRadius::same(2), Color32::from_rgb(0x30, 0x30, 0x30));
-        painter.rect_stroke(
-            box_rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, Color32::from_rgb(0x66, 0x66, 0x6A)),
+        ::timeline::UniformScaleCheckState::Unchecked
+    };
+    paint_popup_group_checkbox(painter, box_rect, state, false, false, editor_icons);
+}
+
+struct PopupComboResult<T> {
+    picked: Option<T>,
+    is_open: bool,
+    consumed_escape: bool,
+    pointer_over_dropdown: bool,
+}
+
+/// Paints a CapCut `10.1.0.4336` `VEComboBox` (`128×22`, `#3B3B3B`, `r=4`, `8px` left text inset,
+/// right chevron, `Order::Debug` dropdown menu) inside `MainTimelineToolbarPopup.qml`.
+#[allow(clippy::too_many_arguments)]
+fn paint_popup_ve_combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    peer_popup_ids: &[&str],
+    combo_rect: Rect,
+    enabled: bool,
+    current: T,
+    is_mix: bool,
+    items: &[T],
+    label_of: impl Fn(T) -> &'static str,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> PopupComboResult<T> {
+    let mut out = PopupComboResult {
+        picked: None,
+        is_open: false,
+        consumed_escape: false,
+        pointer_over_dropdown: false,
+    };
+    let popup_id = egui::Id::NULL.with((id, "open"));
+    let mut is_open = enabled
+        && ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(popup_id))
+            .unwrap_or(false);
+
+    let resp = ui.interact(
+        combo_rect,
+        egui::Id::NULL.with((id, "btn")),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(if enabled {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::NotAllowed
+        });
+    }
+    if enabled && resp.clicked() {
+        is_open = !is_open;
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(popup_id, is_open);
+            if is_open {
+                for peer in peer_popup_ids {
+                    d.insert_temp(egui::Id::NULL.with((*peer, "open")), false);
+                }
+            }
+        });
+    }
+
+    let combo_bg = if !enabled {
+        Color32::from_rgb(0x34, 0x34, 0x36)
+    } else if is_open || resp.hovered() {
+        Color32::from_rgb(0x46, 0x46, 0x49)
+    } else {
+        Color32::from_rgb(0x3B, 0x3B, 0x3B)
+    };
+    let fg = if enabled {
+        rgb(EditorPalette::TEXT_PRIMARY)
+    } else {
+        Color32::from_rgb(0x6E, 0x6E, 0x72)
+    };
+    ui.painter()
+        .rect_filled(combo_rect, CornerRadius::same(4), combo_bg);
+    if is_open {
+        ui.painter().rect_stroke(
+            combo_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, Color32::from_rgb(0x52, 0x52, 0x58)),
             StrokeKind::Inside,
         );
     }
+
+    let current_text = if is_mix { "-" } else { label_of(current) };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((combo_rect.min.x + 8.0).round(), combo_rect.center().y.round()),
+        current_text,
+        11.0,
+        CtWeight::Regular,
+        fg,
+        combo_bg,
+    );
+
+    let chev_col = if enabled {
+        Color32::from_rgb(0xEA, 0xEA, 0xEA)
+    } else {
+        Color32::from_rgb(0x6E, 0x6E, 0x72)
+    };
+    let cx = (combo_rect.max.x - 9.0).round();
+    let cy = combo_rect.center().y;
+    let chev_stroke = Stroke::new(1.3, chev_col);
+    if is_open {
+        ui.painter().line_segment(
+            [Pos2::new(cx - 3.0, cy + 1.4), Pos2::new(cx, cy - 1.7)],
+            chev_stroke,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx, cy - 1.7), Pos2::new(cx + 3.0, cy + 1.4)],
+            chev_stroke,
+        );
+    } else {
+        ui.painter().line_segment(
+            [Pos2::new(cx - 3.0, cy - 1.4), Pos2::new(cx, cy + 1.7)],
+            chev_stroke,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx, cy + 1.7), Pos2::new(cx + 3.0, cy - 1.4)],
+            chev_stroke,
+        );
+    }
+
+    if is_open {
+        let item_h = 28.0;
+        let pad_v = 4.0;
+        let dd_h = (items.len() as f32) * item_h + pad_v * 2.0;
+        let dd_w = combo_rect.width().max(128.0);
+        let screen = ui.ctx().content_rect();
+        let dd_y = if combo_rect.max.y + 3.0 + dd_h <= screen.max.y - 6.0 {
+            (combo_rect.max.y + 3.0).round()
+        } else {
+            (combo_rect.min.y - 3.0 - dd_h).max(screen.min.y + 6.0).round()
+        };
+        let dd_x = combo_rect
+            .min
+            .x
+            .clamp(screen.min.x + 6.0, (screen.max.x - dd_w - 6.0).max(screen.min.x + 6.0))
+            .round();
+        let dd_rect = Rect::from_min_size(Pos2::new(dd_x, dd_y), Vec2::new(dd_w, dd_h));
+        let pointer = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+        out.pointer_over_dropdown = pointer.is_some_and(|p| dd_rect.contains(p));
+
+        let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_outside = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !dd_rect.contains(p) && !combo_rect.contains(p))
+        });
+        if esc_pressed {
+            ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
+            out.consumed_escape = true;
+            return out;
+        }
+        if clicked_outside {
+            ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
+            return out;
+        }
+
+        out.is_open = true;
+        let dd_bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+        let dd_hover = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+        let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+        egui::Area::new(egui::Id::NULL.with((id, "dropdown")))
+            .order(egui::Order::Debug)
+            .fixed_pos(dd_rect.min)
+            .constrain(false)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (r, _) = ui.allocate_exact_size(dd_rect.size(), Sense::hover());
+                let shadow = egui::Shadow {
+                    offset: [0, 4],
+                    blur: 10,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+                };
+                ui.painter().add(shadow.as_shape(r, CornerRadius::same(6)));
+                ui.painter().rect_filled(r, CornerRadius::same(6), dd_bg);
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)),
+                    StrokeKind::Inside,
+                );
+                for (idx, &val) in items.iter().enumerate() {
+                    let iy = r.min.y + pad_v + (idx as f32) * item_h;
+                    let irect = Rect::from_min_size(
+                        Pos2::new(r.min.x + 4.0, iy),
+                        Vec2::new(r.width() - 8.0, item_h),
+                    );
+                    let iresp = ui.interact(
+                        irect,
+                        egui::Id::NULL.with((id, "opt", idx)),
+                        Sense::click(),
+                    );
+                    let ibg = if iresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        ui.painter()
+                            .rect_filled(irect, CornerRadius::same(4), dd_hover);
+                        dd_hover
+                    } else {
+                        dd_bg
+                    };
+                    if !is_mix && current == val {
+                        let kx = irect.min.x + 10.0;
+                        let ky = irect.center().y;
+                        let cyan = rgb(EditorPalette::BRAND_CYAN);
+                        ui.painter().line_segment(
+                            [Pos2::new(kx - 2.8, ky + 0.2), Pos2::new(kx - 0.6, ky + 2.4)],
+                            Stroke::new(1.5, cyan),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(kx - 0.6, ky + 2.4), Pos2::new(kx + 3.2, ky - 2.0)],
+                            Stroke::new(1.5, cyan),
+                        );
+                    }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(irect.min.x + 22.0, irect.center().y.round()),
+                        label_of(val),
+                        11.0,
+                        CtWeight::Regular,
+                        text_primary,
+                        ibg,
+                    );
+                    if iresp.clicked() {
+                        out.picked = Some(val);
+                        out.is_open = false;
+                        ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
+                    }
+                }
+            });
+    }
+
+    out
 }
 
 /// Paints an interactive horizontal slider row inside `MainTimelineToolbarPopup.qml`
@@ -656,9 +936,9 @@ fn paint_panel_task_progress_circle(painter: &egui::Painter, rect: Rect, progres
             .map(|i| pt_at(start + sweep * (i as f32 / steps as f32)))
             .collect();
         painter.add(egui::Shape::line(pts, Stroke::new(2.0, Color32::WHITE)));
+        painter.circle_filled(start_pt, 1.0, Color32::WHITE);
+        painter.circle_filled(end_pt, 1.0, Color32::WHITE);
     }
-    painter.circle_filled(start_pt, 1.0, Color32::WHITE);
-    painter.circle_filled(end_pt, 1.0, Color32::WHITE);
 }
 
 /// Interactive CapCut Desktop 10.0 `MainTimelineToolbarPopup.qml` hover/click popup rendered
@@ -690,7 +970,24 @@ pub(super) fn show_left_toolbar_hover_popup(
         // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:546-592` `autoAdjustPopup`
         // (`totalWidth: 240`, `totalHeight: 74`, `ToolSpliter` at `topMargin: 34`, `useCheck: false`).
         TimelineLeftItem::AutoAdjust => (240.0, 74.0),
-        TimelineLeftItem::EnhanceVisuals => (240.0, 116.0),
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:600-608,663-668,1152-1182`
+        // (`imageQualityPopup`): `totalWidth = 240`, `totalHeight = stab_h + enh_h + 34`
+        // (`42`/`72` for `Stabilize`, `46`/`78` for `Enhance quality` -> `122`/`152`/`154`/`184`).
+        TimelineLeftItem::EnhanceVisuals => {
+            let stab_on = state
+                .stabilize_inspector_summary()
+                .map_or(qt.stabilize, |s| {
+                    s.enabled_state == ::timeline::UniformScaleCheckState::Checked
+                });
+            let enh_on = state
+                .enhance_quality_inspector_summary()
+                .map_or(qt.enhance_quality, |(st, _, _)| {
+                    st == ::timeline::UniformScaleCheckState::Checked
+                });
+            let stab_h = if stab_on { 72.0 } else { 42.0 };
+            let enh_h = if enh_on { 78.0 } else { 46.0 };
+            (240.0, stab_h + enh_h + 34.0)
+        }
         TimelineLeftItem::ExtractAudio => {
             if qt.vocal_isolation { (240.0, 150.0) } else { (240.0, 116.0) }
         }
@@ -734,6 +1031,7 @@ pub(super) fn show_left_toolbar_hover_popup(
     let mut close_now = false;
     let mut keep_open_for_edit = false;
     let mut consumed_escape = false;
+    let mut pointer_over_child_popup = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_tl_left_hover_popup"))
         .order(egui::Order::Foreground)
@@ -1056,88 +1354,445 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                 }
                 TimelineLeftItem::EnhanceVisuals => {
-                    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml` `imageQualityPopup`
+                    // (`videoStabilizePopup` + `enhanceImagePopup` with `useGroupCheck: true`):
+                    // - Header `"Enhance visuals"`: `height = 40`, `leftPadding = 12`, SemiBold `11.5px`.
+                    // - `ToolSpliter` (`height = 1`, `leftMargin/rightMargin = 4`, `#404040`) above
+                    //   each group (`y = 40` and `y = 40 + stab_h`).
+                    // - `Stabilize` group (`42px` / `72px`): `12×12` `GroupCheckbox` (`#595959` /
+                    //   `#00C1CD`), SemiBold `"Stabilize"` + Pro diamond + right `16×16` `TaskProgress`;
+                    //   when checked, `Level` + `128×22` `#3B3B3B` `VEComboBox` (`Recommended`,
+                    //   `Minimum cut`, `Most stable`) at `y + 36`.
+                    // - `Enhance quality` group (`46px` / `78px`): `12×12` `GroupCheckbox`, SemiBold
+                    //   `"Enhance quality"` + Pro diamond + right `16×16` `TaskProgress`; when checked,
+                    //   `Level` + `10×10` `?` tooltip icon + `128×22` `#3B3B3B` `VEComboBox`
+                    //   (`HD`, `UHD`, `AI HD`) at `y + 36`.
+                    let spliter_col = Color32::from_rgb(0x40, 0x40, 0x40);
+                    let label_secondary = Color32::from_rgb(0xE0, 0xE0, 0xE4);
+                    let sel_clip_is_photo = state
+                        .selected_timeline_clip()
+                        .and_then(|c| state.effective_clip_kind(c))
+                        == Some(MediaAssetKind::Photo);
+                    let stab_summary = state.stabilize_inspector_summary();
+                    let stab_state = stab_summary.map_or(
+                        if qt.stabilize {
+                            ::timeline::UniformScaleCheckState::Checked
+                        } else {
+                            ::timeline::UniformScaleCheckState::Unchecked
+                        },
+                        |s| s.enabled_state,
+                    );
+                    let stab_checked =
+                        stab_state == ::timeline::UniformScaleCheckState::Checked;
+                    let stab_level = stab_summary.map_or(qt.stabilize_level, |s| s.level);
+                    let stab_level_mix = stab_summary.is_some_and(|s| s.level_is_mix);
+
+                    let enh_summary = state.enhance_quality_inspector_summary();
+                    let (enh_state, enh_level, enh_level_mix) = enh_summary.unwrap_or((
+                        if qt.enhance_quality {
+                            ::timeline::UniformScaleCheckState::Checked
+                        } else {
+                            ::timeline::UniformScaleCheckState::Unchecked
+                        },
+                        qt.enhance_quality_level,
+                        false,
+                    ));
+                    let enh_checked =
+                        enh_state == ::timeline::UniformScaleCheckState::Checked;
+
+                    let sel_ids_for_prog = state.selected_timeline_clip_ids_effective();
+                    let stab_progress_pct = sel_ids_for_prog
+                        .iter()
+                        .find_map(|cid| ui_state.stabilize_progress_pct.get(cid).copied());
+                    let enh_progress_phase = sel_ids_for_prog
+                        .iter()
+                        .find_map(|cid| ui_state.enhance_quality_progress.get(cid).copied());
+                    if stab_progress_pct.is_some() || enh_progress_phase.is_some() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+
+                    // Header `"Enhance visuals"` (`height = 40`)
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(hdr.min.x + 12.0, hdr.center().y.round()),
+                        Pos2::new(rect.min.x + 12.0, (rect.min.y + 20.0).round()),
                         "Enhance visuals",
                         11.5,
                         CtWeight::SemiBold,
                         fg_primary,
                         bg,
                     );
+
+                    // --- Section 1: Stabilize (`y_sec1 = rect.min.y + 40`, `h = 42` or `72`) ---
+                    let y_sec1 = (rect.min.y + 40.0).round();
+                    let stab_h = if stab_checked { 72.0 } else { 42.0 };
                     ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, y_sec1),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
                         CornerRadius::ZERO,
-                        divider_col,
+                        spliter_col,
                     );
-                    let rows: [(&str, &str, bool, bool); 2] = [
-                        ("pop_ev_stab", "Stabilize", qt.stabilize, false),
-                        ("pop_ev_qual", "Enhance quality", qt.enhance_quality, true),
-                    ];
-                    for (idx, (rid, label, checked, is_pro)) in rows.into_iter().enumerate() {
-                        let rrect = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 4.0, hdr.max.y + 4.0 + (idx as f32) * 36.0),
-                            Vec2::new(rect.width() - 8.0, 36.0),
-                        );
-                        let resp = ui.interact(rrect, egui::Id::NULL.with(rid), Sense::click());
-                        let rbg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(rrect, CornerRadius::same(4), row_hover);
-                            row_hover
+
+                    let stab_title_cy = (y_sec1 + 19.0).round();
+                    let stab_cb = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, (stab_title_cy - 6.0).round()),
+                        Vec2::splat(12.0),
+                    );
+                    let stab_enabled = !sel_clip_is_photo;
+                    let stab_hit = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 8.0, (y_sec1 + 6.0).round()),
+                        Vec2::new(rect.width() - 40.0, 26.0),
+                    );
+                    let stab_resp = ui.interact(
+                        stab_hit,
+                        egui::Id::NULL.with("pop_ev_stab"),
+                        if stab_enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    if stab_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if stab_enabled {
+                            CursorIcon::PointingHand
                         } else {
-                            bg
-                        };
-                        let cb = Rect::from_min_size(
-                            Pos2::new(rrect.min.x + 8.0, (rrect.center().y - 6.0).round()),
-                            Vec2::splat(12.0),
-                        );
-                        paint_popup_checkbox(ui.painter(), cb, checked, editor_icons);
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(cb.max.x + 8.0, rrect.center().y.round()),
-                            label,
-                            11.5,
-                            CtWeight::Regular,
-                            fg_primary,
-                            rbg,
-                        );
-                        if is_pro {
-                            let lw = cleartype_text.measure_width(ui, label, 11.5, CtWeight::Regular, fg_primary, rbg);
-                            ui.painter().image(
-                                editor_icons.proj_vip_diamond.id(),
-                                Rect::from_min_size(
-                                    Pos2::new((cb.max.x + 12.0 + lw).round(), (rrect.center().y - 7.0).round()),
-                                    Vec2::splat(14.0),
-                                ),
-                                uv,
-                                Color32::WHITE,
+                            CursorIcon::NotAllowed
+                        });
+                        if !stab_enabled {
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(stab_cb.center().x, stab_cb.max.y),
+                                win,
+                                "Not currently supported",
+                                cleartype_text,
                             );
                         }
-                        if resp.clicked() {
-                            if idx == 0 {
-                                let new_stab = !qt.stabilize;
-                                if state.mutate_selected_clip_quick_tools(true, |q| q.stabilize = new_stab) {
-                                    handle_video_basic_action(
-                                        crate::video_transform_ui::VideoBasicAction::ToggleStabilize(new_stab),
-                                        state,
-                                        ui_state,
-                                        ui.ctx(),
-                                        now,
-                                    );
-                                }
-                            } else {
-                                let new_enh = !qt.enhance_quality;
-                                if state.mutate_selected_clip_quick_tools(true, |q| q.enhance_quality = new_enh) {
-                                    handle_video_basic_action(
-                                        crate::video_transform_ui::VideoBasicAction::ToggleEnhanceQuality(new_enh),
-                                        state,
-                                        ui_state,
-                                        ui.ctx(),
-                                        now,
-                                    );
-                                }
+                    }
+                    paint_popup_group_checkbox(
+                        ui.painter(),
+                        stab_cb,
+                        stab_state,
+                        stab_resp.hovered(),
+                        !stab_enabled,
+                        editor_icons,
+                    );
+                    let stab_fg = if stab_enabled {
+                        fg_primary
+                    } else {
+                        Color32::from_rgb(0x6E, 0x6E, 0x72)
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(stab_cb.max.x + 8.0, stab_title_cy),
+                        "Stabilize",
+                        11.5,
+                        CtWeight::SemiBold,
+                        stab_fg,
+                        bg,
+                    );
+                    let stab_lw = cleartype_text.measure_width(
+                        ui,
+                        "Stabilize",
+                        11.5,
+                        CtWeight::SemiBold,
+                        stab_fg,
+                        bg,
+                    );
+                    let vip_tint_stab = if stab_enabled {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76)
+                    };
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(
+                            Pos2::new(
+                                (stab_cb.max.x + 12.0 + stab_lw).round(),
+                                (stab_title_cy - 7.0).round(),
+                            ),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        vip_tint_stab,
+                    );
+                    if let Some(pct) = stab_progress_pct {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (stab_title_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (pct / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_ev_stab_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = ::timeline::format_stabilize_processing_summary(pct);
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                win,
+                                &tip,
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    if stab_enabled && stab_resp.clicked() {
+                        let next_on = !stab_checked;
+                        if state.set_stabilize_enabled(next_on) {
+                            if next_on {
+                                state.stabilize_expanded = true;
                             }
+                            handle_video_basic_action(
+                                crate::video_transform_ui::VideoBasicAction::ToggleStabilize(next_on),
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                                now,
+                            );
+                        }
+                    }
+                    if stab_checked {
+                        let lvl_y = (y_sec1 + 36.0).round();
+                        let lvl_cy = (lvl_y + 11.0).round();
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(rect.min.x + 12.0, lvl_cy),
+                            "Level",
+                            11.0,
+                            CtWeight::Regular,
+                            label_secondary,
+                            bg,
+                        );
+                        let combo_rect = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 100.0, lvl_y),
+                            Vec2::new(128.0, 22.0),
+                        );
+                        let cres = paint_popup_ve_combo(
+                            ui,
+                            "pop_ev_stab_lvl",
+                            &["pop_ev_enh_lvl"],
+                            combo_rect,
+                            stab_enabled,
+                            stab_level,
+                            stab_level_mix,
+                            &capcut_core::editor::VideoStabilizeLevel::ALL,
+                            capcut_core::editor::VideoStabilizeLevel::label,
+                            cleartype_text,
+                        );
+                        keep_open_for_edit |= cres.is_open;
+                        consumed_escape |= cres.consumed_escape;
+                        pointer_over_child_popup |= cres.pointer_over_dropdown;
+                        if let Some(new_lvl) = cres.picked
+                            && state.set_stabilize_level(new_lvl)
+                        {
+                            handle_video_basic_action(
+                                crate::video_transform_ui::VideoBasicAction::StabilizeLevelSwitched,
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                                now,
+                            );
+                        }
+                    }
+
+                    // --- Section 2: Enhance quality (`y_sec2 = y_sec1 + stab_h`, `h = 46` or `78`) ---
+                    let y_sec2 = (y_sec1 + stab_h).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, y_sec2),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
+                        CornerRadius::ZERO,
+                        spliter_col,
+                    );
+
+                    let enh_title_cy = (y_sec2 + 19.0).round();
+                    let enh_cb = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, (enh_title_cy - 6.0).round()),
+                        Vec2::splat(12.0),
+                    );
+                    let enh_hit = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 8.0, (y_sec2 + 6.0).round()),
+                        Vec2::new(rect.width() - 40.0, 26.0),
+                    );
+                    let enh_resp =
+                        ui.interact(enh_hit, egui::Id::NULL.with("pop_ev_qual"), Sense::click());
+                    if enh_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_popup_group_checkbox(
+                        ui.painter(),
+                        enh_cb,
+                        enh_state,
+                        enh_resp.hovered(),
+                        false,
+                        editor_icons,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(enh_cb.max.x + 8.0, enh_title_cy),
+                        "Enhance quality",
+                        11.5,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
+                    let enh_lw = cleartype_text.measure_width(
+                        ui,
+                        "Enhance quality",
+                        11.5,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(
+                            Pos2::new(
+                                (enh_cb.max.x + 12.0 + enh_lw).round(),
+                                (enh_title_cy - 7.0).round(),
+                            ),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        Color32::WHITE,
+                    );
+                    if let Some(phase) = enh_progress_phase {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (enh_title_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (phase.progress_pct() / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_ev_qual_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = ::timeline::format_enhance_quality_inspector_summary(phase);
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                win,
+                                &tip,
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    if enh_resp.clicked() {
+                        let next_on = !enh_checked;
+                        if state.set_enhance_quality_enabled(next_on) {
+                            if next_on {
+                                state.enhance_quality_expanded = true;
+                            }
+                            handle_video_basic_action(
+                                crate::video_transform_ui::VideoBasicAction::ToggleEnhanceQuality(
+                                    next_on,
+                                ),
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                                now,
+                            );
+                        }
+                    }
+                    if enh_checked {
+                        let lvl_y = (y_sec2 + 36.0).round();
+                        let lvl_cy = (lvl_y + 11.0).round();
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(rect.min.x + 12.0, lvl_cy),
+                            "Level",
+                            11.0,
+                            CtWeight::Regular,
+                            label_secondary,
+                            bg,
+                        );
+                        let lvl_w = cleartype_text.measure_width(
+                            ui,
+                            "Level",
+                            11.0,
+                            CtWeight::Regular,
+                            label_secondary,
+                            bg,
+                        );
+                        let help_center = Pos2::new(
+                            (rect.min.x + 12.0 + lvl_w + 9.0).round(),
+                            lvl_cy,
+                        );
+                        let help_rect = Rect::from_center_size(help_center, Vec2::splat(12.0));
+                        let help_resp = ui.interact(
+                            help_rect,
+                            egui::Id::NULL.with("pop_ev_qual_lvl_help"),
+                            Sense::hover(),
+                        );
+                        let help_col = if help_resp.hovered() {
+                            Color32::from_rgb(0xB8, 0xB8, 0xBE)
+                        } else {
+                            Color32::from_rgb(0x70, 0x70, 0x76)
+                        };
+                        ui.painter()
+                            .circle_stroke(help_center, 5.0, Stroke::new(1.0, help_col));
+                        cleartype_text.paint_center_w(
+                            ui,
+                            Pos2::new(help_center.x, help_center.y),
+                            "?",
+                            8.5,
+                            CtWeight::SemiBold,
+                            help_col,
+                            bg,
+                        );
+                        if help_resp.hovered() {
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(help_center.x, help_rect.max.y),
+                                win,
+                                crate::video_blend_ui::ENHANCE_QUALITY_LEVEL_TOOLTIP,
+                                cleartype_text,
+                            );
+                        }
+                        let combo_rect = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 100.0, lvl_y),
+                            Vec2::new(128.0, 22.0),
+                        );
+                        let cres = paint_popup_ve_combo(
+                            ui,
+                            "pop_ev_enh_lvl",
+                            &["pop_ev_stab_lvl"],
+                            combo_rect,
+                            true,
+                            enh_level,
+                            enh_level_mix,
+                            &capcut_core::editor::VideoEnhanceQualityLevel::ALL,
+                            capcut_core::editor::VideoEnhanceQualityLevel::label,
+                            cleartype_text,
+                        );
+                        keep_open_for_edit |= cres.is_open;
+                        consumed_escape |= cres.consumed_escape;
+                        pointer_over_child_popup |= cres.pointer_over_dropdown;
+                        if let Some(new_lvl) = cres.picked
+                            && state.set_enhance_quality_level(new_lvl)
+                        {
+                            handle_video_basic_action(
+                                crate::video_transform_ui::VideoBasicAction::EnhanceQualityLevelSwitched,
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                                now,
+                            );
                         }
                     }
                 }
@@ -1678,29 +2333,39 @@ pub(super) fn show_left_toolbar_hover_popup(
         anchor.expand(4.0).contains(p)
             || (p.x >= anchor.min.x - 4.0 && p.x <= anchor.max.x + 4.0 && p.y >= bridge.min.y && p.y <= bridge.max.y)
     });
-    if over_popup {
+    if over_popup || pointer_over_child_popup {
         ui_state.media_click_over_popup = true;
     }
-    let clicked_out = ui.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
-    });
+    let clicked_out = !pointer_over_child_popup
+        && ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+        });
+    let close_popup_combos = |ctx: &egui::Context| {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with(("pop_ev_stab_lvl", "open")), false);
+            d.insert_temp(egui::Id::NULL.with(("pop_ev_enh_lvl", "open")), false);
+        });
+    };
     if close_now
         || clicked_out
         || (!consumed_escape && ui.input(|i| i.key_pressed(egui::Key::Escape)))
     {
+        close_popup_combos(ui.ctx());
         ui_state.left_tb_popup_item = None;
         ui_state.left_tb_popup_anchor = None;
         ui_state.left_tb_popup_leave_since = None;
         ui_state.left_tb_popup_last_open_at = now;
-    } else if over_popup || over_anchor_or_bridge || keep_open_for_edit {
+    } else if over_popup || over_anchor_or_bridge || keep_open_for_edit || pointer_over_child_popup
+    {
         ui_state.left_tb_popup_leave_since = None;
     } else {
         let leave_since = *ui_state.left_tb_popup_leave_since.get_or_insert(now);
         let elapsed = now - leave_since;
         if elapsed >= 0.08 {
+            close_popup_combos(ui.ctx());
             ui_state.left_tb_popup_item = None;
             ui_state.left_tb_popup_anchor = None;
             ui_state.left_tb_popup_leave_since = None;

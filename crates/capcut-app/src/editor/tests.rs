@@ -35641,3 +35641,264 @@ fn capcut_10_1_auto_adjust_toolbar_popup_vespinbox_slider_and_default_80_match_r
     assert_eq!(t1, t2);
     assert!(ui_st.auto_adjust_textures.contains_key(&cid));
 }
+
+#[test]
+fn capcut_10_1_enhance_visuals_popup_geometry_combos_progress_and_multi_feature_badge_match_rea() {
+    use capcut_core::editor::{VideoEnhanceQualityLevel, VideoStabilizeLevel};
+
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("EnhanceVisualsRea", "C:/Drafts");
+    let media_id = st.add_imported_media(
+        "C:/nonexistent_ev_test/night_car.mp4".to_owned(),
+        "night_car.mp4".to_owned(),
+        MediaAssetKind::Video,
+        6.0,
+        720,
+        1280,
+        30.0,
+        "14:20:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(media_id, 0.0, 1.0, "14:20:01".to_owned())
+        .expect("clip added");
+    st.select_single_timeline_clip(cid);
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+
+    let mut clock = 1.0_f64;
+    let mut run_tl = |st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      events: Vec<egui::Event>| {
+        clock += 0.02;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(clock),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    let click_at = |run: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>),
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    pt: Pos2| {
+        run(st, ui_st, vec![egui::Event::PointerMoved(pt)]);
+        run(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    run_tl(&mut st, &mut ui_st, vec![]);
+    let btn_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_enhance_visuals"))
+        .expect("Enhance visuals button visible for selected video clip")
+        .rect;
+
+    // 1. Both OFF: warm up egui Area (sizing + registration pass), verify `pop_ev_stab` and
+    //    `pop_ev_qual` are registered while both `Level` combos stay hidden.
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::EnhanceVisuals);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    for _ in 0..2 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(btn_rect.center())],
+        );
+    }
+    let stab_hit = ctx
+        .read_response(egui::Id::NULL.with("pop_ev_stab"))
+        .expect("Stabilize toggle registered")
+        .rect;
+    let qual_hit = ctx
+        .read_response(egui::Id::NULL.with("pop_ev_qual"))
+        .expect("Enhance quality toggle registered")
+        .rect;
+    assert!(
+        ctx.read_response(egui::Id::NULL.with(("pop_ev_stab_lvl", "btn")))
+            .is_none(),
+        "Stabilize Level combo must be hidden when unchecked"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with(("pop_ev_enh_lvl", "btn")))
+            .is_none(),
+        "Enhance quality Level combo must be hidden when unchecked"
+    );
+    assert!(!st.timeline_clips[0].quick_tools.enhance_visuals_active());
+
+    // 2. Click Stabilize -> enabled (`Recommended`), `128×22` combo appears, `Enhance quality` shifts +30px.
+    click_at(&mut run_tl, &mut st, &mut ui_st, stab_hit.center());
+    assert!(st.timeline_clips[0].quick_tools.stabilize);
+    assert!(st.stabilize_expanded);
+    assert!(st.timeline_clips[0].quick_tools.enhance_visuals_active());
+
+    for _ in 0..2 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(stab_hit.center())],
+        );
+    }
+    let stab_combo = ctx
+        .read_response(egui::Id::NULL.with(("pop_ev_stab_lvl", "btn")))
+        .expect("Stabilize Level combo visible when checked")
+        .rect;
+    assert_eq!(stab_combo.width(), 128.0);
+    assert_eq!(stab_combo.height(), 22.0);
+    let qual_hit_expanded = ctx
+        .read_response(egui::Id::NULL.with("pop_ev_qual"))
+        .expect("Enhance quality toggle shifted down below Stabilize Level row")
+        .rect;
+    assert!(
+        (qual_hit_expanded.min.y - qual_hit.min.y - 30.0).abs() <= 1.0,
+        "Enhance quality row must shift by exact +30px (`72 - 42`) when Stabilize expands"
+    );
+
+    // 3. Click Enhance quality -> BOTH enabled simultaneously (`UHD`), `?` help & `128×22` combo appear,
+    //    and `is_enhance_quality_only_clip` stays true alongside `Stabilize` for parallel CapCut workers!
+    click_at(&mut run_tl, &mut st, &mut ui_st, qual_hit_expanded.center());
+    assert!(st.timeline_clips[0].quick_tools.enhance_quality);
+    assert!(st.enhance_quality_expanded);
+    assert!(
+        is_enhance_quality_only_clip(&st.timeline_clips[0], false),
+        "Enhance quality must run on its dedicated parallel worker alongside Stabilize"
+    );
+
+    // Inject simultaneous active progress for both workers to verify both `16×16` `TaskProgress` rings.
+    ui_st.stabilize_progress_pct.insert(cid, 12.5);
+    ui_st
+        .enhance_quality_progress
+        .insert(cid, ::timeline::EnhanceQualityPhase::Waiting);
+    run_tl(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(qual_hit_expanded.center())],
+    );
+
+    let enh_combo = ctx
+        .read_response(egui::Id::NULL.with(("pop_ev_enh_lvl", "btn")))
+        .expect("Enhance quality Level combo visible when checked")
+        .rect;
+    assert_eq!(enh_combo.width(), 128.0);
+    assert_eq!(enh_combo.height(), 22.0);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ev_qual_lvl_help"))
+            .is_some(),
+        "Enhance quality Level `?` tooltip icon must be registered"
+    );
+    let stab_prog = ctx
+        .read_response(egui::Id::NULL.with("pop_ev_stab_progress"))
+        .expect("Stabilize TaskProgress circle registered while running")
+        .rect;
+    let qual_prog = ctx
+        .read_response(egui::Id::NULL.with("pop_ev_qual_progress"))
+        .expect("Enhance quality TaskProgress circle registered while waiting/running")
+        .rect;
+    assert_eq!(stab_prog.size(), Vec2::splat(16.0));
+    assert_eq!(qual_prog.size(), Vec2::splat(16.0));
+
+    // 4. Open Stabilize Level dropdown -> select `Most stable` (index 2); parent popup stays open.
+    click_at(&mut run_tl, &mut st, &mut ui_st, stab_combo.center());
+    assert_eq!(ui_st.left_tb_popup_item, Some(TimelineLeftItem::EnhanceVisuals));
+    for _ in 0..2 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(stab_combo.center())],
+        );
+    }
+    let most_stable_opt = ctx
+        .read_response(egui::Id::NULL.with(("pop_ev_stab_lvl", "opt", 2usize)))
+        .expect("Most stable dropdown option visible")
+        .rect;
+    click_at(&mut run_tl, &mut st, &mut ui_st, most_stable_opt.center());
+    assert_eq!(
+        st.timeline_clips[0].quick_tools.stabilize_level,
+        VideoStabilizeLevel::MostStable
+    );
+    assert_eq!(ui_st.left_tb_popup_item, Some(TimelineLeftItem::EnhanceVisuals));
+
+    // 5. Open Enhance quality Level dropdown -> select `HD` (index 0); then Escape closes dropdown first,
+    //    second Escape closes the parent Enhance visuals popup.
+    click_at(&mut run_tl, &mut st, &mut ui_st, enh_combo.center());
+    for _ in 0..2 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(enh_combo.center())],
+        );
+    }
+    let hd_opt = ctx
+        .read_response(egui::Id::NULL.with(("pop_ev_enh_lvl", "opt", 0usize)))
+        .expect("HD dropdown option visible")
+        .rect;
+    click_at(&mut run_tl, &mut st, &mut ui_st, hd_opt.center());
+    assert_eq!(
+        st.timeline_clips[0].quick_tools.enhance_quality_level,
+        VideoEnhanceQualityLevel::Hd
+    );
+
+    // Re-open Enhance quality dropdown and test two-step Escape.
+    click_at(&mut run_tl, &mut st, &mut ui_st, enh_combo.center());
+    assert!(
+        ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(("pop_ev_enh_lvl", "open"))))
+            .unwrap_or(false)
+    );
+    let esc_ev = vec![
+        egui::Event::PointerMoved(enh_combo.center()),
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    run_tl(&mut st, &mut ui_st, esc_ev.clone());
+    assert!(
+        !ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(("pop_ev_enh_lvl", "open"))))
+            .unwrap_or(false),
+        "First Escape must close the open Level dropdown"
+    );
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::EnhanceVisuals),
+        "Parent Enhance visuals popup must stay open after first Escape"
+    );
+    run_tl(&mut st, &mut ui_st, esc_ev);
+    assert_eq!(
+        ui_st.left_tb_popup_item, None,
+        "Second Escape must close the Enhance visuals popup"
+    );
+}
