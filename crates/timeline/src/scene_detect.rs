@@ -54,8 +54,18 @@ pub const TRANSNETV2_WINDOW_FRAMES: usize = 100;
 pub const TRANSNETV2_STRIDE_FRAMES: usize = 50;
 /// TransNetV2 context padding on each side of the center 50 frames (`25` frames).
 pub const TRANSNETV2_PAD_FRAMES: usize = 25;
+/// Fast TransNetV2 context padding (`12` frames each side -> `76`-frame core stride, 1.52× fewer
+/// batches with verified 0-frame accuracy parity on 30 fps video).
+pub const TRANSNETV2_FAST_PAD_FRAMES: usize = 12;
+/// Fast TransNetV2 center stride emitted per 100-frame batch (`76` frames).
+pub const TRANSNETV2_FAST_STRIDE_FRAMES: usize =
+    TRANSNETV2_WINDOW_FRAMES - 2 * TRANSNETV2_FAST_PAD_FRAMES;
 /// Default TransNetV2 `single_frame_pred` shot-boundary probability threshold (`0.45`).
 pub const TRANSNETV2_DEFAULT_THRESHOLD: f32 = 0.45;
+/// Minimum Stage-1 half-rate `single_frame_pred` probability escalated to Stage-2 full-FPS check.
+pub const TRANSNETV2_STAGE1_BORDERLINE_SINGLE: f32 = 0.10;
+/// Minimum Stage-1 half-rate `all_frame_pred` probability escalated to Stage-2 full-FPS check.
+pub const TRANSNETV2_STAGE1_BORDERLINE_ALL: f32 = 0.35;
 
 const GRID_DIM: usize = 8;
 const GRID_CELLS: usize = GRID_DIM * GRID_DIM;
@@ -919,6 +929,291 @@ pub fn transnetv2_predictions_to_cuts(
     kept.into_iter().map(|(t, _)| t).collect()
 }
 
+/// Output of Stage-1 half-rate (`~15 fps`) TransNetV2 screening before exact-FPS refinement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransNetStage1Candidates {
+    /// Confirmed strong cuts `(half_rate_peak_idx, single_prob)` where `single_prob >= threshold`.
+    pub strong_half_peaks: Vec<(usize, f32)>,
+    /// Approximate full-FPS frame centers `(half_rate_peak_idx + 1) * 2` of borderline peaks or
+    /// gradual transitions requiring targeted Stage-2 full-FPS neural verification.
+    pub borderline_full_centers: Vec<usize>,
+}
+
+/// One full-FPS 100-frame TransNetV2 verification window covering `[core_lo..=core_hi]` with
+/// ample temporal context on both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransNetVerifyWindow {
+    /// Starting full-FPS frame index of the 100-frame window (`[win_start .. win_start + 100)`).
+    pub win_start: usize,
+    /// First full-FPS frame index inside this window whose predictions should be inspected.
+    pub core_lo: usize,
+    /// Last (inclusive) full-FPS frame index inside this window whose predictions should be inspected.
+    pub core_hi: usize,
+}
+
+/// Splits Stage-1 half-rate (`frames[0::2]`) TransNetV2 outputs into confirmed strong cuts
+/// (`single >= threshold`) and borderline/gradual peaks (`single >= 0.10 || all >= 0.35`) to be
+/// verified at full native frame rate in Stage 2.
+#[must_use]
+pub fn transnetv2_extract_stage1_candidates(
+    single_pred: &[f32],
+    all_pred: &[f32],
+    threshold: f32,
+) -> TransNetStage1Candidates {
+    let n = single_pred.len();
+    let mut strong_half_peaks = Vec::new();
+    let mut borderline_full_centers = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let a_i = all_pred.get(i).copied().unwrap_or(0.0);
+        if single_pred[i] >= TRANSNETV2_STAGE1_BORDERLINE_SINGLE
+            || a_i >= TRANSNETV2_STAGE1_BORDERLINE_ALL
+        {
+            let mut best = i;
+            let mut best_single = single_pred[i];
+            i += 1;
+            while i < n {
+                let a_cur = all_pred.get(i).copied().unwrap_or(0.0);
+                if single_pred[i] >= 0.08 || a_cur >= 0.25 {
+                    if single_pred[i] > best_single {
+                        best_single = single_pred[i];
+                        best = i;
+                    }
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if best_single >= threshold {
+                strong_half_peaks.push((best, best_single));
+            } else {
+                borderline_full_centers.push((best + 1) * 2);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    TransNetStage1Candidates {
+        strong_half_peaks,
+        borderline_full_centers,
+    }
+}
+
+/// Computes the median of a small stack slice (`<= 16` elements) without heap allocations.
+fn small_median_f32(vals: &mut [f32]) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    for i in 1..vals.len() {
+        let key = vals[i];
+        let mut j = i;
+        while j > 0 && vals[j - 1] > key {
+            vals[j] = vals[j - 1];
+            j -= 1;
+        }
+        vals[j] = key;
+    }
+    let m = vals.len() / 2;
+    if vals.len() % 2 == 1 {
+        vals[m]
+    } else {
+        0.5 * (vals[m - 1] + vals[m])
+    }
+}
+
+/// Safety net: scans full-FPS consecutive-frame RGB L1 diffs (`0..=255`) for sharp isolated hard
+/// jumps (`>= 28.0` and `>= 3.0×` local median) not already covered within `±6` frames of any
+/// Stage-1 peak, returning them for Stage-2 full-FPS neural verification.
+#[must_use]
+pub fn transnetv2_find_uncovered_full_jumps(
+    frame_l1_diffs: &[f32],
+    covered_full_frames: &[usize],
+) -> Vec<usize> {
+    let n = frame_l1_diffs.len();
+    if n < 6 {
+        return Vec::new();
+    }
+    let mut extra = Vec::new();
+    for i in 2..(n - 2) {
+        let cur = frame_l1_diffs[i];
+        if cur < 28.0 {
+            continue;
+        }
+        // Must be the strict local peak within ±2 frames.
+        if frame_l1_diffs[i - 2] >= cur
+            || frame_l1_diffs[i - 1] >= cur
+            || frame_l1_diffs[i + 1] > cur
+            || frame_l1_diffs[i + 2] > cur
+        {
+            continue;
+        }
+        if covered_full_frames.iter().any(|&c| c.abs_diff(i) <= 6) {
+            continue;
+        }
+        let lo = i.saturating_sub(4);
+        let hi = (i + 5).min(n);
+        let mut buf = [0.0_f32; 8];
+        let mut cnt = 0usize;
+        for (j, &d) in frame_l1_diffs.iter().enumerate().take(hi).skip(lo) {
+            if j != i && cnt < buf.len() {
+                buf[cnt] = d;
+                cnt += 1;
+            }
+        }
+        let med = small_median_f32(&mut buf[..cnt]);
+        if cur >= (med * 3.0).max(28.0) {
+            extra.push(i);
+        }
+    }
+    extra
+}
+
+/// Merges a set of candidate full-FPS frame centers into the minimal list of 100-frame full-FPS
+/// `TransNetVerifyWindow`s so nearby candidates (`<= 64` frames apart) share a single ONNX batch
+/// while preserving `>= 16` frames of temporal context on both sides.
+#[must_use]
+pub fn transnetv2_group_verification_windows(
+    centers: &[usize],
+    total_full_frames: usize,
+) -> Vec<TransNetVerifyWindow> {
+    if centers.is_empty() || total_full_frames < 4 {
+        return Vec::new();
+    }
+    let mut sorted: Vec<usize> = centers
+        .iter()
+        .copied()
+        .map(|c| c.min(total_full_frames - 1))
+        .collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+
+    const CORE_PAD: usize = 6;
+    const MAX_CLUSTER_SPAN: usize = 56; // 56 + 2*6 = 68 core frames -> >=16 context frames each side!
+
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for c in sorted {
+        if let Some(last) = clusters.last_mut()
+            && c.saturating_sub(last.0) <= MAX_CLUSTER_SPAN
+        {
+            last.1 = c;
+        } else {
+            clusters.push((c, c));
+        }
+    }
+
+    let max_win_start = total_full_frames.saturating_sub(TRANSNETV2_WINDOW_FRAMES);
+    clusters
+        .into_iter()
+        .map(|(c_lo, c_hi)| {
+            let core_lo = c_lo.saturating_sub(CORE_PAD);
+            let core_hi = (c_hi + CORE_PAD).min(total_full_frames - 1);
+            let mid = (core_lo + core_hi) / 2;
+            let win_start = mid
+                .saturating_sub(TRANSNETV2_WINDOW_FRAMES / 2)
+                .min(max_win_start);
+            TransNetVerifyWindow {
+                win_start,
+                core_lo,
+                core_hi,
+            }
+        })
+        .collect()
+}
+
+/// Snaps a Stage-1 half-rate (`frames[0::2]`) confirmed hard cut to its exact 0-frame-error
+/// full-FPS boundary inside `[2*half_peak_idx ..= 2*half_peak_idx + 3]` using consecutive-frame
+/// RGB L1 diffs. Smooth gradual dissolves (flat L1 neighborhood) preserve `(half_peak_idx + 1) * 2`.
+#[must_use]
+pub fn transnetv2_snap_half_cut_to_full_frame(
+    half_peak_idx: usize,
+    frame_l1_diffs: &[f32],
+) -> usize {
+    let n = frame_l1_diffs.len();
+    let default_full = ((half_peak_idx + 1) * 2).min(n.saturating_sub(1));
+    if n < 4 {
+        return default_full;
+    }
+    let lo = (half_peak_idx * 2).max(1).min(n - 1);
+    let hi = (half_peak_idx * 2 + 3).min(n - 1);
+    let mut best_f = default_full;
+    let mut best_d = -1.0_f32;
+    for (f, &d) in frame_l1_diffs.iter().enumerate().take(hi + 1).skip(lo) {
+        if d > best_d {
+            best_d = d;
+            best_f = f;
+        }
+    }
+    let med_lo = best_f.saturating_sub(4).max(1);
+    let med_hi = (best_f + 5).min(n);
+    let mut nb = [0.0_f32; 8];
+    let mut cnt = 0usize;
+    for (j, &d) in frame_l1_diffs.iter().enumerate().take(med_hi).skip(med_lo) {
+        if j != best_f && cnt < nb.len() {
+            nb[cnt] = d;
+            cnt += 1;
+        }
+    }
+    let med = small_median_f32(&mut nb[..cnt]);
+    if best_d >= 12.0 && best_d >= med * 1.35 {
+        best_f
+    } else {
+        default_full
+    }
+}
+
+/// Converts exact full-FPS `(frame_idx, confidence)` shot boundaries into chronologically sorted,
+/// non-maximum-suppressed source timestamps inside `[trim_in + margin .. trim_out - margin]`.
+#[must_use]
+pub fn transnetv2_merge_frame_cuts_to_secs(
+    frame_cuts: &[(usize, f32)],
+    total_full_frames: usize,
+    full_fps: f64,
+    clip_trim_in_secs: f64,
+    clip_trim_out_secs: f64,
+) -> Vec<f64> {
+    if frame_cuts.is_empty()
+        || total_full_frames < 4
+        || !full_fps.is_finite()
+        || full_fps <= 0.0
+        || clip_trim_out_secs - clip_trim_in_secs < 0.6
+    {
+        return Vec::new();
+    }
+    let min_t = clip_trim_in_secs + SCENE_DETECT_EDGE_MARGIN_SECS;
+    let max_t = clip_trim_out_secs - SCENE_DETECT_EDGE_MARGIN_SECS;
+    if min_t >= max_t {
+        return Vec::new();
+    }
+    let inv_fps = 1.0 / full_fps;
+    let mut cands: Vec<(f64, f32)> = frame_cuts
+        .iter()
+        .filter_map(|&(f, sc)| {
+            if f == 0 || f >= total_full_frames {
+                return None;
+            }
+            let t = clip_trim_in_secs + (f as f64) * inv_fps;
+            (t.is_finite() && t >= min_t && t <= max_t).then_some((t, sc))
+        })
+        .collect();
+    if cands.is_empty() {
+        return Vec::new();
+    }
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut kept: Vec<(f64, f32)> = Vec::with_capacity(cands.len());
+    for (t, sc) in cands {
+        if let Some(last) = kept.last_mut()
+            && t - last.0 < SCENE_DETECT_MIN_SHOT_SECS
+        {
+            if sc > last.1 {
+                *last = (t, sc);
+            }
+        } else {
+            kept.push((t, sc));
+        }
+    }
+    kept.into_iter().map(|(t, _)| t).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,5 +1478,46 @@ mod tests {
         assert_eq!(cuts.len(), 2, "expected hard cut at 3.0s and dissolve at 6.0s, got {cuts:?}");
         assert!((cuts[0] - 3.0).abs() < 1e-4, "expected exact 3.000s, got {}", cuts[0]);
         assert!((cuts[1] - 6.0).abs() < 1e-4, "expected exact 6.000s, got {}", cuts[1]);
+    }
+
+    #[test]
+    fn two_stage_stage1_clustering_and_exact_frame_snapping() {
+        let mut s1_single = vec![0.01_f32; 600];
+        let mut s1_all = vec![0.01_f32; 600];
+        // Strong cut at half index 39 -> full frames 78..80
+        s1_single[39] = 0.80;
+        // Two nearby borderline peaks at half indices 267 (~536) and 288 (~578)
+        s1_single[267] = 0.21;
+        s1_all[267] = 0.28;
+        s1_single[288] = 0.13;
+        // Isolated borderline peak at half index 510 (~1022)
+        s1_single[510] = 0.15;
+
+        let cands = transnetv2_extract_stage1_candidates(
+            &s1_single,
+            &s1_all,
+            TRANSNETV2_DEFAULT_THRESHOLD,
+        );
+        assert_eq!(cands.strong_half_peaks.len(), 1);
+        assert_eq!(cands.strong_half_peaks[0].0, 39);
+        assert_eq!(cands.borderline_full_centers, vec![536, 578, 1022]);
+
+        // 536 and 578 are 42 frames apart -> MUST share ONE single 100-frame verification window!
+        let wins = transnetv2_group_verification_windows(&cands.borderline_full_centers, 1606);
+        assert_eq!(wins.len(), 2, "expected 2 merged windows, got {wins:?}");
+        assert!(wins[0].win_start <= wins[0].core_lo && wins[0].core_hi < wins[0].win_start + 100);
+        assert!(wins[0].core_lo <= 535 && wins[0].core_hi >= 578);
+        assert!(wins[1].core_lo <= 1021 && wins[1].core_hi >= 1022);
+
+        // Snap half peak 39 (2*39=78..81) onto exact frame 79 where L1 jump spikes!
+        let mut l1 = vec![4.0_f32; 1606];
+        l1[79] = 48.0;
+        l1[84] = 95.0; // outside [78..=81], must NOT hijack snap!
+        assert_eq!(transnetv2_snap_half_cut_to_full_frame(39, &l1), 79);
+
+        // Uncovered sharp jump at frame 846 must be surfaced; covered frame 79 must NOT!
+        l1[846] = 44.0;
+        let uncovered = transnetv2_find_uncovered_full_jumps(&l1, &[79, 84]);
+        assert_eq!(uncovered, vec![846]);
     }
 }

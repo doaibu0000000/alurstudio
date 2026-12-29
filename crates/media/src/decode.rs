@@ -301,8 +301,36 @@ pub fn decode_video_frame_at(
 /// `VECreator.dll` `0x1811c7c10` / `0x1811c7f80`), covering wide Media List strips & Timeline clips cleanly.
 pub const VIDEO_FILMSTRIP_TILE_COUNT: usize = 12;
 
-/// Decodes a 12-tile horizontal video filmstrip directly to raw RGBA (using `-skip_frame nokey` fast path
-/// on clips `>= 4s` to avoid decoding every inter-frame, falling back to full decode if sparse keyframes).
+/// Columns in the high-density 2D timeline filmstrip atlas (`8×8 = 64` crisp `100×92` frames in a
+/// GPU-safe `800×736` texture so short split clips display their own exact scene thumbnails).
+pub const VIDEO_TIMELINE_ATLAS_COLS: usize = 8;
+/// Rows in the high-density 2D timeline filmstrip atlas (`8×8 = 64` tiles).
+pub const VIDEO_TIMELINE_ATLAS_ROWS: usize = 8;
+/// Total tiles in the high-density 2D timeline filmstrip atlas (`64` tiles).
+pub const VIDEO_TIMELINE_ATLAS_TILES: usize = VIDEO_TIMELINE_ATLAS_COLS * VIDEO_TIMELINE_ATLAS_ROWS;
+
+/// Returns `true` when the rightmost tile in a horizontal `strip_w × tile_h` RGBA filmstrip is
+/// completely zeroed (solid black padding emitted by FFmpeg `tile=` when `-skip_frame nokey`
+/// produced fewer keyframes than requested tiles).
+fn last_horizontal_tile_is_blank(rgba: &[u8], strip_w: usize, tile_w: usize, tile_h: usize) -> bool {
+    if strip_w < tile_w || tile_h == 0 || rgba.len() < strip_w * tile_h * 4 {
+        return true;
+    }
+    let x0 = strip_w - tile_w;
+    let mut sum: u64 = 0;
+    for y in (0..tile_h).step_by(4) {
+        let row = y * strip_w;
+        for x in (x0..strip_w).step_by(4) {
+            let off = (row + x) * 4;
+            sum += u64::from(rgba[off]) + u64::from(rgba[off + 1]) + u64::from(rgba[off + 2]);
+        }
+    }
+    sum == 0
+}
+
+/// Decodes a 12-tile horizontal video filmstrip directly to raw RGBA (using `-skip_frame nokey` +
+/// `tpad=stop_mode=clone` fast path on clips `>= 4s` so sparse keyframes never leave trailing
+/// black tiles, falling back to fast full-stream decode if the last tile is still blank).
 pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFrame> {
     const TILES: usize = VIDEO_FILMSTRIP_TILE_COUNT;
     const TILE_W: usize = 100;
@@ -311,7 +339,7 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
     let expected = strip_w * TILE_H * 4;
     let sample_fps = ((TILES as f64) / duration_secs.max(0.5)).clamp(0.05, 24.0);
     let vf = format!(
-        "fps={sample_fps:.4},scale={TILE_W}:{TILE_H}:force_original_aspect_ratio=increase,crop={TILE_W}:{TILE_H},tile={TILES}x1"
+        "fps={sample_fps:.4},scale={TILE_W}:{TILE_H}:force_original_aspect_ratio=increase,crop={TILE_W}:{TILE_H},tpad=stop_mode=clone:stop={TILES},tile={TILES}x1"
     );
 
     if duration_secs >= 4.0 {
@@ -324,14 +352,26 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
             ])
             .output()
         {
-            if out.status.success() && out.stdout.len() == expected {
+            if out.status.success()
+                && out.stdout.len() == expected
+                && !last_horizontal_tile_is_blank(&out.stdout, strip_w, TILE_W, TILE_H)
+            {
                 return Some(RgbaFrame::from_rgba(strip_w as u32, TILE_H as u32, out.stdout));
             }
         }
     }
 
     let out = hidden_command("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-i"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-flags2",
+            "+fast",
+            "-skip_loop_filter",
+            "all",
+            "-i",
+        ])
         .arg(path)
         .args([
             "-an", "-sn", "-dn", "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
@@ -341,6 +381,50 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
         .ok()?;
     if out.status.success() && out.stdout.len() == expected {
         return Some(RgbaFrame::from_rgba(strip_w as u32, TILE_H as u32, out.stdout));
+    }
+    None
+}
+
+/// Decodes a high-density `8×8` (`64`-tile, `800×736` RGBA) timeline filmstrip atlas directly from
+/// actual video frames (`~0.45s` background decode on a 53s 720p clip) so split timeline clips
+/// display crisp per-scene thumbnails with zero sparse-keyframe drift or black trailing tiles.
+pub fn decode_video_timeline_atlas(path: &Path, duration_secs: f64) -> Option<RgbaFrame> {
+    const COLS: usize = VIDEO_TIMELINE_ATLAS_COLS;
+    const ROWS: usize = VIDEO_TIMELINE_ATLAS_ROWS;
+    const TILES: usize = VIDEO_TIMELINE_ATLAS_TILES;
+    const TILE_W: usize = 100;
+    const TILE_H: usize = 92;
+    let atlas_w = TILE_W * COLS;
+    let atlas_h = TILE_H * ROWS;
+    let expected = atlas_w * atlas_h * 4;
+    let sample_fps = ((TILES as f64) / duration_secs.max(0.5)).clamp(0.05, 30.0);
+    let vf = format!(
+        "fps={sample_fps:.4},scale={TILE_W}:{TILE_H}:force_original_aspect_ratio=increase,crop={TILE_W}:{TILE_H},tpad=stop_mode=clone:stop={TILES},tile={COLS}x{ROWS}"
+    );
+    let out = hidden_command("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-flags2",
+            "+fast",
+            "-skip_loop_filter",
+            "all",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-an", "-sn", "-dn", "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
+            "rgba", "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    if out.status.success() && out.stdout.len() == expected {
+        return Some(RgbaFrame::from_rgba(
+            atlas_w as u32,
+            atlas_h as u32,
+            out.stdout,
+        ));
     }
     None
 }

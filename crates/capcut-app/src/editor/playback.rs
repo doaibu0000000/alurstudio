@@ -204,6 +204,16 @@ pub(super) fn poll_media_imports_and_playback(
                     ui_state.media_filmstrips.insert(id, tex);
                 }
             }
+            MediaImportEvent::TimelineAtlas { job_id, image } => {
+                if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    let tex = ui.ctx().load_texture(
+                        format!("ed_media_tl_atlas_{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui_state.media_timeline_atlases.insert(id, tex);
+                }
+            }
             MediaImportEvent::Waveform { job_id, peaks } => {
                 if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
                     ui_state.media_waveforms.insert(id, peaks);

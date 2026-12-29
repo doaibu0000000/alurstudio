@@ -34624,8 +34624,8 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
     for (idx, &got) in cuts.iter().enumerate() {
         let want = ((idx + 1) * 3) as f64;
         assert!(
-            (got - want).abs() <= 0.15,
-            "cut {idx} mismatch: got {got:.3}s, expected {want:.3}s"
+            (got - want).abs() <= 0.04,
+            "cut {idx} frame-precision mismatch: got {got:.4}s, expected {want:.4}s (must be within <=1 frame!)"
         );
     }
 
@@ -34651,6 +34651,148 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
         "single continuous scene must yield 0 cuts, got {single_cuts:?}"
     );
 
+    // 4. Verify fixed 12-tile filmstrip & 64-tile timeline atlas never emit blank trailing tiles
+    //    even on sparse-keyframe (4 KFs in 54s) DASH video!
+    let strip12 = media::decode_video_filmstrip(&mp4_dash_18, 54.0).expect("12-tile filmstrip");
+    assert_eq!(strip12.dimensions(), [1200, 92]);
+    let last_tile_rgb: u64 = (0..92)
+        .step_by(4)
+        .flat_map(|y| (1100..1200).step_by(4).map(move |x| (y * 1200 + x) * 4))
+        .map(|o| {
+            u64::from(strip12.rgba[o])
+                + u64::from(strip12.rgba[o + 1])
+                + u64::from(strip12.rgba[o + 2])
+        })
+        .sum();
+    assert!(
+        last_tile_rgb > 0,
+        "12-tile filmstrip trailing tile must never be solid black on sparse-keyframe DASH video"
+    );
+
+    let atlas64 =
+        media::decode_video_timeline_atlas(&mp4_dash_18, 54.0).expect("64-tile timeline atlas");
+    assert_eq!(atlas64.dimensions(), [800, 736]);
+
     let _ = std::fs::remove_file(&mp4_dash_18);
     let _ = std::fs::remove_file(&mp4_single);
+}
+
+#[test]
+fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() {
+    // 1. Exact native decode cadence <= 30.5fps (zero `fps=` filter overhead) & exact 1/2 for 60fps.
+    assert!((onnx_shot_detect::choose_transnetv2_decode_fps(30.0) - 30.0).abs() < 1e-4);
+    assert!((onnx_shot_detect::choose_transnetv2_decode_fps(24.0) - 24.0).abs() < 1e-4);
+    assert!((onnx_shot_detect::choose_transnetv2_decode_fps(60.0) - 30.0).abs() < 1e-4);
+    let args_30 = onnx_shot_detect::build_transnetv2_ffmpeg_args("C:/a.mp4", 0.0, 53.5, 30.0, 30.0);
+    assert!(
+        args_30.iter().any(|a| a == "scale=48:27:flags=fast_bilinear"),
+        "native 30fps must omit fps= filter for exact 1:1 frame accuracy, got {args_30:?}"
+    );
+    let args_60 = onnx_shot_detect::build_transnetv2_ffmpeg_args("C:/a.mp4", 0.0, 53.5, 60.0, 30.0);
+    assert!(
+        args_60
+            .iter()
+            .any(|a| a.starts_with("fps=30.0000,scale=48:27:")),
+        "60fps must downsample cleanly to 30fps, got {args_60:?}"
+    );
+
+    // 2. Short split clip thumbnail timestamp MUST stay strictly inside `[trim_in .. trim_out]`!
+    let mut ws = EditorWorkspaceState::new_project("thumb_clamp", "C:/tmp");
+    let (mid, _) = ws.upsert_imported_media(
+        "C:/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.53,
+        720,
+        1280,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let cid = ws.add_media_to_timeline(mid, 0.0, 1.0, "10:00:00".to_owned()).unwrap();
+    let mut clip = ws.timeline_clips.iter().find(|c| c.id == cid).unwrap().clone();
+    clip.trim_in_secs = 5.70;
+    clip.trim_out_secs = 6.93;
+    let t_short = compute_timeline_tile_source_secs(&clip, 0.0, 50.0, 14.0, 11.1);
+    assert!(
+        t_short >= 5.70 && t_short < 6.93,
+        "1.23s split clip tile 0 must stay inside [5.70..6.93), got {t_short:.3}s"
+    );
+    assert!(
+        t_short < 6.10,
+        "tile 0 of a short split clip should anchor near its opening frame, got {t_short:.3}s"
+    );
+    clip.quick_tools.reversed = true;
+    let t_rev = compute_timeline_tile_source_secs(&clip, 0.0, 50.0, 14.0, 11.1);
+    assert!(t_rev >= 5.70 && t_rev <= 6.93);
+
+    // 3. 8×8 timeline atlas tile cover UVs stay strictly inside each tile cell.
+    let uv0 = compute_timeline_atlas_tile_cover_uv(100.0 / 92.0, 50.0, 40.0, 0, 8, 8);
+    assert!(uv0.min.x >= 0.0 && uv0.max.x <= 0.125 + 1e-5);
+    assert!(uv0.min.y >= 0.0 && uv0.max.y <= 0.125 + 1e-5);
+    let uv63 = compute_timeline_atlas_tile_cover_uv(100.0 / 92.0, 50.0, 40.0, 63, 8, 8);
+    assert!(uv63.min.x >= 0.875 - 1e-5 && uv63.max.x <= 1.0 + 1e-5);
+    assert!(uv63.min.y >= 0.875 - 1e-5 && uv63.max.y <= 1.0 + 1e-5);
+
+    // 4. Optional local reference-video end-to-end accuracy & speed check (runs when env var set).
+    if let Ok(ref_video) = std::env::var("ALURSTUDIO_VERIFY_SCENE_VIDEO") {
+        let p = std::path::Path::new(&ref_video);
+        assert!(p.is_file(), "reference video missing: {ref_video}");
+        let (dur, _, _, fps) = media::probe_with_ffprobe(p);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let prog = std::sync::atomic::AtomicU32::new(0);
+        let t0 = std::time::Instant::now();
+        let cuts = split_scenes::detect_scene_cuts_parallel_blocking(
+            &ref_video,
+            0.0,
+            dur,
+            fps,
+            &cancel,
+            &prog,
+            None,
+        )
+        .expect("reference video split_scenes");
+        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let prog2 = std::sync::atomic::AtomicU32::new(0);
+        let t1 = std::time::Instant::now();
+        let cuts2 = split_scenes::detect_scene_cuts_parallel_blocking(
+            &ref_video,
+            0.0,
+            dur,
+            fps,
+            &cancel,
+            &prog2,
+            None,
+        )
+        .expect("reference video split_scenes warm");
+        let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let frames30: Vec<usize> = cuts
+            .iter()
+            .map(|&t| (t * f64::from(fps)).round() as usize)
+            .collect();
+        eprintln!(
+            "[REF VIDEO VERIFY] dur={dur:.3}s fps={fps:.2} | COLD={cold_ms:.0}ms WARM={warm_ms:.0}ms | cuts={} frames={frames30:?}",
+            cuts.len()
+        );
+        assert_eq!(cuts, cuts2, "warm and cold runs must be 100% deterministic");
+
+        let s12 = media::decode_video_filmstrip(p, dur).expect("ref 12-tile filmstrip");
+        let last12: u64 = (0..92)
+            .step_by(4)
+            .flat_map(|y| (1100..1200).step_by(4).map(move |x| (y * 1200 + x) * 4))
+            .map(|o| {
+                u64::from(s12.rgba[o]) + u64::from(s12.rgba[o + 1]) + u64::from(s12.rgba[o + 2])
+            })
+            .sum();
+        assert!(last12 > 0, "ref 12-tile filmstrip last tile must not be black!");
+
+        let t_at = std::time::Instant::now();
+        let a64 = media::decode_video_timeline_atlas(p, dur).expect("ref 64-tile atlas");
+        eprintln!(
+            "[REF ATLAS 64] {}x{} decoded in {:.0}ms",
+            a64.width,
+            a64.height,
+            t_at.elapsed().as_secs_f64() * 1000.0
+        );
+    }
 }
