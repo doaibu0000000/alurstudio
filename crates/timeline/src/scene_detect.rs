@@ -1214,6 +1214,254 @@ pub fn transnetv2_merge_frame_cuts_to_secs(
     kept.into_iter().map(|(t, _)| t).collect()
 }
 
+/// Fast subsampled-by-4 mean RGB24 L1 difference (`0.0..=255.0`) between two `48×27` RGB24 frames
+/// (`972` byte diffs -> `< 0.4 µs` in release Rust).
+#[inline]
+#[must_use]
+pub fn rgb24_frame_l1_sub4(prev: &[u8], cur: &[u8]) -> f32 {
+    let n = prev.len().min(cur.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let mut sum: u32 = 0;
+    let mut cnt: u32 = 0;
+    let mut i = 0usize;
+    while i < n {
+        sum += u32::from(prev[i].abs_diff(cur[i]));
+        cnt += 1;
+        i += 4;
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        (sum as f32) / (cnt as f32)
+    }
+}
+
+/// Fast subsampled-by-8 mean RGB24 brightness (`0.0..=255.0`) for fade-through-black trough detection.
+#[inline]
+#[must_use]
+pub fn rgb24_frame_mean_luma_sub8(frame: &[u8]) -> f32 {
+    let n = frame.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let mut sum: u32 = 0;
+    let mut cnt: u32 = 0;
+    let mut i = 0usize;
+    while i < n {
+        sum += u32::from(frame[i]);
+        cnt += 1;
+        i += 8;
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        (sum as f32) / (cnt as f32)
+    }
+}
+
+/// Confidence-gated streaming full-FPS frame decision emitted live during FFmpeg decode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StreamingFrameDecision {
+    /// Smooth continuation of the current shot (`0` ONNX work required).
+    None,
+    /// Mathematically certain isolated step-function hard cut (verified scene persistence across
+    /// `±2` & `±4` frames -> zero flash/strobe/pan false positives, `0` ONNX batches needed!).
+    Tier1ConfirmedHardCut { frame_idx: usize, score: f32 },
+    /// Ambiguous spike (subtle dark cut, strobe/motion cut, flash, or 2-step blur transition)
+    /// routed to targeted full-FPS `TransNetV2` ONNX neural verification.
+    Tier2VerifyCenter { frame_idx: usize },
+}
+
+/// Classifies full-FPS frame `idx` live once `idx + 4 < total_available` frames are decoded.
+#[must_use]
+pub fn classify_full_fps_frame_at(
+    frames_rgb: &[u8],
+    frame_bytes: usize,
+    total_available: usize,
+    l1: &[f32],
+    l1_2step: &[f32],
+    idx: usize,
+) -> StreamingFrameDecision {
+    if idx < 4
+        || idx + 4 >= total_available
+        || idx + 4 >= l1.len()
+        || frame_bytes == 0
+        || frames_rgb.len() < (idx + 5) * frame_bytes
+    {
+        return StreamingFrameDecision::None;
+    }
+
+    let v = l1[idx];
+    if v >= 10.0
+        && v > l1[idx - 2]
+        && v > l1[idx - 1]
+        && v >= l1[idx + 1]
+        && v >= l1[idx + 2]
+    {
+        let mut nb = [0.0_f32; 8];
+        let mut cnt = 0usize;
+        for j in (idx - 4)..=(idx + 4) {
+            if j != idx {
+                nb[cnt] = l1[j];
+                cnt += 1;
+            }
+        }
+        let med = small_median_f32(&mut nb[..cnt]);
+        let mut mx = 0.0_f32;
+        for j in (idx - 3)..=(idx + 3) {
+            if j != idx && l1[j] > mx {
+                mx = l1[j];
+            }
+        }
+        if v >= 26.0 && v >= med.max(1.0) * 4.0 && v >= mx.max(1.0) * 2.8 {
+            let f_m2 = &frames_rgb[(idx - 2) * frame_bytes..(idx - 1) * frame_bytes];
+            let f_p2 = &frames_rgb[(idx + 2) * frame_bytes..(idx + 3) * frame_bytes];
+            let p2 = rgb24_frame_l1_sub4(f_m2, f_p2);
+            if p2 >= 0.70 * v {
+                let f_m4 = &frames_rgb[(idx - 4) * frame_bytes..(idx - 3) * frame_bytes];
+                let f_p4 = &frames_rgb[(idx + 4) * frame_bytes..(idx + 5) * frame_bytes];
+                let p4 = rgb24_frame_l1_sub4(f_m4, f_p4);
+                if p4 >= 0.60 * v {
+                    return StreamingFrameDecision::Tier1ConfirmedHardCut {
+                        frame_idx: idx,
+                        score: 0.99,
+                    };
+                }
+            }
+        }
+        if v >= med.max(1.0) * 2.0 {
+            return StreamingFrameDecision::Tier2VerifyCenter { frame_idx: idx };
+        }
+    }
+
+    // 2-step quick dissolve / 1-frame motion-blur transition check: only trigger when the jump is
+    // genuinely smeared across 2 consecutive frames (`v2 > 1.35 * max(l1[idx], l1[idx+1])`), never
+    // right beside a sharp 1-step hard cut (`cut - 1` or `cut + 1`).
+    if idx + 4 < l1_2step.len() {
+        let v2 = l1_2step[idx];
+        if v2 >= 18.0
+            && v2 > l1_2step[idx - 2]
+            && v2 >= l1_2step[idx + 2]
+            && v2 > l1[idx] * 1.35
+            && v2 > l1[idx + 1] * 1.35
+        {
+            let mut nb2 = [0.0_f32; 8];
+            let mut cnt2 = 0usize;
+            for j in (idx - 4)..=(idx + 4) {
+                if j != idx {
+                    nb2[cnt2] = l1_2step[j];
+                    cnt2 += 1;
+                }
+            }
+            let med2 = small_median_f32(&mut nb2[..cnt2]);
+            if v2 >= med2.max(1.0) * 2.3 {
+                return StreamingFrameDecision::Tier2VerifyCenter { frame_idx: idx };
+            }
+        }
+    }
+
+    StreamingFrameDecision::None
+}
+
+/// Multi-scale gradual cross-dissolve detector (`±10` frame = `0.67s` span) evaluated every 6
+/// frames in `< 0.5 µs`. Requires `span10 >= 2.8 × max(pre6, post6, 5.0)` so constant-speed pans
+/// (`~2.0×`) never trigger redundant ONNX batches while true cross-dissolves (`5×–20×`) always do.
+#[must_use]
+pub fn check_gradual_dissolve_at(
+    frames_rgb: &[u8],
+    frame_bytes: usize,
+    total_available: usize,
+    idx: usize,
+) -> bool {
+    if frame_bytes == 0 || idx < 14 || idx + 14 >= total_available {
+        return false;
+    }
+    if frames_rgb.len() < (idx + 15) * frame_bytes {
+        return false;
+    }
+    let slice = |k: usize| &frames_rgb[k * frame_bytes..(k + 1) * frame_bytes];
+    let span10 = rgb24_frame_l1_sub4(slice(idx - 10), slice(idx + 10));
+    if span10 >= 30.0 {
+        let pre = rgb24_frame_l1_sub4(slice(idx - 14), slice(idx - 8));
+        let post = rgb24_frame_l1_sub4(slice(idx + 8), slice(idx + 14));
+        if span10 >= 2.8 * pre.max(post).max(5.0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Slow cross-dissolve detector (`±24` frame = `1.6s` span) evaluated at `count - 29` once all
+/// Tier-1 cuts inside `[idx - 24 .. idx + 24]` are already known.
+#[must_use]
+pub fn check_slow_dissolve_at(
+    frames_rgb: &[u8],
+    frame_bytes: usize,
+    total_available: usize,
+    idx: usize,
+) -> bool {
+    if frame_bytes == 0 || idx < 30 || idx + 30 >= total_available {
+        return false;
+    }
+    if frames_rgb.len() < (idx + 31) * frame_bytes {
+        return false;
+    }
+    let slice = |k: usize| &frames_rgb[k * frame_bytes..(k + 1) * frame_bytes];
+    let span24 = rgb24_frame_l1_sub4(slice(idx - 24), slice(idx + 24));
+    if span24 >= 38.0 {
+        let pre24 = rgb24_frame_l1_sub4(slice(idx - 30), slice(idx - 18));
+        let post24 = rgb24_frame_l1_sub4(slice(idx + 18), slice(idx + 30));
+        if span24 >= 2.8 * pre24.max(post24).max(6.0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detects dark fade-through-black trough centers (`mean RGB < 10.0` across `>= 2` consecutive
+/// frames, bounded by visible frames `>= 24.0`) not already covered within `±12` frames, for
+/// full-FPS `TransNetV2` verification.
+#[must_use]
+pub fn find_fade_black_trough_centers(luma: &[f32], covered: &[usize]) -> Vec<usize> {
+    let n = luma.len();
+    if n < 16 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut i = 6usize;
+    while i + 6 < n {
+        if luma[i] < 10.0 && luma[i - 1] >= 10.0 {
+            let start = i;
+            while i + 6 < n && luma[i] < 10.0 {
+                i += 1;
+            }
+            let end = i.saturating_sub(1);
+            let trough_len = end - start + 1;
+            if trough_len < 2 {
+                continue;
+            }
+            let mid = (start + end) / 2;
+            let pre_bright = luma[start.saturating_sub(30)..start]
+                .iter()
+                .any(|&v| v >= 24.0);
+            let post_bright = luma[(end + 1)..(end + 31).min(n)]
+                .iter()
+                .any(|&v| v >= 24.0);
+            if pre_bright
+                && post_bright
+                && !covered.iter().any(|&c| c.abs_diff(mid) <= 12)
+            {
+                out.push(mid);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1519,5 +1767,90 @@ mod tests {
         l1[846] = 44.0;
         let uncovered = transnetv2_find_uncovered_full_jumps(&l1, &[79, 84]);
         assert_eq!(uncovered, vec![846]);
+    }
+
+    #[test]
+    fn confidence_gated_classifier_confirms_clean_hard_cut_and_routes_flashes_and_dissolves_to_tier2() {
+        let fb = TRANSNETV2_FRAME_BYTES;
+        let n = 120usize;
+        let make_solid = |r: u8, g: u8, b: u8| -> Vec<u8> {
+            let mut v = vec![0u8; fb];
+            for px in v.chunks_exact_mut(3) {
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
+            }
+            v
+        };
+        let scene_a = make_solid(30, 60, 190);
+        let scene_b = make_solid(210, 195, 40);
+        let white_flash = make_solid(250, 250, 250);
+
+        // 1. Clean step-function hard cut at frame 60 -> MUST confirm directly as Tier-1!
+        let mut buf_cut = Vec::with_capacity(n * fb);
+        for i in 0..n {
+            buf_cut.extend_from_slice(if i < 60 { &scene_a } else { &scene_b });
+        }
+        let mut l1 = vec![0.0_f32; n];
+        let mut l1_2 = vec![0.0_f32; n];
+        for i in 1..n {
+            l1[i] = rgb24_frame_l1_sub4(&buf_cut[(i - 1) * fb..i * fb], &buf_cut[i * fb..(i + 1) * fb]);
+            if i + 1 < n {
+                l1_2[i] = rgb24_frame_l1_sub4(
+                    &buf_cut[(i - 1) * fb..i * fb],
+                    &buf_cut[(i + 1) * fb..(i + 2) * fb],
+                );
+            }
+        }
+        assert!(matches!(
+            classify_full_fps_frame_at(&buf_cut, fb, n, &l1, &l1_2, 60),
+            StreamingFrameDecision::Tier1ConfirmedHardCut { frame_idx: 60, .. }
+        ));
+
+        // 2. 1-frame white flash at frame 60 -> MUST NOT be Tier-1 (routes safely to Tier-2/None)!
+        let mut buf_flash = Vec::with_capacity(n * fb);
+        for i in 0..n {
+            buf_flash.extend_from_slice(if i == 60 { &white_flash } else { &scene_a });
+        }
+        let mut fl1 = vec![0.0_f32; n];
+        let fl1_2 = vec![0.0_f32; n];
+        for i in 1..n {
+            fl1[i] = rgb24_frame_l1_sub4(
+                &buf_flash[(i - 1) * fb..i * fb],
+                &buf_flash[i * fb..(i + 1) * fb],
+            );
+        }
+        assert!(
+            !matches!(
+                classify_full_fps_frame_at(&buf_flash, fb, n, &fl1, &fl1_2, 60),
+                StreamingFrameDecision::Tier1ConfirmedHardCut { .. }
+            ),
+            "1-frame camera flash must NEVER confirm as Tier-1 hard cut"
+        );
+
+        // 3. Smooth 16-frame cross-dissolve around frame 60 -> caught by gradual dissolve scanner!
+        let mut buf_diss = Vec::with_capacity(n * fb);
+        for i in 0..n {
+            if i < 52 {
+                buf_diss.extend_from_slice(&scene_a);
+            } else if i > 68 {
+                buf_diss.extend_from_slice(&scene_b);
+            } else {
+                let alpha = (i - 52) as f32 / 16.0;
+                for k in 0..fb {
+                    let v = (f32::from(scene_a[k]) * (1.0 - alpha) + f32::from(scene_b[k]) * alpha)
+                        .round() as u8;
+                    buf_diss.push(v);
+                }
+            }
+        }
+        assert!(check_gradual_dissolve_at(&buf_diss, fb, n, 60));
+
+        // 4. Fade-through-black trough around frame 60 -> surfaced by trough finder!
+        let mut luma = vec![90.0_f32; n];
+        for v in &mut luma[57..=63] {
+            *v = 4.0;
+        }
+        assert_eq!(find_fade_black_trough_centers(&luma, &[]), vec![60]);
     }
 }

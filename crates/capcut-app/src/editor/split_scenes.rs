@@ -47,8 +47,9 @@ use super::{EditorUiState, EditorWorkspaceState};
 /// Exact CapCut `10.1.0.4336` `en.po` (`scene_split_point_not_detected`, `VECreator.dll` `0x181615bd9`).
 pub(super) const TOAST_NO_SCENE_TRANSITIONS_FOUND: &str = "No scene transitions found";
 
-/// Brief confirmation hold (`60 ms`) at `100%` so ultra-fast splits show clean completion before closing.
-const COMPLETION_HOLD_SECS: f64 = 0.06;
+/// Brief confirmation hold (`20 ms`) at `100%` so extreme-speed splits show clean completion
+/// without adding artificial UI lag.
+const COMPLETION_HOLD_SECS: f64 = 0.02;
 
 /// Target entity for an active `Split scenes` job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,9 +100,9 @@ impl SplitScenesJob {
         let next = if self.displayed_permille < real {
             let diff = real - self.displayed_permille;
             let step = if finishing {
-                (diff * (dt * 22.0).clamp(0.30, 0.90)).max(diff.min(4200.0 * dt + 28.0))
+                (diff * (dt * 32.0).clamp(0.45, 0.95)).max(diff.min(9000.0 * dt + 60.0))
             } else {
-                (diff * (dt * 18.0).clamp(0.24, 0.88)).max(diff.min(1800.0 * dt + 10.0))
+                (diff * (dt * 26.0).clamp(0.35, 0.92)).max(diff.min(4500.0 * dt + 22.0))
             };
             (self.displayed_permille + step).min(real)
         } else {
