@@ -182,22 +182,69 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     let v0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, 0.0);
     assert_eq!(v0.content_width, 613.0);
     assert_eq!(v0.viewport.width(), 256.0);
-    assert_eq!(v0.max_scroll, 357.0);
-    // Page 1 (`scroll_x = 0`): `Undo..Marker` (`0..=6`) fully visible, `Crop` (`7`) cleanly outside viewport!
-    assert!(v0.item_rects[6].max.x <= v0.viewport.max.x);
-    assert!(v0.item_rects[7].min.x >= v0.viewport.max.x);
-
-    // Page 2 (`scroll_x = 357` after clicking `<`): matches CapCut 10.0 screenshot (`shot2`):
-    // `AiExtend` (`10`) partially clipped on the left, `AiEdit..ExtractAudio` (`11..=16`) fully visible,
-    // and `EnhanceAudio` (`17`) right-edge clipped by exact 8px (`leftMargin` offset)!
-    let v1 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.max_scroll);
-    assert!(v1.item_rects[10].min.x < v1.viewport.min.x && v1.item_rects[10].max.x > v1.viewport.min.x);
-    for idx in 11..=16 {
-        assert!(v1.item_rects[idx].min.x >= v1.viewport.min.x);
-        assert!(v1.item_rects[idx].max.x <= v1.viewport.max.x);
+    assert_eq!(v0.page_stops, vec![0.0, 252.0, 373.0]);
+    assert_eq!(v0.max_scroll, 373.0);
+    // Page 1 (`scroll_x = 0`): `Undo..Marker` (`0..=6`) 100% whole; `Crop` (`7`) hidden until next page.
+    for idx in 0..=6 {
+        assert!(v0.visible_mask[idx]);
+        assert!(v0.item_rects[idx].min.x >= v0.viewport.min.x);
+        assert!(v0.item_rects[idx].max.x <= v0.viewport.max.x - 4.0);
     }
-    assert!(v1.item_rects[17].min.x < v1.viewport.max.x);
-    assert_eq!(v1.item_rects[17].max.x - v1.viewport.max.x, 8.0);
+    assert!(!v0.visible_mask[7]);
+
+    // Page 2 (`scroll_x = 252`): middle tools (`Crop..RemoveBackground`) all 100% whole with zero slicing!
+    let v1 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.page_stops[1]);
+    for idx in 7..=13 {
+        assert!(v1.visible_mask[idx], "Page 2 item {idx} must be visible");
+        assert!(v1.item_rects[idx].min.x >= v1.viewport.min.x);
+        assert!(v1.item_rects[idx].max.x <= v1.viewport.max.x - 4.0);
+    }
+
+    // Page 3 (`scroll_x = 373`, last page): `AiEdit..EnhanceAudio` (`11..=17`) ALL 100% whole with
+    // zero right-edge clipping (`EnhanceAudio` ends 8px clear before the `>` switch pill!).
+    let v2 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.max_scroll);
+    assert!(!v2.visible_mask[10], "AiExtend must not appear half-sliced on the left edge");
+    for idx in 11..=17 {
+        assert!(v2.visible_mask[idx], "Last page item {idx} must be fully visible");
+        assert!(v2.item_rects[idx].min.x >= v2.viewport.min.x);
+        assert!(v2.item_rects[idx].max.x <= v2.viewport.max.x - 4.0);
+    }
+
+    // Sweep EVERY window width from `620px` to `1600px` for both 18-item Video and 17-item
+    // audio-extracted Video toolbars: ZERO partially clipped icons and EVERY button reachable!
+    let mut extracted_video_list = video_list.clone();
+    extracted_video_list.retain(|it| *it != I::EnhanceAudio);
+    for list in [&video_list, &extracted_video_list, &photo_list, &audio_list] {
+        for w in (620..=1600).step_by(7) {
+            let sweep_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(w as f32, 32.0));
+            let sweep_rt = compute_timeline_right_toolbar_layout(sweep_tb);
+            let base = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.voiceover.min.x, list, 0.0);
+            let mut ever_visible = vec![false; list.len()];
+            for &stop in &base.page_stops {
+                let lay = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.voiceover.min.x, list, stop);
+                for (idx, &vis) in lay.visible_mask.iter().enumerate() {
+                    if vis {
+                        ever_visible[idx] = true;
+                        let r = lay.item_rects[idx];
+                        assert!(
+                            r.min.x >= lay.viewport.min.x - 0.5 && r.max.x <= lay.viewport.max.x + 0.5,
+                            "Item {idx} clipped at width={w}, stop={stop}: rect={r:?} vs vp={:?}",
+                            lay.viewport
+                        );
+                    }
+                }
+            }
+            for (idx, &it) in list.iter().enumerate() {
+                if !matches!(it, I::Separator) {
+                    assert!(
+                        ever_visible[idx],
+                        "Button {it:?} (idx {idx}) unreachable at width={w} across stops {:?}",
+                        base.page_stops
+                    );
+                }
+            }
+        }
+    }
 
     // Rich popups match `MainTimelineToolbarPopup.qml`.
     assert!(I::MoreActions.has_rich_popup());

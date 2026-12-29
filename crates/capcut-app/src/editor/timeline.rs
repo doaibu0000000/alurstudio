@@ -64,11 +64,14 @@ pub(super) fn show_timeline_panel(
         ui_state.timeline_left_scroll_x,
     );
     if pre_left_tb.switch_btn.is_some() {
+        ui_state.timeline_left_scroll_x =
+            pre_left_tb.snap_scroll_x(ui_state.timeline_left_scroll_x);
         let pointer_in_left = ui.input(|i| {
             i.pointer
                 .hover_pos()
                 .is_some_and(|p| pre_left_tb.viewport.contains(p))
         });
+        let wheel_accum_id = egui::Id::NULL.with("tl_left_wheel_accum");
         if pointer_in_left {
             let wheel_delta = ui.input(|i| {
                 if i.smooth_scroll_delta.x.abs() > 0.5 {
@@ -80,15 +83,26 @@ pub(super) fn show_timeline_panel(
                 }
             });
             if wheel_delta.abs() > 0.5 {
-                ui_state.timeline_left_scroll_x =
-                    (ui_state.timeline_left_scroll_x + wheel_delta).clamp(0.0, pre_left_tb.max_wheel_scroll);
-                ui_state.left_tb_popup_item = None;
-                ui_state.left_tb_popup_anchor = None;
+                let mut accum = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(wheel_accum_id))
+                    .unwrap_or(0.0)
+                    + wheel_delta;
+                if accum.abs() >= 24.0 {
+                    let next_scroll =
+                        pre_left_tb.step_scroll_x(ui_state.timeline_left_scroll_x, accum);
+                    if (next_scroll - ui_state.timeline_left_scroll_x).abs() > 0.5 {
+                        ui_state.timeline_left_scroll_x = next_scroll;
+                        ui_state.left_tb_popup_item = None;
+                        ui_state.left_tb_popup_anchor = None;
+                    }
+                    accum = 0.0;
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(wheel_accum_id, accum));
             }
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(wheel_accum_id, 0.0f32));
         }
-        ui_state.timeline_left_scroll_x = ui_state
-            .timeline_left_scroll_x
-            .clamp(0.0, pre_left_tb.max_wheel_scroll);
     } else {
         ui_state.timeline_left_scroll_x = 0.0;
     }
@@ -99,7 +113,11 @@ pub(super) fn show_timeline_panel(
         ui_state.timeline_left_scroll_x,
     );
     if let Some(open_item) = ui_state.left_tb_popup_item {
-        if !left_items.contains(&open_item) {
+        let open_visible = left_items
+            .iter()
+            .position(|&it| it == open_item)
+            .is_some_and(|idx| left_tb.visible_mask[idx]);
+        if !open_visible {
             ui_state.left_tb_popup_item = None;
             ui_state.left_tb_popup_anchor = None;
         }
@@ -201,11 +219,11 @@ pub(super) fn show_timeline_panel(
     let mut hovered_rich_btn: Option<(TimelineLeftItem, Rect)> = None;
 
     for (idx, &item) in left_items.iter().enumerate() {
-        let brect = left_tb.item_rects[idx];
-        let hit = brect.intersect(left_tb.viewport);
-        if !hit.is_positive() {
+        if !left_tb.visible_mask[idx] {
             continue;
         }
+        let brect = left_tb.item_rects[idx];
+        let hit = brect;
         if matches!(item, TimelineLeftItem::Separator) {
             left_clip_painter.rect_filled(brect, CornerRadius::ZERO, Color32::from_rgb(0x3B, 0x3B, 0x3B));
             continue;
@@ -718,8 +736,8 @@ pub(super) fn show_timeline_panel(
         } else {
             Color32::from_rgb(0xEB, 0xEB, 0xEB)
         };
-        let is_scrolled = ui_state.timeline_left_scroll_x > 0.5;
-        let sw_tex = if is_scrolled {
+        let at_last_page = left_tb.is_at_last_page(ui_state.timeline_left_scroll_x);
+        let sw_tex = if at_last_page {
             &editor_icons.tl_scroll_right
         } else {
             &editor_icons.tl_scroll_left
@@ -727,7 +745,8 @@ pub(super) fn show_timeline_panel(
         let sw_icon_rect = Rect::from_center_size(sw_rect.center().round(), Vec2::splat(24.0));
         ui.painter().image(sw_tex.id(), sw_icon_rect, uv, sw_tint);
         if sw_resp.clicked() {
-            ui_state.timeline_left_scroll_x = if is_scrolled { 0.0 } else { left_tb.max_scroll };
+            ui_state.timeline_left_scroll_x =
+                left_tb.next_page_scroll_x(ui_state.timeline_left_scroll_x);
             ui_state.left_tb_popup_item = None;
             ui_state.left_tb_popup_anchor = None;
         }
