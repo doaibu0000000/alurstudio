@@ -5827,129 +5827,163 @@ pub(super) fn paint_timeline_clip(
                 let rmbg_processing = rmbg_phase.is_some();
                 let custom_rmbg_processing =
                     ui_state.custom_removal_progress.contains_key(&clip.id);
-                if rmbg_processing || custom_rmbg_processing {
-                    let rmbg_txt_owned;
-                    let rmbg_txt: &str = if custom_rmbg_processing {
-                        ::timeline::CUSTOM_REMOVAL_CLIP_BANNER
-                    } else if let Some(phase) = rmbg_phase {
-                        rmbg_txt_owned = ::timeline::format_auto_removal_clip_pill(
-                            phase,
-                            ui_state.auto_removal_progress_exact.get(&clip.id).copied(),
-                        );
-                        &rmbg_txt_owned
-                    } else {
-                        ::timeline::AUTO_REMOVAL_CLIP_BANNER
-                    };
-                    let rw = cleartype_text.measure_width(
+                let active_feature_tasks = usize::from(stab_processing)
+                    + usize::from(enh_phase.is_some())
+                    + usize::from(rmbg_processing || custom_rmbg_processing);
+                if active_feature_tasks >= 2 {
+                    // Exact CapCut `10.1.0.4336` `pc_queue_mission_processing` multi-feature
+                    // clip badge (`Applying 2 features...`) when 2+ background tasks run together.
+                    let multi_txt = format!("Applying {active_feature_tasks} features...");
+                    let mw = cleartype_text.measure_width(
                         ui,
-                        rmbg_txt,
+                        &multi_txt,
                         10.0,
                         CtWeight::Regular,
                         fg,
                         pill_bg,
                     );
                     if cursor_x < vis_head.max.x {
-                        let r_rect = Rect::from_min_size(
+                        let m_rect = Rect::from_min_size(
                             Pos2::new(cursor_x, pill_y),
-                            Vec2::new((rw + 8.0).round(), pill_h),
+                            Vec2::new((mw + 8.0).round(), pill_h),
                         );
-                        ui.painter().rect_filled(r_rect, CornerRadius::same(2), pill_bg);
+                        ui.painter().rect_filled(m_rect, CornerRadius::same(2), pill_bg);
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(r_rect.min.x + 4.0, r_rect.center().y.round()),
+                            Pos2::new(m_rect.min.x + 4.0, m_rect.center().y.round()),
+                            &multi_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        cursor_x = (m_rect.max.x + 4.0).round();
+                    }
+                } else {
+                    if rmbg_processing || custom_rmbg_processing {
+                        let rmbg_txt_owned;
+                        let rmbg_txt: &str = if custom_rmbg_processing {
+                            ::timeline::CUSTOM_REMOVAL_CLIP_BANNER
+                        } else if let Some(phase) = rmbg_phase {
+                            rmbg_txt_owned = ::timeline::format_auto_removal_clip_pill(
+                                phase,
+                                ui_state.auto_removal_progress_exact.get(&clip.id).copied(),
+                            );
+                            &rmbg_txt_owned
+                        } else {
+                            ::timeline::AUTO_REMOVAL_CLIP_BANNER
+                        };
+                        let rw = cleartype_text.measure_width(
+                            ui,
                             rmbg_txt,
                             10.0,
                             CtWeight::Regular,
                             fg,
                             pill_bg,
                         );
-                        cursor_x = (r_rect.max.x + 4.0).round();
+                        if cursor_x < vis_head.max.x {
+                            let r_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((rw + 8.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(r_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(r_rect.min.x + 4.0, r_rect.center().y.round()),
+                                rmbg_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (r_rect.max.x + 4.0).round();
+                        }
                     }
-                }
-                if stab_processing {
-                    let applying_txt = "Applying...";
-                    let aw = cleartype_text.measure_width(
-                        ui,
-                        applying_txt,
-                        10.0,
-                        CtWeight::Regular,
-                        fg,
-                        pill_bg,
-                    );
-                    if cursor_x < vis_head.max.x {
-                        let a_rect = Rect::from_min_size(
-                            Pos2::new(cursor_x, pill_y),
-                            Vec2::new((aw + 6.0).round(), pill_h),
-                        );
-                        ui.painter().rect_filled(a_rect, CornerRadius::same(2), pill_bg);
-                        cleartype_text.paint_left_center_w(
+                    if stab_processing {
+                        let applying_txt = "Applying...";
+                        let aw = cleartype_text.measure_width(
                             ui,
-                            Pos2::new(a_rect.min.x + 3.0, a_rect.center().y.round()),
                             applying_txt,
                             10.0,
                             CtWeight::Regular,
                             fg,
                             pill_bg,
                         );
-                        cursor_x = (a_rect.max.x + 4.0).round();
+                        if cursor_x < vis_head.max.x {
+                            let a_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((aw + 6.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(a_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(a_rect.min.x + 3.0, a_rect.center().y.round()),
+                                applying_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (a_rect.max.x + 4.0).round();
+                        }
                     }
-                }
-                if let Some(phase) = enh_phase {
-                    let enh_txt = ::timeline::format_enhance_quality_timeline_pill(phase);
-                    let ew = cleartype_text.measure_width(
-                        ui,
-                        enh_txt,
-                        10.0,
-                        CtWeight::Regular,
-                        fg,
-                        pill_bg,
-                    );
-                    if cursor_x < vis_head.max.x {
-                        let e_rect = Rect::from_min_size(
-                            Pos2::new(cursor_x, pill_y),
-                            Vec2::new((ew + 6.0).round(), pill_h),
-                        );
-                        ui.painter().rect_filled(e_rect, CornerRadius::same(2), pill_bg);
-                        cleartype_text.paint_left_center_w(
+                    if let Some(phase) = enh_phase {
+                        let enh_txt = ::timeline::format_enhance_quality_timeline_pill(phase);
+                        let ew = cleartype_text.measure_width(
                             ui,
-                            Pos2::new(e_rect.min.x + 3.0, e_rect.center().y.round()),
                             enh_txt,
                             10.0,
                             CtWeight::Regular,
                             fg,
                             pill_bg,
                         );
-                        cursor_x = (e_rect.max.x + 4.0).round();
-                    }
-                } else if !stab_processing
-                    && let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id)
-                {
-                    let prog_txt = format!("{label} {pct}%");
-                    let prog_bg = Color32::from_rgb(0x00, 0x6D, 0x75);
-                    let pw = cleartype_text.measure_width(
-                        ui,
-                        &prog_txt,
-                        10.0,
-                        CtWeight::Medium,
-                        fg,
-                        prog_bg,
-                    );
-                    if cursor_x < vis_head.max.x {
-                        let p_rect = Rect::from_min_size(
-                            Pos2::new(cursor_x, pill_y),
-                            Vec2::new((pw + 6.0).round(), pill_h),
-                        );
-                        ui.painter().rect_filled(p_rect, CornerRadius::same(2), prog_bg);
-                        cleartype_text.paint_left_center_w(
+                        if cursor_x < vis_head.max.x {
+                            let e_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((ew + 6.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(e_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(e_rect.min.x + 3.0, e_rect.center().y.round()),
+                                enh_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (e_rect.max.x + 4.0).round();
+                        }
+                    } else if !stab_processing
+                        && let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id)
+                    {
+                        let prog_txt = format!("{label} {pct}%");
+                        let prog_bg = Color32::from_rgb(0x00, 0x6D, 0x75);
+                        let pw = cleartype_text.measure_width(
                             ui,
-                            Pos2::new(p_rect.min.x + 3.0, p_rect.center().y.round()),
                             &prog_txt,
                             10.0,
                             CtWeight::Medium,
                             fg,
                             prog_bg,
                         );
-                        cursor_x = (p_rect.max.x + 4.0).round();
+                        if cursor_x < vis_head.max.x {
+                            let p_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((pw + 6.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(p_rect, CornerRadius::same(2), prog_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(p_rect.min.x + 3.0, p_rect.center().y.round()),
+                                &prog_txt,
+                                10.0,
+                                CtWeight::Medium,
+                                fg,
+                                prog_bg,
+                            );
+                            cursor_x = (p_rect.max.x + 4.0).round();
+                        }
                     }
                 }
                 for badge in clip.active_effect_badges() {
