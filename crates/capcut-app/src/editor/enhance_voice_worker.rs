@@ -257,13 +257,16 @@ pub(super) fn sync_and_poll_enhance_voice(
                     .enhance_voice_in_flight
                     .get(&clip_id)
                     .is_some_and(|(cur_sig, _)| *cur_sig == sig);
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if matches {
                     ui_state.enhance_voice_in_flight.remove(&clip_id);
                     ui_state.enhance_voice_progress.remove(&clip_id);
-                    ui_state.task_center_last_finished =
-                        Some(("Enhance voice".to_owned(), now));
-                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
-                    any_ready = true;
+                    if clip_alive {
+                        ui_state.task_center_last_finished =
+                            Some(("Enhance voice".to_owned(), now));
+                        ui_state.task_center_last_finished_clip_id = Some(clip_id);
+                        any_ready = true;
+                    }
                 }
             }
             EnhanceVoiceAsyncEvent::Failed { clip_id, sig } => {

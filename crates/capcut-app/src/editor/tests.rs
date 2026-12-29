@@ -36106,3 +36106,127 @@ fn capcut_10_1_taskcenter_sequential_queue_and_clip_badges_match_rea() {
 
     let _ = std::fs::remove_file(&tmp_media);
 }
+
+#[test]
+fn capcut_10_1_deleting_processing_clip_cancels_all_tasks_and_restores_player_header() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("DeleteClipCancelsTasks", "C:/Drafts");
+    let m1 = st.add_imported_media(
+        "C:/nonexistent_del/clip1.mp4".to_owned(),
+        "YTDown.com_Shorts_Media_FD9IR9YrDNk.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        720,
+        1280,
+        30.0,
+        "20:10:00".to_owned(),
+    );
+    let m2 = st.add_imported_media(
+        "C:/nonexistent_del/clip2.mp4".to_owned(),
+        "keep_alive.mp4".to_owned(),
+        MediaAssetKind::Video,
+        8.0,
+        720,
+        1280,
+        30.0,
+        "20:10:01".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(m1, 0.0, 1.0, "20:10:02".to_owned())
+        .expect("clip 1 added");
+    let c2 = st
+        .add_media_to_timeline(m2, 0.0, 1.0, "20:10:03".to_owned())
+        .expect("clip 2 added");
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let player_rect = Rect::from_min_size(Pos2::new(500.0, 40.0), Vec2::new(500.0, 460.0));
+
+    // Attach active Enhance quality + queued Stabilize on Clip 1, plus active Stabilize on Clip 2.
+    let c1_enh_flag = Arc::new(AtomicBool::new(false));
+    let c1_stab_flag = Arc::new(AtomicBool::new(false));
+    let c2_stab_flag = Arc::new(AtomicBool::new(false));
+    let c1_clip = st.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    let c2_clip = st.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    let c1_msig = c1_clip.stabilize_motion_signature(&st.media_by_id(m1).unwrap().path);
+    let c2_msig = c2_clip.stabilize_motion_signature(&st.media_by_id(m2).unwrap().path);
+    ui_st.enhance_quality_cancel_flags.insert(c1, Arc::clone(&c1_enh_flag));
+    ui_st.enhance_quality_in_flight.insert((c1, 0x1111));
+    ui_st
+        .enhance_quality_progress
+        .insert(c1, ::timeline::EnhanceQualityPhase::Enhancing(0.9));
+    ui_st.stabilize_cancel_flags.insert(c1, Arc::clone(&c1_stab_flag));
+    ui_st.stabilize_queued_clips.insert(c1);
+    ui_st.stabilize_progress_pct.insert(c1, 0.0);
+    ui_st.stabilize_in_flight.insert(c1_msig);
+
+    ui_st.stabilize_cancel_flags.insert(c2, Arc::clone(&c2_stab_flag));
+    ui_st.stabilize_progress_pct.insert(c2, 42.5);
+    ui_st.stabilize_in_flight.insert(c2_msig);
+    ui_st.task_center_popup_open = true;
+
+    let mut run_player = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, t: f64| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_video_basic_async(ui, st, ui_st);
+            show_player_panel(ui, player_rect, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Delete Clip 1 only: Clip 1's workers are immediately cancelled & removed,
+    //    while Clip 2's live Stabilize job keeps running undisturbed.
+    st.select_single_timeline_clip(c1);
+    assert!(st.delete_selected_timeline_clip());
+    assert!(prune_orphaned_clip_tasks(&st, &mut ui_st));
+    assert!(c1_enh_flag.load(Ordering::Relaxed), "Clip 1 Enhance quality cancel flag must fire");
+    assert!(c1_stab_flag.load(Ordering::Relaxed), "Clip 1 Stabilize cancel flag must fire");
+    assert!(!ui_st.enhance_quality_progress.contains_key(&c1));
+    assert!(!ui_st.stabilize_progress_pct.contains_key(&c1));
+    assert!(!ui_st.stabilize_queued_clips.contains(&c1));
+    assert!(!ui_st.stabilize_in_flight.contains(&c1_msig));
+    assert!(!c2_stab_flag.load(Ordering::Relaxed), "Clip 2 must remain running");
+    assert_eq!(ui_st.stabilize_progress_pct.get(&c2).copied(), Some(42.5));
+    assert!(ui_st.stabilize_in_flight.contains(&c2_msig));
+    assert!(ui_st.timeline_toast.is_none(), "Deleting clip cancels silently with no cancel toast");
+
+    // 2. Delete Clip 2 (last remaining processing clip): TaskCenter closes immediately and
+    //    Player header returns straight to `"Player-Timeline 01"` on the very same frame.
+    let tx = ensure_video_fx_async_sender(&mut ui_st);
+    st.select_single_timeline_clip(c2);
+    assert!(st.delete_selected_timeline_clip());
+    // Simulate a late stale progress event already sitting in the channel from 1ms before delete.
+    let _ = tx.send(VideoFxAsyncEvent::StabilizeProgress {
+        clip_id: c2,
+        pct: 45.0,
+    });
+    let _ = tx.send(VideoFxAsyncEvent::EnhanceQualityReady {
+        clip_id: c1,
+        eq_sig: 0x1111,
+        fx_sig: None,
+        path: std::path::PathBuf::from("C:/nonexistent_del/eq.mp4"),
+        is_photo: false,
+    });
+    run_player(&mut st, &mut ui_st, 20.0);
+    assert!(c2_stab_flag.load(Ordering::Relaxed));
+    assert!(ui_st.stabilize_progress_pct.is_empty());
+    assert!(ui_st.enhance_quality_progress.is_empty());
+    assert!(!ui_st.task_center_popup_open);
+    assert!(ui_st.task_center_last_finished.is_none());
+    assert!(ui_st.timeline_toast.is_none());
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("ed_player_task_center_combo"))
+            .is_none(),
+        "After deleting processing clip, Player header must immediately show Player-Timeline 01"
+    );
+}
