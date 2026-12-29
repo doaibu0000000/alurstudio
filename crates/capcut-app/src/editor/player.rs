@@ -6071,6 +6071,22 @@ fn paint_timeline_composited_layers(
         if prev_sig.is_some() && prev_sig != Some(fx_sig) {
             ui_state.timeline_clip_still_keys.remove(&clip.id);
             ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+            if !clip.quick_tools.stabilize {
+                if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&clip.id) {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui_state.stabilize_progress_pct.remove(&clip.id);
+                ui_state.stabilize_in_flight.remove(&motion_sig);
+            }
+            if !clip.quick_tools.enhance_quality {
+                if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&clip.id) {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui_state.enhance_quality_progress.remove(&clip.id);
+                ui_state
+                    .enhance_quality_in_flight
+                    .retain(|(cid, _)| *cid != clip.id);
+            }
             if fx_sig.is_some() {
                 let is_photo = asset.kind == MediaAssetKind::Photo;
                 let has_other_fx = has_other_combined_video_fx(clip, is_photo);
@@ -6083,9 +6099,26 @@ fn paint_timeline_composited_layers(
                     || ui_state.enhance_quality_in_flight.contains(&(clip.id, eq_sig))
                     || ui_state.enhance_quality_cache.contains_key(&eq_sig)
                     || enhance_quality_cache_path(eq_sig, is_photo).is_file();
-                if has_other_fx || !stabilize_handled || !enhance_handled {
-                    if has_other_fx {
-                        trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
+                if has_other_fx {
+                    trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
+                } else {
+                    if !stabilize_handled {
+                        trigger_stabilize_analysis_for_clip(
+                            clip,
+                            asset,
+                            ui_state,
+                            ui.ctx(),
+                            ui.input(|i| i.time),
+                        );
+                    }
+                    if !enhance_handled {
+                        trigger_enhance_quality_for_clip(
+                            clip,
+                            asset,
+                            ui_state,
+                            ui.ctx(),
+                            ui.input(|i| i.time),
+                        );
                     }
                 }
             }
@@ -6273,6 +6306,7 @@ fn paint_timeline_composited_layers(
         };
         let mut stab_roll_deg = 0.0_f32;
         let using_vidstab_video_fx = using_processed
+            && has_other_combined_video_fx(clip, asset.kind == MediaAssetKind::Photo)
             && fx_sig.is_some_and(|sig| {
                 ui_state
                     .video_fx_cache
