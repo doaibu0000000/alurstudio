@@ -32,7 +32,7 @@ use ::timeline::{
     compute_auto_removal_neural_dims, compute_auto_removal_neural_ds_ratio,
     compute_auto_removal_process_dims, compute_fallback_foreground_matte, compute_frame_mad,
     compute_frame_mean_luma, interpolate_alpha_color_affinity, map_auto_removal_progress,
-    stroke_preset_color_rgb,
+    map_auto_removal_progress_tenths, stroke_preset_color_rgb,
 };
 use media::{hidden_command, hidden_ffmpeg, probe_with_ffprobe};
 
@@ -249,6 +249,27 @@ pub fn execute_auto_removal_job<F>(
 where
     F: FnMut(AutoRemovalPhase),
 {
+    let mut last_phase: Option<AutoRemovalPhase> = None;
+    execute_auto_removal_job_detailed(spec, cancel, |phase, _exact_pct| {
+        if last_phase != Some(phase) {
+            last_phase = Some(phase);
+            on_phase(phase);
+        }
+    })
+}
+
+/// Runs neural Auto removal on `spec.source_path`, atomically writing `spec.output_path`, while
+/// emitting both discrete `AutoRemovalPhase` and smooth 1-decimal percentage updates (`0.0..=99.9`)
+/// matching CapCut `10.1.0.4336`'s `"Applying Auto cutout... 38.6%"` timeline pill and toolbar
+/// circular progress indicator.
+pub fn execute_auto_removal_job_detailed<F>(
+    spec: &AutoRemovalJobSpec,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(AutoRemovalPhase, f32),
+{
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
     }
@@ -259,7 +280,7 @@ where
         std::fs::create_dir_all(parent).map_err(|e| format!("create cache dir: {e}"))?;
     }
 
-    on_phase(AutoRemovalPhase::Queued);
+    on_progress(AutoRemovalPhase::Queued, 0.0);
 
     let (probed_dur, probed_w, probed_h, probed_fps) = if spec.src_width == 0
         || spec.src_height == 0
@@ -307,7 +328,7 @@ where
     if !spec.is_photo
         && let Some((mask_meta, gray_path)) = load_valid_auto_removal_mask(&spec.source_path)
     {
-        on_phase(AutoRemovalPhase::Processing(1));
+        on_progress(AutoRemovalPhase::Processing(1), 0.1);
         let res = recomposite_video_from_mask_cache(
             spec,
             &tmp_path,
@@ -321,7 +342,7 @@ where
             (0.0, 99.0),
             2,
             cancel,
-            &mut on_phase,
+            &mut on_progress,
         );
         return finalize_auto_removal_output(spec, &tmp_path, cancel, res);
     }
@@ -333,7 +354,8 @@ where
         match ensure_rvm_runtime_ready(cancel, |dl_pct| {
             if !had_runtime {
                 let pct = map_auto_removal_progress(0, dl_pct);
-                on_phase(AutoRemovalPhase::DownloadingModel(pct));
+                let exact = map_auto_removal_progress_tenths(0, dl_pct);
+                on_progress(AutoRemovalPhase::DownloadingModel(pct), exact);
             }
         }) {
             Ok(paths) => Some(paths),
@@ -346,7 +368,8 @@ where
     }
 
     let first_pct = map_auto_removal_progress(infer_stage, 0.0);
-    on_phase(AutoRemovalPhase::Processing(first_pct));
+    let first_exact = map_auto_removal_progress_tenths(infer_stage, 0.0);
+    on_progress(AutoRemovalPhase::Processing(first_pct), first_exact);
 
     let res = if spec.is_photo {
         let mut rvm = runtime_paths
@@ -362,7 +385,7 @@ where
             infer_stage,
             rvm.as_mut(),
             cancel,
-            &mut on_phase,
+            &mut on_progress,
         )
     } else if let Some((ref dll, ref model)) = runtime_paths {
         match run_video_matting_parallel(
@@ -378,7 +401,7 @@ where
             duration_secs,
             infer_stage,
             cancel,
-            &mut on_phase,
+            &mut on_progress,
         ) {
             Ok(()) => Ok(()),
             Err(e) if e == "canceled" => Err(e),
@@ -393,7 +416,7 @@ where
                     duration_secs,
                     infer_stage,
                     cancel,
-                    &mut on_phase,
+                    &mut on_progress,
                 )
             }
         }
@@ -407,7 +430,7 @@ where
             duration_secs,
             infer_stage,
             cancel,
-            &mut on_phase,
+            &mut on_progress,
         )
     };
 
@@ -709,10 +732,10 @@ fn recomposite_video_from_mask_cache<F>(
     progress_range: (f32, f32),
     infer_stage: u8,
     cancel: &AtomicBool,
-    on_phase: &mut F,
+    on_progress: &mut F,
 ) -> Result<(), String>
 where
-    F: FnMut(AutoRemovalPhase),
+    F: FnMut(AutoRemovalPhase, f32),
 {
     let (fg_mask_path, stroke_mask_path, temp_files) = prepare_refined_mask_files(
         gray_path,
@@ -825,7 +848,7 @@ where
         let stdout = child.stdout.take().ok_or("ffmpeg progress stdout missing")?;
         let total_frames = mask_meta.frame_count.max(1) as f32;
         let (p_start, p_end) = progress_range;
-        let mut last_pct = 0u8;
+        let mut last_tenths = 0u16;
 
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
@@ -845,9 +868,11 @@ where
                         let frac = (fnum / total_frames).clamp(0.0, 1.0);
                         let local_pct = p_start + (p_end - p_start) * frac;
                         let mapped = map_auto_removal_progress(infer_stage, local_pct);
-                        if mapped > last_pct {
-                            last_pct = mapped;
-                            on_phase(AutoRemovalPhase::Processing(mapped));
+                        let exact = map_auto_removal_progress_tenths(infer_stage, local_pct);
+                        let tenths = (exact * 10.0).round() as u16;
+                        if tenths > last_tenths {
+                            last_tenths = tenths;
+                            on_progress(AutoRemovalPhase::Processing(mapped), exact);
                         }
                     }
                 }
@@ -861,7 +886,7 @@ where
         if !status.success() {
             return Err("Auto removal FFmpeg alphamerge composite failed".to_owned());
         }
-        on_phase(AutoRemovalPhase::Processing(99));
+        on_progress(AutoRemovalPhase::Processing(99), 99.9);
         Ok(())
     })();
 
@@ -1115,6 +1140,13 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
     }
+    let mut last_phase: Option<AutoRemovalPhase> = None;
+    let mut adapt = |phase: AutoRemovalPhase, _exact: f32| {
+        if last_phase != Some(phase) {
+            last_phase = Some(phase);
+            on_phase(phase);
+        }
+    };
     run_video_matting_mask_phase(
         source_path,
         &dll_path,
@@ -1126,7 +1158,7 @@ where
         infer_stage,
         progress_end,
         cancel,
-        on_phase,
+        &mut adapt,
     )
 }
 
@@ -1142,10 +1174,10 @@ fn run_video_matting_mask_phase<F>(
     infer_stage: u8,
     progress_end: f32,
     cancel: &AtomicBool,
-    on_phase: &mut F,
+    on_progress: &mut F,
 ) -> Result<(AutoRemovalMaskMeta, PathBuf), String>
 where
-    F: FnMut(AutoRemovalPhase),
+    F: FnMut(AutoRemovalPhase, f32),
 {
     let (neural_w, neural_h) = compute_auto_removal_neural_dims(src_w, src_h);
     let nw = neural_w as usize;
@@ -1354,7 +1386,7 @@ where
         let mut reorder: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
         let mut next_chunk_idx = 0usize;
         let mut written_frames = 0usize;
-        let mut last_reported_pct = 0u8;
+        let mut last_reported_tenths = 0u16;
         let mut stage_err: Option<String> = None;
 
         let mut flush_ready = |reorder: &mut BTreeMap<usize, Vec<Vec<u8>>>,
@@ -1380,11 +1412,14 @@ where
                 break;
             }
             let inf_done = frames_inferred.load(Ordering::Relaxed).min(total_frames);
-            let local_pct = (inf_done as f32 / total_frames as f32) * progress_end;
-            let mapped = map_auto_removal_progress(infer_stage, local_pct.clamp(0.0, progress_end));
-            if mapped > last_reported_pct {
-                last_reported_pct = mapped;
-                on_phase(AutoRemovalPhase::Processing(mapped));
+            let local_pct = ((inf_done as f32 / total_frames as f32) * progress_end)
+                .clamp(0.0, progress_end);
+            let mapped = map_auto_removal_progress(infer_stage, local_pct);
+            let exact = map_auto_removal_progress_tenths(infer_stage, local_pct);
+            let tenths = (exact * 10.0).round() as u16;
+            if tenths > last_reported_tenths {
+                last_reported_tenths = tenths;
+                on_progress(AutoRemovalPhase::Processing(mapped), exact);
             }
 
             match done_rx.recv_timeout(Duration::from_millis(40)) {
@@ -1468,10 +1503,10 @@ fn run_video_matting_parallel<F>(
     duration_secs: f64,
     infer_stage: u8,
     cancel: &AtomicBool,
-    on_phase: &mut F,
+    on_progress: &mut F,
 ) -> Result<(), String>
 where
-    F: FnMut(AutoRemovalPhase),
+    F: FnMut(AutoRemovalPhase, f32),
 {
     let (mask_meta, gray_path) = run_video_matting_mask_phase(
         &spec.source_path,
@@ -1484,7 +1519,7 @@ where
         infer_stage,
         78.0,
         cancel,
-        on_phase,
+        on_progress,
     )?;
 
     // Phase 2 (78..99%): Ultra-fast native FFmpeg AVX2 `alphamerge+overlay` + `-c:a copy` (~5s at 1080p!).
@@ -1501,7 +1536,7 @@ where
         (78.0, 99.0),
         infer_stage,
         cancel,
-        on_phase,
+        on_progress,
     )
 }
 
@@ -1515,10 +1550,10 @@ fn run_video_matting_fallback<F>(
     duration_secs: f64,
     infer_stage: u8,
     cancel: &AtomicBool,
-    on_phase: &mut F,
+    on_progress: &mut F,
 ) -> Result<(), String>
 where
-    F: FnMut(AutoRemovalPhase),
+    F: FnMut(AutoRemovalPhase, f32),
 {
     let w = proc_w as usize;
     let h = proc_h as usize;
@@ -1539,7 +1574,7 @@ where
     let mut in_rgb = vec![0u8; frame_bytes];
     let mut out_rgb = vec![0u8; frame_bytes];
     let mut frame_idx = 0usize;
-    let mut last_reported_pct = 0u8;
+    let mut last_reported_tenths = 0u16;
     let mut loop_err: Option<String> = None;
 
     loop {
@@ -1574,9 +1609,11 @@ where
         frame_idx += 1;
         let local_pct = ((frame_idx as f32 / total_frames as f32) * 100.0).clamp(0.0, 99.5);
         let mapped = map_auto_removal_progress(infer_stage, local_pct);
-        if mapped > last_reported_pct {
-            last_reported_pct = mapped;
-            on_phase(AutoRemovalPhase::Processing(mapped));
+        let exact = map_auto_removal_progress_tenths(infer_stage, local_pct);
+        let tenths = (exact * 10.0).round() as u16;
+        if tenths > last_reported_tenths {
+            last_reported_tenths = tenths;
+            on_progress(AutoRemovalPhase::Processing(mapped), exact);
         }
     }
 
@@ -1594,7 +1631,7 @@ where
     if !dec_ok || !enc_ok || frame_idx == 0 {
         return Err("Auto removal fallback transcode failed".to_owned());
     }
-    on_phase(AutoRemovalPhase::Processing(99));
+    on_progress(AutoRemovalPhase::Processing(99), 99.9);
     Ok(())
 }
 
@@ -1609,10 +1646,10 @@ fn run_photo_matting<F>(
     infer_stage: u8,
     mut rvm: Option<&mut RvmOnnxSession>,
     cancel: &AtomicBool,
-    on_phase: &mut F,
+    on_progress: &mut F,
 ) -> Result<(), String>
 where
-    F: FnMut(AutoRemovalPhase),
+    F: FnMut(AutoRemovalPhase, f32),
 {
     let ow = out_w as usize;
     let oh = out_h as usize;
@@ -1645,10 +1682,10 @@ where
         return Err("Failed to decode source image".to_owned());
     }
     let orig_rgb = &out.stdout[..out_frame_bytes];
-    on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
-        infer_stage,
-        30.0,
-    )));
+    on_progress(
+        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 30.0)),
+        map_auto_removal_progress_tenths(infer_stage, 30.0),
+    );
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
     }
@@ -1704,10 +1741,11 @@ where
                     ok = false;
                     break;
                 }
-                on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
-                    infer_stage,
-                    40.0 + (pass as f32 + 1.0) * 16.0,
-                )));
+                let pass_pct = 40.0 + (pass as f32 + 1.0) * 16.0;
+                on_progress(
+                    AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, pass_pct)),
+                    map_auto_removal_progress_tenths(infer_stage, pass_pct),
+                );
             }
             ok.then_some(alpha_u8)
         } else {
@@ -1748,10 +1786,10 @@ where
         );
     }
 
-    on_phase(AutoRemovalPhase::Processing(map_auto_removal_progress(
-        infer_stage,
-        92.0,
-    )));
+    on_progress(
+        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 92.0)),
+        map_auto_removal_progress_tenths(infer_stage, 92.0),
+    );
 
     let size_arg = format!("{out_w}x{out_h}");
     let mut enc = hidden_ffmpeg()
@@ -1790,7 +1828,7 @@ where
     if !st.success() {
         return Err("PNG encoder failed".to_owned());
     }
-    on_phase(AutoRemovalPhase::Processing(99));
+    on_progress(AutoRemovalPhase::Processing(99), 99.9);
     Ok(())
 }
 

@@ -112,6 +112,21 @@ pub fn format_auto_removal_summary(phase: Option<AutoRemovalPhase>) -> String {
     }
 }
 
+/// Exact CapCut `10.1.0.4336` `en.po` (`pc_queue_processing_percentage` + `smart_keying`)
+/// Timeline clip header progress pill text while Auto removal runs
+/// (`"Applying Auto cutout... 3.2%"`, `"Applying Auto cutout... 38.6%"`).
+#[must_use]
+pub fn format_auto_removal_clip_pill(phase: AutoRemovalPhase, exact_pct: Option<f32>) -> String {
+    let pct = match phase {
+        AutoRemovalPhase::Queued => 0.0,
+        AutoRemovalPhase::DownloadingModel(p) | AutoRemovalPhase::Processing(p) => exact_pct
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| f32::from(p.min(99)))
+            .clamp(0.0, 99.9),
+    };
+    format!("Applying Auto cutout... {pct:.1}%")
+}
+
 /// Player `TaskCenterComboBox.qml` popup row progress label for Auto removal.
 #[must_use]
 pub fn format_auto_removal_task_desc(phase: AutoRemovalPhase) -> String {
@@ -633,6 +648,25 @@ pub fn map_auto_removal_progress(stage: u8, local_pct: f32) -> u8 {
     (out as u8).clamp(1, 99)
 }
 
+/// Monotonic 1-decimal progress mapper (`0.1..=99.9`) for CapCut `10.1.0.4336`'s
+/// timeline clip pill (`"Applying Auto cutout... 3.2%"` / `"38.6%"`) and circular
+/// toolbar `TaskProgress` arc.
+#[must_use]
+pub fn map_auto_removal_progress_tenths(stage: u8, local_pct: f32) -> f32 {
+    let clamped = if local_pct.is_finite() {
+        local_pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let p = f64::from(clamped) / 100.0;
+    let (raw, lo, hi) = match stage {
+        0 => (0.1 + p * 9.9, 0.1_f64, 10.0_f64),
+        1 => (10.1 + p * 89.8, 10.1_f64, 99.9_f64),
+        _ => (0.1 + p * 99.8, 0.1_f64, 99.9_f64),
+    };
+    (((raw * 10.0).round() / 10.0).clamp(lo, hi)) as f32
+}
+
 /// Non-destructive `Feather` (`0..=100`) and `Expand` (`-20..=20`) matte refinement per pixel.
 #[must_use]
 pub fn refine_matte_alpha(
@@ -1044,6 +1078,22 @@ mod tests {
             format_auto_removal_task_desc(AutoRemovalPhase::Processing(44)),
             "44%"
         );
+        assert_eq!(
+            format_auto_removal_clip_pill(AutoRemovalPhase::Queued, None),
+            "Applying Auto cutout... 0.0%"
+        );
+        assert_eq!(
+            format_auto_removal_clip_pill(AutoRemovalPhase::Processing(3), Some(3.2)),
+            "Applying Auto cutout... 3.2%"
+        );
+        assert_eq!(
+            format_auto_removal_clip_pill(AutoRemovalPhase::Processing(39), Some(38.6)),
+            "Applying Auto cutout... 38.6%"
+        );
+        assert_eq!(
+            format_auto_removal_clip_pill(AutoRemovalPhase::Processing(44), None),
+            "Applying Auto cutout... 44.0%"
+        );
     }
 
     #[test]
@@ -1071,6 +1121,15 @@ mod tests {
         assert_eq!(map_auto_removal_progress(2, 0.0), 1);
         assert_eq!(map_auto_removal_progress(2, 50.0), 50);
         assert_eq!(map_auto_removal_progress(2, 100.0), 99);
+
+        assert!((map_auto_removal_progress_tenths(0, 0.0) - 0.1).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(0, 100.0) - 10.0).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(1, 0.0) - 10.1).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(1, 100.0) - 99.9).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(2, 0.0) - 0.1).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(2, 3.106) - 3.2).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(2, 38.577) - 38.6).abs() < 1e-4);
+        assert!((map_auto_removal_progress_tenths(2, 100.0) - 99.9).abs() < 1e-4);
     }
 
     #[test]

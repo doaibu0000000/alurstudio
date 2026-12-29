@@ -35398,3 +35398,120 @@ fn extreme_zero_transcode_reverse_real_54s_video_benchmark() {
     );
     drop(ui_st2);
 }
+
+#[test]
+fn capcut_10_1_remove_background_toolbar_popup_circle_and_cutout_pill_match_rea() {
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("RmBgToolbar10_1", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let mid = st.add_imported_media(
+        "C:/Media/ClipDown.App_sample.mp4".to_owned(),
+        "ClipDown.App_sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "14:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "14:00:01".to_owned())
+        .expect("video clip added");
+    st.select_single_timeline_clip(cid);
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+
+    let mut run_tl = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, t: f64| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                ..Default::default()
+            },
+            |ui| {
+                show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out.textures_delta.clear();
+    };
+
+    // 1. Idle `Remove background` hover popup (`MainTimelineToolbarPopup.qml` `autoRemovalPopup`):
+    //    `240×72`, NO checkbox, NO Feather/Expand sliders, NO `TaskProgress` circle while idle.
+    run_tl(&mut st, &mut ui_st, 1.0);
+    let btn_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_removal"))
+        .expect("Remove background toolbar button rendered")
+        .rect;
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::RemoveBackground);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, 1.1);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ar_cb")).is_none(),
+        "CapCut 10.1 autoRemovalPopup uses `useCheck: false` (no checkbox)"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ar_feather")).is_none(),
+        "CapCut 10.1 autoRemovalPopup stays compact 240x72 without inline Feather slider"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ar_task_progress")).is_none(),
+        "TaskProgress circle must be hidden when Auto removal is idle"
+    );
+
+    // 2. Active processing (`3.2%`, then `38.6%`): popup stays `240×72` and displays the
+    //    `16×16` top-right circular `TaskProgress` indicator while Timeline clip renders
+    //    `"Applying Auto cutout... 3.2%"` / `"Applying Auto cutout... 38.6%"`.
+    st.set_auto_removal_enabled(true);
+    ui_st
+        .auto_removal_progress
+        .insert(cid, ::timeline::AutoRemovalPhase::Processing(3));
+    ui_st.auto_removal_progress_exact.insert(cid, 3.2);
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::RemoveBackground);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, 1.2);
+    let prog_resp = ctx
+        .read_response(egui::Id::NULL.with("pop_ar_task_progress"))
+        .expect("TaskProgress circular indicator must appear in top-right while processing");
+    assert_eq!(prog_resp.rect.width(), 16.0);
+    assert_eq!(prog_resp.rect.height(), 16.0);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ar_feather")).is_none(),
+        "Compact 240x72 popup keeps subtitle description while processing"
+    );
+    assert_eq!(
+        ::timeline::format_auto_removal_clip_pill(
+            ::timeline::AutoRemovalPhase::Processing(3),
+            ui_st.auto_removal_progress_exact.get(&cid).copied(),
+        ),
+        "Applying Auto cutout... 3.2%"
+    );
+
+    ui_st
+        .auto_removal_progress
+        .insert(cid, ::timeline::AutoRemovalPhase::Processing(39));
+    ui_st.auto_removal_progress_exact.insert(cid, 38.6);
+    assert_eq!(
+        ::timeline::format_auto_removal_clip_pill(
+            ::timeline::AutoRemovalPhase::Processing(39),
+            ui_st.auto_removal_progress_exact.get(&cid).copied(),
+        ),
+        "Applying Auto cutout... 38.6%"
+    );
+
+    // 3. After completion/cancel, circular `TaskProgress` disappears cleanly while icon stays active.
+    ui_st.auto_removal_progress.remove(&cid);
+    ui_st.auto_removal_progress_exact.remove(&cid);
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::RemoveBackground);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, 1.3);
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::RemoveBackground);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, 1.4);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_ar_task_progress")).is_none(),
+        "TaskProgress circle must hide once Auto removal finishes"
+    );
+}

@@ -6060,6 +6060,7 @@ fn paint_timeline_composited_layers(
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 ui_state.auto_removal_progress.remove(&clip.id);
+                ui_state.auto_removal_progress_exact.remove(&clip.id);
                 ui_state
                     .auto_removal_in_flight
                     .retain(|(cid, _)| *cid != clip.id);
