@@ -128,6 +128,7 @@ use video_basic_workers::*;
 pub enum EditorCommand {
     BackToHome,
     NewProject,
+    Quit,
 }
 
 /// Ephemeral UI interaction state owned by the Editor shell (popups, scroll offsets, dialogs).
@@ -1016,6 +1017,8 @@ pub struct EditorUiState {
     pub timeline_clip_images: HashMap<u64, (u64, u64, Arc<egui::ColorImage>)>,
     pub media_photo_images: HashMap<u64, Arc<egui::ColorImage>>,
     pub blend_frame_gen: u64,
+    /// Background reversed-audio pre-warm channel populated when reopening a saved project.
+    pub(crate) reverse_prewarm_rx: Option<mpsc::Receiver<(u64, std::path::PathBuf)>>,
     basic_fx_gizmo_drag: Option<BasicFxGizmoDrag>,
 }
 
@@ -1299,6 +1302,44 @@ impl EditorUiState {
             shortcuts_state,
             ..Self::default()
         }
+    }
+
+    /// Hydrates thumbnails, 12-tile filmstrips, 64-tile timeline atlases, 2,100 Hz PCM waveforms,
+    /// scrub caches, and reversed audio for every media asset inside a reopened saved project.
+    pub(crate) fn hydrate_reopened_project(
+        &mut self,
+        state: &EditorWorkspaceState,
+        ctx: &egui::Context,
+    ) {
+        if !state.imported_media.is_empty() {
+            let tx = self.media_import_sender();
+            let reqs: Vec<_> = state
+                .imported_media
+                .iter()
+                .map(|m| {
+                    (
+                        m.id,
+                        std::path::PathBuf::from(&m.path),
+                        m.kind,
+                        m.duration_secs,
+                        m.width,
+                        m.height,
+                    )
+                })
+                .collect();
+            let job_map = media_import::hydrate_existing_media_async(reqs, tx, ctx.clone());
+            for (job_id, asset_id) in job_map {
+                self.media_import_jobs.insert(job_id, asset_id);
+            }
+            for asset in &state.imported_media {
+                if std::path::Path::new(&asset.path).is_file() {
+                    self.ensure_asset_scrub_cache(asset, ctx.clone());
+                }
+            }
+        }
+        reverse_worker::prewarm_reversed_audio_for_loaded_project(state, self, ctx.clone());
+        self.timeline_still_key = None;
+        self.timeline_seek_dirty = true;
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, now: f64) {

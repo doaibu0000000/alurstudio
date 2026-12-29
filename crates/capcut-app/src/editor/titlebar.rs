@@ -1406,7 +1406,55 @@ pub(super) fn show_title_bar(
         ui_state.layout_menu_open = false;
     }
 
-    let left_cluster_end_x = menu_rect.max.x;
+    let mut left_cluster_end_x = menu_rect.max.x;
+
+    // Exact CapCut `10.1.0.4336` header status (`pc_auto_save_local`):
+    // cyan `14×14` checkmark circle + `"Auto saved: HH:MM:SS"` directly right of `Menu v`.
+    if let Some(saved_hms) = state.auto_saved_time.as_deref().filter(|s| !s.is_empty()) {
+        let icon_r = 6.5_f32;
+        let icon_cx = (menu_rect.max.x + 14.0 + icon_r).round();
+        let icon_cy = cy.round();
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        ui.painter()
+            .circle_filled(Pos2::new(icon_cx, icon_cy), icon_r, cyan);
+        let check_stroke = Stroke::new(1.5, bg);
+        ui.painter().line_segment(
+            [
+                Pos2::new(icon_cx - 3.0, icon_cy + 0.2),
+                Pos2::new(icon_cx - 0.8, icon_cy + 2.4),
+            ],
+            check_stroke,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(icon_cx - 0.8, icon_cy + 2.4),
+                Pos2::new(icon_cx + 3.2, icon_cy - 2.2),
+            ],
+            check_stroke,
+        );
+
+        let label = format!("Auto saved: {saved_hms}");
+        let label_fg = Color32::from_rgb(0x94, 0x94, 0x9A);
+        let label_x = (icon_cx + icon_r + 6.0).round();
+        let label_w = cleartype_text.measure_width(
+            ui,
+            &label,
+            11.5,
+            CtWeight::Regular,
+            label_fg,
+            bg,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(label_x, cy),
+            &label,
+            11.5,
+            CtWeight::Regular,
+            label_fg,
+            bg,
+        );
+        left_cluster_end_x = (label_x + label_w).ceil();
+    }
 
     // --- RIGHT CLUSTER: [Layout v] [Shortcuts] [Pro] [+ 500] [Share] [Export] | [-] [□] [×] ---
     // Rendered before the center title so the title pill & rename box know exact collision-free bounds.
@@ -1465,7 +1513,7 @@ pub(super) fn show_title_bar(
                 WindowControlAction::ToggleMaximize => {
                     ui.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized))
                 }
-                WindowControlAction::Close => ui.send_viewport_cmd(ViewportCommand::Close),
+                WindowControlAction::Close => *command = Some(EditorCommand::Quit),
             }
         }
     }
@@ -2296,7 +2344,7 @@ pub(super) fn show_main_menu_popup(
                     match label {
                         "Settings" => ui_state.modify_dialog_open = true,
                         "Back to home page" => *command = Some(EditorCommand::BackToHome),
-                        "Quit" => ui.send_viewport_cmd(ViewportCommand::Close),
+                        "Quit" => *command = Some(EditorCommand::Quit),
                         _ => {}
                     }
                     close = true;

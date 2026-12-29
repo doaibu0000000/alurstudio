@@ -718,6 +718,109 @@ impl CreateBannerTextureCache {
     }
 }
 
+/// Cached rounded-corner GPU textures for saved & trashed project cover thumbnails (`draft_cover.png`).
+#[derive(Default)]
+pub struct ProjectCoverTextureCache {
+    entries: std::collections::HashMap<String, (u64, TextureHandle)>,
+}
+
+impl std::fmt::Debug for ProjectCoverTextureCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectCoverTextureCache")
+            .field("count", &self.entries.len())
+            .finish()
+    }
+}
+
+impl ProjectCoverTextureCache {
+    /// Lazily decodes `cover_path` (`draft_cover.png`), applies smooth 2× anti-aliased rounded
+    /// corners matching CapCut `EMRoundedImage { radius: 8 }`, and caches the GPU texture keyed
+    /// by `(draft_id, modified_at_us)`.
+    fn get_or_load(
+        &mut self,
+        ctx: &egui::Context,
+        draft_id: &str,
+        modified_at_us: u64,
+        cover_path: Option<&str>,
+    ) -> Option<egui::TextureId> {
+        let path = cover_path.filter(|s| !s.is_empty())?;
+        if let Some((ver, handle)) = self.entries.get(draft_id) {
+            if *ver == modified_at_us {
+                return Some(handle.id());
+            }
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let icon = eframe::icon_data::from_png_bytes(&bytes).ok()?;
+        let w = icon.width as usize;
+        let h = icon.height as usize;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut rgba = icon.rgba;
+        let r = ((w.min(h) as f32) * (8.0 / 124.0)).clamp(2.0, 24.0);
+        apply_rounded_corner_alpha_mask(&mut rgba, w, h, r);
+        let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+        let handle = ctx.load_texture(
+            format!("home_proj_cover_{draft_id}_{modified_at_us}"),
+            img,
+            TextureOptions::LINEAR,
+        );
+        let id = handle.id();
+        self.entries.insert(draft_id.to_owned(), (modified_at_us, handle));
+        Some(id)
+    }
+
+    fn retain_ids(&mut self, valid_ids: &std::collections::HashSet<&str>) {
+        self.entries.retain(|k, _| valid_ids.contains(k.as_str()));
+    }
+}
+
+fn apply_rounded_corner_alpha_mask(rgba: &mut [u8], w: usize, h: usize, radius: f32) {
+    let wf = w as f32;
+    let hf = h as f32;
+    let hx = wf * 0.5 - radius;
+    let hy = hf * 0.5 - radius;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    for y in 0..h {
+        let py = (y as f32 + 0.5 - cy).abs() - hy;
+        if py <= -1.0 {
+            continue;
+        }
+        for x in 0..w {
+            let px = (x as f32 + 0.5 - cx).abs() - hx;
+            if px <= -1.0 {
+                continue;
+            }
+            let qx = px.max(0.0);
+            let qy = py.max(0.0);
+            let dist = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - radius;
+            if dist > -0.75 {
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                let idx = (y * w + x) * 4 + 3;
+                if let Some(a) = rgba.get_mut(idx) {
+                    *a = (f32::from(*a) * cov).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Top-level action returned from the Home workspace to `AlurStudioApp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomeAction {
+    None,
+    CreateProject,
+    OpenProject(String),
+}
+
+/// Floating CapCut `#303030` context menu state for a saved project card/row on Home.
+#[derive(Debug, Clone)]
+pub struct HomeProjectContextMenu {
+    pub draft_id: String,
+    pub pos: Pos2,
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
@@ -727,6 +830,16 @@ pub struct HomeWorkspaceState {
     pub create_banner_textures: CreateBannerTextureCache,
     pub promo_carousel: PromoCarouselState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
+    pub projects_root: String,
+    pub saved_projects: Vec<timeline::SavedProjectSummary>,
+    pub trashed_projects: Vec<timeline::SavedProjectSummary>,
+    pub project_cover_textures: ProjectCoverTextureCache,
+    pub project_ctx_menu: Option<HomeProjectContextMenu>,
+    pub renaming_project_id: Option<String>,
+    pub rename_project_draft: String,
+    pub rename_project_focus_req: bool,
+    /// CapCut `10.1.0.4336` centered top white pill toast (`(message, shown_at_secs)` — e.g. `"Saved to project"`).
+    pub home_toast: Option<(String, f64)>,
     pub project_search_open: bool,
     pub project_search_focus_req: bool,
     pub project_search_query: String,
@@ -743,6 +856,54 @@ pub struct HomeWorkspaceState {
     pub invite_copied_until: Option<f64>,
 }
 
+impl HomeWorkspaceState {
+    /// Reloads active & trashed projects from `projects_root` and prunes stale cover textures.
+    pub fn refresh_projects(&mut self, projects_root: &str) {
+        self.projects_root = projects_root.to_owned();
+        self.saved_projects = timeline::list_saved_projects(projects_root);
+        self.trashed_projects = timeline::list_trashed_projects(projects_root);
+        let valid: std::collections::HashSet<&str> = self
+            .saved_projects
+            .iter()
+            .chain(self.trashed_projects.iter())
+            .map(|p| p.draft_id.as_str())
+            .collect();
+        self.project_cover_textures.retain_ids(&valid);
+    }
+
+    /// Triggers CapCut `10.1.0.4336`'s exact centered top white pill toast (`"Saved to project"`).
+    pub fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.home_toast = Some((msg.into(), now));
+    }
+
+    /// Returns filtered & sorted references to `saved_projects` respecting the live search box
+    /// and `Last edited↓` / `Last edited↑` sort toggle.
+    #[must_use]
+    pub fn visible_projects(&self) -> Vec<timeline::SavedProjectSummary> {
+        let q = self.project_search_query.trim().to_ascii_lowercase();
+        let mut items: Vec<timeline::SavedProjectSummary> = self
+            .saved_projects
+            .iter()
+            .filter(|p| q.is_empty() || p.draft_name.to_ascii_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        if self.project_sort_asc {
+            items.sort_by(|a, b| {
+                a.modified_at_us
+                    .cmp(&b.modified_at_us)
+                    .then_with(|| a.draft_name.cmp(&b.draft_name))
+            });
+        } else {
+            items.sort_by(|a, b| {
+                b.modified_at_us
+                    .cmp(&a.modified_at_us)
+                    .then_with(|| a.draft_name.cmp(&b.draft_name))
+            });
+        }
+        items
+    }
+}
+
 /// Embedded thumbnail textures for the bottom-left sidebar promotional banner carousel.
 #[derive(Default)]
 pub struct SuiteTextures {
@@ -754,8 +915,7 @@ const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
 const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
 /// Renders the home workspace: left sidebar card, navigation items, footer widgets,
-/// pinned `+ Create project` banner, and scrollable Home content.
-/// Returns `true` when the user clicks either the hero or sticky `+ Create project` banner.
+/// pinned `+ Create project` banner, and scrollable Home content (`Projects` grid/list).
 #[allow(clippy::too_many_arguments)]
 pub fn show_workspace(
     ui: &mut egui::Ui,
@@ -769,7 +929,7 @@ pub fn show_workspace(
     sidebar_icons: &mut SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     avatar: Option<&egui::TextureHandle>,
-) -> bool {
+) -> HomeAction {
     let area = ui.available_rect_before_wrap();
     sidebar_icons.ensure_scale(ui.ctx());
     let card_rect =
@@ -799,14 +959,14 @@ pub fn show_workspace(
         cleartype_text,
         main_dragging,
     );
-    let start_clicked = if *active_nav == SidebarNavItem::PersonalSpace {
+    let action = if *active_nav == SidebarNavItem::PersonalSpace {
         crate::cloud_space::show_cloud_space_page(
             ui,
             area,
             &mut home_state.cloud_space_textures,
             cleartype_text,
         );
-        false
+        HomeAction::None
     } else {
         show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text)
     };
@@ -816,7 +976,8 @@ pub fn show_workspace(
     if home_state.trash_window_open {
         show_trash_window(ui, home_state, sidebar_icons, cleartype_text);
     }
-    start_clicked
+    show_home_toast_pill(ui, area, home_state, cleartype_text);
+    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2202,7 +2363,7 @@ fn show_main_home_content(
     state: &mut HomeWorkspaceState,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
-) -> bool {
+) -> HomeAction {
     let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
     let content_right = (area.max.x - 60.0).max(left + 320.0).round();
     let content_w = (content_right - left).max(320.0);
@@ -2228,8 +2389,17 @@ fn show_main_home_content(
     // Clean Home vertical layout: `+ Create project` hero banner (`144px`) followed directly by `Projects`.
     let banner_h = 144.0;
     let projects_top = 180.0;
-    let min_projects_h = if state.project_list_mode { 266.0 } else { 216.0 };
-    let projects_h = (viewport_h - projects_top).max(min_projects_h);
+    let visible_count = state.visible_projects().len();
+    let required_projects_h = if visible_count == 0 {
+        if state.project_list_mode { 266.0 } else { 216.0 }
+    } else if state.project_list_mode {
+        40.0 + 30.0 + (visible_count as f32) * 48.0 + 32.0
+    } else {
+        let cols = (((content_w + 16.0) / (124.0 + 16.0)).floor() as usize).max(1);
+        let rows = visible_count.div_ceil(cols);
+        40.0 + (rows as f32) * 176.0 + 32.0
+    };
+    let projects_h = (viewport_h - projects_top).max(required_projects_h);
     let total_h = projects_top + projects_h;
 
     let sidebar_dragging = state.sidebar_scroll.is_pointer_dragging();
@@ -2269,7 +2439,7 @@ fn show_main_home_content(
     let allow_main_interact = outcome.allow_item_interact;
     let allow_scrolled_interact = allow_main_interact && !pointer_over_sticky;
 
-    let mut create_clicked = false;
+    let mut action = HomeAction::None;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_clip), |ui| {
         ui.set_clip_rect(content_clip);
@@ -2290,14 +2460,24 @@ fn show_main_home_content(
             24.0,
             1.0,
         ) {
-            create_clicked = true;
+            action = HomeAction::CreateProject;
         }
 
         let projects_rect = Rect::from_min_size(
             Pos2::new(left, (origin_y + projects_top).round()),
             Vec2::new(content_w, projects_h),
         );
-        show_projects_section(ui, projects_rect, content_clip, state, sidebar_icons, cleartype_text);
+        if let Some(open_id) = show_projects_section(
+            ui,
+            projects_rect,
+            content_clip,
+            allow_scrolled_interact,
+            state,
+            sidebar_icons,
+            cleartype_text,
+        ) {
+            action = HomeAction::OpenProject(open_id);
+        }
     });
 
     // CapCut `startProjectHover`: compact 88px sticky `+ Create project` + 144px `#02171B -> #00031416` fade scrim.
@@ -2345,7 +2525,7 @@ fn show_main_home_content(
             18.0,
             sticky_opacity,
         ) {
-            create_clicked = true;
+            action = HomeAction::CreateProject;
         }
     }
 
@@ -2353,17 +2533,18 @@ fn show_main_home_content(
 
     // Right-edge CapCut `ScrollBar_QMLTYPE_1` (6px pill, r=3, `#a0a0a0`, visible on wheel & drag).
     state.main_scroll.paint_scrollbar(ui, sb_track_rect, total_h);
-    create_clicked
+    action
 }
 
 fn show_projects_section(
     ui: &mut egui::Ui,
     section_rect: Rect,
     clip_rect: Rect,
+    allow_item_interact: bool,
     state: &mut HomeWorkspaceState,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
-) {
+) -> Option<String> {
     let page_bg = Color32::from_rgb(9, 9, 9);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
@@ -2457,6 +2638,11 @@ fn show_projects_section(
         Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
         trash_bg,
     );
+    // Exact CapCut `10.1.0.4336` cyan indicator dot at top-right of `Trash` button when non-empty.
+    if !state.trashed_projects.is_empty() {
+        let dot_center = Pos2::new(trash_rect.max.x - 1.0, trash_rect.min.y + 1.0);
+        ui.painter().circle_filled(dot_center, 3.0, Color32::from_rgb(0x00, 0xC1, 0xCD));
+    }
 
     let view_w = 40.0;
     let view_rect = Rect::from_min_size(
@@ -2783,34 +2969,495 @@ fn show_projects_section(
         );
     }
 
-    // CapCut REA empty state optically centered inside the Projects canvas below the toolbar
-    // (or below the `50px` List-mode column header bar).
-    let grid_cx = (section_rect.min.x + (section_rect.width() + 40.0) * 0.5).round();
-    let list_shift = if state.project_list_mode { 50.0 } else { 0.0 };
-    let empty_area_top = section_rect.min.y + 24.0 + list_shift;
-    let empty_area_h = (section_rect.max.y - empty_area_top).max(160.0);
-    let empty_top = (empty_area_top + (empty_area_h - 100.0) * 0.42).round();
-    let empty_rect = Rect::from_min_size(
-        Pos2::new((grid_cx - 50.0).round(), empty_top),
-        Vec2::new(100.0, 66.0),
-    );
-    ui.painter()
-        .image(sidebar_icons.projects_empty.id(), empty_rect, uv, Color32::WHITE);
+    let visible_projects = state.visible_projects();
+    let mut open_project_id: Option<String> = None;
+    let mut commit_rename: Option<(String, String)> = None;
+    let mut cancel_rename = false;
+    let mut open_ctx_menu: Option<HomeProjectContextMenu> = None;
 
-    let empty_msg = if !state.project_search_query.trim().is_empty() {
-        "No related projects found"
+    if visible_projects.is_empty() {
+        // CapCut REA empty state optically centered inside the Projects canvas below the toolbar
+        // (or below the `50px` List-mode column header bar).
+        let grid_cx = (section_rect.min.x + (section_rect.width() + 40.0) * 0.5).round();
+        let list_shift = if state.project_list_mode { 50.0 } else { 0.0 };
+        let empty_area_top = section_rect.min.y + 24.0 + list_shift;
+        let empty_area_h = (section_rect.max.y - empty_area_top).max(160.0);
+        let empty_top = (empty_area_top + (empty_area_h - 100.0) * 0.42).round();
+        let empty_rect = Rect::from_min_size(
+            Pos2::new((grid_cx - 50.0).round(), empty_top),
+            Vec2::new(100.0, 66.0),
+        );
+        ui.painter()
+            .image(sidebar_icons.projects_empty.id(), empty_rect, uv, Color32::WHITE);
+
+        let empty_msg = if !state.project_search_query.trim().is_empty() {
+            "No related projects found"
+        } else {
+            "Project edited will be saved automatically. Start creating your own videos!"
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(grid_cx, (empty_top + 88.5).round()),
+            empty_msg,
+            11.0,
+            CtWeight::Regular,
+            Color32::from_rgb(204, 204, 204), // exact CapCut REA `#cccccc`
+            page_bg,
+        );
+    } else if state.project_list_mode {
+        // CapCut List View rows directly beneath the `All / Name / Size / Duration / Last edited` bar.
+        let list_top = (section_rect.min.y + 70.0).round();
+        let row_h = 44.0;
+        let row_gap = 4.0;
+        let modify_left = section_rect.max.x - 116.0;
+        let duration_cx = (modify_left - 55.0 - 25.0).round();
+        let size_cx = (modify_left - 55.0 - 50.0 - 80.0 - 26.0).round();
+        for (idx, proj) in visible_projects.iter().enumerate() {
+            let row_y = list_top + (idx as f32) * (row_h + row_gap);
+            let row_rect = Rect::from_min_size(
+                Pos2::new(section_rect.min.x, row_y),
+                Vec2::new(section_rect.width(), row_h),
+            );
+            if row_rect.max.y < clip_rect.min.y || row_rect.min.y > clip_rect.max.y {
+                continue;
+            }
+            let is_renaming = state.renaming_project_id.as_deref() == Some(proj.draft_id.as_str());
+            let row_resp = ui.interact(
+                row_rect,
+                egui::Id::NULL.with(("home_proj_list_row", &proj.draft_id)),
+                if allow_item_interact && !is_renaming {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            let hovered = allow_item_interact && row_resp.hovered();
+            let row_bg = if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let hb = Color32::from_rgb(0x1A, 0x1A, 0x1E);
+                ui.painter().rect_filled(row_rect, CornerRadius::same(6), hb);
+                hb
+            } else {
+                page_bg
+            };
+
+            let thumb_rect = Rect::from_min_size(
+                Pos2::new(row_rect.min.x + 2.0, (row_rect.center().y - 18.0).round()),
+                Vec2::splat(36.0),
+            );
+            paint_project_cover_thumb(
+                ui,
+                thumb_rect,
+                4,
+                proj,
+                &mut state.project_cover_textures,
+            );
+
+            let name_x = (row_rect.min.x + 60.0).round();
+            let name_max_w = (size_cx - 40.0 - name_x).max(80.0);
+            if is_renaming {
+                let edit_rect = Rect::from_min_size(
+                    Pos2::new(name_x, (row_rect.center().y - 11.0).round()),
+                    Vec2::new(name_max_w.min(220.0), 22.0),
+                );
+                paint_inline_project_rename(
+                    ui,
+                    edit_rect,
+                    &proj.draft_id,
+                    &mut state.rename_project_draft,
+                    &mut state.rename_project_focus_req,
+                    &mut commit_rename,
+                    &mut cancel_rename,
+                );
+            } else {
+                let disp = fit_home_ellipsis(
+                    ui,
+                    cleartype_text,
+                    &proj.draft_name,
+                    12.0,
+                    CtWeight::Medium,
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    row_bg,
+                    name_max_w,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(name_x, row_rect.center().y.round()),
+                    &disp,
+                    12.0,
+                    CtWeight::Medium,
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    row_bg,
+                );
+            }
+
+            let meta_fg = Color32::from_rgb(0x9E, 0x9E, 0xA4);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(size_cx, row_rect.center().y.round()),
+                &proj.formatted_size(),
+                11.0,
+                CtWeight::Regular,
+                meta_fg,
+                row_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(duration_cx, row_rect.center().y.round()),
+                &proj.formatted_duration(),
+                11.0,
+                CtWeight::Regular,
+                meta_fg,
+                row_bg,
+            );
+            let edited_str = timeline::format_last_edited_local(proj.modified_at_us);
+            let ew = cleartype_text.measure_width(
+                ui,
+                &edited_str,
+                11.0,
+                CtWeight::Regular,
+                meta_fg,
+                row_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((row_rect.max.x - ew).round(), row_rect.center().y.round()),
+                &edited_str,
+                11.0,
+                CtWeight::Regular,
+                meta_fg,
+                row_bg,
+            );
+
+            if !is_renaming && allow_item_interact {
+                if row_resp.clicked() {
+                    open_project_id = Some(proj.draft_id.clone());
+                } else if row_resp.secondary_clicked() {
+                    let pos = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or(row_rect.center());
+                    open_ctx_menu = Some(HomeProjectContextMenu {
+                        draft_id: proj.draft_id.clone(),
+                        pos,
+                    });
+                }
+            }
+        }
     } else {
-        "Project edited will be saved automatically. Start creating your own videos!"
-    };
-    cleartype_text.paint_center_w(
-        ui,
-        Pos2::new(grid_cx, (empty_top + 88.5).round()),
-        empty_msg,
-        11.0,
-        CtWeight::Regular,
-        Color32::from_rgb(204, 204, 204), // exact CapCut REA `#cccccc`
-        page_bg,
-    );
+        // Exact CapCut `10.1.0.4336` Home Grid View (Screenshot 5):
+        // `124×124` square `r=8` cover card, title directly below (`1229(1)` `#FAFAFA` 12px Medium),
+        // subtitle below title (`10.8M | 00:54` `#8E8E94` 10.5px Regular).
+        const CARD_W: f32 = 124.0;
+        const CARD_GAP_X: f32 = 16.0;
+        const ROW_H: f32 = 176.0;
+        let grid_top = (section_rect.min.y + 40.0).round();
+        let cols = (((section_rect.width() + CARD_GAP_X) / (CARD_W + CARD_GAP_X)).floor() as usize)
+            .max(1);
+
+        for (idx, proj) in visible_projects.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let card_x = (section_rect.min.x + (col as f32) * (CARD_W + CARD_GAP_X)).round();
+            let card_y = (grid_top + (row as f32) * ROW_H).round();
+            let thumb_rect = Rect::from_min_size(Pos2::new(card_x, card_y), Vec2::splat(CARD_W));
+            let card_full_rect = Rect::from_min_size(
+                Pos2::new(card_x, card_y),
+                Vec2::new(CARD_W, CARD_W + 38.0),
+            );
+            if card_full_rect.max.y < clip_rect.min.y || card_full_rect.min.y > clip_rect.max.y {
+                continue;
+            }
+            let is_renaming = state.renaming_project_id.as_deref() == Some(proj.draft_id.as_str());
+            let dots_rect = Rect::from_min_size(
+                Pos2::new(thumb_rect.max.x - 28.0, thumb_rect.min.y + 6.0),
+                Vec2::splat(22.0),
+            );
+
+            let card_resp = ui.interact(
+                card_full_rect,
+                egui::Id::NULL.with(("home_proj_card", &proj.draft_id)),
+                if allow_item_interact && !is_renaming {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            let menu_open_for_card = state
+                .project_ctx_menu
+                .as_ref()
+                .is_some_and(|m| m.draft_id == proj.draft_id);
+            let ptr_pos = ui.input(|i| i.pointer.latest_pos());
+            let hovered = allow_item_interact
+                && (card_resp.hovered()
+                    || menu_open_for_card
+                    || ptr_pos.is_some_and(|p| card_full_rect.contains(p)));
+
+            paint_project_cover_thumb(
+                ui,
+                thumb_rect,
+                8,
+                proj,
+                &mut state.project_cover_textures,
+            );
+
+            if hovered && !is_renaming {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_stroke(
+                    thumb_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, Color32::from_rgb(0x00, 0xC1, 0xCD)),
+                    egui::StrokeKind::Inside,
+                );
+                let dots_resp = ui.interact(
+                    dots_rect,
+                    egui::Id::NULL.with(("home_proj_dots", &proj.draft_id)),
+                    Sense::click(),
+                );
+                let dots_bg = if dots_resp.hovered() || menu_open_for_card {
+                    Color32::from_rgba_unmultiplied(0x28, 0x28, 0x2C, 235)
+                } else {
+                    Color32::from_rgba_unmultiplied(0x14, 0x14, 0x18, 200)
+                };
+                ui.painter().rect_filled(dots_rect, CornerRadius::same(4), dots_bg);
+                for dx in [-4.5_f32, 0.0, 4.5] {
+                    ui.painter().circle_filled(
+                        Pos2::new(dots_rect.center().x + dx, dots_rect.center().y),
+                        1.3,
+                        Color32::WHITE,
+                    );
+                }
+                if dots_resp.clicked() {
+                    open_ctx_menu = Some(HomeProjectContextMenu {
+                        draft_id: proj.draft_id.clone(),
+                        pos: Pos2::new(dots_rect.min.x, dots_rect.max.y + 4.0),
+                    });
+                }
+            }
+
+            let title_y = (thumb_rect.max.y + 13.0).round();
+            if is_renaming {
+                let edit_rect = Rect::from_min_size(
+                    Pos2::new(card_x, (thumb_rect.max.y + 4.0).round()),
+                    Vec2::new(CARD_W, 20.0),
+                );
+                paint_inline_project_rename(
+                    ui,
+                    edit_rect,
+                    &proj.draft_id,
+                    &mut state.rename_project_draft,
+                    &mut state.rename_project_focus_req,
+                    &mut commit_rename,
+                    &mut cancel_rename,
+                );
+            } else {
+                let disp_title = fit_home_ellipsis(
+                    ui,
+                    cleartype_text,
+                    &proj.draft_name,
+                    12.0,
+                    CtWeight::Medium,
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    page_bg,
+                    CARD_W,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(card_x, title_y),
+                    &disp_title,
+                    12.0,
+                    CtWeight::Medium,
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    page_bg,
+                );
+            }
+
+            let sub_y = (thumb_rect.max.y + 29.0).round();
+            let sub_text = proj.card_subtitle();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(card_x, sub_y),
+                &sub_text,
+                10.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x8E, 0x8E, 0x94),
+                page_bg,
+            );
+
+            if !is_renaming && allow_item_interact {
+                let clicked_dots = open_ctx_menu
+                    .as_ref()
+                    .is_some_and(|m| m.draft_id == proj.draft_id);
+                if card_resp.clicked() && !clicked_dots {
+                    open_project_id = Some(proj.draft_id.clone());
+                } else if card_resp.secondary_clicked() {
+                    let pos = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or(thumb_rect.center());
+                    open_ctx_menu = Some(HomeProjectContextMenu {
+                        draft_id: proj.draft_id.clone(),
+                        pos,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some((draft_id, new_name)) = commit_rename {
+        let root = state.projects_root.clone();
+        if timeline::rename_saved_project(&root, &draft_id, &new_name).is_ok() {
+            state.refresh_projects(&root);
+        }
+        state.renaming_project_id = None;
+        state.rename_project_focus_req = false;
+    } else if cancel_rename {
+        state.renaming_project_id = None;
+        state.rename_project_focus_req = false;
+    }
+
+    if let Some(menu) = open_ctx_menu {
+        state.project_ctx_menu = Some(menu);
+        state.project_view_menu_open = false;
+    }
+
+    // Floating CapCut `#303030` `r=8` context menu (`Open`, `Rename`, `Duplicate`, `Move to Trash`).
+    if let Some(ctx_menu) = state.project_ctx_menu.clone() {
+        let screen = ui.ctx().content_rect();
+        let menu_w = 148.0;
+        let menu_h = 126.0;
+        let pop_pos = Pos2::new(
+            ctx_menu
+                .pos
+                .x
+                .clamp(screen.min.x + 8.0, (screen.max.x - menu_w - 8.0).max(8.0))
+                .round(),
+            ctx_menu
+                .pos
+                .y
+                .clamp(screen.min.y + 8.0, (screen.max.y - menu_h - 8.0).max(8.0))
+                .round(),
+        );
+        let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(menu_w, menu_h));
+        let mut close_ctx = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut chosen_action: Option<&'static str> = None;
+
+        egui::Area::new(egui::Id::NULL.with("home_project_context_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_pos)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 3.0)).expand(2.0),
+                    CornerRadius::same(10),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                );
+                let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                painter.rect(
+                    rect,
+                    CornerRadius::same(8),
+                    menu_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                    egui::StrokeKind::Inside,
+                );
+                let mut y = rect.min.y + 4.0;
+                for &(key, label, is_danger, divider_before) in &[
+                    ("open", "Open", false, false),
+                    ("rename", "Rename", false, false),
+                    ("duplicate", "Duplicate", false, false),
+                    ("trash", "Move to Trash", true, true),
+                ] {
+                    if divider_before {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(rect.min.x + 8.0, (y + 2.0).round()),
+                                Vec2::new(rect.width() - 16.0, 1.0),
+                            ),
+                            CornerRadius::ZERO,
+                            Color32::from_rgb(0x40, 0x40, 0x44),
+                        );
+                        y += 6.0;
+                    }
+                    let row = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 4.0, y),
+                        Vec2::new(rect.width() - 8.0, 28.0),
+                    );
+                    let resp = ui.interact(
+                        row,
+                        egui::Id::NULL.with(("home_proj_ctx_item", key)),
+                        Sense::click(),
+                    );
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let hb = Color32::from_rgb(0x44, 0x44, 0x48);
+                        painter.rect_filled(row, CornerRadius::same(4), hb);
+                        hb
+                    } else {
+                        menu_bg
+                    };
+                    let fg = if is_danger && resp.hovered() {
+                        Color32::from_rgb(0xFF, 0x9A, 0x92)
+                    } else {
+                        Color32::from_rgb(0xFA, 0xFA, 0xFA)
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new((row.min.x + 10.0).round(), row.center().y.round()),
+                        label,
+                        11.5,
+                        CtWeight::Regular,
+                        fg,
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        chosen_action = Some(key);
+                        close_ctx = true;
+                    }
+                    y += 28.0;
+                }
+            });
+
+        let clicked_out = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !pop_rect.contains(p))
+        });
+        if let Some(act) = chosen_action {
+            let root = state.projects_root.clone();
+            let now = ui.input(|i| i.time);
+            match act {
+                "open" => open_project_id = Some(ctx_menu.draft_id.clone()),
+                "rename" => {
+                    if let Some(p) = state
+                        .saved_projects
+                        .iter()
+                        .find(|p| p.draft_id == ctx_menu.draft_id)
+                    {
+                        state.renaming_project_id = Some(p.draft_id.clone());
+                        state.rename_project_draft = p.draft_name.clone();
+                        state.rename_project_focus_req = true;
+                    }
+                }
+                "duplicate" => {
+                    if timeline::duplicate_saved_project(&root, &ctx_menu.draft_id).is_ok() {
+                        state.refresh_projects(&root);
+                        state.show_toast("Project duplicated", now);
+                    }
+                }
+                "trash" => {
+                    if timeline::move_project_to_trash(&root, &ctx_menu.draft_id).is_ok() {
+                        state.refresh_projects(&root);
+                        state.show_toast("Moved to Trash", now);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close_ctx || clicked_out {
+            state.project_ctx_menu = None;
+        }
+    }
 
     // Exact CapCut REA `VEModeMenu` / `LVMenu` dropdown (`w=98, h=62, r=8, bg=#303030`, 2×28px rows):
     // Rendered on `Order::Foreground` so it floats unclipped over the `menuBar` and empty state.
@@ -2917,6 +3564,202 @@ fn show_projects_section(
             }
         }
     }
+    open_project_id
+}
+
+fn paint_project_cover_thumb(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: u8,
+    proj: &timeline::SavedProjectSummary,
+    cover_cache: &mut ProjectCoverTextureCache,
+) {
+    let fallback_bg = Color32::from_rgb(0x1C, 0x1C, 0x20);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), fallback_bg);
+    if let Some(tex_id) = cover_cache.get_or_load(
+        ui.ctx(),
+        &proj.draft_id,
+        proj.modified_at_us,
+        proj.cover_path.as_deref(),
+    ) {
+        ui.painter().image(
+            tex_id,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        // Minimal clean dark placeholder emblem for text/audio-only projects without a video frame cover.
+        let c = rect.center();
+        let box_s = (rect.width() * 0.34).clamp(12.0, 38.0);
+        let emblem = Rect::from_center_size(c, Vec2::new(box_s, box_s * 0.72));
+        ui.painter().rect_stroke(
+            emblem,
+            CornerRadius::same(3),
+            Stroke::new(1.2, Color32::from_rgb(0x46, 0x46, 0x4E)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(c.x, emblem.min.y - 4.0),
+                Pos2::new(c.x, emblem.max.y + 4.0),
+            ],
+            Stroke::new(1.2, Color32::from_rgb(0x52, 0x52, 0x5A)),
+        );
+    }
+}
+
+fn fit_home_ellipsis(
+    ui: &egui::Ui,
+    ct: &mut ClearTypeTextCache,
+    text: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> String {
+    if ct.measure_width(ui, text, size, weight, fg, bg) <= max_w {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let cand = format!("{}...", chars.iter().collect::<String>());
+        if ct.measure_width(ui, &cand, size, weight, fg, bg) <= max_w {
+            return cand;
+        }
+    }
+    "...".to_owned()
+}
+
+fn paint_inline_project_rename(
+    ui: &mut egui::Ui,
+    edit_rect: Rect,
+    draft_id: &str,
+    draft: &mut String,
+    focus_req: &mut bool,
+    commit_rename: &mut Option<(String, String)>,
+    cancel_rename: &mut bool,
+) {
+    ui.painter().rect(
+        edit_rect,
+        CornerRadius::same(4),
+        Color32::from_rgb(0x1F, 0x1F, 0x24),
+        Stroke::new(1.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
+        egui::StrokeKind::Inside,
+    );
+    let inner = edit_rect.shrink2(Vec2::new(4.0, 2.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    {
+        let vis = &mut child.style_mut().visuals;
+        vis.extreme_bg_color = Color32::TRANSPARENT;
+        vis.selection.bg_fill = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 84);
+        vis.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        vis.text_cursor.stroke = Stroke::new(1.2, Color32::WHITE);
+    }
+    let te_id = egui::Id::NULL.with(("home_proj_rename_edit", draft_id));
+    let resp = child.add(
+        egui::TextEdit::singleline(draft)
+            .id(te_id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(inner.width())
+            .char_limit(120)
+            .font(FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())))
+            .text_color(Color32::WHITE),
+    );
+    if *focus_req {
+        resp.request_focus();
+        *focus_req = false;
+    }
+    let commit = ui.input(|i| i.key_pressed(egui::Key::Enter))
+        || (ui.input(|i| i.pointer.primary_pressed())
+            && ui
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !edit_rect.contains(p)));
+    let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if commit {
+        if !draft.trim().is_empty() {
+            *commit_rename = Some((draft_id.to_owned(), draft.trim().to_owned()));
+        } else {
+            *cancel_rename = true;
+        }
+    } else if cancel {
+        *cancel_rename = true;
+    }
+}
+
+/// Renders CapCut `10.1.0.4336`'s exact centered top white pill toast (`"Saved to project"`,
+/// Screenshot 4: `#FFFFFF`, `r=14`, `h=28`, soft shadow, `#141414` `12px` Medium, `2.5s` auto-dismiss).
+fn show_home_toast_pill(
+    ui: &egui::Ui,
+    area: Rect,
+    state: &mut HomeWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    const TOAST_TOTAL_SECS: f64 = 2.5;
+    const TOAST_FADE_SECS: f64 = 0.25;
+    let Some((msg, shown_at)) = state.home_toast.clone() else {
+        return;
+    };
+    let now = ui.input(|i| i.time);
+    let elapsed = (now - shown_at).max(0.0);
+    if elapsed >= TOAST_TOTAL_SECS {
+        state.home_toast = None;
+        return;
+    }
+    let alpha_f = if elapsed > TOAST_TOTAL_SECS - TOAST_FADE_SECS {
+        ((TOAST_TOTAL_SECS - elapsed) / TOAST_FADE_SECS).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(
+        if alpha_f < 0.99 { 16 } else { 80 },
+    ));
+
+    let bg = Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha_f).round() as u8);
+    let fg = Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, (255.0 * alpha_f).round() as u8);
+    let tw = cleartype_text.measure_width(
+        ui,
+        &msg,
+        12.0,
+        CtWeight::Medium,
+        Color32::from_rgb(0x14, 0x14, 0x14),
+        Color32::WHITE,
+    );
+    let pill_w = (tw + 28.0).round().max(108.0);
+    let pill_h = 28.0;
+    let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
+    let content_right = (area.max.x - 60.0).max(left + 320.0).round();
+    let cx = ((left + content_right) * 0.5).round();
+    let pill_pos = Pos2::new((cx - pill_w * 0.5).round(), (area.min.y + 2.0).round());
+
+    egui::Area::new(egui::Id::NULL.with("home_saved_toast_pill"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pill_pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
+            let shadow = egui::Shadow {
+                offset: [0, 3],
+                blur: 14,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, (70.0 * alpha_f).round() as u8),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(14)));
+            ui.painter().rect_filled(rect, CornerRadius::same(14), bg);
+            cleartype_text.paint_center_w(
+                ui,
+                rect.center().round(),
+                &msg,
+                12.0,
+                CtWeight::Medium,
+                fg,
+                Color32::WHITE,
+            );
+        });
 }
 
 fn paint_projects_toolbar_btn(
@@ -3158,6 +4001,11 @@ fn show_trash_window(
     let mut configured_hwnd = state.trash_dwm_hwnd;
     let mut list_mode = state.trash_list_mode;
     let mut menu_open = state.trash_mode_menu_open;
+    let trashed_snapshot = state.trashed_projects.clone();
+    let now_us = timeline::now_unix_us();
+    let mut restore_id: Option<String> = None;
+    let mut delete_id: Option<String> = None;
+    let mut clear_all_clicked = false;
 
     ui.ctx().show_viewport_immediate(viewport_id, builder, |vui, _class| {
         configured_hwnd = crate::app::configure_modal_windows_surface("Trash", configured_hwnd);
@@ -3225,10 +4073,11 @@ fn show_trash_window(
             // 2. `titleAndTipColumn` (`top: titleBar.bottom + 24`, `left: 24`, `right: 21`, `spacing: 8`).
             let body_top = title_h + 1.0;
             let row_cy = body_top + 24.0 + 12.0;
+            let trash_header = format!("Recently moved ({})", trashed_snapshot.len());
             cleartype_text.paint_left_center_w(
                 ui,
                 at(24.0, row_cy),
-                "Recently moved (0)",
+                &trash_header,
                 13.0,
                 CtWeight::SemiBold,
                 Color32::from_rgb(0xE0, 0xE0, 0xE0), // `LVColor.Text_Primary`, `LVFont.Body13`
@@ -3272,14 +4121,30 @@ fn show_trash_window(
                 menu_open = !menu_open;
             }
 
-            // Clear-all is `enabled: recycleDraftGrid.count > 0` -> disabled (dimmed glyph) when empty.
-            ui.painter().rect_filled(clear_rect, CornerRadius::same(4), btn_bg);
-            ui.painter().image(
-                sidebar_icons.trash_clear_all.id(),
+            // Clear-all is `enabled: recycleDraftGrid.count > 0` -> clickable when Trash has items.
+            let has_trash = !trashed_snapshot.is_empty();
+            let clear_resp = ui.interact(
                 clear_rect,
-                uv,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                egui::Id::NULL.with("trash_clear_all_btn"),
+                if has_trash { Sense::click() } else { Sense::hover() },
             );
+            let clear_bg = if has_trash && clear_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(68, 68, 72)
+            } else {
+                btn_bg
+            };
+            ui.painter().rect_filled(clear_rect, CornerRadius::same(4), clear_bg);
+            let clear_tint = if has_trash {
+                Color32::WHITE
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+            };
+            ui.painter()
+                .image(sidebar_icons.trash_clear_all.id(), clear_rect, uv, clear_tint);
+            if has_trash && clear_resp.clicked() {
+                clear_all_clicked = true;
+            }
 
             // `recycleBinTips` (`LVFont.ButtonRegular11`, `LVColor.Grey0`, word-wrapped).
             let grey0 = Color32::from_rgb(0x4C, 0x4C, 0x4C);
@@ -3344,24 +4209,269 @@ fn show_trash_window(
                 }
             }
 
-            // 3. `emptyStateItem`: Column (`48×48` icon, `spacing: 4`, text) centered below the title bar.
-            let col_h = 48.0 + 4.0 + 15.0;
-            let col_top = (body_top + (TRASH_WINDOW_H - body_top - col_h) * 0.5).round();
-            ui.painter().image(
-                sidebar_icons.trash_empty.id(),
-                Rect::from_min_size(at(w * 0.5 - 24.0, col_top), Vec2::new(48.0, 49.0)),
-                uv,
-                Color32::WHITE,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                at(w * 0.5, col_top + 48.0 + 4.0 + 7.5),
-                "Trash is empty",
-                11.0,
-                CtWeight::Regular,
-                grey0,
-                body_bg,
-            );
+            // 3. Trash items list/grid OR empty state.
+            if trashed_snapshot.is_empty() {
+                let col_h = 48.0 + 4.0 + 15.0;
+                let col_top = (body_top + (TRASH_WINDOW_H - body_top - col_h) * 0.5).round();
+                ui.painter().image(
+                    sidebar_icons.trash_empty.id(),
+                    Rect::from_min_size(at(w * 0.5 - 24.0, col_top), Vec2::new(48.0, 49.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    at(w * 0.5, col_top + 48.0 + 4.0 + 7.5),
+                    "Trash is empty",
+                    11.0,
+                    CtWeight::Regular,
+                    grey0,
+                    body_bg,
+                );
+            } else {
+                let items_top = if list_mode {
+                    (tips_top + 28.0 + 12.0 + 30.0).round()
+                } else {
+                    (tips_top + 28.0 + 14.0).round()
+                };
+                let items_area = Rect::from_min_max(
+                    at(24.0, items_top),
+                    at(w - 21.0, TRASH_WINDOW_H - 14.0),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(items_area), |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("trash_items_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if list_mode {
+                                for item in &trashed_snapshot {
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(items_area.width(), 40.0),
+                                        Sense::hover(),
+                                    );
+                                    let row_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+                                    ui.painter().rect_filled(row_rect, CornerRadius::same(6), row_bg);
+                                    let days = item.trash_days_remaining(now_us);
+                                    let disp = fit_home_ellipsis(
+                                        ui,
+                                        cleartype_text,
+                                        &item.draft_name,
+                                        11.5,
+                                        CtWeight::Medium,
+                                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                        row_bg,
+                                        124.0,
+                                    );
+                                    cleartype_text.paint_left_center_w(
+                                        ui,
+                                        Pos2::new(row_rect.min.x + 10.0, row_rect.center().y.round()),
+                                        &disp,
+                                        11.5,
+                                        CtWeight::Medium,
+                                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                        row_bg,
+                                    );
+                                    cleartype_text.paint_left_center_w(
+                                        ui,
+                                        Pos2::new(row_rect.min.x + 146.0, row_rect.center().y.round()),
+                                        &item.formatted_size(),
+                                        10.5,
+                                        CtWeight::Regular,
+                                        Color32::from_rgb(0x9E, 0x9E, 0xA4),
+                                        row_bg,
+                                    );
+                                    cleartype_text.paint_left_center_w(
+                                        ui,
+                                        Pos2::new(row_rect.min.x + 218.0, row_rect.center().y.round()),
+                                        &format!("{days}d left"),
+                                        10.5,
+                                        CtWeight::Regular,
+                                        Color32::from_rgb(0x9E, 0x9E, 0xA4),
+                                        row_bg,
+                                    );
+                                    let del_btn = Rect::from_min_size(
+                                        Pos2::new(row_rect.max.x - 58.0, row_rect.center().y - 11.0),
+                                        Vec2::new(50.0, 22.0),
+                                    );
+                                    let res_btn = Rect::from_min_size(
+                                        Pos2::new(del_btn.min.x - 62.0, row_rect.center().y - 11.0),
+                                        Vec2::new(56.0, 22.0),
+                                    );
+                                    let res_r = ui.interact(
+                                        res_btn,
+                                        egui::Id::NULL.with(("trash_res_l", &item.draft_id)),
+                                        Sense::click(),
+                                    );
+                                    let rbg = if res_r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        Color32::from_rgb(0x19, 0xCE, 0xD9)
+                                    } else {
+                                        Color32::from_rgb(0x00, 0xC1, 0xCD)
+                                    };
+                                    ui.painter().rect_filled(res_btn, CornerRadius::same(4), rbg);
+                                    cleartype_text.paint_center_w(
+                                        ui,
+                                        res_btn.center().round(),
+                                        "Restore",
+                                        10.5,
+                                        CtWeight::SemiBold,
+                                        Color32::from_rgb(0x06, 0x18, 0x1A),
+                                        rbg,
+                                    );
+                                    if res_r.clicked() {
+                                        restore_id = Some(item.draft_id.clone());
+                                    }
+
+                                    let del_r = ui.interact(
+                                        del_btn,
+                                        egui::Id::NULL.with(("trash_del_l", &item.draft_id)),
+                                        Sense::click(),
+                                    );
+                                    let dbg = if del_r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        Color32::from_rgb(0x52, 0x26, 0x26)
+                                    } else {
+                                        Color32::from_rgb(0x3A, 0x3A, 0x40)
+                                    };
+                                    ui.painter().rect_filled(del_btn, CornerRadius::same(4), dbg);
+                                    cleartype_text.paint_center_w(
+                                        ui,
+                                        del_btn.center().round(),
+                                        "Delete",
+                                        10.5,
+                                        CtWeight::Medium,
+                                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                        dbg,
+                                    );
+                                    if del_r.clicked() {
+                                        delete_id = Some(item.draft_id.clone());
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            } else {
+                                let cols = 3usize;
+                                let gap = 12.0;
+                                let card_w = ((items_area.width() - gap * 2.0) / 3.0).floor();
+                                let card_h = 152.0;
+                                for row_chunk in trashed_snapshot.chunks(cols) {
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(items_area.width(), card_h),
+                                        Sense::hover(),
+                                    );
+                                    for (ci, item) in row_chunk.iter().enumerate() {
+                                        let cx = row_rect.min.x + (ci as f32) * (card_w + gap);
+                                        let card = Rect::from_min_size(
+                                            Pos2::new(cx, row_rect.min.y),
+                                            Vec2::new(card_w, card_h),
+                                        );
+                                        let card_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+                                        ui.painter().rect_filled(card, CornerRadius::same(8), card_bg);
+                                        let thumb = Rect::from_min_size(
+                                            Pos2::new(card.min.x + 8.0, card.min.y + 8.0),
+                                            Vec2::new(card_w - 16.0, 68.0),
+                                        );
+                                        paint_project_cover_thumb(
+                                            ui,
+                                            thumb,
+                                            6,
+                                            item,
+                                            &mut state.project_cover_textures,
+                                        );
+                                        let disp = fit_home_ellipsis(
+                                            ui,
+                                            cleartype_text,
+                                            &item.draft_name,
+                                            11.5,
+                                            CtWeight::Medium,
+                                            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                            card_bg,
+                                            card_w - 16.0,
+                                        );
+                                        cleartype_text.paint_left_center_w(
+                                            ui,
+                                            Pos2::new(card.min.x + 8.0, thumb.max.y + 12.0),
+                                            &disp,
+                                            11.5,
+                                            CtWeight::Medium,
+                                            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                            card_bg,
+                                        );
+                                        let days = item.trash_days_remaining(now_us);
+                                        cleartype_text.paint_left_center_w(
+                                            ui,
+                                            Pos2::new(card.min.x + 8.0, thumb.max.y + 27.0),
+                                            &format!("{} | {days}d left", item.formatted_size()),
+                                            10.0,
+                                            CtWeight::Regular,
+                                            Color32::from_rgb(0x9E, 0x9E, 0xA4),
+                                            card_bg,
+                                        );
+                                        let half_bw = ((card_w - 22.0) * 0.5).floor();
+                                        let btn_y = card.max.y - 30.0;
+                                        let res_btn = Rect::from_min_size(
+                                            Pos2::new(card.min.x + 8.0, btn_y),
+                                            Vec2::new(half_bw, 22.0),
+                                        );
+                                        let del_btn = Rect::from_min_size(
+                                            Pos2::new(res_btn.max.x + 6.0, btn_y),
+                                            Vec2::new(half_bw, 22.0),
+                                        );
+                                        let res_r = ui.interact(
+                                            res_btn,
+                                            egui::Id::NULL.with(("trash_res_g", &item.draft_id)),
+                                            Sense::click(),
+                                        );
+                                        let rbg = if res_r.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            Color32::from_rgb(0x19, 0xCE, 0xD9)
+                                        } else {
+                                            Color32::from_rgb(0x00, 0xC1, 0xCD)
+                                        };
+                                        ui.painter().rect_filled(res_btn, CornerRadius::same(4), rbg);
+                                        cleartype_text.paint_center_w(
+                                            ui,
+                                            res_btn.center().round(),
+                                            "Restore",
+                                            10.5,
+                                            CtWeight::SemiBold,
+                                            Color32::from_rgb(0x06, 0x18, 0x1A),
+                                            rbg,
+                                        );
+                                        if res_r.clicked() {
+                                            restore_id = Some(item.draft_id.clone());
+                                        }
+
+                                        let del_r = ui.interact(
+                                            del_btn,
+                                            egui::Id::NULL.with(("trash_del_g", &item.draft_id)),
+                                            Sense::click(),
+                                        );
+                                        let dbg = if del_r.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            Color32::from_rgb(0x52, 0x26, 0x26)
+                                        } else {
+                                            Color32::from_rgb(0x3A, 0x3A, 0x40)
+                                        };
+                                        ui.painter().rect_filled(del_btn, CornerRadius::same(4), dbg);
+                                        cleartype_text.paint_center_w(
+                                            ui,
+                                            del_btn.center().round(),
+                                            "Delete",
+                                            10.5,
+                                            CtWeight::Medium,
+                                            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                                            dbg,
+                                        );
+                                        if del_r.clicked() {
+                                            delete_id = Some(item.draft_id.clone());
+                                        }
+                                    }
+                                    ui.add_space(10.0);
+                                }
+                            }
+                        });
+                });
+            }
 
             // 4. `VEModeBtn` dropdown (`LVMenu`: `98×62`, `r=8`, `#303030`, 2×28px rows, check on selection).
             let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -3459,6 +4569,22 @@ fn show_trash_window(
     state.trash_dwm_hwnd = configured_hwnd;
     state.trash_list_mode = list_mode;
     state.trash_mode_menu_open = menu_open;
+    let root = state.projects_root.clone();
+    let now = ui.input(|i| i.time);
+    if clear_all_clicked {
+        if timeline::empty_trash(&root).is_ok() {
+            state.refresh_projects(&root);
+        }
+    } else if let Some(id) = restore_id {
+        if timeline::restore_project_from_trash(&root, &id).is_ok() {
+            state.refresh_projects(&root);
+            state.show_toast("Restored to project", now);
+        }
+    } else if let Some(id) = delete_id {
+        if timeline::permanently_delete_trashed_project(&root, &id).is_ok() {
+            state.refresh_projects(&root);
+        }
+    }
     if close_window {
         state.trash_window_open = false;
         state.trash_mode_menu_open = false;

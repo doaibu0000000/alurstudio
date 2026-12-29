@@ -279,6 +279,48 @@ pub fn load_media_paths_async(
     });
 }
 
+/// Allocates background hydration jobs for already-saved `ImportedMediaAsset` records when
+/// reopening a project from Home, returning `(job_id, asset_id)` pairs so the Editor can bind
+/// `MediaImportEvent::{PreviewFrame, Filmstrip, TimelineAtlas, Waveform}` directly onto the
+/// existing asset IDs across all CPU cores without duplicating media cards.
+pub fn hydrate_existing_media_async(
+    assets: Vec<(u64, PathBuf, MediaAssetKind, f64, u32, u32)>,
+    tx: mpsc::Sender<MediaImportEvent>,
+    ctx: egui::Context,
+) -> Vec<(u64, u64)> {
+    let mut mapping = Vec::with_capacity(assets.len());
+    let mut jobs: Vec<Stage2Job> = Vec::with_capacity(assets.len());
+    for (asset_id, path, kind, dur, w, h) in assets {
+        if !path.is_file() {
+            continue;
+        }
+        let job_id = NEXT_IMPORT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+        mapping.push((job_id, asset_id));
+        jobs.push((job_id, path, kind, dur, w, h, true));
+    }
+    if jobs.is_empty() {
+        return mapping;
+    }
+    std::thread::spawn(move || {
+        // Stage 1 fast preview: immediate Windows Shell cached thumbnail (`~1-5ms`) before Stage 2 upgrade.
+        for &(job_id, ref path, kind, _, _, _, _) in &jobs {
+            let quick = match kind {
+                MediaAssetKind::Video => extract_shell_thumbnail(path, true).map(rgba_to_color_image),
+                MediaAssetKind::Photo => extract_shell_thumbnail(path, true)
+                    .map(rgba_to_color_image)
+                    .or_else(|| decode_photo_fast_inproc(path)),
+                MediaAssetKind::Audio => None,
+            };
+            if let Some(img) = quick {
+                let _ = tx.send(MediaImportEvent::PreviewFrame { job_id, image: img });
+                ctx.request_repaint();
+            }
+        }
+        run_stage2_enrichment(jobs, tx, ctx);
+    });
+    mapping
+}
+
 type Stage2Job = (u64, PathBuf, MediaAssetKind, f64, u32, u32, bool);
 
 fn process_stage1_entry(
@@ -475,6 +517,14 @@ fn ingest_media_paths_staged(
 
     // Stage 2: fully parallel background refinement — frame 0 preview, 12-tile filmstrip, and
     // 2,100 Hz PCM waveform run concurrently instead of serially.
+    run_stage2_enrichment(jobs, tx, ctx);
+}
+
+fn run_stage2_enrichment(
+    jobs: Vec<Stage2Job>,
+    tx: mpsc::Sender<MediaImportEvent>,
+    ctx: egui::Context,
+) {
     for (job_id, path, kind, init_dur, init_w, init_h, thumb_needs_upgrade) in jobs {
         let needs_probe = match kind {
             MediaAssetKind::Video => init_dur <= 0.0 || init_w == 0 || init_h == 0,

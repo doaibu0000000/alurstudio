@@ -11,7 +11,7 @@ use eframe::egui::{
     Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand,
 };
 
-use crate::{cleartype_text, editor, editor_icons, header, home, svg_icons};
+use crate::{cleartype_text, editor, editor_icons, header, home, project_persistence, svg_icons};
 
 /// Custom font family name for the top-left AlurStudio brand wordmark.
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
@@ -98,6 +98,7 @@ pub struct AlurStudioApp {
     home_state: home::HomeWorkspaceState,
     editor_state: EditorWorkspaceState,
     editor_ui: editor::EditorUiState,
+    project_autosave: project_persistence::ProjectAutoSaveManager,
     editor_shortcuts_loaded: bool,
     editor_fonts_augmented: bool,
     suite_textures: home::SuiteTextures,
@@ -148,7 +149,11 @@ impl AlurStudioApp {
             invite_pro_hero: upload_opt("alurstudio_invite_pro_hero", pre.invite_pro_hero),
         };
 
+        let projects_root = default_projects_root();
+        let _ = timeline::purge_expired_trash(&projects_root, timeline::now_unix_us());
+
         let mut home_state = home::HomeWorkspaceState::default();
+        home_state.refresh_projects(&projects_root);
         let (hb_w, hb_h, hb_img) = pre.hero_banner;
         home_state
             .create_banner_textures
@@ -156,9 +161,11 @@ impl AlurStudioApp {
 
         let sidebar_icons =
             svg_icons::SidebarIconTextures::from_prewarmed(&cc.egui_ctx, pre.sidebar_icons);
-        let editor_state =
-            EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
+        let initial_name = timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
+        let editor_state = EditorWorkspaceState::new_project(initial_name, projects_root);
         let editor_ui = editor::EditorUiState::default();
+        let mut project_autosave = project_persistence::ProjectAutoSaveManager::default();
+        project_autosave.reset_for_workspace(&editor_state);
 
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
@@ -179,6 +186,7 @@ impl AlurStudioApp {
             home_state,
             editor_state,
             editor_ui,
+            project_autosave,
             editor_shortcuts_loaded: false,
             editor_fonts_augmented: false,
             suite_textures,
@@ -190,7 +198,24 @@ impl AlurStudioApp {
         }
     }
 
-    fn open_new_editor_project(&mut self, ui: &egui::Ui, is_maximized: bool) {
+    fn flush_active_editor_project(&mut self) -> bool {
+        if self.screen != AppScreen::Editor {
+            return false;
+        }
+        let saved = self
+            .project_autosave
+            .flush_now(&mut self.editor_state)
+            .ok()
+            .flatten()
+            .is_some();
+        if saved {
+            let root = default_projects_root();
+            self.home_state.refresh_projects(&root);
+        }
+        saved
+    }
+
+    fn enter_editor_chrome(&mut self, ui: &egui::Ui, is_maximized: bool) {
         if !self.editor_fonts_augmented {
             self.editor_fonts_augmented = true;
             ui.ctx().set_fonts(base_font_definitions());
@@ -198,15 +223,6 @@ impl AlurStudioApp {
         if self.editor_icons.is_none() {
             self.editor_icons = Some(editor_icons::EditorIconTextures::load(ui.ctx()));
         }
-        self.editor_state =
-            EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
-        let preserved_shortcuts = if self.editor_shortcuts_loaded {
-            self.editor_ui.shortcuts_state.clone()
-        } else {
-            self.editor_shortcuts_loaded = true;
-            crate::shortcuts_dialog::ShortcutsState::load_or_default()
-        };
-        self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
         self.header_state.clear_utility();
         self.screen = AppScreen::Editor;
 
@@ -242,7 +258,58 @@ impl AlurStudioApp {
         }
     }
 
+    fn take_preserved_shortcuts(&mut self) -> crate::shortcuts_dialog::ShortcutsState {
+        if self.editor_shortcuts_loaded {
+            self.editor_ui.shortcuts_state.clone()
+        } else {
+            self.editor_shortcuts_loaded = true;
+            crate::shortcuts_dialog::ShortcutsState::load_or_default()
+        }
+    }
+
+    fn open_new_editor_project(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        if self.screen == AppScreen::Editor {
+            self.flush_active_editor_project();
+        }
+        let projects_root = default_projects_root();
+        let unique_name =
+            timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
+        self.editor_state = EditorWorkspaceState::new_project(unique_name, projects_root);
+        let preserved_shortcuts = self.take_preserved_shortcuts();
+        self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
+        self.project_autosave.reset_for_workspace(&self.editor_state);
+        self.enter_editor_chrome(ui, is_maximized);
+    }
+
+    fn open_saved_editor_project(&mut self, draft_id: &str, ui: &egui::Ui, is_maximized: bool) {
+        let projects_root = default_projects_root();
+        match timeline::load_project_workspace(&projects_root, draft_id) {
+            Ok(loaded_state) => {
+                self.editor_state = loaded_state;
+                let preserved_shortcuts = self.take_preserved_shortcuts();
+                self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
+                self.editor_ui
+                    .hydrate_reopened_project(&self.editor_state, ui.ctx());
+                self.project_autosave.reset_for_workspace(&self.editor_state);
+                self.enter_editor_chrome(ui, is_maximized);
+            }
+            Err(_) => {
+                self.home_state.refresh_projects(&projects_root);
+                self.home_state
+                    .show_toast("Project could not be opened", ui.input(|i| i.time));
+            }
+        }
+    }
+
     fn return_to_home(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        let saved = self.flush_active_editor_project();
+        let projects_root = default_projects_root();
+        self.home_state.refresh_projects(&projects_root);
+        if saved {
+            self.home_state
+                .show_toast("Saved to project", ui.input(|i| i.time));
+        }
+
         self.screen = AppScreen::Home;
         let preserved_shortcuts = self.editor_ui.shortcuts_state.clone();
         self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
@@ -952,7 +1019,7 @@ impl eframe::App for AlurStudioApp {
                     .stroke(Stroke::NONE)
                     .inner_margin(Margin::ZERO);
 
-                let mut create_project_clicked = false;
+                let mut home_action = home::HomeAction::None;
                 egui::CentralPanel::default()
                     .frame(container_frame)
                     .show(ui, |ui| {
@@ -973,11 +1040,11 @@ impl eframe::App for AlurStudioApp {
                             inner_corner,
                         );
 
-                        // Home workspace content: left sidebar profile card + "+ Create project" hero banner.
+                        // Home workspace content: left sidebar profile card + "+ Create project" hero banner + Projects.
                         egui::CentralPanel::default()
                             .frame(Frame::NONE)
                             .show(ui, |ui| {
-                                create_project_clicked = home::show_workspace(
+                                home_action = home::show_workspace(
                                     ui,
                                     &mut self.account_summary,
                                     &mut self.active_nav,
@@ -993,8 +1060,12 @@ impl eframe::App for AlurStudioApp {
                             });
                     });
 
-                if create_project_clicked {
-                    self.open_new_editor_project(ui, is_maximized);
+                match home_action {
+                    home::HomeAction::CreateProject => self.open_new_editor_project(ui, is_maximized),
+                    home::HomeAction::OpenProject(draft_id) => {
+                        self.open_saved_editor_project(&draft_id, ui, is_maximized);
+                    }
+                    home::HomeAction::None => {}
                 }
             }
             AppScreen::Editor => {
@@ -1024,6 +1095,11 @@ impl eframe::App for AlurStudioApp {
                         );
                     });
 
+                // Real-time crash-safe debounced auto-save (350ms after any edit -> atomic .tmp + .bak).
+                let frame_now = ui.input(|i| i.time);
+                self.project_autosave
+                    .poll_and_tick(&mut self.editor_state, frame_now, ui.ctx());
+
                 // Dynamic app-level shortcuts read from `editor_ui.shortcuts_state`
                 // (`ba_new_project` `Ctrl+N`, `ba_back_to_edit` `Ctrl+Alt+Q`, `ba_quit` `Ctrl+Q`, plus `Ctrl+W` Back to home).
                 if !self.editor_ui.editing_title
@@ -1040,7 +1116,7 @@ impl eframe::App for AlurStudioApp {
                         (quit, back, new_p)
                     });
                     if is_quit {
-                        ui.send_viewport_cmd(ViewportCommand::Close);
+                        cmd = Some(editor::EditorCommand::Quit);
                     } else if is_back_home {
                         cmd = Some(editor::EditorCommand::BackToHome);
                     } else if is_new_proj {
@@ -1048,10 +1124,19 @@ impl eframe::App for AlurStudioApp {
                     }
                 }
 
+                // Flush synchronously whenever the window close button (`X`) or `Alt+F4` is triggered.
+                if ui.input(|i| i.viewport().close_requested()) {
+                    self.flush_active_editor_project();
+                }
+
                 match cmd {
                     Some(editor::EditorCommand::BackToHome) => self.return_to_home(ui, is_maximized),
                     Some(editor::EditorCommand::NewProject) => {
                         self.open_new_editor_project(ui, is_maximized)
+                    }
+                    Some(editor::EditorCommand::Quit) => {
+                        self.flush_active_editor_project();
+                        ui.send_viewport_cmd(ViewportCommand::Close);
                     }
                     None => {}
                 }
@@ -1062,6 +1147,18 @@ impl eframe::App for AlurStudioApp {
         if !is_maximized && !is_fullscreen && !self.editor_ui.player_fullscreen_active {
             handle_window_resize_edges(ui, outer_rect);
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_active_editor_project();
+        self.project_autosave.wait_idle();
+    }
+}
+
+impl Drop for AlurStudioApp {
+    fn drop(&mut self) {
+        self.flush_active_editor_project();
+        self.project_autosave.wait_idle();
     }
 }
 
