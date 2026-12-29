@@ -34733,7 +34733,7 @@ fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() 
     assert!(uv63.min.x >= 0.875 - 1e-5 && uv63.max.x <= 1.0 + 1e-5);
     assert!(uv63.min.y >= 0.875 - 1e-5 && uv63.max.y <= 1.0 + 1e-5);
 
-    // 4. Optional local reference-video end-to-end accuracy & speed check (runs when env var set).
+    // 4. Optional local reference-video end-to-end accuracy & extreme-speed check.
     if let Ok(ref_video) = std::env::var("ALURSTUDIO_VERIFY_SCENE_VIDEO") {
         let p = std::path::Path::new(&ref_video);
         assert!(p.is_file(), "reference video missing: {ref_video}");
@@ -34741,7 +34741,7 @@ fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() 
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let prog = std::sync::atomic::AtomicU32::new(0);
         let t0 = std::time::Instant::now();
-        let cuts = split_scenes::detect_scene_cuts_parallel_blocking(
+        let cuts = onnx_shot_detect::detect_scene_cuts_transnetv2_uncached(
             &ref_video,
             0.0,
             dur,
@@ -34750,12 +34750,13 @@ fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() 
             &prog,
             None,
         )
-        .expect("reference video split_scenes");
+        .expect("uncached cold split_scenes")
+        .expect("not cancelled");
         let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let prog2 = std::sync::atomic::AtomicU32::new(0);
         let t1 = std::time::Instant::now();
-        let cuts2 = split_scenes::detect_scene_cuts_parallel_blocking(
+        let cuts2 = onnx_shot_detect::detect_scene_cuts_transnetv2_uncached(
             &ref_video,
             0.0,
             dur,
@@ -34764,17 +34765,47 @@ fn capcut_10_1_exact_30fps_transnet_cadence_and_clamped_timeline_atlas_thumbs() 
             &prog2,
             None,
         )
-        .expect("reference video split_scenes warm");
+        .expect("uncached warm split_scenes")
+        .expect("not cancelled");
         let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        // Also exercise content-keyed repeat cache (first populates, second hits in <1ms!).
+        let prog3 = std::sync::atomic::AtomicU32::new(0);
+        let _ = split_scenes::detect_scene_cuts_parallel_blocking(
+            &ref_video,
+            0.0,
+            dur,
+            fps,
+            &cancel,
+            &prog3,
+            None,
+        )
+        .expect("cache populate");
+        let prog4 = std::sync::atomic::AtomicU32::new(0);
+        let t_cache = std::time::Instant::now();
+        let cuts_cached = split_scenes::detect_scene_cuts_parallel_blocking(
+            &ref_video,
+            0.0,
+            dur,
+            fps,
+            &cancel,
+            &prog4,
+            None,
+        )
+        .expect("cache hit");
+        let cache_ms = t_cache.elapsed().as_secs_f64() * 1000.0;
+
         let frames30: Vec<usize> = cuts
             .iter()
             .map(|&t| (t * f64::from(fps)).round() as usize)
             .collect();
         eprintln!(
-            "[REF VIDEO VERIFY] dur={dur:.3}s fps={fps:.2} | COLD={cold_ms:.0}ms WARM={warm_ms:.0}ms | cuts={} frames={frames30:?}",
+            "[REF VIDEO EXTREME SPEED] dur={dur:.3}s fps={fps:.2} | UNCACHED COLD={cold_ms:.0}ms WARM={warm_ms:.0}ms | CACHED={cache_ms:.2}ms | cuts={} frames={frames30:?}",
             cuts.len()
         );
         assert_eq!(cuts, cuts2, "warm and cold runs must be 100% deterministic");
+        assert_eq!(cuts, cuts_cached, "cached result must match exact uncached cuts");
+        assert!(cache_ms < 25.0, "repeat split cache hit should be <25ms, got {cache_ms:.2}ms");
 
         let s12 = media::decode_video_filmstrip(p, dur).expect("ref 12-tile filmstrip");
         let last12: u64 = (0..92)
