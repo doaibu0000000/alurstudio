@@ -646,6 +646,8 @@ fn clip_has_no_visual_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> b
         && bfx.inline_vf_filters.is_empty()
         && (bfx.speed_rate - 1.0).abs() <= 1e-3
         && bfx.auto_removal_mask.is_none()
+        && bfx.frozen_frame_secs.is_none()
+        && !bfx.reversed
 }
 
 fn clip_has_no_audio_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> bool {
@@ -655,6 +657,8 @@ fn clip_has_no_audio_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> bo
         && bfx.voice_changer_af_48k.is_none()
         && bfx.enhanced_audio_path.is_none()
         && (bfx.speed_rate - 1.0).abs() <= 1e-3
+        && bfx.frozen_frame_secs.is_none()
+        && !bfx.reversed
 }
 
 /// Checks whether a single-clip video timeline qualifies for the zero-filter direct fast path
@@ -868,6 +872,8 @@ fn can_direct_concat_reencode(
             || (bfx.canvas_enabled && bfx.canvas_mode_idx > 0)
             || bfx.ai_movement_preset_idx > 0
             || bfx.auto_removal_mask.is_some()
+            || bfx.frozen_frame_secs.is_some()
+            || bfx.reversed
         {
             return false;
         }
@@ -2298,6 +2304,8 @@ fn hash_clip_fx(fx: &ExportClipBasicFx, h: &mut DefaultHasher) {
     fx.ai_movement_scale.to_bits().hash(h);
     fx.ai_movement_distance.to_bits().hash(h);
     fx.inline_vf_filters.hash(h);
+    fx.frozen_frame_secs.map(f64::to_bits).hash(h);
+    fx.reversed.hash(h);
     fx.inline_af_filters.hash(h);
     fx.speed_rate.to_bits().hash(h);
     fx.change_audio_pitch.hash(h);

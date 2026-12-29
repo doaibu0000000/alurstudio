@@ -1461,12 +1461,16 @@ fn show_active_timeline_submenu(
 
     let (sub_width, rows): (f32, Vec<SubRow<'_>>) = match sub {
         TimelineClipSubmenu::Edit => {
+            let can_freeze = state.can_freeze_selected_timeline_clip();
+            let can_reverse = state.can_reverse_selected_timeline_clip()
+                && ui_state.reverse_clip_job.is_none();
+            let can_transform = state.can_mirror_or_rotate_selected_timeline_clip();
             let mut r = vec![
-                SubRow { label: "Freeze".to_owned(), enabled: true, checked: false, shortcut_id: Some("tl_freeze"), divider_before: false },
-                SubRow { label: "Reverse".to_owned(), enabled: true, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.reversed), shortcut_id: Some("tl_reverse"), divider_before: false },
-                SubRow { label: "Mirror".to_owned(), enabled: true, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.mirror_h), shortcut_id: Some("tl_mirror"), divider_before: false },
-                SubRow { label: "Rotate".to_owned(), enabled: true, checked: false, shortcut_id: Some("tl_rotate"), divider_before: false },
-                SubRow { label: "Crop".to_owned(), enabled: true, checked: lead_clip.as_ref().is_some_and(|c| !c.meta.crop.is_full()), shortcut_id: Some("tl_crop"), divider_before: false },
+                SubRow { label: "Freeze".to_owned(), enabled: can_freeze, checked: false, shortcut_id: Some("tl_freeze"), divider_before: false },
+                SubRow { label: "Reverse".to_owned(), enabled: can_reverse, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.reversed), shortcut_id: Some("tl_reverse"), divider_before: false },
+                SubRow { label: "Mirror".to_owned(), enabled: can_transform, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.mirror_h), shortcut_id: Some("tl_mirror"), divider_before: false },
+                SubRow { label: "Rotate".to_owned(), enabled: can_transform, checked: false, shortcut_id: Some("tl_rotate"), divider_before: false },
+                SubRow { label: "Crop".to_owned(), enabled: can_transform, checked: lead_clip.as_ref().is_some_and(|c| !c.meta.crop.is_full()), shortcut_id: Some("tl_crop"), divider_before: false },
                 SubRow { label: "Apply as a LIVE photo".to_owned(), enabled: flags.edit_live_photo, checked: false, shortcut_id: Some("tl_live_photo"), divider_before: false },
             ];
             if let Some(ref mc) = lead_clip
@@ -1653,27 +1657,24 @@ fn show_active_timeline_submenu(
     match sub {
         TimelineClipSubmenu::Edit => match idx {
             0 => {
-                if state.freeze_selected_timeline_clip_at_playhead() {
-                    ui_state.reset_player_cache();
-                    ui_state.show_timeline_toast("Freeze frame inserted", now);
-                }
+                let _ = super::reverse_worker::trigger_freeze_action(state, ui_state, now);
             }
             1 => {
-                if state.toggle_reverse_selected_timeline_clip() {
-                    ui_state.reset_player_cache();
-                    ui_state.show_timeline_toast("Reverse toggled", now);
-                }
+                let _ = super::reverse_worker::trigger_reverse_action(
+                    state,
+                    ui_state,
+                    ui.ctx().clone(),
+                    now,
+                );
             }
             2 => {
                 if state.mirror_selected_timeline_clip() {
                     ui_state.reset_player_cache();
-                    ui_state.show_timeline_toast("Mirror toggled", now);
                 }
             }
             3 => {
                 if state.rotate_selected_timeline_clip_90() {
                     ui_state.reset_player_cache();
-                    ui_state.show_timeline_toast("Rotated +90°", now);
                 }
             }
             4 => {

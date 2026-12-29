@@ -163,12 +163,20 @@ pub struct TimelineVideoClipSpec {
     pub fps: f32,
     pub target_w: u32,
     pub target_h: u32,
+    /// When `Some(t)`, decodes and holds one crisp Lanczos-3 still frame at `t` (`Freeze`).
+    pub frozen_frame_secs: Option<f64>,
+    /// Playback speed multiplier (`0.1..=100.0`, default `1.0`).
+    pub speed_rate: f32,
 }
 
 impl TimelineVideoClipSpec {
     pub fn matches_slot(&self, other: &Self) -> bool {
         self.clip_id == other.clip_id
             && self.asset_id == other.asset_id
+            && self.path == other.path
+            && self.frozen_frame_secs.map(f64::to_bits) == other.frozen_frame_secs.map(f64::to_bits)
+            && (self.trim_in_secs - other.trim_in_secs).abs() <= 1e-3
+            && (self.speed_rate - other.speed_rate).abs() <= 1e-3
             && (self.target_w as i32 - other.target_w as i32).abs() <= 16
             && (self.target_h as i32 - other.target_h as i32).abs() <= 16
     }
@@ -274,12 +282,81 @@ fn run_timeline_video_slot_loop(
     let play_fps = f64::from(spec.fps.clamp(15.0, 30.0));
     let w = spec.target_w.max(2);
     let h = spec.target_h.max(2);
-    let src_start = (spec.trim_in_secs + (slot_timeline_start_secs - spec.start_secs).max(0.0))
+    let speed = f64::from(spec.speed_rate.clamp(0.1, 100.0));
+
+    // Frozen segment (`Freeze`): decode ONE exact Lanczos-3 frame and hold it for `[start..end]`
+    // with zero continuous decode CPU usage.
+    if let Some(frozen_t) = spec.frozen_frame_secs {
+        let seek = format!("{:.3}", frozen_t.max(0.0));
+        let vf = format!("scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int");
+        let Ok(mut child) = hidden_ffmpeg()
+            .args([
+                "-v",
+                "error",
+                "-analyzeduration",
+                "200000",
+                "-probesize",
+                "500000",
+                "-ss",
+                &seek,
+                "-i",
+                &spec.path,
+                "-an",
+                "-frames:v",
+                "1",
+                "-vf",
+                &vf,
+            ])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        };
+        if !child_handle.install_or_kill(child, stop) {
+            return;
+        }
+        let frame_bytes = (w as usize) * (h as usize) * 4;
+        let mut buf = vec![0u8; frame_bytes];
+        if stdout.read_exact(&mut buf).is_ok() && !stop.load(Ordering::Acquire) {
+            if let Ok(mut g) = shared.lock() {
+                g.prewarm_frame0 = Some((w, h, buf.clone()));
+                g.latest_frame = Some((w, h, buf));
+                g.first_frame_ready = true;
+            }
+            notify_repaint();
+        }
+        child_handle.take_and_reap();
+        while !stop.load(Ordering::Acquire) {
+            let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+            if now_t >= spec.end_secs - 0.001 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        return;
+    }
+
+    let src_start = (spec.trim_in_secs
+        + (slot_timeline_start_secs - spec.start_secs).max(0.0) * speed)
         .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
 
-    let vf = format!(
-        "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
-    );
+    let vf = if (speed - 1.0).abs() > 1e-3 {
+        format!(
+            "setpts=(PTS-STARTPTS)/{speed:.5},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
+        )
+    } else {
+        format!(
+            "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
+        )
+    };
     let seek = format!("{:.3}", src_start.max(0.0));
     let Ok(mut child) = hidden_ffmpeg()
         .args([

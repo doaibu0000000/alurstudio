@@ -595,12 +595,15 @@ pub(super) fn build_timeline_audio_specs_with_ui(
         .iter()
         .filter_map(|clip| {
             let asset = state.media_by_id(clip.media_id)?;
-            if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
+            if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio)
+                || clip.is_frozen()
+            {
                 return None;
             }
             let extracted_video_muted =
                 clip.quick_tools.audio_extracted && !clip.quick_tools.is_extracted_audio;
             let gain = if clip.disabled
+                || clip.is_frozen()
                 || extracted_video_muted
                 || state.is_track_audio_silenced(clip.track_index)
             {
@@ -675,6 +678,10 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                     0.0,
                     clip.source_span_secs(),
                 )
+            } else if let Some((rev_path, rev_in, rev_out)) =
+                super::reverse_worker::resolve_cached_reverse_media(clip, &asset.path, ui_state)
+            {
+                (rev_path.to_string_lossy().into_owned(), rev_in, rev_out)
             } else {
                 (asset.path.clone(), clip.trim_in_secs, clip.trim_out_secs)
             };
@@ -717,6 +724,7 @@ pub(super) fn build_timeline_live_gains_at(
             let extracted_video_muted =
                 clip.quick_tools.audio_extracted && !clip.quick_tools.is_extracted_audio;
             let gain = if clip.disabled
+                || clip.is_frozen()
                 || extracted_video_muted
                 || state.is_track_audio_silenced(clip.track_index)
             {
@@ -751,18 +759,30 @@ pub(super) fn build_timeline_video_spec(
         target_phys.0,
         target_phys.1,
     );
-    let path = resolve_clip_effective_video_path(clip, asset, ui_state);
+    let (path, trim_in_secs, trim_out_secs) = if let Some((rev_path, rev_in, rev_out)) =
+        super::reverse_worker::resolve_cached_reverse_media(clip, &asset.path, Some(ui_state))
+    {
+        (rev_path.to_string_lossy().into_owned(), rev_in, rev_out)
+    } else {
+        (
+            resolve_clip_effective_video_path(clip, asset, ui_state),
+            clip.trim_in_secs,
+            clip.trim_out_secs,
+        )
+    };
     Some(TimelineVideoClipSpec {
         clip_id: clip.id,
         asset_id: asset.id,
         path,
         start_secs: clip.start_secs,
         end_secs: clip.end_secs(),
-        trim_in_secs: clip.trim_in_secs,
-        trim_out_secs: clip.trim_out_secs,
+        trim_in_secs,
+        trim_out_secs,
         fps: asset.fps,
         target_w,
         target_h,
+        frozen_frame_secs: clip.quick_tools.frozen_frame_secs,
+        speed_rate: clip.meta.speed_rate,
     })
 }
 
@@ -844,21 +864,24 @@ pub(super) fn toggle_timeline_playback(
 }
 
 /// Maps a Timeline playhead onto the active clip's source timestamp.
+#[cfg(test)]
 pub(super) fn timeline_clip_source_secs(clip_start: f64, trim_in: f64, trim_out: f64, playhead: f64) -> f64 {
     (trim_in + (playhead - clip_start).max(0.0)).clamp(trim_in, (trim_out - 0.001).max(trim_in))
 }
 
-/// Maps a Timeline playhead onto a clip's effective source timestamp, honoring CapCut 10.0
-/// `Freeze` (`frozen_frame_secs`) and `Reverse` (`reversed`) quick actions.
+/// Maps a Timeline playhead onto a clip's effective source timestamp, honoring CapCut `10.1`
+/// `Freeze` (`frozen_frame_secs`), `Reverse` (`reversed`), and `Speed` (`speed_rate`).
 pub(super) fn timeline_clip_effective_source_secs(clip: &TimelineClip, playhead: f64) -> f64 {
     if let Some(frozen) = clip.quick_tools.frozen_frame_secs {
         return frozen.max(0.0);
     }
-    let rel = (playhead - clip.start_secs).max(0.0);
+    let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+    let rel = (playhead - clip.start_secs).max(0.0) * speed;
+    let max_t = (clip.trim_out_secs - 0.001).max(clip.trim_in_secs);
     if clip.quick_tools.reversed {
-        (clip.trim_out_secs - rel).clamp(clip.trim_in_secs, (clip.trim_out_secs - 0.001).max(clip.trim_in_secs))
+        (clip.trim_out_secs - rel).clamp(clip.trim_in_secs, max_t)
     } else {
-        timeline_clip_source_secs(clip.start_secs, clip.trim_in_secs, clip.trim_out_secs, playhead)
+        (clip.trim_in_secs + rel).clamp(clip.trim_in_secs, max_t)
     }
 }
 
@@ -1408,12 +1431,17 @@ pub(super) fn dispatch_editor_shortcuts(
         ui_state.show_timeline_toast("Clips grouped", now);
     }
 
-    // --- Optional bindable clip-menu shortcuts from CapCut 10.0 `SHORTCUT_CATALOG` ---
-    if pressed("tl_freeze") && state.freeze_selected_timeline_clip_at_playhead() {
-        ui_state.reset_player_cache();
-        ui_state.show_timeline_toast("Freeze frame inserted", now);
-    } else if (pressed("tl_reverse") && state.toggle_reverse_selected_timeline_clip())
-        || (pressed("tl_mirror") && state.mirror_selected_timeline_clip())
+    // --- Optional bindable clip-menu shortcuts from CapCut 10.1 `SHORTCUT_CATALOG` ---
+    if pressed("tl_freeze") {
+        let _ = super::reverse_worker::trigger_freeze_action(state, ui_state, now);
+    } else if pressed("tl_reverse") {
+        let _ = super::reverse_worker::trigger_reverse_action(
+            state,
+            ui_state,
+            ui.ctx().clone(),
+            now,
+        );
+    } else if (pressed("tl_mirror") && state.mirror_selected_timeline_clip())
         || (pressed("tl_rotate") && state.rotate_selected_timeline_clip_90())
         || (pressed("tl_live_photo") && state.apply_live_photo_motion_selected_clip())
     {

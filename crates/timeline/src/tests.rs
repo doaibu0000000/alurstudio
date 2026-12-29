@@ -988,7 +988,8 @@ fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
     assert!(!state.has_timeline_marker_at_playhead());
     assert!(state.timeline_markers.is_empty());
 
-    // 2. Mirror & Rotate +90° (undoable).
+    // 2. Mirror & Rotate +90° (undoable, exact CapCut 10.1 `VECreator.dll` `0x18290779f`:
+    // accumulates `0 -> 90 -> 180 -> 270 -> 360` without `-180..180` wrap).
     assert!(state.mirror_selected_timeline_clip());
     assert!(state.selected_timeline_clip().unwrap().quick_tools.mirror_h);
     assert!(state.rotate_selected_timeline_clip_90());
@@ -996,7 +997,7 @@ fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
     assert!(state.rotate_selected_timeline_clip_90());
     assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
     assert!(state.rotate_selected_timeline_clip_90());
-    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg + 90.0).abs() < 1e-4);
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 270.0).abs() < 1e-4);
     assert!(state.undo_timeline());
     assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
 
@@ -5106,4 +5107,139 @@ fn split_scenes_preserves_speed_reverse_fades_keyframes_and_clip_markers_atomica
     assert_eq!(m1_rev.clip_id, Some(st.timeline_clips[2].id));
     assert!((st.marker_timeline_secs(&m2_rev).unwrap() - 2.5).abs() < 1e-3);
     assert!((st.marker_timeline_secs(&m1_rev).unwrap() - 9.0).abs() < 1e-3);
+}
+
+#[test]
+fn capcut_10_1_freeze_reverse_mirror_rotate_domain_parity() {
+    let mut state = EditorWorkspaceState::new_project("CapCut101FRMR", "C:/Projects");
+    let vid = state.add_imported_media(
+        "C:/Videos/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let photo = state.add_imported_media(
+        "C:/Photos/still.png".to_owned(),
+        "still.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:01".to_owned(),
+    );
+    let cid = state
+        .add_media_to_timeline(vid, 0.0, 1.0, "12:00:02".to_owned())
+        .expect("video placed");
+
+    // 1. CapCut `updateFreezeState`: disabled when playhead is outside clip (`cursor out of slot time`).
+    state.timeline_playhead_secs = 12.5;
+    assert!(!state.can_freeze_selected_timeline_clip());
+    assert_eq!(
+        state.freeze_selected_timeline_clip_at_playhead_detailed(),
+        FreezeClipOutcome::Unavailable
+    );
+
+    // 2. CapCut `VECreator.dll` `0x1829076af..0x1829077b4` Rotate:
+    //    `trunc(effective_rotate_deg) + 90`, accumulates `0 -> 90 -> 180 -> 270 -> 360` without wrap,
+    //    and updates `KFTypeRotation` keyframes when active!
+    state.timeline_playhead_secs = 2.0;
+    state.timeline_clips[0].transform.rotate_deg = 15.75;
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!((state.timeline_clips[0].transform.rotate_deg - 105.0).abs() < 1e-4);
+    state.timeline_clips[0].transform.rotate_deg = 0.0;
+    for expected in [90.0_f32, 180.0, 270.0, 360.0] {
+        assert!(state.rotate_selected_timeline_clip_90());
+        assert!((state.timeline_clips[0].transform.rotate_deg - expected).abs() < 1e-4);
+    }
+    // Keyframed rotation updates keyframe at playhead instead of bypassing keyframes.
+    state.timeline_clips[0]
+        .transform_keyframes
+        .upsert(capcut_core::editor::TransformChannel::RotateDeg, 0.0, 0.0);
+    state.timeline_clips[0]
+        .transform_keyframes
+        .upsert(capcut_core::editor::TransformChannel::RotateDeg, 4.0, 40.0);
+    state.timeline_playhead_secs = 2.0; // interpolated = 20.0°
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!(
+        (state.timeline_clips[0].effective_transform_at(2.0).rotate_deg - 110.0).abs() < 1e-3,
+        "keyframed Rotate must upsert trunc(20)+90 = 110° at playhead"
+    );
+    assert!(state.undo_timeline());
+    state.timeline_clips[0].transform_keyframes = capcut_core::editor::TransformKeyframes::default();
+    state.timeline_clips[0].transform.rotate_deg = 0.0;
+
+    // 3. Reverse + split_timeline_clip_at_time + reversed_media_window mapping.
+    state.timeline_clips[0].quick_tools.enhance_voice = true;
+    state.timeline_clips[0].quick_tools.vocal_isolation = true;
+    assert!(state.set_reversed_for_timeline_clips(&[cid], true, &[(cid, (0.0, 10.0))]));
+    assert!(state.timeline_clips[0].quick_tools.reversed);
+    assert!(!state.timeline_clips[0].quick_tools.enhance_voice);
+    assert!(!state.timeline_clips[0].quick_tools.vocal_isolation);
+    assert_eq!(state.timeline_clips[0].reversed_media_window(), Some((0.0, 10.0)));
+
+    // Freeze at playhead 3.0s on a REVERSED 10s clip -> source timestamp = 10.0 - 3.0 = 7.0s!
+    state.timeline_playhead_secs = 3.0;
+    assert!(state.can_freeze_selected_timeline_clip());
+    let freeze_res = state.freeze_selected_timeline_clip_at_playhead_detailed();
+    let FreezeClipOutcome::Inserted(freeze_id) = freeze_res else {
+        panic!("expected FreezeClipOutcome::Inserted, got {freeze_res:?}");
+    };
+    assert_eq!(state.timeline_clips.len(), 3);
+    // Left half plays [10..7] -> trim_in=7, trim_out=10; frozen = 7.0s (3.0s dur); right = [7..0] -> trim_in=0, trim_out=7!
+    assert!((state.timeline_clips[0].trim_in_secs - 7.0).abs() < 1e-4);
+    assert!((state.timeline_clips[0].trim_out_secs - 10.0).abs() < 1e-4);
+    assert_eq!(state.timeline_clips[0].reversed_media_window(), Some((0.0, 3.0)));
+    assert_eq!(state.timeline_clips[1].id, freeze_id);
+    assert!(state.timeline_clips[1].is_frozen());
+    assert!((state.timeline_clips[1].quick_tools.frozen_frame_secs.unwrap() - 7.0).abs() < 1e-4);
+    assert!(!state.timeline_clips[1].quick_tools.reversed);
+    assert!(state.timeline_clips[1].quick_tools.audio_extracted);
+    assert!((state.timeline_clips[1].duration_secs() - 3.0).abs() < 1e-4);
+    assert!((state.timeline_clips[2].trim_in_secs - 0.0).abs() < 1e-4);
+    assert!((state.timeline_clips[2].trim_out_secs - 7.0).abs() < 1e-4);
+    assert_eq!(state.timeline_clips[2].reversed_media_window(), Some((3.0, 10.0)));
+
+    // Frozen segment itself cannot be frozen again or reversed, but CAN be mirrored & rotated!
+    assert_eq!(state.selected_timeline_clip_id, Some(freeze_id));
+    assert!(!state.can_freeze_selected_timeline_clip());
+    assert!(!state.can_reverse_selected_timeline_clip());
+    assert!(state.can_mirror_or_rotate_selected_timeline_clip());
+    assert!(state.mirror_selected_timeline_clip());
+    assert!(state.selected_timeline_clip().unwrap().quick_tools.mirror_h);
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 90.0).abs() < 1e-4);
+
+    // Undo mirror, rotate, and freeze cleanly back to 1 reversed clip.
+    assert!(state.undo_timeline());
+    assert!(state.undo_timeline());
+    assert!(state.undo_timeline());
+    assert_eq!(state.timeline_clips.len(), 1);
+
+    // Freeze at start edge inserts frozen clip BEFORE the video clip!
+    state.select_single_timeline_clip(cid);
+    state.timeline_playhead_secs = 0.0;
+    assert!(matches!(
+        state.freeze_selected_timeline_clip_at_playhead_detailed(),
+        FreezeClipOutcome::Inserted(_)
+    ));
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert!(state.timeline_clips[0].is_frozen());
+    assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((state.timeline_clips[1].start_secs - 3.0).abs() < 1e-4);
+    assert!(state.undo_timeline());
+
+    // Photo clip: Freeze & Reverse disabled, Mirror & Rotate enabled!
+    let pid = state
+        .add_media_to_timeline(photo, 0.0, 1.0, "12:00:05".to_owned())
+        .expect("photo placed");
+    state.select_single_timeline_clip(pid);
+    state.timeline_playhead_secs = state.timeline_clips.iter().find(|c| c.id == pid).unwrap().start_secs + 1.0;
+    assert!(!state.can_freeze_selected_timeline_clip());
+    assert!(!state.can_reverse_selected_timeline_clip());
+    assert!(state.can_mirror_or_rotate_selected_timeline_clip());
 }

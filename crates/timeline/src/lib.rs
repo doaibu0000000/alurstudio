@@ -39,7 +39,10 @@ pub use auto_removal::*;
 pub use clip::*;
 pub use clip_menu_ops::*;
 pub use custom_removal::*;
-pub use edit_ops::{EditCommand, PHOTO_MAX_DURATION_SECS, TIMELINE_MIN_CLIP_DURATION_SECS};
+pub use edit_ops::{
+    EditCommand, FREEZE_DEFAULT_DURATION_SECS, FreezeClipOutcome, PHOTO_MAX_DURATION_SECS,
+    TIMELINE_MIN_CLIP_DURATION_SECS, TOAST_CLIP_TOO_SHORT_TO_FREEZE,
+};
 pub use effects_library::*;
 pub use enhance_quality::*;
 pub use evaluator::TimelineEvaluator;

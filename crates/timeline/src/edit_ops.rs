@@ -20,6 +20,24 @@ pub const PHOTO_MAX_DURATION_SECS: f64 = 10_800.0;
 /// CapCut 10.0 minimum clip duration when trimming an edge (`0.1s`, `3` frames at `30 fps`).
 pub const TIMELINE_MIN_CLIP_DURATION_SECS: f64 = 0.1;
 
+/// Exact CapCut `10.1.0.4336` default `Freeze` segment duration (`3.0s`, `3_000_000 µs`).
+pub const FREEZE_DEFAULT_DURATION_SECS: f64 = 3.0;
+
+/// Exact CapCut `10.1.0.4336` `en.po` (`pc_the_clip_length_is_too_small_to_freeze`,
+/// `VECreator.dll` `0x1828f75be`).
+pub const TOAST_CLIP_TOO_SHORT_TO_FREEZE: &str = "Clip is too short to freeze";
+
+/// Structured result of CapCut `10.1.0.4336` `MainTimeLineVideoToolBarModelImpl::freezeClicked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreezeClipOutcome {
+    /// Successfully inserted the new frozen still segment with the given clip ID.
+    Inserted(u64),
+    /// Clip duration is shorter than 2 frames (`"Clip is too short to freeze"`).
+    TooShort,
+    /// Freeze is unavailable (no video clip selected, track locked, already frozen, or playhead outside clip).
+    Unavailable,
+}
+
 /// Trait boundary (`crates/timeline/README.md`) representing undoable non-destructive timeline edits.
 pub trait EditCommand {
     fn apply(&self, state: &mut EditorWorkspaceState) -> bool;
@@ -963,7 +981,12 @@ impl EditorWorkspaceState {
             return false;
         }
         let split_offset = split_time_secs - clip.start_secs;
-        let split_src = clip.trim_in_secs + split_offset;
+        let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+        let split_src = if clip.quick_tools.reversed {
+            (clip.trim_out_secs - split_offset * speed).clamp(clip.trim_in_secs, clip.trim_out_secs)
+        } else {
+            (clip.trim_in_secs + split_offset * speed).clamp(clip.trim_in_secs, clip.trim_out_secs)
+        };
         let was_selected = self.is_timeline_clip_selected(clip_id);
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -972,17 +995,27 @@ impl EditorWorkspaceState {
         self.next_timeline_clip_id += 1;
 
         let (left_kf, right_kf) = clip.transform_keyframes.slice_for_split(split_offset);
-        self.timeline_clips[idx].trim_out_secs = split_src;
+        if clip.quick_tools.reversed {
+            self.timeline_clips[idx].trim_in_secs = split_src;
+            self.timeline_clips[idx].trim_out_secs = clip.trim_out_secs;
+        } else {
+            self.timeline_clips[idx].trim_out_secs = split_src;
+        }
         self.timeline_clips[idx].transform_keyframes = left_kf;
         let mut right_tools = clip.quick_tools;
         right_tools.extracted_audio_clip_id = None;
+        let (right_in, right_out) = if clip.quick_tools.reversed {
+            (clip.trim_in_secs, split_src)
+        } else {
+            (split_src, clip.trim_out_secs)
+        };
         let right = TimelineClip {
             id: right_id,
             media_id: clip.media_id,
             track_index: clip.track_index,
             start_secs: split_time_secs,
-            trim_in_secs: split_src,
-            trim_out_secs: clip.trim_out_secs,
+            trim_in_secs: right_in,
+            trim_out_secs: right_out,
             transform: clip.transform,
             transform_keyframes: right_kf,
             blend: clip.blend,
@@ -1669,8 +1702,69 @@ impl EditorWorkspaceState {
         true
     }
 
+    /// Returns `true` when CapCut `10.1.0.4336` `MainTimeLineVideoToolBarModelImpl::updateFreezeState`
+    /// (`VECreator.dll` `0x18290cbd0..0x18290cfeb`) enables `Freeze`:
+    /// - Selected clip is an unlocked, non-frozen `Video` clip (photos & existing freeze segments are disabled).
+    /// - Playhead lies within the selected clip's timeline range (`cursor out of slot time` disables Freeze).
+    #[must_use]
+    pub fn can_freeze_selected_timeline_clip(&self) -> bool {
+        let Some(clip) = self.selected_timeline_clip() else {
+            return false;
+        };
+        if self.is_track_locked(clip.track_index)
+            || clip.quick_tools.frozen_frame_secs.is_some()
+            || self.effective_clip_kind(clip) != Some(MediaAssetKind::Video)
+        {
+            return false;
+        }
+        let t = self.timeline_playhead_secs;
+        t >= clip.start_secs - 1e-4 && t <= clip.end_secs() + 1e-4
+    }
+
+    /// Returns `true` when at least one selected clip is an unlocked, non-frozen `Video` clip
+    /// eligible for CapCut `10.1.0.4336` `Reverse`.
+    #[must_use]
+    pub fn can_reverse_selected_timeline_clip(&self) -> bool {
+        self.selected_timeline_clip_ids_effective()
+            .into_iter()
+            .any(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && c.quick_tools.frozen_frame_secs.is_none()
+                            && self.effective_clip_kind(c) == Some(MediaAssetKind::Video)
+                    })
+            })
+    }
+
+    /// Returns `true` when at least one selected clip is an unlocked visual clip (`Video` or `Photo`,
+    /// including frozen segments) eligible for CapCut `10.1.0.4336` `Mirror` / `Rotate`.
+    #[must_use]
+    pub fn can_mirror_or_rotate_selected_timeline_clip(&self) -> bool {
+        self.selected_timeline_clip_ids_effective()
+            .into_iter()
+            .any(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && matches!(
+                                self.effective_clip_kind(c),
+                                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+                            )
+                    })
+            })
+    }
+
     /// Rotates the selected unlocked visual clip(s) by `+90°` clockwise (`Rotate`, `rotate_1.svg`),
-    /// wrapped cleanly into `(-180°, 180°]` as an undoable edit.
+    /// matching CapCut `10.1.0.4336` `VECreator.dll` `0x1829076af..0x1829077b4` (`KFTypeRotation`):
+    /// - Evaluates current effective rotation at the playhead (including keyframe interpolation).
+    /// - Truncates to integer degrees and adds `+90°` (`0 -> 90 -> 180 -> 270 -> 360`), clamped to
+    ///   `TRANSFORM_ROTATE_MAX` (no `-180°..180°` wrap).
+    /// - Writes via `write_clip_transform_channel` so active rotation keyframes update in place.
     pub fn rotate_selected_timeline_clip_90(&mut self) -> bool {
         let targets: Vec<u64> = self
             .selected_timeline_clip_ids_effective()
@@ -1691,34 +1785,48 @@ impl EditorWorkspaceState {
         if targets.is_empty() {
             return false;
         }
+        let playhead = self.timeline_playhead_secs;
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
         for c in &mut self.timeline_clips {
             if targets.contains(&c.id) {
-                let mut next = (c.transform.rotate_deg + 90.0) % 360.0;
-                if next > 180.0 {
-                    next -= 360.0;
-                } else if next <= -180.0 {
-                    next += 360.0;
-                }
-                c.transform.rotate_deg = if next.abs() < 1e-4 { 0.0 } else { next };
+                let cur = c.effective_transform_at(playhead).rotate_deg;
+                let next = (cur.trunc() + 90.0).clamp(
+                    capcut_core::editor::TRANSFORM_ROTATE_MIN,
+                    capcut_core::editor::TRANSFORM_ROTATE_MAX,
+                );
+                let clean = if next.abs() < 1e-4 { 0.0 } else { next };
+                crate::transform_ops::write_clip_transform_channel(
+                    c,
+                    capcut_core::editor::TransformChannel::RotateDeg,
+                    clean,
+                    playhead,
+                );
             }
         }
         true
     }
 
-    /// Toggles reverse playback (`Reverse`, `reverse_1.svg`) on the selected unlocked Video clip(s)
-    /// as an undoable edit.
-    pub fn toggle_reverse_selected_timeline_clip(&mut self) -> bool {
-        let targets: Vec<u64> = self
-            .selected_timeline_clip_ids_effective()
-            .into_iter()
+    /// Commits CapCut `10.1.0.4336` `Reverse` state on explicit target clip IDs as one atomic
+    /// undoable edit, recording optional cached `reversed_source_range` windows and clearing
+    /// mutually-exclusive CapCut voice effects (`Enhance voice`, `Isolate voice`, `Voice changer`)
+    /// when enabling reverse (`VECreator.dll` `pc_voice_improve_back_continue` / `pc_separate_reverse`).
+    pub fn set_reversed_for_timeline_clips(
+        &mut self,
+        clip_ids: &[u64],
+        reversed: bool,
+        source_ranges: &[(u64, (f64, f64))],
+    ) -> bool {
+        let targets: Vec<u64> = clip_ids
+            .iter()
+            .copied()
             .filter(|id| {
                 self.timeline_clips
                     .iter()
                     .find(|c| c.id == *id)
                     .is_some_and(|c| {
                         !self.is_track_locked(c.track_index)
+                            && c.quick_tools.frozen_frame_secs.is_none()
                             && self.effective_clip_kind(c) == Some(MediaAssetKind::Video)
                     })
             })
@@ -1730,32 +1838,110 @@ impl EditorWorkspaceState {
         self.timeline_redo_stack.clear();
         for c in &mut self.timeline_clips {
             if targets.contains(&c.id) {
-                c.quick_tools.reversed = !c.quick_tools.reversed;
+                c.quick_tools.reversed = reversed;
+                if reversed {
+                    let range = source_ranges
+                        .iter()
+                        .find_map(|(id, r)| (*id == c.id).then_some(*r))
+                        .unwrap_or((c.trim_in_secs, c.trim_out_secs));
+                    c.quick_tools.reversed_source_range = Some(range);
+                    c.quick_tools.enhance_voice = false;
+                    c.quick_tools.vocal_isolation = false;
+                    c.meta.audio_basic.voice_filter_id = None;
+                    c.meta.audio_basic.voice_character_id = None;
+                    c.meta.audio_basic.speech_to_song_id = None;
+                } else {
+                    c.quick_tools.reversed_source_range = None;
+                }
             }
         }
         true
     }
 
-    /// Inserts a `3.0s` Freeze frame segment (`Freeze`, `freeze_1.svg`) at `timeline_playhead_secs`
-    /// on the selected unlocked Video clip as a single undoable edit, splitting the clip if the
-    /// playhead lies strictly inside it and rippling Main Track (plus linked overlays) when Magnet is ON.
-    pub fn freeze_selected_timeline_clip_at_playhead(&mut self) -> bool {
-        let Some(sel_id) = self.selected_timeline_clip_id else {
-            return false;
-        };
-        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
-            return false;
-        };
-        let clip = self.timeline_clips[idx].clone();
-        if self.is_track_locked(clip.track_index)
-            || self.effective_clip_kind(&clip) != Some(MediaAssetKind::Video)
-        {
+    /// Toggles reverse playback (`Reverse`, `reverse_1.svg`) on the selected unlocked non-frozen
+    /// Video clip(s) as an undoable edit.
+    pub fn toggle_reverse_selected_timeline_clip(&mut self) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && c.quick_tools.frozen_frame_secs.is_none()
+                            && self.effective_clip_kind(c) == Some(MediaAssetKind::Video)
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
             return false;
         }
-        const FREEZE_DUR: f64 = 3.0;
+        let next_reversed = !self
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == targets[0])
+            .is_some_and(|c| c.quick_tools.reversed);
+        self.set_reversed_for_timeline_clips(&targets, next_reversed, &[])
+    }
+
+    /// Detailed CapCut `10.1.0.4336` `MainTimeLineVideoToolBarModelImpl::freezeClicked`
+    /// (`VECreator.dll` `0x1828f7555..0x1828f835c`) execution:
+    /// - Rejects when playhead is outside the clip or clip is locked/photo/audio/already frozen.
+    /// - Enforces CapCut's exact `2 * frame_duration` minimum clip length check (`0x1828f758f`),
+    ///   returning `FreezeClipOutcome::TooShort` (`"Clip is too short to freeze"`).
+    /// - Computes the exact source frame timestamp honoring BOTH `reversed` and `speed_rate`.
+    /// - Inserts a `3.0s` audio-free frozen still segment at start, middle (splitting clip cleanly
+    ///   for both forward & reversed clips), or end (`freeze at end: yes`), selects the new frozen
+    ///   segment, parks playhead on the frozen frame, and ripples Main Track + linked overlays.
+    pub fn freeze_selected_timeline_clip_at_playhead_detailed(&mut self) -> FreezeClipOutcome {
+        if !self.can_freeze_selected_timeline_clip() {
+            return FreezeClipOutcome::Unavailable;
+        }
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return FreezeClipOutcome::Unavailable;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return FreezeClipOutcome::Unavailable;
+        };
+        let clip = self.timeline_clips[idx].clone();
+        let fps = f64::from(
+            self.media_by_id(clip.media_id)
+                .map_or(30.0_f32, |a| a.fps)
+                .clamp(1.0, 240.0),
+        );
+        let frame_dur = 1.0 / fps;
+        // Exact CapCut `10.1.0.4336` `0x1828f758f..0x1828f75be`: `duration < 2 * frame_duration`
+        // -> toast `pc_the_clip_length_is_too_small_to_freeze` (`"Clip is too short to freeze"`).
+        if clip.duration_secs() + 1e-6 < frame_dur * 2.0 {
+            return FreezeClipOutcome::TooShort;
+        }
+
+        const FREEZE_DUR: f64 = FREEZE_DEFAULT_DURATION_SECS;
         let t = self.timeline_playhead_secs.clamp(clip.start_secs, clip.end_secs());
-        let rel = (t - clip.start_secs).clamp(0.0, clip.duration_secs());
-        let src_t = (clip.trim_in_secs + rel).clamp(clip.trim_in_secs, clip.trim_out_secs);
+        let dur = clip.duration_secs();
+        let rel = (t - clip.start_secs).clamp(0.0, dur);
+        let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+        let src_offset = rel * speed;
+        let edge_eps = (frame_dur * 1.5).max(0.04).min(dur * 0.45);
+        let at_start = rel <= edge_eps;
+        let at_end = rel >= dur - edge_eps;
+        let strictly_inside = !at_start && !at_end;
+
+        let max_valid_src = (clip.trim_out_secs - frame_dur * 0.5).max(clip.trim_in_secs);
+        let split_src_t = if clip.quick_tools.reversed {
+            (clip.trim_out_secs - src_offset).clamp(clip.trim_in_secs, clip.trim_out_secs)
+        } else {
+            (clip.trim_in_secs + src_offset).clamp(clip.trim_in_secs, clip.trim_out_secs)
+        };
+        let frozen_frame_t = if at_end && !clip.quick_tools.reversed {
+            max_valid_src
+        } else if at_start && clip.quick_tools.reversed {
+            max_valid_src
+        } else {
+            split_src_t.clamp(clip.trim_in_secs, max_valid_src)
+        };
 
         let link_overlays = clip.track_index == 0
             && self.timeline.main_track_magnet
@@ -1782,13 +1968,24 @@ impl EditorWorkspaceState {
         let freeze_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
         let mut freeze_tools = clip.quick_tools;
-        freeze_tools.frozen_frame_secs = Some(src_t);
+        freeze_tools.frozen_frame_secs = Some(frozen_frame_t);
+        freeze_tools.reversed = false;
+        freeze_tools.reversed_source_range = None;
         freeze_tools.audio_extracted = true;
         freeze_tools.extracted_audio_clip_id = None;
+        freeze_tools.is_extracted_audio = false;
 
-        let strictly_inside = t > clip.start_secs + 0.08 && t < clip.end_secs() - 0.08;
-        let freeze_start = if strictly_inside { t } else { clip.end_secs() };
+        let freeze_start = if at_start {
+            clip.start_secs
+        } else if strictly_inside {
+            t
+        } else {
+            clip.end_secs()
+        };
         let frozen_tf = clip.effective_transform_at(t);
+        let mut freeze_meta = clip.meta.clone_for_split();
+        freeze_meta.speed_rate = 1.0;
+        freeze_meta.speed_curve_points.clear();
         let freeze_clip = TimelineClip {
             id: freeze_id,
             media_id: clip.media_id,
@@ -1802,7 +1999,7 @@ impl EditorWorkspaceState {
             volume_db: VOLUME_DB_MIN,
             disabled: clip.disabled,
             quick_tools: freeze_tools,
-            meta: clip.meta.clone_for_split(),
+            meta: freeze_meta,
         };
 
         if strictly_inside {
@@ -1811,17 +2008,29 @@ impl EditorWorkspaceState {
             let (left_kf, right_kf) = clip
                 .transform_keyframes
                 .slice_for_split((t - clip.start_secs).max(0.0));
-            self.timeline_clips[idx].trim_out_secs = src_t;
+            if clip.quick_tools.reversed {
+                // Reversed playback moves backward from `trim_out` -> `trim_in`, so the left
+                // segment spans `[split_src_t .. trim_out]` and the right spans `[trim_in .. split_src_t]`.
+                self.timeline_clips[idx].trim_in_secs = split_src_t;
+                self.timeline_clips[idx].trim_out_secs = clip.trim_out_secs;
+            } else {
+                self.timeline_clips[idx].trim_out_secs = split_src_t;
+            }
             self.timeline_clips[idx].transform_keyframes = left_kf;
             let mut right_tools = clip.quick_tools;
             right_tools.extracted_audio_clip_id = None;
+            let (right_in, right_out) = if clip.quick_tools.reversed {
+                (clip.trim_in_secs, split_src_t)
+            } else {
+                (split_src_t, clip.trim_out_secs)
+            };
             let right_clip = TimelineClip {
                 id: right_id,
                 media_id: clip.media_id,
                 track_index: clip.track_index,
                 start_secs: freeze_start + FREEZE_DUR,
-                trim_in_secs: src_t,
-                trim_out_secs: clip.trim_out_secs,
+                trim_in_secs: right_in,
+                trim_out_secs: right_out,
                 transform: clip.transform,
                 transform_keyframes: right_kf,
                 blend: clip.blend,
@@ -1832,6 +2041,9 @@ impl EditorWorkspaceState {
             };
             self.timeline_clips.insert(idx + 1, freeze_clip);
             self.timeline_clips.insert(idx + 2, right_clip);
+        } else if at_start {
+            self.timeline_clips[idx].start_secs = clip.start_secs + FREEZE_DUR;
+            self.timeline_clips.insert(idx, freeze_clip);
         } else {
             self.timeline_clips.insert(idx + 1, freeze_clip);
         }
@@ -1843,8 +2055,22 @@ impl EditorWorkspaceState {
             }
         }
         self.select_single_timeline_clip(freeze_id);
+        self.timeline_playhead_secs = self
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == freeze_id)
+            .map_or(freeze_start, |c| c.start_secs);
         self.is_playing = false;
-        true
+        FreezeClipOutcome::Inserted(freeze_id)
+    }
+
+    /// Inserts a `3.0s` Freeze frame segment (`Freeze`, `freeze_1.svg`) at `timeline_playhead_secs`
+    /// on the selected unlocked Video clip as a single undoable edit.
+    pub fn freeze_selected_timeline_clip_at_playhead(&mut self) -> bool {
+        matches!(
+            self.freeze_selected_timeline_clip_at_playhead_detailed(),
+            FreezeClipOutcome::Inserted(_)
+        )
     }
 
     /// Toggles `Extract audio` on the selected unlocked Video clip as an undoable edit:

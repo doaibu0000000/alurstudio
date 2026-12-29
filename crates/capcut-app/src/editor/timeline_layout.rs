@@ -2722,6 +2722,9 @@ pub(super) fn compute_timeline_tile_source_secs(
     strip_width: f32,
     px_per_sec: f32,
 ) -> f64 {
+    if let Some(frozen) = clip.quick_tools.frozen_frame_secs {
+        return frozen.max(0.0);
+    }
     let safe_pps = f64::from(px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
     let start_px = (tile_k * tile_w).max(0.0);
     let end_px = ((tile_k + 1.0) * tile_w).min(strip_width.max(start_px));
