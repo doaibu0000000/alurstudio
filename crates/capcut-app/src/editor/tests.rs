@@ -35044,13 +35044,20 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         "CapCut 10.1 keeps MoreActions popup OPEN after clicking Rotate"
     );
 
-    // 2. Real parallel Reverse worker + modal completion + pixel proof (RED->BLUE becomes BLUE->RED!).
-    // Clear any leftover cache for this test file so we test full generation end-to-end.
+    // 2. Super-Extreme Zero-Transcode Pure-Rust Reverse worker + live reversed video/audio proof!
+    // Verify pure-Rust stereo PCM in-place reversal helper first.
+    let mut pcm_sample = vec![1u8, 2, 3, 4, 10, 20, 30, 40, 100, 110, 120, 130];
+    reverse_worker::reverse_pcm_s16_stereo_in_place(&mut pcm_sample);
+    assert_eq!(pcm_sample, vec![100, 110, 120, 130, 10, 20, 30, 40, 1, 2, 3, 4]);
+    assert_eq!(media::mp4_has_audio_track(&src_mp4), Some(true));
+
+    // Clear any leftover cache for this test file so we test full cold generation end-to-end.
     let mut probe_clip = st.timeline_clips[0].clone();
     probe_clip.quick_tools.reversed_source_range = Some((0.0, 3.0));
     let expected_sig = probe_clip.reverse_video_signature(&src_str);
-    let _ = std::fs::remove_file(reverse_worker::reverse_video_cache_path(expected_sig));
+    let _ = std::fs::remove_file(reverse_worker::reverse_audio_cache_path(expected_sig));
 
+    let t_rev_start = std::time::Instant::now();
     assert!(reverse_worker::trigger_reverse_action(
         &mut st,
         &mut ui_st,
@@ -35059,11 +35066,11 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
     ));
     assert!(ui_st.reverse_clip_job.is_some(), "Reverse job must spawn");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut t = 2.02;
     while ui_st.reverse_clip_job.is_some() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        t += 0.05;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t += 0.02;
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
@@ -35083,6 +35090,8 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         );
         out.textures_delta.clear();
     }
+    let rev_elapsed_ms = t_rev_start.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("[EXTREME REVERSE 3s E2E] completed in {rev_elapsed_ms:.1} ms");
     assert!(ui_st.reverse_clip_job.is_none(), "Reverse job must finish cleanly");
     assert!(st.timeline_clips[0].quick_tools.reversed, "clip must be marked reversed");
     assert_eq!(
@@ -35090,34 +35099,77 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         Some(reverse_worker::TOAST_REVERSE_COMPLETED)
     );
 
-    // Verify reversed .mp4 starts BLUE (original ended BLUE!) and live video+audio specs point to it!
-    let (rev_path, rev_in, rev_out) = reverse_worker::resolve_cached_reverse_media(
+    // Verify pure-Rust reversed WAV audio resolves cleanly AND native `TimelineVideoSlot` plays BLUE first!
+    let (rev_wav_path, rev_in, rev_out) = reverse_worker::resolve_cached_reverse_audio(
         &st.timeline_clips[0],
         &src_str,
         Some(&ui_st),
     )
-    .expect("cached reversed media must resolve");
+    .expect("cached pure-Rust reversed WAV audio must resolve");
     assert!((rev_in - 0.0).abs() < 1e-4 && (rev_out - 3.0).abs() < 1e-4);
-    let first_rev_frame =
-        media::decode_video_frame_at(&rev_path, 0.1, Some((80, 45))).expect("decode reversed frame 0");
-    let mid_off = (22 * 80 + 40) * 4;
-    let (r, _g, b) = (
-        first_rev_frame.rgba[mid_off],
-        first_rev_frame.rgba[mid_off + 1],
-        first_rev_frame.rgba[mid_off + 2],
-    );
     assert!(
-        b > 180 && r < 60,
-        "reversed video must start BLUE (original tail), got rgb=({r},{_g},{b})"
+        media::parse_wav_header(&rev_wav_path).is_some_and(|d| (d - 3.0).abs() < 0.15),
+        "reversed WAV must have valid RIFF/WAVE header matching 3.0s duration"
+    );
+
+    // Verify zero-crossing frequency at start of reversed WAV is ~880 Hz (original tail, NOT 440 Hz head!).
+    let wav_bytes = std::fs::read(&rev_wav_path).expect("read reversed wav");
+    let pcm_slice = &wav_bytes[44..wav_bytes.len().min(44 + 44_100 * 4 / 2)];
+    let mut prev_l = 0i16;
+    let mut pos_crossings = 0u32;
+    for frame in pcm_slice.chunks_exact(4) {
+        let l = i16::from_le_bytes([frame[0], frame[1]]);
+        if prev_l <= 0 && l > 0 {
+            pos_crossings += 1;
+        }
+        prev_l = l;
+    }
+    let est_hz = (pos_crossings as f64) * 2.0;
+    assert!(
+        (est_hz - 880.0).abs() < 80.0,
+        "reversed WAV head must be 880Hz (original tail), got {est_hz:.1}Hz"
     );
 
     let asset = st.media_by_id(vid).unwrap().clone();
     let vspec = playback::build_timeline_video_spec(&st.timeline_clips[0], &asset, (320, 180), &ui_st)
         .expect("video playback spec");
-    assert_eq!(vspec.path, rev_path.to_string_lossy());
+    assert_eq!(vspec.path, src_str, "zero-transcode reverse video uses original source directly");
+    assert!(vspec.reversed, "video playback spec must enable native reverse playback");
+
+    // Start a real `TimelineVideoSlot` with `reversed: true` and verify Frame #0 is BLUE (original tail)!
+    let mut rev_slot = media::TimelineVideoSlot::start(
+        vspec,
+        0.0,
+        0.0,
+        std::time::Instant::now(),
+        media::noop_notifier(),
+    );
+    let slot_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut first_slot_frame = None;
+    while std::time::Instant::now() < slot_deadline {
+        let (f_opt, ready) = rev_slot.poll_frame();
+        if let Some(f) = f_opt {
+            first_slot_frame = Some(f);
+            break;
+        }
+        if ready {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    rev_slot.stop_nonblocking();
+    let f0 = first_slot_frame.expect("native reversed TimelineVideoSlot must emit frame 0");
+    let mid_off = ((f0.height as usize / 2) * (f0.width as usize) + (f0.width as usize / 2)) * 4;
+    let (r, _g, b) = (f0.rgba[mid_off], f0.rgba[mid_off + 1], f0.rgba[mid_off + 2]);
+    assert!(
+        b > 180 && r < 60,
+        "native reversed TimelineVideoSlot frame 0 must be BLUE (original tail), got rgb=({r},{_g},{b})"
+    );
+
     let aspecs = playback::build_timeline_audio_specs_with_ui(&st, Some(&ui_st));
     assert_eq!(aspecs.len(), 1);
-    assert_eq!(aspecs[0].path, rev_path.to_string_lossy());
+    assert_eq!(aspecs[0].path, rev_wav_path.to_string_lossy());
 
     // 3. Freeze in the middle of the reversed clip (`t=1.0s` -> source = 2.0s = BLUE!)
     st.select_single_timeline_clip(cid);
@@ -35182,6 +35234,92 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         Some(reverse_worker::TOAST_REVERSE_CANCELED)
     );
 
-    let _ = std::fs::remove_file(&rev_path);
+    let _ = std::fs::remove_file(&rev_wav_path);
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn extreme_zero_transcode_reverse_real_54s_video_benchmark() {
+    let ref_mp4 = std::path::Path::new(
+        r"C:\Users\agung\.gemini\antigravity\brain\a9adde01-044e-44e7-80e4-3d6789d3c7cb\.user_uploaded\media_1798516207083_fa11290b.mp4",
+    );
+    if !ref_mp4.is_file() {
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("ExtremeRev54s", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let ref_str = ref_mp4.to_string_lossy().into_owned();
+    let (dur, w, h, fps) = media::parse_mp4_header(ref_mp4).expect("parse 54s mp4 header");
+    assert_eq!(media::mp4_has_audio_track(ref_mp4), Some(true));
+    let vid = st.add_imported_media(
+        ref_str.clone(),
+        "clip_54s.mp4".to_owned(),
+        MediaAssetKind::Video,
+        dur,
+        w,
+        h,
+        fps,
+        "13:00:00".to_owned(),
+    );
+    let cid = st.add_media_to_timeline(vid, 0.0, 1.0, "13:00:01".to_owned()).unwrap();
+    st.select_single_timeline_clip(cid);
+
+    let mut probe = st.timeline_clips[0].clone();
+    probe.quick_tools.reversed_source_range = Some((probe.trim_in_secs, probe.trim_out_secs));
+    let sig = probe.reverse_video_signature(&ref_str);
+    let wav_cache = reverse_worker::reverse_audio_cache_path(sig);
+    let _ = std::fs::remove_file(&wav_cache);
+
+    // 1. Cold uncached 53.6s 720x1280 video Reverse -> must complete in well under 0.6s!
+    let t0 = std::time::Instant::now();
+    assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 1.0));
+    let mut now = 1.02;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while ui_st.reverse_clip_job.is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        now += 0.02;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                time: Some(now),
+                ..Default::default()
+            },
+            |ui| {
+                reverse_worker::poll_and_show_reverse_modal(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)),
+                    &mut st,
+                    &mut ui_st,
+                    None,
+                    &mut ct,
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(ui_st.reverse_clip_job.is_none());
+    assert!(st.timeline_clips[0].quick_tools.reversed);
+    assert!(wav_cache.is_file());
+    eprintln!("[SUPER EXTREME REVERSE 53.6s COLD] {cold_ms:.1} ms");
+    assert!(
+        cold_ms < 800.0,
+        "53.6s cold zero-transcode reverse must finish well under 800ms, got {cold_ms:.1}ms"
+    );
+
+    // 2. Un-reverse + warm cached re-reverse -> < 5 ms instant!
+    assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 2.0));
+    assert!(!st.timeline_clips[0].quick_tools.reversed);
+    let t_warm = std::time::Instant::now();
+    assert!(reverse_worker::trigger_reverse_action(&mut st, &mut ui_st, ctx.clone(), 3.0));
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("[SUPER EXTREME REVERSE 53.6s CACHED] {warm_ms:.3} ms");
+    assert!(ui_st.reverse_clip_job.is_none(), "warm cache must commit instantaneously without modal");
+    assert!(st.timeline_clips[0].quick_tools.reversed);
+    assert!(warm_ms < 25.0, "cached re-reverse must be instant (<25ms), got {warm_ms:.3}ms");
+
+    let _ = std::fs::remove_file(&wav_cache);
 }

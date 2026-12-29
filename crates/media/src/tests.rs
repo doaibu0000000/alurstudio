@@ -292,4 +292,52 @@ fn seek_worker_multi_slot_coalesces_per_layer_without_dropping_siblings() {
     assert!(worker.poll_results().is_empty());
 }
 
+#[test]
+fn reverse_playback_windows_cover_source_backwards_cleanly_at_any_speed() {
+    let spec = TimelineVideoClipSpec {
+        clip_id: 1,
+        asset_id: 1,
+        path: "clip.mp4".to_owned(),
+        start_secs: 2.0,
+        end_secs: 8.0,
+        trim_in_secs: 1.0,
+        trim_out_secs: 7.0,
+        fps: 30.0,
+        target_w: 320,
+        target_h: 180,
+        frozen_frame_secs: None,
+        speed_rate: 1.0,
+        reversed: true,
+    };
+    let wins = compute_reverse_playback_windows(&spec, 2.0, 30.0);
+    assert_eq!(wins.len(), 4);
+    assert!((wins[0].tl_start - 2.0).abs() < 1e-6);
+    assert!((wins[0].tl_end - 2.45).abs() < 1e-6);
+    assert!((wins[0].src_start - 6.55).abs() < 1e-6);
+    assert!((wins[0].src_dur - 0.45).abs() < 1e-6);
+    // Strict continuity from tail (`7.0s`) down to head (`1.0s`).
+    for w in wins.windows(2) {
+        assert!((w[0].tl_end - w[1].tl_start).abs() < 1e-6);
+        assert!((w[0].src_start - (w[1].src_start + w[1].src_dur)).abs() < 1e-6);
+    }
+    let last = wins.last().unwrap();
+    assert!((last.tl_end - 8.0).abs() < 1e-6);
+    assert!((last.src_start - 1.0).abs() < 1e-6);
+
+    // Mid-clip start (`t = 5.0` -> source `4.0s` down to `1.0s`).
+    let mid_wins = compute_reverse_playback_windows(&spec, 5.0, 30.0);
+    assert!((mid_wins[0].tl_start - 5.0).abs() < 1e-6);
+    assert!((mid_wins[0].src_start + mid_wins[0].src_dur - 4.0).abs() < 1e-6);
+    assert!((mid_wins.last().unwrap().src_start - 1.0).abs() < 1e-6);
+
+    // 2.0x speed reverses twice the source span per timeline second.
+    let mut fast = spec.clone();
+    fast.end_secs = 5.0;
+    fast.speed_rate = 2.0;
+    let fast_wins = compute_reverse_playback_windows(&fast, 2.0, 30.0);
+    assert!((fast_wins[0].src_start + fast_wins[0].src_dur - 7.0).abs() < 1e-6);
+    assert!((fast_wins.last().unwrap().src_start - 1.0).abs() < 1e-6);
+}
+
+
 
