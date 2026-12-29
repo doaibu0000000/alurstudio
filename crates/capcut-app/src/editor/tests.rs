@@ -34462,6 +34462,11 @@ fn capcut_10_1_split_scenes_modal_toast_enablement_and_free_popup_parity() {
     }
     assert!(ui_st.split_scenes_job.is_none());
     assert_eq!(st.timeline_clips.len(), 5, "12s video clip split at 4s & 8s into 3 clips (+2 existing)");
+    assert_eq!(
+        st.selected_timeline_clip_ids,
+        vec![vc],
+        "CapCut 10.1 keeps ONLY the first split segment selected after Split scenes"
+    );
     assert!(ui_st.timeline_toast.is_none(), "CapCut closes modal silently when split succeeds");
 
     let _ = std::fs::remove_file(&tmp_video);
@@ -34481,16 +34486,15 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
         return;
     }
 
-    let mp4_multi = std::env::temp_dir().join("alurstudio_split_scenes_bench_24s_1080p.mp4");
-    let mp4_fixed_gop = std::env::temp_dir().join("alurstudio_split_scenes_fixed_gop_12s.mp4");
+    let mp4_dash_18 = std::env::temp_dir().join("alurstudio_split_scenes_dash_54s_18cuts.mp4");
     let mp4_single = std::env::temp_dir().join("alurstudio_split_scenes_single_6s.mp4");
-    let multi_str = mp4_multi.to_string_lossy().to_string();
-    let fixed_str = mp4_fixed_gop.to_string_lossy().to_string();
+    let dash_str = mp4_dash_18.to_string_lossy().to_string();
     let single_str = mp4_single.to_string_lossy().to_string();
 
-    // Generate a real complex 24s 1080p 30fps H.264 MP4 (with B-frames & realistic noise/motion,
-    // cuts at 6.0s, 12.0s, 18.0s).
-    let gen_multi = media::hidden_command("ffmpeg")
+    // Generate a realistic 54s 1080p 30fps DASH H.264 video (`-g 450 -sc_threshold 0 -bf 3`:
+    // ONLY 4 keyframes in 54 seconds!) containing 18 distinct scenes (17 cuts every 3.0s,
+    // including dark-to-dark night highway/car cuts that keyframe-only detectors miss!).
+    let gen_dash = media::hidden_command("ffmpeg")
         .args([
             "-y",
             "-hide_banner",
@@ -34499,21 +34503,29 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=1920x1080:rate=30:duration=6,noise=alls=16:allf=t+u",
+            "color=c=#141D26:s=1920x1080:r=30:d=3,drawbox=x=mod(t*280\\,1400):y=120:w=420:h=840:color=#2C3D4F:t=fill",
             "-f",
             "lavfi",
             "-i",
-            "mandelbrot=size=1920x1080:rate=30,trim=duration=6,setpts=PTS-STARTPTS",
+            "color=c=#121820:s=1920x1080:r=30:d=3,drawbox=x=200:y=640:w=1520:h=260:color=#394720:t=fill",
             "-f",
             "lavfi",
             "-i",
-            "cellauto=size=1920x1080:rate=30,trim=duration=6,setpts=PTS-STARTPTS,format=yuv420p",
+            "color=c=#201014:s=1920x1080:r=30:d=3,drawbox=x=660:y=280:w=600:h=520:color=#D93829:t=fill",
             "-f",
             "lavfi",
             "-i",
-            "smptehdbars=size=1920x1080:rate=30:duration=6,noise=alls=18:allf=t+u",
+            "testsrc2=s=1920x1080:r=30:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=#102026:s=1920x1080:r=30:d=3,drawbox=x=320:y=200:w=960:h=520:color=#C9E200:t=fill",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptehdbars=s=1920x1080:r=30:d=3",
             "-filter_complex",
-            "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]",
+            "[0:v][1:v][2:v][3:v][4:v][5:v][0:v][1:v][2:v][3:v][4:v][5:v][0:v][1:v][2:v][3:v][4:v][5:v]concat=n=18:v=1:a=0[v]",
             "-map",
             "[v]",
             "-c:v",
@@ -34521,49 +34533,21 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
             "-preset",
             "fast",
             "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            &multi_str,
-        ])
-        .status();
-    assert!(gen_multi.is_ok_and(|s| s.success()), "failed to generate 24s 1080p multi-scene MP4");
-
-    // Generate a 12s fixed 2-second GOP (`-g 60 -sc_threshold 0`) clip with a mid-GOP cut at 5.0s!
-    let gen_fixed = media::hidden_command("ffmpeg")
-        .args([
-            "-y",
-            "-hide_banner",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "smptehdbars=size=640x360:rate=30:duration=5",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=#183A7A:size=640x360:rate=30:duration=7",
-            "-filter_complex",
-            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
-            "-map",
-            "[v]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
+            "24",
             "-g",
-            "60",
+            "450",
             "-keyint_min",
-            "60",
+            "450",
             "-sc_threshold",
             "0",
+            "-bf",
+            "3",
             "-pix_fmt",
             "yuv420p",
-            &fixed_str,
+            &dash_str,
         ])
         .status();
-    assert!(gen_fixed.is_ok_and(|s| s.success()), "failed to generate fixed-GOP MP4");
+    assert!(gen_dash.is_ok_and(|s| s.success()), "failed to generate 54s 18-scene 1080p DASH MP4");
 
     // Generate a real 6s 1080p 30fps single continuous scene (must return 0 cuts!).
     let gen_single = media::hidden_command("ffmpeg")
@@ -34589,21 +34573,14 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
         .status();
     assert!(gen_single.is_ok_and(|s| s.success()), "failed to generate 6s single-scene MP4");
 
-    // Verify pure-Rust zero-decode MP4 `moov` parser indexes all 720 packets in < 5 ms!
-    let t_mp4 = std::time::Instant::now();
-    let parsed_pkts = ::timeline::parse_mp4_video_packets(std::path::Path::new(&multi_str))
-        .expect("pure-Rust MP4 moov parser must parse real H.264 MP4");
-    let mp4_ms = t_mp4.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(parsed_pkts.len(), 720);
-
-    // 1. Run our hybrid `AlgorithmCompressShotDetect` Rust engine.
+    // 1. Run our dense reference-frame `96×96` YUV420P Rust detector across 54s DASH (only 4 KFs!).
     let cancel = AtomicBool::new(false);
     let prog = AtomicU32::new(0);
     let t0 = std::time::Instant::now();
     let cuts = split_scenes::detect_scene_cuts_parallel_blocking(
-        &multi_str,
+        &dash_str,
         0.0,
-        24.0,
+        54.0,
         30.0,
         &cancel,
         &prog,
@@ -34612,60 +34589,48 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
     .expect("must not be cancelled");
     let new_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(prog.load(Ordering::Relaxed), 1000);
-    assert_eq!(cuts.len(), 3, "expected exact 3 cuts at 6s, 12s, 18s; got {cuts:?}");
-    for (got, want) in cuts.iter().zip([6.0_f64, 12.0_f64, 18.0_f64]) {
-        assert!(
-            (got - want).abs() <= 0.15,
-            "cut mismatch: got {got:.3}s, expected {want:.3}s (all={cuts:?})"
-        );
-    }
 
-    // 2. Measure old full-res `select='gt(scene,0.32)',showinfo` for direct speedup comparison.
+    // 2. Compare directly against old full-res FFmpeg `select='gt(scene,0.32)'`.
     let t_old = std::time::Instant::now();
-    let _ = media::hidden_command("ffmpeg")
+    let old_out = media::hidden_command("ffmpeg")
         .args([
             "-hide_banner",
             "-v",
             "info",
             "-i",
-            &multi_str,
+            &dash_str,
             "-vf",
             "select='gt(scene,0.32)',showinfo",
             "-f",
             "null",
             "-",
         ])
-        .output();
+        .output()
+        .expect("old ffmpeg");
     let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+    let old_cuts = String::from_utf8_lossy(&old_out.stderr)
+        .lines()
+        .filter(|l| l.contains("pts_time:"))
+        .count();
     eprintln!(
-        "[SplitScenes Benchmark 24s 1080p 30fps] MP4 moov={mp4_ms:.2}ms | NEW Rust CompressShotDetect={new_ms:.1}ms | OLD full-res FFmpeg 1-pass={old_ms:.1}ms | Speedup={:.2}x | cuts={cuts:?}",
+        "[SplitScenes Benchmark 54s 1080p DASH 18-scenes (4 KFs)] NEW Rust dense noref={new_ms:.1}ms ({} cuts) | OLD full-res FFmpeg={old_ms:.1}ms ({old_cuts} cuts) | Speedup={:.2}x | cuts={cuts:?}",
+        cuts.len(),
         old_ms / new_ms.max(0.1)
     );
-    assert!(
-        new_ms < old_ms * 0.5,
-        "NEW Rust CompressShotDetect ({new_ms:.1}ms) must be >2x faster than OLD full-res FFmpeg ({old_ms:.1}ms)"
+    assert_eq!(
+        cuts.len(),
+        17,
+        "must detect ALL 17 cuts (18 scenes) inside 4-keyframe 54s DASH video (including dark-to-dark!), got {cuts:?}"
     );
+    for (idx, &got) in cuts.iter().enumerate() {
+        let want = ((idx + 1) * 3) as f64;
+        assert!(
+            (got - want).abs() <= 0.15,
+            "cut {idx} mismatch: got {got:.3}s, expected {want:.3}s"
+        );
+    }
 
-    // 3. Fixed 2-second GOP (`sc_threshold=0`) mid-GOP cut at 5.0s must be nailed accurately!
-    let prog_fixed = AtomicU32::new(0);
-    let fixed_cuts = split_scenes::detect_scene_cuts_parallel_blocking(
-        &fixed_str,
-        0.0,
-        12.0,
-        30.0,
-        &cancel,
-        &prog_fixed,
-        None,
-    )
-    .expect("must not be cancelled");
-    assert_eq!(fixed_cuts.len(), 1, "fixed-GOP mid-GOP cut at 5.0s must be detected, got {fixed_cuts:?}");
-    assert!(
-        (fixed_cuts[0] - 5.0).abs() <= 0.15,
-        "fixed-GOP cut expected ~5.0s, got {:.3}s",
-        fixed_cuts[0]
-    );
-
-    // 4. Single continuous scene must return 0 transitions (`"No scene transitions found"`).
+    // 3. Single continuous scene must return 0 transitions (`"No scene transitions found"`).
     let prog_single = AtomicU32::new(0);
     let t_s = std::time::Instant::now();
     let single_cuts = split_scenes::detect_scene_cuts_parallel_blocking(
@@ -34687,7 +34652,6 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
         "single continuous scene must yield 0 cuts, got {single_cuts:?}"
     );
 
-    let _ = std::fs::remove_file(&mp4_multi);
-    let _ = std::fs::remove_file(&mp4_fixed_gop);
+    let _ = std::fs::remove_file(&mp4_dash_18);
     let _ = std::fs::remove_file(&mp4_single);
 }

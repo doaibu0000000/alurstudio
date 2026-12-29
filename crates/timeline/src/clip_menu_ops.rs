@@ -936,7 +936,6 @@ impl EditorWorkspaceState {
         let undo_idx = self.timeline_undo_stack.len().saturating_sub(1);
 
         let mut remaining_kf = clip.transform_keyframes.clone();
-        let mut created_ids = Vec::with_capacity(total_parts);
         let mut seg_ranges: Vec<(u64, f64, f64)> = Vec::with_capacity(total_parts);
         let mut cursor_start = clip.start_secs;
 
@@ -958,7 +957,6 @@ impl EditorWorkspaceState {
                 first.transform_keyframes = seg_kf;
                 first.meta.audio_basic.fade_in_secs = orig_fade_in.min(seg_tl_dur as f32);
                 first.meta.audio_basic.fade_out_secs = 0.0;
-                created_ids.push(clip.id);
                 seg_ranges.push((clip.id, seg_in, seg_out));
             } else {
                 let new_id = self.next_timeline_clip_id;
@@ -990,7 +988,6 @@ impl EditorWorkspaceState {
                         meta: seg_meta,
                     },
                 );
-                created_ids.push(new_id);
                 seg_ranges.push((new_id, seg_in, seg_out));
             }
             cursor_start += seg_tl_dur;
@@ -1037,7 +1034,9 @@ impl EditorWorkspaceState {
             self.marker_undo_stack.push((undo_idx, prev_markers));
         }
 
-        self.set_timeline_clip_selection(created_ids);
+        // Exact CapCut `10.1.0.4336` (`screen_1798514103357.mp4` 00:05.5..00:08.0):
+        // after splitting scenes, keep ONLY the first segment (`clip.id`) selected.
+        self.select_single_timeline_clip(clip.id);
         total_parts
     }
 
