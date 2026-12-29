@@ -1423,7 +1423,13 @@ pub(super) fn dispatch_editor_shortcuts(
     }
 
     // --- Optional bindable clip-menu shortcuts from CapCut 10.1 `SHORTCUT_CATALOG` ---
-    if pressed("tl_freeze") {
+    if pressed("tl_voiceover") {
+        if ui_state.voiceover_dialog.open {
+            ui_state.voiceover_dialog.close();
+        } else {
+            ui_state.voiceover_dialog.open_and_scan();
+        }
+    } else if pressed("tl_freeze") {
         let _ = super::reverse_worker::trigger_freeze_action(state, ui_state, now);
     } else if pressed("tl_reverse") {
         let _ = super::reverse_worker::trigger_reverse_action(
