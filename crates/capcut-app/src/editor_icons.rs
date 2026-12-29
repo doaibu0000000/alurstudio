@@ -155,7 +155,6 @@ pub struct EditorIconTextures {
     pub tl_mirror: TextureHandle,
     pub tl_rotate: TextureHandle,
     pub tl_video_expand: TextureHandle,
-    pub tl_ai_smart_edit: TextureHandle,
     pub tl_split_scenes: TextureHandle,
     pub tl_auto_removal: TextureHandle,
     pub tl_auto_removal_on: TextureHandle,
@@ -506,7 +505,6 @@ impl EditorIconTextures {
             tl_mirror: upload("ed_tl_mirror", 24.0, 24.0, 24, 24, OPS_TL_MIRROR),
             tl_rotate: upload("ed_tl_rotate", 24.0, 24.0, 24, 24, OPS_TL_ROTATE),
             tl_video_expand: upload("ed_tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
-            tl_ai_smart_edit: upload("ed_tl_ai_smart_edit", 24.0, 24.0, 24, 24, OPS_TL_AI_SMART_EDIT),
             tl_split_scenes: upload("ed_tl_split_scenes", 24.0, 24.0, 24, 24, OPS_TL_SPLIT_SCENES),
             tl_auto_removal: upload("ed_tl_auto_removal", 24.0, 24.0, 24, 24, OPS_TL_AUTO_REMOVAL),
             tl_auto_removal_on: upload("ed_tl_auto_removal_on", 24.0, 24.0, 24, 24, OPS_TL_AUTO_REMOVAL_ON),
@@ -1940,12 +1938,6 @@ const OPS_TL_VIDEO_EXPAND: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M8.326 16.255C8.326 15.796 8.698 15.424 9.158 15.424C9.617 15.424 9.989 15.796 9.989 16.255L9.989 17.919C9.989 18.378 9.617 18.75 9.158 18.75L5.832 18.75C5.372 18.75 5 18.378 5 17.919C5 17.459 5.372 17.087 5.832 17.087L8.326 17.087L8.326 16.255ZM8.326 13.181L8.326 10.518C8.326 10.059 8.699 9.686 9.158 9.686C9.617 9.686 9.989 10.059 9.989 10.518L9.989 13.181C9.989 13.64 9.617 14.012 9.158 14.012C8.698 14.012 8.326 13.64 8.326 13.181ZM8.326 7.495L8.326 6.663L5.832 6.663C5.372 6.663 5 6.291 5 5.832C5 5.372 5.372 5 5.832 5L9.158 5L9.243 5.004C9.662 5.047 9.989 5.401 9.989 5.832L9.989 7.495C9.989 7.954 9.617 8.326 9.158 8.326C8.698 8.326 8.326 7.954 8.326 7.495Z", color: rgba(0xFF, 0xFF, 0xFF, 0x4D) },
     DrawOp::FillNonZero { path: "M13.591 5L13.506 5.004C13.087 5.047 12.76 5.401 12.76 5.832L12.76 17.919C12.76 18.378 13.132 18.75 13.591 18.75L16.917 18.75C17.377 18.75 17.749 18.378 17.749 17.919C17.749 17.459 17.377 17.087 16.917 17.087L14.423 17.087L14.423 6.663L16.917 6.663C17.377 6.663 17.749 6.291 17.749 5.832C17.749 5.372 17.377 5 16.917 5L13.591 5Z", color: Color32::from_rgb(0xCA, 0xCA, 0xCA) },
     DrawOp::FillNonZero { path: "M18.75 9.139C18.819 8.954 19.08 8.954 19.148 9.139L19.46 9.982C19.718 10.68 20.269 11.23 20.967 11.488L21.811 11.801C21.995 11.869 21.995 12.131 21.811 12.199L20.967 12.512C20.269 12.77 19.718 13.32 19.46 14.018L19.148 14.861C19.08 15.046 18.819 15.046 18.75 14.861L18.438 14.018C18.179 13.32 17.629 12.77 16.932 12.512L16.088 12.199C15.903 12.131 15.903 11.869 16.088 11.801L16.932 11.488C17.629 11.23 18.179 10.68 18.438 9.982L18.75 9.139Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
-];
-
-// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/ai_smart_edit.svg` (viewBox `0 0 24 24`)
-const OPS_TL_AI_SMART_EDIT: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M6.883 5.5L7.09 6.059C7.473 7.094 8.289 7.91 9.324 8.293L9.883 8.5L8.998 8.828C8.17 9.134 7.517 9.787 7.21 10.615L6.883 11.5L6.676 10.941C6.293 9.906 5.477 9.09 4.442 8.707L3.883 8.5L4.768 8.172C5.596 7.866 6.249 7.213 6.555 6.385L6.883 5.5Z", width: 1.200, color: Color32::from_rgb(0xD4, 0xD4, 0xD4) },
-    DrawOp::FillEvenOdd { path: "M14.58 7.533C15.138 6.976 16.021 6.942 16.619 7.429L16.623 7.432L16.731 7.53L16.735 7.533L16.734 7.534L18.237 9.036L18.335 9.144L18.339 9.147C18.827 9.746 18.791 10.628 18.233 11.185L10.662 18.748L10.655 18.755L10.547 18.843L10.539 18.85L10.539 18.849C10.407 18.938 10.25 18.985 10.089 18.985L7.226 18.986L7.216 18.986L7.145 18.979L7.134 18.978L7.134 18.977C6.925 18.935 6.769 18.75 6.77 18.53L6.771 15.669C6.771 15.454 6.857 15.248 7.009 15.097L14.58 7.533ZM8.037 15.858L8.037 17.718L9.9 17.718L15.387 12.239L13.524 10.378L8.037 15.858ZM15.839 8.428C15.739 8.329 15.576 8.329 15.476 8.429L14.422 9.482L16.283 11.344L17.337 10.29L17.37 10.249C17.426 10.164 17.426 10.053 17.37 9.969L17.338 9.928L15.839 8.428Z", color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
 ];
 
 // CapCut 10.0 REA SVG: `qrc:/TimeLine/resources/ToolBar/marker_delete.svg` (viewBox `0 0 24 24`)
@@ -3831,7 +3823,6 @@ mod tests {
             ("tl_delete", 24.0, 24.0, 24, 24, OPS_TL_DELETE),
             ("tl_marker", 24.0, 24.0, 24, 24, OPS_TL_MARKER),
             ("tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
-            ("tl_ai_smart_edit", 24.0, 24.0, 24, 24, OPS_TL_AI_SMART_EDIT),
             ("tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             ("tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
             ("tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
