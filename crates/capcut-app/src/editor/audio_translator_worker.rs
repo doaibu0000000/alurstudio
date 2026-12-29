@@ -1402,6 +1402,7 @@ pub(super) fn start_audio_translator_for_selected_clips(
             let _ = state.commit_clip_audio_translator_applied(clip_id, source_idx, target_idx);
             ui_state.task_center_last_finished =
                 Some(("Audio translator".to_owned(), now_secs));
+            ui_state.task_center_last_finished_clip_id = Some(clip_id);
             ui_state.audio_translator_toast_until = Some(now_secs + 2.8);
             if state.is_playing && ui_state.timeline_playback.is_some() {
                 start_timeline_playback_engine(state, ui_state, ctx);
@@ -1527,6 +1528,7 @@ pub(super) fn poll_audio_translator(
                     );
                     ui_state.task_center_last_finished =
                         Some(("Audio translator".to_owned(), now_secs));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
                     ui_state.audio_translator_toast_until = Some(now_secs + 2.8);
                     any_ready = true;
                 }

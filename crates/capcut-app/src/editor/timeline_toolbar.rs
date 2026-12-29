@@ -1401,13 +1401,17 @@ pub(super) fn show_left_toolbar_hover_popup(
                         enh_state == ::timeline::UniformScaleCheckState::Checked;
 
                     let sel_ids_for_prog = state.selected_timeline_clip_ids_effective();
-                    let stab_progress_pct = sel_ids_for_prog
-                        .iter()
-                        .find_map(|cid| ui_state.stabilize_progress_pct.get(cid).copied());
+                    let stab_progress_info = sel_ids_for_prog.iter().find_map(|cid| {
+                        ui_state
+                            .stabilize_progress_pct
+                            .get(cid)
+                            .copied()
+                            .map(|pct| (pct, ui_state.stabilize_queued_clips.contains(cid)))
+                    });
                     let enh_progress_phase = sel_ids_for_prog
                         .iter()
                         .find_map(|cid| ui_state.enhance_quality_progress.get(cid).copied());
-                    if stab_progress_pct.is_some() || enh_progress_phase.is_some() {
+                    if stab_progress_info.is_some() || enh_progress_phase.is_some() {
                         ui.ctx()
                             .request_repaint_after(std::time::Duration::from_millis(50));
                     }
@@ -1513,7 +1517,7 @@ pub(super) fn show_left_toolbar_hover_popup(
                         uv,
                         vip_tint_stab,
                     );
-                    if let Some(pct) = stab_progress_pct {
+                    if let Some((pct, is_queued)) = stab_progress_info {
                         let prog_rect = Rect::from_min_size(
                             Pos2::new(
                                 (rect.max.x - 12.0 - 16.0).round(),
@@ -1524,7 +1528,11 @@ pub(super) fn show_left_toolbar_hover_popup(
                         paint_panel_task_progress_circle(
                             ui.painter(),
                             prog_rect,
-                            (pct / 100.0).clamp(0.0, 1.0),
+                            if is_queued {
+                                0.0
+                            } else {
+                                (pct / 100.0).clamp(0.0, 1.0)
+                            },
                         );
                         let prog_resp = ui.interact(
                             prog_rect,
@@ -1532,7 +1540,11 @@ pub(super) fn show_left_toolbar_hover_popup(
                             Sense::hover(),
                         );
                         if prog_resp.hovered() {
-                            let tip = ::timeline::format_stabilize_processing_summary(pct);
+                            let tip = if is_queued {
+                                "Waiting...".to_owned()
+                            } else {
+                                ::timeline::format_stabilize_processing_summary(pct)
+                            };
                             paint_instant_lv_tooltip(
                                 ui,
                                 Pos2::new(prog_rect.center().x, prog_rect.max.y),

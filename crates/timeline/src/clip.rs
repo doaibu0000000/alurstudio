@@ -1402,28 +1402,31 @@ impl TimelineClip {
     /// Returns CapCut 10.0 `MainTimeLineSegmentVideo.qml` header effect pill labels active on
     /// this clip (e.g. `"Enhance quality"`, `"Stabilize"`, `"Reduce image noise"`, `"Optical flow"`).
     /// Active per-clip quick-tool, `Video > Basic`, and `Effects` tab preset badge labels
-    /// rendered on the Timeline segment header.
+    /// rendered on the Timeline segment header (`MainTimeLineSegmentVideo.qml:835-880`).
     #[must_use]
     pub fn active_effect_badges(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let fx = &self.meta.basic_fx;
-        if self.quick_tools.stabilize {
-            out.push("Stabilize");
-        }
-        if self.quick_tools.enhance_quality {
-            out.push("Enhance quality");
-        }
         if self.quick_tools.reduce_image_noise {
             out.push("Reduce image noise");
         }
-        if self.quick_tools.optical_flow {
-            out.push("Optical flow");
+        if fx.eye_contact_enabled {
+            out.push("Eye contact");
         }
         if fx.remove_flickers_enabled {
             out.push("Remove flickers");
         }
+        if self.quick_tools.enhance_quality {
+            out.push("Enhance quality");
+        }
+        if self.quick_tools.optical_flow {
+            out.push("Optical flow");
+        }
         if fx.motion_blur_enabled {
             out.push("Motion blur");
+        }
+        if self.quick_tools.stabilize {
+            out.push("Stabilize");
         }
         if fx.camera_tracking_enabled && fx.camera_tracking_applied {
             out.push("Camera tracking");
@@ -1436,9 +1439,6 @@ impl TimelineClip {
         }
         if fx.relight_enabled && fx.relight_preset_idx > 0 {
             out.push("Relight");
-        }
-        if fx.eye_contact_enabled {
-            out.push("Eye contact");
         }
         if fx.ai_remove_enabled && fx.ai_remove_applied {
             out.push("AI remove");

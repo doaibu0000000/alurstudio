@@ -294,6 +294,7 @@ pub(super) fn sync_and_poll_isolate_voice(
                     ui_state.isolate_voice_progress.remove(&clip_id);
                     ui_state.task_center_last_finished =
                         Some(("Isolate voice".to_owned(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
                     any_ready = true;
                 }
             }

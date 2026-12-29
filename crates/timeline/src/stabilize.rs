@@ -369,6 +369,22 @@ pub fn format_stabilize_processing_summary(pct: f32) -> String {
     format!("Processing {clamped:.1}%")
 }
 
+/// Formats CapCut `10.1.0.4336` Timeline clip `algorithmInfo` pill while Stabilize is active:
+/// `"Waiting to apply Stabilize..."` (`pc_queue_wait_to_be_process`) while queued behind another
+/// feature on the same clip, or `"Applying Stabilize... 50.3%"` (`pc_queue_processing_percentage`).
+#[must_use]
+pub fn format_stabilize_timeline_pill(pct: f32, waiting: bool) -> String {
+    if waiting {
+        return "Waiting to apply Stabilize...".to_owned();
+    }
+    let clamped = if pct.is_finite() {
+        pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    format!("Applying Stabilize... {clamped:.1}%")
+}
+
 /// Formats CapCut 10.0 `TaskCenterComboBox.qml` Player header text
 /// (`"Applying 1 feature..."` / `"Applying N features..."` / `"Stabilize applied"`).
 #[must_use]
@@ -462,6 +478,14 @@ Frame 4 (List 4 [(LM 6 -3 200 200 16 0.60 0.01),(LM 6 -3 800 200 16 0.55 0.02),(
         assert_eq!(format_stabilize_processing_summary(100.0), "Processing 100.0%");
         assert_eq!(format_stabilize_processing_summary(-4.0), "Processing 0.0%");
         assert_eq!(format_stabilize_processing_summary(142.0), "Processing 100.0%");
+        assert_eq!(
+            format_stabilize_timeline_pill(0.0, true),
+            "Waiting to apply Stabilize..."
+        );
+        assert_eq!(
+            format_stabilize_timeline_pill(50.3, false),
+            "Applying Stabilize... 50.3%"
+        );
 
         assert_eq!(format_task_center_header(1, None), "Applying 1 feature...");
         assert_eq!(format_task_center_header(2, Some("Stabilize")), "Applying 2 features...");
