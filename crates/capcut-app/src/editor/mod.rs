@@ -79,6 +79,7 @@ mod onnx_rvm;
 mod playback;
 mod player;
 mod preset_style_thumbs;
+mod split_scenes;
 mod sticker_raster;
 mod stickers_panel_ui;
 mod template_thumbs;
@@ -519,6 +520,8 @@ pub struct EditorUiState {
     pub export_dialog: crate::export_dialog::ExportDialogState,
     /// Active background `Auto captions` / `Auto lyrics` recognition job (`Generating captions...`).
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
+    /// Active background multi-core `Split scenes` job (`Splitting scenes... XX%`).
+    split_scenes_job: Option<split_scenes::SplitScenesJob>,
     /// Speculative background pre-recognition manager warmed while `Auto captions` panel is open.
     auto_caption_pre_recognizer: auto_captions_engine::AutoCaptionPreRecognizer,
     /// Cached GPU texture for the 50 fps AlurStudio loading animation (`LVLoadingDialog.qml`).
@@ -1819,6 +1822,7 @@ pub fn show_editor_workspace(
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
         || ui_state.auto_caption_job.is_some()
+        || ui_state.split_scenes_job.is_some()
         || ui_state.editing_caption_clip.is_some()
         || ui_state.screen_recorder.is_active()
         || ui_state.font_picker.open
@@ -2565,6 +2569,7 @@ pub fn show_editor_workspace(
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
     captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
+    split_scenes::poll_and_show_split_scenes_modal(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     poll_timeline_context_async(ui, state, ui_state);
     poll_video_basic_async(ui, state, ui_state);

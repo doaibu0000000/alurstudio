@@ -29,8 +29,8 @@ use super::timeline_context_modals::{
 use super::timeline_context_workers::{
     clear_prerender_cache_dir, ensure_clip_presets_loaded, ensure_tl_ctx_async_sender,
     launch_transcript_for_selected_clips, spawn_audio_video_sync_worker,
-    spawn_clip_split_scenes_worker, spawn_prerender_range_worker,
-    spawn_replace_clip_picker_worker, AiExtendMethod, GenerateAudioKind,
+    spawn_prerender_range_worker, spawn_replace_clip_picker_worker, AiExtendMethod,
+    GenerateAudioKind,
 };
 use super::*;
 
@@ -1948,19 +1948,14 @@ fn dispatch_top_level_action(
             };
         }
         TimelineClipMenuItem::SplitScenes => {
-            if let Some(c) = lead_clip
-                && let Some(asset) = state.media_by_id(c.media_id).cloned()
-            {
-                let tx = ensure_tl_ctx_async_sender(ui_state);
-                spawn_clip_split_scenes_worker(
+            if let Some(c) = lead_clip {
+                let _ = split_scenes::start_timeline_clip_split_scenes(
+                    state,
+                    ui_state,
                     c.id,
-                    asset.path,
-                    c.trim_in_secs,
-                    c.duration_secs(),
-                    tx,
                     ctx.clone(),
+                    now,
                 );
-                ui_state.show_timeline_toast("Detecting scenes...", now);
             }
         }
         TimelineClipMenuItem::Transcript => {

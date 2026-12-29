@@ -306,9 +306,8 @@ pub(super) fn show_left_toolbar_hover_popup(
         | TimelineLeftItem::EnhanceVoice
         | TimelineLeftItem::ReduceNoise
         | TimelineLeftItem::EnhanceQuality => (240.0, 88.0),
-        TimelineLeftItem::AiExtend | TimelineLeftItem::AiEdit | TimelineLeftItem::SplitScenes => {
-            (240.0, 74.0)
-        }
+        TimelineLeftItem::AiExtend | TimelineLeftItem::AiEdit => (240.0, 74.0),
+        TimelineLeftItem::SplitScenes => (210.0, 72.0),
         _ => return,
     };
 
@@ -1107,24 +1106,67 @@ pub(super) fn show_left_toolbar_hover_popup(
                         );
                     }
                 }
-                TimelineLeftItem::AiExtend
-                | TimelineLeftItem::AiEdit
-                | TimelineLeftItem::SplitScenes => {
+                TimelineLeftItem::SplitScenes => {
+                    // Exact CapCut `10.1.0.4336` `MainTimeLineToolBarPopup.qml` `defaultPopup`
+                    // (`tb_9823fb7.qml:1278-1343`): `12px` margins, `11px SemiBold` `"Split scenes"`
+                    // (`height: 14`) + `4px` gap + `Free` badge (`VipFeatureIcon`), `2px` gap +
+                    // `11px Regular` `rgba(255,255,255,0.5)` description (`width: 185`, `lineHeight: 16`).
+                    let title = "Split scenes";
+                    let title_pos = Pos2::new(rect.min.x + 12.0, rect.min.y + 19.0);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        title_pos,
+                        title,
+                        11.0,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
+                    let title_w = cleartype_text.measure_width(
+                        ui,
+                        title,
+                        11.0,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
+                    paint_free_badge_pill(
+                        ui,
+                        Pos2::new((title_pos.x + title_w + 4.0).round(), title_pos.y),
+                        true,
+                        cleartype_text,
+                    );
+                    let desc_col = Color32::from_rgb(0x98, 0x98, 0x98);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 12.0, rect.min.y + 36.0),
+                        "Automatically split your video",
+                        11.0,
+                        CtWeight::Regular,
+                        desc_col,
+                        bg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 12.0, rect.min.y + 52.0),
+                        "into multiple clips",
+                        11.0,
+                        CtWeight::Regular,
+                        desc_col,
+                        bg,
+                    );
+                }
+                TimelineLeftItem::AiExtend | TimelineLeftItem::AiEdit => {
                     let (title, l1, l2) = match item {
                         TimelineLeftItem::AiExtend => (
                             "AI extend",
                             "Drag to extend your clip from",
                             "either end.",
                         ),
-                        TimelineLeftItem::AiEdit => (
+                        _ => (
                             "AI edit",
                             "Describe what to add, remove, or",
                             "change in your images or videos.",
-                        ),
-                        _ => (
-                            "Split scenes",
-                            "Automatically split your video",
-                            "into multiple clips",
                         ),
                     };
                     cleartype_text.paint_left_center_w(

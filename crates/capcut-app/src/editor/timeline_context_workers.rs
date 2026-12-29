@@ -27,11 +27,6 @@ use super::*;
 
 /// Background async results delivered back to the UI thread for Timeline clip context actions.
 pub enum TimelineContextAsyncResult {
-    /// FFmpeg `select='gt(scene,...)'` completed for a Timeline clip (`Split scenes`).
-    ClipScenesDetected {
-        clip_id: u64,
-        cut_source_secs: Vec<f64>,
-    },
     /// PCM cross-correlation alignment finished (`Sync video and audio`).
     AudioSyncFinished {
         target_clip_id: u64,
@@ -228,75 +223,6 @@ pub(super) fn clear_prerender_cache_dir() -> (usize, u64) {
         }
     }
     (files, bytes)
-}
-
-/// Builds FFmpeg arguments for scoped scene-change detection on `[trim_in..trim_out]`.
-#[must_use]
-pub(super) fn build_scene_detect_ffmpeg_args(
-    path: &str,
-    trim_in_secs: f64,
-    duration_secs: f64,
-    threshold: f32,
-) -> Vec<String> {
-    vec![
-        "-hide_banner".to_owned(),
-        "-ss".to_owned(),
-        format!("{:.3}", trim_in_secs.max(0.0)),
-        "-t".to_owned(),
-        format!("{:.3}", duration_secs.max(0.2)),
-        "-i".to_owned(),
-        path.to_owned(),
-        "-vf".to_owned(),
-        format!("select='gt(scene,{threshold:.2})',showinfo"),
-        "-f".to_owned(),
-        "null".to_owned(),
-        "-".to_owned(),
-    ]
-}
-
-/// Spawns real FFmpeg scene-change detection for a specific Timeline clip (`Split scenes [Free]`).
-pub(super) fn spawn_clip_split_scenes_worker(
-    clip_id: u64,
-    path: String,
-    trim_in_secs: f64,
-    duration_secs: f64,
-    tx: mpsc::Sender<TimelineContextAsyncResult>,
-    ctx: egui::Context,
-) {
-    std::thread::spawn(move || {
-        let mut cuts = Vec::new();
-        // Try primary threshold 0.32; if no cuts found on subtle edits, fall back once to 0.22.
-        for thresh in [0.32_f32, 0.22_f32] {
-            let args = build_scene_detect_ffmpeg_args(&path, trim_in_secs, duration_secs, thresh);
-            if let Ok(out) = hidden_command("ffmpeg").args(&args).output() {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                for line in stderr.lines() {
-                    if let Some(idx) = line.find("pts_time:") {
-                        let rest = &line[idx + "pts_time:".len()..];
-                        let num: String = rest
-                            .chars()
-                            .take_while(|c| c.is_ascii_digit() || *c == '.')
-                            .collect();
-                        if let Ok(t) = num.parse::<f64>()
-                            && t.is_finite()
-                            && t > 0.15
-                            && t < duration_secs - 0.15
-                        {
-                            cuts.push(trim_in_secs + t);
-                        }
-                    }
-                }
-            }
-            if !cuts.is_empty() {
-                break;
-            }
-        }
-        let _ = tx.send(TimelineContextAsyncResult::ClipScenesDetected {
-            clip_id,
-            cut_source_secs: cuts,
-        });
-        ctx.request_repaint();
-    });
 }
 
 /// Extracts a 100 Hz RMS amplitude envelope from `[trim_in..trim_in+dur]` of `path` via FFmpeg
@@ -843,19 +769,6 @@ pub(super) fn poll_timeline_context_async(
     let now = ui.input(|i| i.time);
     for res in results {
         match res {
-            TimelineContextAsyncResult::ClipScenesDetected {
-                clip_id,
-                cut_source_secs,
-            } => {
-                let parts = state.split_timeline_clip_at_source_times(clip_id, &cut_source_secs);
-                if parts > 1 {
-                    state.auto_saved_time = Some(media_import::local_time_hms());
-                    ui_state.reset_player_cache();
-                    ui_state.show_timeline_toast(format!("Split into {parts} scenes"), now);
-                } else {
-                    ui_state.show_timeline_toast("No scene changes detected in this clip", now);
-                }
-            }
             TimelineContextAsyncResult::AudioSyncFinished {
                 target_clip_id,
                 new_start_secs,

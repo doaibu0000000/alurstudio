@@ -185,6 +185,8 @@ pub(super) fn show_timeline_panel(
         .selected_timeline_clip()
         .filter(|c| !state.is_track_locked(c.track_index));
     let has_sel_clip = sel_clip_unlocked.is_some();
+    let can_split_scenes = sel_clip_unlocked
+        .is_some_and(|c| split_scenes::can_split_scenes_for_timeline_clip(state, c.id));
     let has_sel_caption = !state.caption_track_locked && state.has_selected_caption_clips();
     let sel_qt = sel_clip_unlocked.map(|c| c.quick_tools).unwrap_or_default();
     let can_undo = !state.timeline_undo_stack.is_empty();
@@ -252,7 +254,7 @@ pub(super) fn show_timeline_panel(
                     (&editor_icons.tl_ai_smart_edit, false, true, "AI edit")
                 }
                 TimelineLeftItem::SplitScenes => {
-                    (&editor_icons.tl_split_scenes, false, has_sel_clip, "Split scenes")
+                    (&editor_icons.tl_split_scenes, false, can_split_scenes, "Split scenes")
                 }
                 TimelineLeftItem::RemoveBackground => (
                     if sel_qt.auto_removal {
@@ -541,29 +543,14 @@ pub(super) fn show_timeline_panel(
                 }
             }
             TimelineLeftItem::SplitScenes => {
-                if let Some(c) = state.selected_timeline_clip().cloned()
-                    && let Some(a) = state.media_by_id(c.media_id).cloned()
-                    && a.kind == MediaAssetKind::Video
-                    && std::path::Path::new(&a.path).is_file()
-                {
-                    let tx = ensure_tl_ctx_async_sender(ui_state);
-                    spawn_clip_split_scenes_worker(
+                if let Some(c) = state.selected_timeline_clip() {
+                    let _ = split_scenes::start_timeline_clip_split_scenes(
+                        state,
+                        ui_state,
                         c.id,
-                        a.path,
-                        c.trim_in_secs,
-                        c.duration_secs(),
-                        tx,
                         ui.ctx().clone(),
+                        now,
                     );
-                    ui_state.show_toast("Detecting scenes...", now);
-                } else {
-                    let parts = state.split_scenes_selected_clip();
-                    if parts > 1 {
-                        cache_dirty = true;
-                        ui_state.show_toast(format!("Split into {parts} scenes"), now);
-                    } else {
-                        ui_state.show_toast("Clip is too short to split scenes", now);
-                    }
                 }
             }
             TimelineLeftItem::RemoveBackground => {
