@@ -253,14 +253,17 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
         if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&clip.id) {
             flag.store(true, Ordering::Relaxed);
         }
+        ui_state.stabilize_queued_clips.remove(&clip.id);
         ui_state.stabilize_progress_pct.remove(&clip.id);
         return;
     }
 
     let motion_sig = clip.stabilize_motion_signature(&asset.path);
     if ui_state.stabilize_trajectories.contains_key(&motion_sig) {
+        ui_state.stabilize_queued_clips.remove(&clip.id);
         ui_state.stabilize_progress_pct.remove(&clip.id);
         ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
         ui_state.timeline_still_key = None;
         ui_state.timeline_seek_dirty = true;
         return;
@@ -273,17 +276,32 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
     {
         let traj = StabilizeTrajectory::from_vidstab_ascii_trf(&raw, asset.width, asset.height, asset.fps);
         ui_state.stabilize_trajectories.insert(motion_sig, traj);
+        ui_state.stabilize_queued_clips.remove(&clip.id);
         ui_state.stabilize_progress_pct.remove(&clip.id);
         ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
         ui_state.timeline_still_key = None;
         ui_state.timeline_seek_dirty = true;
         return;
     }
 
     if ui_state.stabilize_in_flight.contains(&motion_sig) {
+        ui_state.stabilize_queued_clips.remove(&clip.id);
         ui_state.stabilize_progress_pct.entry(clip.id).or_insert(0.0);
         return;
     }
+
+    // CapCut `10.1.0.4336` per-clip mission queue: when `Enhance quality` is already running on
+    // this clip (e.g. clicking `HD`), keep `Stabilize` queued at `0%` (`Waiting...`) until
+    // `Enhance quality` finishes, then dequeue and run `Stabilize` immediately.
+    if ui_state.enhance_quality_progress.contains_key(&clip.id)
+        && !ui_state.enhance_quality_queued_clips.contains(&clip.id)
+    {
+        ui_state.stabilize_queued_clips.insert(clip.id);
+        ui_state.stabilize_progress_pct.insert(clip.id, 0.0);
+        return;
+    }
+    ui_state.stabilize_queued_clips.remove(&clip.id);
 
     let cancel = Arc::new(AtomicBool::new(false));
     ui_state.stabilize_in_flight.insert(motion_sig);
@@ -413,16 +431,61 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
     });
 }
 
+/// Dequeues the next waiting visual feature (`Stabilize` or `Enhance quality`) on `clip_id`
+/// once the currently running feature on that clip completes, fails, or is canceled.
+pub(super) fn dequeue_pending_clip_visual_tasks(
+    clip_id: u64,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+) {
+    if ui_state.stabilize_queued_clips.contains(&clip_id)
+        && !ui_state.enhance_quality_progress.contains_key(&clip_id)
+    {
+        ui_state.stabilize_queued_clips.remove(&clip_id);
+        if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == clip_id).cloned()
+            && clip.quick_tools.stabilize
+            && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+        {
+            trigger_stabilize_analysis_for_clip(&clip, &asset, ui_state, ctx, now);
+        } else {
+            ui_state.stabilize_progress_pct.remove(&clip_id);
+        }
+        return;
+    }
+    if ui_state.enhance_quality_queued_clips.contains(&clip_id)
+        && !ui_state.stabilize_progress_pct.contains_key(&clip_id)
+    {
+        ui_state.enhance_quality_queued_clips.remove(&clip_id);
+        if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == clip_id).cloned()
+            && clip.quick_tools.enhance_quality
+            && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+        {
+            let is_photo = asset.kind == MediaAssetKind::Photo;
+            if is_enhance_quality_only_clip(&clip, is_photo) {
+                trigger_enhance_quality_for_clip(&clip, &asset, ui_state, ctx, now);
+            } else {
+                trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+            }
+        } else {
+            ui_state.enhance_quality_progress.remove(&clip_id);
+        }
+    }
+}
+
 /// Cancels an active `Stabilize` job for `clip_id` (e.g. via TaskCenter `[×]` or unchecking).
 pub(super) fn cancel_stabilize_for_clip(
     clip_id: u64,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
     now: f64,
 ) {
     if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&clip_id) {
         flag.store(true, Ordering::Relaxed);
     }
+    ui_state.stabilize_queued_clips.remove(&clip_id);
     ui_state.stabilize_progress_pct.remove(&clip_id);
     if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == clip_id).cloned()
         && let Some(asset) = state.media_by_id(clip.media_id)
@@ -437,6 +500,7 @@ pub(super) fn cancel_stabilize_for_clip(
     ui_state.timeline_still_key = None;
     ui_state.timeline_seek_dirty = true;
     ui_state.show_timeline_toast("Video stabilization canceled", now);
+    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ctx, now);
 }
 
 /// Resolves the per-level cached enhanced media path for `eq_sig`.
@@ -489,6 +553,7 @@ pub(super) fn trigger_enhance_quality_for_clip(
         .retain(|(cid, _)| *cid != clip.id);
 
     if !clip.quick_tools.enhance_quality || !Path::new(&asset.path).is_file() {
+        ui_state.enhance_quality_queued_clips.remove(&clip.id);
         ui_state.enhance_quality_progress.remove(&clip.id);
         return;
     }
@@ -518,15 +583,30 @@ pub(super) fn trigger_enhance_quality_for_clip(
                 load_processed_photo_texture(ctx, ui_state, clip.id, sig, &cached);
             }
         }
+        ui_state.enhance_quality_queued_clips.remove(&clip.id);
         ui_state.enhance_quality_progress.remove(&clip.id);
         ui_state.timeline_clip_still_keys.remove(&clip.id);
         ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
         ui_state.timeline_still_key = None;
         ui_state.timeline_seek_dirty = true;
         ui_state.task_center_last_finished = Some((ENHANCE_QUALITY_TASK_LABEL.to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
         ui_state.show_timeline_toast(ENHANCE_QUALITY_APPLIED_TOAST, now);
         return;
     }
+
+    // If `Stabilize` is already actively running on this clip, queue `Enhance quality` in
+    // `Waiting` (`0%` ring) until `Stabilize` finishes, matching CapCut's per-clip queue.
+    if ui_state.stabilize_progress_pct.contains_key(&clip.id)
+        && !ui_state.stabilize_queued_clips.contains(&clip.id)
+    {
+        ui_state.enhance_quality_queued_clips.insert(clip.id);
+        ui_state
+            .enhance_quality_progress
+            .insert(clip.id, EnhanceQualityPhase::Waiting);
+        return;
+    }
+    ui_state.enhance_quality_queued_clips.remove(&clip.id);
 
     let cancel = Arc::new(AtomicBool::new(false));
     ui_state.enhance_quality_in_flight.insert((clip.id, eq_sig));
@@ -798,11 +878,13 @@ pub(super) fn cancel_enhance_quality_for_clip(
     clip_id: u64,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
     now: f64,
 ) {
     if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&clip_id) {
         flag.store(true, Ordering::Relaxed);
     }
+    ui_state.enhance_quality_queued_clips.remove(&clip_id);
     ui_state.enhance_quality_progress.remove(&clip_id);
     ui_state
         .enhance_quality_in_flight
@@ -814,6 +896,7 @@ pub(super) fn cancel_enhance_quality_for_clip(
     ui_state.timeline_still_key = None;
     ui_state.timeline_seek_dirty = true;
     ui_state.show_timeline_toast(ENHANCE_QUALITY_CANCELED_TOAST, now);
+    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ctx, now);
 }
 
 /// Triggers CapCut `10.0.0.4298` `Video > Remove BG > Auto removal` background neural matting
@@ -866,6 +949,7 @@ pub(super) fn trigger_auto_removal_for_clip(
         ui_state.timeline_still_key = None;
         ui_state.timeline_seek_dirty = true;
         ui_state.task_center_last_finished = Some((AUTO_REMOVAL_TASK_LABEL.to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
         ui_state.show_timeline_toast(AUTO_REMOVAL_COMPLETED_TOAST, now);
         return;
     }
@@ -1041,6 +1125,7 @@ pub(super) fn trigger_custom_removal_for_clip(
             ui_state.custom_removal_progress.remove(&clip.id);
             ui_state.custom_removal_alpha_textures.remove(&clip.id);
             ui_state.task_center_last_finished = Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
             ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
             return;
         }
@@ -1065,6 +1150,7 @@ pub(super) fn trigger_custom_removal_for_clip(
         ui_state.custom_removal_progress.remove(&clip.id);
         ui_state.custom_removal_alpha_textures.remove(&clip.id);
         ui_state.task_center_last_finished = Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+        ui_state.task_center_last_finished_clip_id = Some(clip.id);
         ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
         return;
     }
@@ -2013,9 +2099,11 @@ pub(super) fn handle_video_basic_action(
                         if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&cid) {
                             flag.store(true, Ordering::Relaxed);
                         }
+                        ui_state.stabilize_queued_clips.remove(&cid);
                         ui_state.stabilize_progress_pct.remove(&cid);
                         let msig = clip.stabilize_motion_signature(&asset.path);
                         ui_state.stabilize_in_flight.remove(&msig);
+                        dequeue_pending_clip_visual_tasks(cid, state, ui_state, ctx, now);
                     }
                     // Refresh combined heavy cache only when another combined-pipeline effect is active.
                     let is_photo = asset.kind == MediaAssetKind::Photo;
@@ -2084,10 +2172,12 @@ pub(super) fn handle_video_basic_action(
                         if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&cid) {
                             flag.store(true, Ordering::Relaxed);
                         }
+                        ui_state.enhance_quality_queued_clips.remove(&cid);
                         ui_state.enhance_quality_progress.remove(&cid);
                         ui_state
                             .enhance_quality_in_flight
                             .retain(|(c, _)| *c != cid);
+                        dequeue_pending_clip_visual_tasks(cid, state, ui_state, ctx, now);
                         if has_other_combined_video_fx(&clip, is_photo)
                             && build_video_fx_ffmpeg_plan(&clip, asset.width, asset.height, is_photo)
                                 .is_some()
@@ -2450,6 +2540,7 @@ pub(super) fn poll_video_basic_async(
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
                 ui_state.task_center_last_finished = Some((label.clone(), now));
+                ui_state.task_center_last_finished_clip_id = Some(clip_id);
                 ui_state.show_toast(format!("{label} applied"), now);
             }
             VideoFxAsyncEvent::ProcessedClipFailed {
@@ -2467,6 +2558,7 @@ pub(super) fn poll_video_basic_async(
                     .get(&clip_id)
                     .is_some_and(|f| f.load(Ordering::Relaxed));
                 if !cancelled {
+                    ui_state.stabilize_queued_clips.remove(&clip_id);
                     ui_state.stabilize_progress_pct.insert(clip_id, pct);
                 }
             }
@@ -2476,14 +2568,17 @@ pub(super) fn poll_video_basic_async(
                 trajectory,
             } => {
                 ui_state.stabilize_in_flight.remove(&motion_sig);
+                ui_state.stabilize_queued_clips.remove(&clip_id);
                 ui_state.stabilize_progress_pct.remove(&clip_id);
                 ui_state.stabilize_cancel_flags.remove(&clip_id);
                 ui_state.stabilize_trajectories.insert(motion_sig, trajectory);
                 ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+                ui_state.task_center_last_finished_clip_id = Some(clip_id);
                 ui_state.timeline_clip_still_keys.remove(&clip_id);
                 ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
                 ui_state.timeline_still_key = None;
                 ui_state.timeline_seek_dirty = true;
+                dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
                 if state.is_playing {
                     start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
@@ -2494,8 +2589,10 @@ pub(super) fn poll_video_basic_async(
                 message,
             } => {
                 ui_state.stabilize_in_flight.remove(&motion_sig);
+                ui_state.stabilize_queued_clips.remove(&clip_id);
                 ui_state.stabilize_progress_pct.remove(&clip_id);
                 ui_state.stabilize_cancel_flags.remove(&clip_id);
+                dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
                 if !message.is_empty() {
                     ui_state.show_timeline_toast(message, now);
                 }
@@ -2510,6 +2607,7 @@ pub(super) fn poll_video_basic_async(
                     .get(&clip_id)
                     .is_some_and(|f| f.load(Ordering::Relaxed));
                 if !cancelled && ui_state.enhance_quality_in_flight.contains(&(clip_id, eq_sig)) {
+                    ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.insert(clip_id, phase);
                 }
             }
@@ -2536,15 +2634,18 @@ pub(super) fn poll_video_basic_async(
                     }
                 }
                 if was_active {
+                    ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.remove(&clip_id);
                     ui_state.enhance_quality_cancel_flags.remove(&clip_id);
                     ui_state.task_center_last_finished =
                         Some((ENHANCE_QUALITY_TASK_LABEL.to_owned(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
                     ui_state.show_timeline_toast(ENHANCE_QUALITY_APPLIED_TOAST, now);
                     ui_state.timeline_clip_still_keys.remove(&clip_id);
                     ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
                     ui_state.timeline_still_key = None;
                     ui_state.timeline_seek_dirty = true;
+                    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
                     if state.is_playing {
                         start_timeline_playback_engine(state, ui_state, ui.ctx());
                     }
@@ -2557,8 +2658,10 @@ pub(super) fn poll_video_basic_async(
             } => {
                 let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
                 if was_active {
+                    ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.remove(&clip_id);
                     ui_state.enhance_quality_cancel_flags.remove(&clip_id);
+                    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
                     if !message.is_empty() {
                         ui_state.show_timeline_toast(message, now);
                     }
@@ -2600,6 +2703,7 @@ pub(super) fn poll_video_basic_async(
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
                     ui_state.task_center_last_finished =
                         Some((AUTO_REMOVAL_TASK_LABEL.to_owned(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
                     ui_state.show_timeline_toast(AUTO_REMOVAL_COMPLETED_TOAST, now);
                     ui_state.timeline_clip_still_keys.remove(&clip_id);
                     ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
@@ -2681,6 +2785,7 @@ pub(super) fn poll_video_basic_async(
                     }
                     ui_state.task_center_last_finished =
                         Some((CUSTOM_REMOVAL_TASK_LABEL.to_owned(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
                     ui_state.show_timeline_toast(CUSTOM_REMOVAL_COMPLETED_TOAST, now);
                 }
             }

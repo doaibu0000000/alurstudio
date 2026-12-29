@@ -35987,3 +35987,122 @@ fn capcut_10_1_enhance_visuals_popup_geometry_combos_progress_and_multi_feature_
     assert!(!photo_clip.quick_tools.stabilize);
     assert!(!photo_clip.quick_tools.enhance_quality);
 }
+
+#[test]
+fn capcut_10_1_taskcenter_sequential_queue_and_clip_badges_match_rea() {
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("TaskCenterSeqRea", "C:/Drafts");
+    // Use a real temp file so `Path::new(&asset.path).is_file()` returns true for queue checks.
+    let tmp_media = std::env::temp_dir().join("alurstudio_test_tc_seq_clip.mp4");
+    std::fs::write(&tmp_media, b"stub").expect("write stub media");
+    let media_id = st.add_imported_media(
+        tmp_media.to_string_lossy().into_owned(),
+        "ClipDown.App_CA48C252F9E6E622BD38F09C8C848BAF.mp4".to_owned(),
+        MediaAssetKind::Video,
+        8.0,
+        720,
+        1280,
+        30.0,
+        "14:40:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(media_id, 0.0, 1.0, "14:40:01".to_owned())
+        .expect("clip added");
+    st.select_single_timeline_clip(cid);
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let player_rect = Rect::from_min_size(Pos2::new(500.0, 40.0), Vec2::new(500.0, 460.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+
+    let mut run_both = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>,
+                    t: f64| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, st, ui_st, &icons, &mut ct);
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Active badge ordering matches CapCut `10.1.0.4336` `MainTimeLineSegmentVideo.qml:850-879`:
+    //    `Enhance quality` ALWAYS precedes `Stabilize` on the clip header.
+    st.timeline_clips[0].quick_tools.enhance_quality = true;
+    st.timeline_clips[0].quick_tools.stabilize = true;
+    assert_eq!(
+        st.timeline_clips[0].active_effect_badges(),
+        vec!["Enhance quality", "Stabilize"]
+    );
+
+    // 2. Per-clip sequential queue: when `Enhance quality` is already active on `cid`,
+    //    triggering `Stabilize` queues it in `stabilize_queued_clips` at 0.0% (empty grey ring)
+    //    instead of fighting over CPU simultaneously.
+    ui_st
+        .enhance_quality_progress
+        .insert(cid, ::timeline::EnhanceQualityPhase::Enhancing(35.0));
+    let clip_snap = st.timeline_clips[0].clone();
+    let asset_snap = st.media_by_id(media_id).cloned().expect("asset");
+    trigger_stabilize_analysis_for_clip(&clip_snap, &asset_snap, &mut ui_st, &ctx, 10.0);
+    assert!(
+        ui_st.stabilize_queued_clips.contains(&cid),
+        "Stabilize must queue behind active Enhance quality on the same clip"
+    );
+    assert_eq!(ui_st.stabilize_progress_pct.get(&cid).copied(), Some(0.0));
+    assert!(
+        ui_st.stabilize_in_flight.is_empty(),
+        "Queued Stabilize must not spawn vidstabdetect while Enhance quality is running"
+    );
+
+    // 3. Player `TaskCenterPanel.qml` dropdown renders clip section header (`ed_tc_group`) +
+    //    rows (`ed_tc_row`) in running state AND switches to `[✓] Stabilize | 100%` under the
+    //    clip section header (`ed_tc_group_done` / `ed_tc_row_done`) when finished.
+    ui_st.enhance_quality_progress.remove(&cid);
+    ui_st.stabilize_queued_clips.remove(&cid);
+    ui_st.stabilize_progress_pct.insert(cid, 73.4);
+    ui_st.task_center_popup_open = true;
+    run_both(&mut st, &mut ui_st, vec![], 12.0);
+    run_both(&mut st, &mut ui_st, vec![], 12.1);
+    let group_hdr = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_group", cid)))
+        .expect("TaskCenterPanel clip section header registered while running")
+        .rect;
+    let task_row = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_row", cid, 0usize)))
+        .expect("TaskCenterPanel Stabilize row registered while running")
+        .rect;
+    assert!((group_hdr.height() - 28.0).abs() <= 0.5);
+    assert!((task_row.height() - 30.0).abs() <= 0.5);
+    assert!(
+        task_row.min.y >= group_hdr.max.y - 0.5,
+        "Task row must render directly beneath clip filename section header"
+    );
+
+    // 4. Completion state (`Stabilize applied` + `ClipDown...` header + `Stabilize | 100%`):
+    ui_st.stabilize_progress_pct.remove(&cid);
+    ui_st.task_center_last_finished = Some(("Stabilize".to_owned(), 15.0));
+    ui_st.task_center_last_finished_clip_id = Some(cid);
+    run_both(&mut st, &mut ui_st, vec![], 15.2);
+    run_both(&mut st, &mut ui_st, vec![], 15.3);
+    let done_hdr = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_group_done", cid)))
+        .expect("Finished TaskCenterPanel clip section header registered")
+        .rect;
+    let done_row = ctx
+        .read_response(egui::Id::NULL.with(("ed_tc_row_done", cid)))
+        .expect("Finished TaskCenterPanel 'Stabilize | 100%' row registered")
+        .rect;
+    assert!((done_hdr.height() - 28.0).abs() <= 0.5);
+    assert!((done_row.height() - 30.0).abs() <= 0.5);
+
+    let _ = std::fs::remove_file(&tmp_media);
+}

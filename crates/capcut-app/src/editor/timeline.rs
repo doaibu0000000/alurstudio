@@ -5803,7 +5803,7 @@ pub(super) fn paint_timeline_clip(
     let pill_bg = if is_audio_only {
         AUDIO_CLIP_PILL_BG
     } else {
-        Color32::from_rgb(0x1A, 0x5F, 0x64)
+        Color32::from_rgb(0x23, 0x5B, 0x60)
     };
     let wave_bg = head_bg;
     let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), head_h));
@@ -5863,12 +5863,14 @@ pub(super) fn paint_timeline_clip(
             let mut cursor_x = (rect.min.x.max(vis_clip.min.x) + 4.0)
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
                 .round();
-            // CapCut 10.0 active effect & live worker progress pills (`MainTimeLineSegmentVideo.qml`):
-            // - `Stabilize` analyzing -> `[Applying...]` (suppressing duplicate `[Stabilize]` until done)
-            // - `Enhance quality` queued/enhancing -> `[In line to enhance image quality...]` /
-            //   `[Enhancing...]` (suppressing duplicate `[Enhance quality]` until done)
+            // CapCut `10.1.0.4336` `MainTimeLineSegmentVideo.qml:835-883` exact pill order:
+            // 1. Completed effect pills (`Enhance quality`, `Stabilize`, etc., suppressed while active)
+            // 2. Active `algorithmInfo` progress pill (`Applying 2 features...` or
+            //    `Applying Stabilize... 50.3%` / `Waiting to apply Stabilize...`) right before `fileName`
             if !is_audio_only {
-                let stab_processing = ui_state.stabilize_progress_pct.contains_key(&clip.id);
+                let stab_pct = ui_state.stabilize_progress_pct.get(&clip.id).copied();
+                let stab_processing = stab_pct.is_some();
+                let stab_queued = ui_state.stabilize_queued_clips.contains(&clip.id);
                 let enh_phase = ui_state.enhance_quality_progress.get(&clip.id).copied();
                 let rmbg_phase = ui_state.auto_removal_progress.get(&clip.id).copied();
                 let rmbg_processing = rmbg_phase.is_some();
@@ -5877,9 +5879,45 @@ pub(super) fn paint_timeline_clip(
                 let active_feature_tasks = usize::from(stab_processing)
                     + usize::from(enh_phase.is_some())
                     + usize::from(rmbg_processing || custom_rmbg_processing);
+
+                for badge in clip.active_effect_badges() {
+                    if (stab_processing && badge == "Stabilize")
+                        || (enh_phase.is_some() && badge == "Enhance quality")
+                        || (rmbg_processing && badge == "Auto removal")
+                    {
+                        continue;
+                    }
+                    if cursor_x >= vis_head.max.x {
+                        break;
+                    }
+                    let bw = cleartype_text.measure_width(
+                        ui,
+                        badge,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    let b_rect = Rect::from_min_size(
+                        Pos2::new(cursor_x, pill_y),
+                        Vec2::new((bw + 8.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(b_rect, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(b_rect.min.x + 4.0, b_rect.center().y.round()),
+                        badge,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    cursor_x = (b_rect.max.x + 4.0).round();
+                }
+
                 if active_feature_tasks >= 2 {
                     // Exact CapCut `10.1.0.4336` `pc_queue_mission_processing` multi-feature
-                    // clip badge (`Applying 2 features...`) when 2+ background tasks run together.
+                    // clip badge (`Applying 2 features...`) when 2+ background tasks are active/queued.
                     let multi_txt = format!("Applying {active_feature_tasks} features...");
                     let mw = cleartype_text.measure_width(
                         ui,
@@ -5946,11 +5984,12 @@ pub(super) fn paint_timeline_clip(
                             cursor_x = (r_rect.max.x + 4.0).round();
                         }
                     }
-                    if stab_processing {
-                        let applying_txt = "Applying...";
+                    if let Some(pct) = stab_pct {
+                        let applying_txt =
+                            ::timeline::format_stabilize_timeline_pill(pct, stab_queued);
                         let aw = cleartype_text.measure_width(
                             ui,
-                            applying_txt,
+                            &applying_txt,
                             10.0,
                             CtWeight::Regular,
                             fg,
@@ -5959,13 +5998,13 @@ pub(super) fn paint_timeline_clip(
                         if cursor_x < vis_head.max.x {
                             let a_rect = Rect::from_min_size(
                                 Pos2::new(cursor_x, pill_y),
-                                Vec2::new((aw + 6.0).round(), pill_h),
+                                Vec2::new((aw + 8.0).round(), pill_h),
                             );
                             ui.painter().rect_filled(a_rect, CornerRadius::same(2), pill_bg);
                             cleartype_text.paint_left_center_w(
                                 ui,
-                                Pos2::new(a_rect.min.x + 3.0, a_rect.center().y.round()),
-                                applying_txt,
+                                Pos2::new(a_rect.min.x + 4.0, a_rect.center().y.round()),
+                                &applying_txt,
                                 10.0,
                                 CtWeight::Regular,
                                 fg,
@@ -5987,12 +6026,12 @@ pub(super) fn paint_timeline_clip(
                         if cursor_x < vis_head.max.x {
                             let e_rect = Rect::from_min_size(
                                 Pos2::new(cursor_x, pill_y),
-                                Vec2::new((ew + 6.0).round(), pill_h),
+                                Vec2::new((ew + 8.0).round(), pill_h),
                             );
                             ui.painter().rect_filled(e_rect, CornerRadius::same(2), pill_bg);
                             cleartype_text.paint_left_center_w(
                                 ui,
-                                Pos2::new(e_rect.min.x + 3.0, e_rect.center().y.round()),
+                                Pos2::new(e_rect.min.x + 4.0, e_rect.center().y.round()),
                                 enh_txt,
                                 10.0,
                                 CtWeight::Regular,
@@ -6032,40 +6071,6 @@ pub(super) fn paint_timeline_clip(
                             cursor_x = (p_rect.max.x + 4.0).round();
                         }
                     }
-                }
-                for badge in clip.active_effect_badges() {
-                    if (stab_processing && badge == "Stabilize")
-                        || (enh_phase.is_some() && badge == "Enhance quality")
-                        || (rmbg_processing && badge == "Auto removal")
-                    {
-                        continue;
-                    }
-                    if cursor_x >= vis_head.max.x {
-                        break;
-                    }
-                    let bw = cleartype_text.measure_width(
-                        ui,
-                        badge,
-                        10.0,
-                        CtWeight::Regular,
-                        fg,
-                        pill_bg,
-                    );
-                    let b_rect = Rect::from_min_size(
-                        Pos2::new(cursor_x, pill_y),
-                        Vec2::new((bw + 6.0).round(), pill_h),
-                    );
-                    ui.painter().rect_filled(b_rect, CornerRadius::same(2), pill_bg);
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(b_rect.min.x + 3.0, b_rect.center().y.round()),
-                        badge,
-                        10.0,
-                        CtWeight::Regular,
-                        fg,
-                        pill_bg,
-                    );
-                    cursor_x = (b_rect.max.x + 4.0).round();
                 }
                 if let Some(tr) = &clip.meta.in_transition {
                     if cursor_x < vis_head.max.x {

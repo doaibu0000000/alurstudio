@@ -896,6 +896,9 @@ pub struct EditorUiState {
     pub video_fx_progress: HashMap<u64, (String, u8)>,
     /// Live 1-decimal `Video > Basic > Stabilize` analysis progress per `clip_id` (`0.0..=100.0`).
     pub stabilize_progress_pct: HashMap<u64, f32>,
+    /// Clips whose `Stabilize` job is queued (`Waiting`, `0%` ring) behind another active visual
+    /// task (e.g. `Enhance quality`) on the same clip, matching CapCut `10.1.0.4336`.
+    pub stabilize_queued_clips: HashSet<u64>,
     /// Cached level-independent `StabilizeTrajectory` keyed by `clip.stabilize_motion_signature`.
     pub stabilize_trajectories: HashMap<u64, ::timeline::StabilizeTrajectory>,
     /// Active `motion_sig` currently being analyzed by FFmpeg `vidstabdetect`.
@@ -905,6 +908,9 @@ pub struct EditorUiState {
     /// Live CapCut 10.0 `Video > Basic > Enhance quality` phase per `clip_id`
     /// (`Waiting` -> `Enhancing(0.0..=100.0)`).
     pub enhance_quality_progress: HashMap<u64, ::timeline::EnhanceQualityPhase>,
+    /// Clips whose `Enhance quality` job is queued (`Waiting`) behind an already-running
+    /// `Stabilize` job on the same clip.
+    pub enhance_quality_queued_clips: HashSet<u64>,
     /// Active `(clip_id, eq_sig)` enhance-quality FFmpeg passes in flight.
     pub enhance_quality_in_flight: HashSet<(u64, u64)>,
     /// Per-clip cancellation flags for active `Enhance quality` background workers.
@@ -1005,6 +1011,10 @@ pub struct EditorUiState {
     /// CapCut 10.0 `TaskCenterComboBox.qml` recently completed feature `(label, completed_at_secs)`
     /// held for 3.0s (`"Stabilize applied"`) before returning Player header to `"Player-Timeline 01"`.
     pub task_center_last_finished: Option<(String, f64)>,
+    /// Clip ID associated with `task_center_last_finished` for the `TaskCenterPanel.qml` section header.
+    pub task_center_last_finished_clip_id: Option<u64>,
+    /// Highlighted `groupID` (`clip_id`) inside `TaskCenterPanel.qml` (`root.selectGroup`).
+    pub task_center_selected_group: Option<u64>,
     /// True while CapCut 10.0 `TaskCenterPanel.qml` dropdown is open beneath the Player header.
     pub task_center_popup_open: bool,
     pub video_fx_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
