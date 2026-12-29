@@ -533,7 +533,7 @@ pub(super) fn resolve_auto_adjust_clip_texture(
     }
 }
 
-/// Applies `::timeline::apply_auto_adjust_rgba` to a decoded `egui::ColorImage`.
+/// Applies `::timeline::apply_auto_adjust_rgba_frame` to a decoded `egui::ColorImage`.
 pub(super) fn build_auto_adjusted_color_image(
     src_img: &egui::ColorImage,
     intensity: u8,
@@ -541,7 +541,7 @@ pub(super) fn build_auto_adjusted_color_image(
     let [w, h] = src_img.resolution();
     let src_bytes = src_img.as_raw();
     let mut out_bytes = vec![0u8; src_bytes.len()];
-    ::timeline::apply_auto_adjust_rgba(src_bytes, intensity, &mut out_bytes);
+    ::timeline::apply_auto_adjust_rgba_frame(src_bytes, w, h, intensity, &mut out_bytes);
     egui::ColorImage::from_rgba_unmultiplied([w, h], &out_bytes)
 }
 
