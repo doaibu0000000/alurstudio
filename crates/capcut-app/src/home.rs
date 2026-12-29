@@ -821,6 +821,45 @@ pub struct HomeProjectContextMenu {
     pub pos: Pos2,
 }
 
+/// CapCut `10.1.0.4336` `gridMouseArea` / `MultiSelectMouseArea.qml` marquee drag-selection state.
+#[derive(Debug, Default, Clone)]
+pub struct HomeMarqueeSelectState {
+    /// Press origin in `(screen_x, document_y)` where `document_y = screen_y + scroll_y`.
+    pub press_origin: Option<(f32, f32)>,
+    /// Current drag pointer in `(screen_x, document_y)`.
+    pub current: Option<(f32, f32)>,
+    /// Active once pointer moves past CapCut's `20px` drag threshold.
+    pub active: bool,
+    /// Tracks one-time clear of previous selections when a fresh marquee begins.
+    pub cleared_prior: bool,
+    /// Suppresses card click-to-open on the exact frame a marquee drag ends.
+    pub suppress_click: bool,
+}
+
+impl HomeMarqueeSelectState {
+    /// Returns the active marquee rectangle in screen coordinates for the current `scroll_y`.
+    #[must_use]
+    pub fn screen_rect(&self, scroll_y: f32) -> Option<Rect> {
+        if !self.active {
+            return None;
+        }
+        let (ox, oy_doc) = self.press_origin?;
+        let (cx, cy_doc) = self.current?;
+        Some(Rect::from_two_pos(
+            Pos2::new(ox, oy_doc - scroll_y),
+            Pos2::new(cx, cy_doc - scroll_y),
+        ))
+    }
+
+    pub fn reset(&mut self) {
+        self.press_origin = None;
+        self.current = None;
+        self.active = false;
+        self.cleared_prior = false;
+        self.suppress_click = false;
+    }
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
@@ -835,6 +874,9 @@ pub struct HomeWorkspaceState {
     pub trashed_projects: Vec<timeline::SavedProjectSummary>,
     pub project_cover_textures: ProjectCoverTextureCache,
     pub project_ctx_menu: Option<HomeProjectContextMenu>,
+    pub multi_ctx_menu: Option<Pos2>,
+    pub selected_project_ids: std::collections::HashSet<String>,
+    pub marquee_select: HomeMarqueeSelectState,
     pub renaming_project_id: Option<String>,
     pub rename_project_draft: String,
     pub rename_project_focus_req: bool,
@@ -869,6 +911,23 @@ impl HomeWorkspaceState {
             .map(|p| p.draft_id.as_str())
             .collect();
         self.project_cover_textures.retain_ids(&valid);
+        let active_ids: std::collections::HashSet<&str> = self
+            .saved_projects
+            .iter()
+            .map(|p| p.draft_id.as_str())
+            .collect();
+        self.selected_project_ids
+            .retain(|id| active_ids.contains(id.as_str()));
+        if self.selected_project_ids.is_empty() {
+            self.multi_ctx_menu = None;
+        }
+    }
+
+    /// Clears active multi-select checkboxes, marquee drag, and multi-select context menu.
+    pub fn clear_project_selection(&mut self) {
+        self.selected_project_ids.clear();
+        self.marquee_select.reset();
+        self.multi_ctx_menu = None;
     }
 
     /// Triggers CapCut `10.1.0.4336`'s exact centered top white pill toast (`"Saved to project"`).
@@ -2403,7 +2462,22 @@ fn show_main_home_content(
     let total_h = projects_top + projects_h;
 
     let sidebar_dragging = state.sidebar_scroll.is_pointer_dragging();
-    let allow_primary_drag = !ui.ctx().egui_wants_keyboard_input();
+    let prev_scroll_y = state.main_scroll.scroll_y;
+    let projects_canvas_top = (viewport_top - prev_scroll_y
+        + projects_top
+        + if state.project_list_mode { 68.0 } else { 40.0 })
+    .round();
+    let marquee_zone = Rect::from_min_max(
+        Pos2::new(left, projects_canvas_top.max(viewport_top)),
+        Pos2::new(content_right, viewport_bottom),
+    );
+    let live_ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+    let pointer_in_marquee_zone =
+        visible_count > 0 && live_ptr.is_some_and(|p| marquee_zone.contains(p));
+    let allow_primary_drag = !ui.ctx().egui_wants_keyboard_input()
+        && !pointer_in_marquee_zone
+        && !state.marquee_select.active
+        && state.marquee_select.press_origin.is_none();
     let frame_input = CapCutScrollState::read_egui_input(
         ui,
         MAIN_HOME_SCROLL_CONFIG,
@@ -2439,6 +2513,15 @@ fn show_main_home_content(
     let allow_main_interact = outcome.allow_item_interact;
     let allow_scrolled_interact = allow_main_interact && !pointer_over_sticky;
 
+    // Precompute the floating white `multiOpertaionBar` rect (`bottomMargin: 32`, `h: 32`) so
+    // clicks inside the pill never arm a marquee drag underneath it.
+    let multi_bar_rect = compute_multi_operation_bar_rect(
+        ui,
+        cleartype_text,
+        content_clip,
+        state.selected_project_ids.len(),
+    );
+
     let mut action = HomeAction::None;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_clip), |ui| {
@@ -2450,7 +2533,7 @@ fn show_main_home_content(
             ui,
             banner_rect,
             content_clip,
-            allow_scrolled_interact,
+            allow_scrolled_interact && !state.marquee_select.active,
             "create_project_hero_banner",
             false,
             &mut state.create_banner_textures,
@@ -2460,6 +2543,7 @@ fn show_main_home_content(
             24.0,
             1.0,
         ) {
+            state.clear_project_selection();
             action = HomeAction::CreateProject;
         }
 
@@ -2471,14 +2555,28 @@ fn show_main_home_content(
             ui,
             projects_rect,
             content_clip,
+            scroll_y,
             allow_scrolled_interact,
+            multi_bar_rect,
             state,
             sidebar_icons,
             cleartype_text,
         ) {
+            state.clear_project_selection();
             action = HomeAction::OpenProject(open_id);
         }
     });
+
+    // CapCut `10.1.0.4336` floating bottom white `multiOpertaionBar` (`2 selected | Upload | Delete | Cancel`).
+    if !state.selected_project_ids.is_empty() {
+        show_multi_operation_bar(
+            ui,
+            content_clip,
+            state,
+            sidebar_icons,
+            cleartype_text,
+        );
+    }
 
     // CapCut `startProjectHover`: compact 88px sticky `+ Create project` + 144px `#02171B -> #00031416` fade scrim.
     if sticky_visible && sticky_opacity > 0.005 {
@@ -2536,11 +2634,14 @@ fn show_main_home_content(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_projects_section(
     ui: &mut egui::Ui,
     section_rect: Rect,
     clip_rect: Rect,
+    scroll_y: f32,
     allow_item_interact: bool,
+    multi_bar_rect: Option<Rect>,
     state: &mut HomeWorkspaceState,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -2882,10 +2983,67 @@ fn show_projects_section(
         let col_fg = Color32::from_rgb(122, 122, 122); // exact CapCut REA `#7a7a7a`
         let col_cy = bar_rect.center().y.round();
 
-        // `All` (x=0, w=40, left) and `Name` (x=60, w=180, left)
+        // Exact CapCut `HomePageOpenProjectNewUI.qml` `totalCheckBox` (`12×12` at left of List
+        // header when multi-select mode is active, shifting `"All"` 16px to the right).
+        let visible_for_bar = state.visible_projects();
+        let multi_active_hdr = !state.selected_project_ids.is_empty();
+        let all_x = if multi_active_hdr {
+            let cb_rect = Rect::from_min_size(
+                Pos2::new(bar_rect.min.x, (col_cy - 6.0).round()),
+                Vec2::splat(12.0),
+            );
+            let cb_resp = ui.interact(
+                cb_rect.expand(4.0),
+                egui::Id::NULL.with("projects_list_total_checkbox"),
+                Sense::click(),
+            );
+            if cb_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let total_vis = visible_for_bar.len();
+            let sel_vis = visible_for_bar
+                .iter()
+                .filter(|p| state.selected_project_ids.contains(&p.draft_id))
+                .count();
+            if sel_vis > 0 && sel_vis == total_vis {
+                ui.painter().image(
+                    sidebar_icons.multi_cb_checked.id(),
+                    cb_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+            } else if sel_vis > 0 {
+                ui.painter().image(
+                    sidebar_icons.multi_cb_partial.id(),
+                    cb_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+            } else {
+                ui.painter().rect_filled(
+                    cb_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x50, 0x50, 0x57),
+                );
+            }
+            if cb_resp.clicked() {
+                if sel_vis == total_vis && total_vis > 0 {
+                    state.clear_project_selection();
+                } else {
+                    for p in &visible_for_bar {
+                        state.selected_project_ids.insert(p.draft_id.clone());
+                    }
+                }
+            }
+            (cb_rect.max.x + 16.0).round()
+        } else {
+            bar_rect.min.x
+        };
+
+        // `All` and `Name` (x=60)
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(bar_rect.min.x, col_cy),
+            Pos2::new(all_x, col_cy),
             "All",
             11.0,
             CtWeight::Regular,
@@ -2970,11 +3128,151 @@ fn show_projects_section(
     }
 
     let visible_projects = state.visible_projects();
-    let allow_card_interact = allow_item_interact && state.project_ctx_menu.is_none();
+
+    // Keyboard shortcuts for Projects multi-select (`Ctrl+A`, `Escape`, `D`/`Delete`/`Backspace`).
+    let typing_text = ui.ctx().egui_wants_keyboard_input() || state.renaming_project_id.is_some();
+    let modal_open = state.trash_window_open
+        || state.invite_modal_open
+        || state.project_ctx_menu.is_some()
+        || state.project_view_menu_open;
+    if !typing_text && !modal_open {
+        let ctrl_a = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
+        if ctrl_a && !visible_projects.is_empty() {
+            for p in &visible_projects {
+                state.selected_project_ids.insert(p.draft_id.clone());
+            }
+            state.multi_ctx_menu = None;
+        }
+        if !state.selected_project_ids.is_empty() && state.multi_ctx_menu.is_none() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                state.clear_project_selection();
+            } else if ui.input(|i| {
+                i.key_pressed(egui::Key::D)
+                    || i.key_pressed(egui::Key::Delete)
+                    || i.key_pressed(egui::Key::Backspace)
+            }) {
+                let now = ui.input(|i| i.time);
+                trash_selected_projects(state, now);
+            }
+        }
+    }
+
+    // CapCut `10.1.0.4336` `gridMouseArea` / `MultiSelectMouseArea.qml` marquee drag selection:
+    // Left-pressing inside the Projects canvas and dragging > 20px draws the translucent
+    // selection box (`White0A` fill + `1px White1A` border, `r=2`) and live-selects every
+    // intersecting project card/row.
+    let marquee_canvas_top = (section_rect.min.y
+        + if state.project_list_mode { 68.0 } else { 40.0 })
+    .round();
+    let marquee_zone = Rect::from_min_max(
+        Pos2::new(section_rect.min.x, marquee_canvas_top.max(clip_rect.min.y)),
+        Pos2::new(section_rect.max.x, clip_rect.max.y),
+    );
+    let can_arm_marquee = allow_item_interact
+        && !visible_projects.is_empty()
+        && state.renaming_project_id.is_none()
+        && state.project_ctx_menu.is_none()
+        && state.multi_ctx_menu.is_none()
+        && !state.project_view_menu_open
+        && !state.trash_window_open
+        && !state.invite_modal_open;
+    let (primary_pressed, primary_down, focused, raw_ptr) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.focused,
+            i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+        )
+    });
+    let ptr_in_multi_bar =
+        multi_bar_rect.is_some_and(|r| raw_ptr.is_some_and(|p| r.contains(p)));
+    if primary_pressed
+        && can_arm_marquee
+        && !ptr_in_multi_bar
+        && raw_ptr.is_some_and(|p| marquee_zone.contains(p))
+    {
+        if let Some(p) = raw_ptr {
+            state.marquee_select.press_origin = Some((p.x, p.y + scroll_y));
+            state.marquee_select.current = Some((p.x, p.y + scroll_y));
+            state.marquee_select.active = false;
+            state.marquee_select.cleared_prior = false;
+            state.marquee_select.suppress_click = false;
+        }
+    }
+    if primary_down && focused {
+        if let (Some((ox, oy_doc)), Some(p)) = (state.marquee_select.press_origin, raw_ptr) {
+            let cur_doc_y = p.y + scroll_y;
+            state.marquee_select.current = Some((p.x, cur_doc_y));
+            if !state.marquee_select.active
+                && ((p.x - ox).abs() > 20.0 || (cur_doc_y - oy_doc).abs() > 20.0)
+            {
+                state.marquee_select.active = true;
+                state.project_ctx_menu = None;
+                state.multi_ctx_menu = None;
+                state.project_view_menu_open = false;
+                if !state.marquee_select.cleared_prior {
+                    state.selected_project_ids.clear();
+                    state.marquee_select.cleared_prior = true;
+                }
+            }
+            if let Some(marquee_rect) = state.marquee_select.screen_rect(scroll_y) {
+                if state.project_list_mode {
+                    let list_top = (section_rect.min.y + 68.0).round();
+                    for (idx, proj) in visible_projects.iter().enumerate() {
+                        let row_rect = Rect::from_min_size(
+                            Pos2::new(section_rect.min.x, list_top + (idx as f32) * 46.0),
+                            Vec2::new(section_rect.width(), 46.0),
+                        );
+                        if marquee_rect.intersects(row_rect) {
+                            state.selected_project_ids.insert(proj.draft_id.clone());
+                        } else {
+                            state.selected_project_ids.remove(&proj.draft_id);
+                        }
+                    }
+                } else {
+                    const CARD_W: f32 = 124.0;
+                    const CARD_GAP_X: f32 = 10.0;
+                    const ROW_H: f32 = 174.0;
+                    let grid_top = (section_rect.min.y + 42.0).round();
+                    let cols = (((section_rect.width() + CARD_GAP_X) / (CARD_W + CARD_GAP_X))
+                        .floor() as usize)
+                        .max(1);
+                    for (idx, proj) in visible_projects.iter().enumerate() {
+                        let col = idx % cols;
+                        let row = idx / cols;
+                        let card_x =
+                            (section_rect.min.x + (col as f32) * (CARD_W + CARD_GAP_X)).round();
+                        let card_y = (grid_top + (row as f32) * ROW_H).round();
+                        let hit_rect =
+                            Rect::from_min_size(Pos2::new(card_x, card_y), Vec2::splat(CARD_W));
+                        if marquee_rect.intersects(hit_rect) {
+                            state.selected_project_ids.insert(proj.draft_id.clone());
+                        } else {
+                            state.selected_project_ids.remove(&proj.draft_id);
+                        }
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+    } else if state.marquee_select.press_origin.is_some() || state.marquee_select.active {
+        let was_active = state.marquee_select.active;
+        state.marquee_select.reset();
+        state.marquee_select.suppress_click = was_active;
+    }
+
+    let multi_select_mode = !state.selected_project_ids.is_empty();
+    let allow_card_interact = allow_item_interact
+        && state.project_ctx_menu.is_none()
+        && state.multi_ctx_menu.is_none()
+        && !state.marquee_select.active
+        && !state.marquee_select.suppress_click
+        && !ptr_in_multi_bar;
     let mut open_project_id: Option<String> = None;
     let mut commit_rename: Option<(String, String)> = None;
     let mut cancel_rename = false;
     let mut open_ctx_menu: Option<HomeProjectContextMenu> = None;
+    let mut open_multi_ctx_pos: Option<Pos2> = None;
 
     if visible_projects.is_empty() {
         // CapCut REA empty state optically centered inside the Projects canvas below the toolbar
@@ -3052,8 +3350,37 @@ fn show_projects_section(
                 page_bg
             };
 
+            let thumb_left_margin = if multi_select_mode { 36.0 } else { 8.0 };
+            if multi_select_mode {
+                let cb_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (row_rect.min.x + 8.0).round(),
+                        (row_rect.center().y - 6.0).round(),
+                    ),
+                    Vec2::splat(12.0),
+                );
+                let is_sel = state.selected_project_ids.contains(&proj.draft_id);
+                if is_sel {
+                    ui.painter().image(
+                        sidebar_icons.multi_cb_checked.id(),
+                        cb_rect,
+                        uv,
+                        Color32::WHITE,
+                    );
+                } else {
+                    ui.painter().rect_filled(
+                        cb_rect,
+                        CornerRadius::same(4),
+                        Color32::from_rgb(0x50, 0x50, 0x57),
+                    );
+                }
+            }
+
             let thumb_rect = Rect::from_min_size(
-                Pos2::new((row_rect.min.x + 8.0).round(), (row_rect.center().y - 18.0).round()),
+                Pos2::new(
+                    (row_rect.min.x + thumb_left_margin).round(),
+                    (row_rect.center().y - 18.0).round(),
+                ),
                 Vec2::splat(36.0),
             );
             paint_project_cover_thumb(
@@ -3063,7 +3390,7 @@ fn show_projects_section(
                 proj,
                 &mut state.project_cover_textures,
             );
-            if show_cloud_badge {
+            if show_cloud_badge && (proj.duration_secs > 0.0 || proj.cover_path.is_some()) {
                 let cloud_rect = Rect::from_min_size(
                     Pos2::new((thumb_rect.max.x - 2.0 - 12.0).round(), (thumb_rect.min.y + 2.0).round()),
                     Vec2::splat(12.0),
@@ -3082,7 +3409,7 @@ fn show_projects_section(
                 );
             }
 
-            let name_x = (row_rect.min.x + 60.0).round();
+            let name_x = (thumb_rect.max.x + 16.0).round();
             let name_max_w = (size_cx - 40.0 - name_x).max(80.0);
             if is_renaming {
                 let edit_rect = Rect::from_min_size(
@@ -3160,15 +3487,25 @@ fn show_projects_section(
 
             if !is_renaming && allow_card_interact {
                 if row_resp.clicked() {
-                    open_project_id = Some(proj.draft_id.clone());
+                    if multi_select_mode {
+                        if !state.selected_project_ids.remove(&proj.draft_id) {
+                            state.selected_project_ids.insert(proj.draft_id.clone());
+                        }
+                    } else {
+                        open_project_id = Some(proj.draft_id.clone());
+                    }
                 } else if row_resp.secondary_clicked() {
                     let pos = ui
                         .input(|i| i.pointer.interact_pos())
                         .unwrap_or(row_rect.center());
-                    open_ctx_menu = Some(HomeProjectContextMenu {
-                        draft_id: proj.draft_id.clone(),
-                        pos,
-                    });
+                    if multi_select_mode {
+                        open_multi_ctx_pos = Some(pos);
+                    } else {
+                        open_ctx_menu = Some(HomeProjectContextMenu {
+                            draft_id: proj.draft_id.clone(),
+                            pos,
+                        });
+                    }
                 }
             }
         }
@@ -3229,7 +3566,7 @@ fn show_projects_section(
 
             let mut more_clicked = false;
             let mut more_hovered = false;
-            if thumb_hovered {
+            if thumb_hovered && !multi_select_mode {
                 let more_resp = ui.interact(
                     more_rect,
                     egui::Id::NULL.with(("home_proj_more_btn", &proj.draft_id)),
@@ -3256,7 +3593,7 @@ fn show_projects_section(
                 &mut state.project_cover_textures,
             );
 
-            if show_cloud_badge {
+            if show_cloud_badge && (proj.duration_secs > 0.0 || proj.cover_path.is_some()) {
                 let cloud_rect = Rect::from_min_size(
                     Pos2::new(
                         (thumb_rect.max.x - 8.0 - 18.0).round(),
@@ -3278,7 +3615,20 @@ fn show_projects_section(
                 );
             }
 
-            if thumb_hovered {
+            if multi_select_mode {
+                // Exact CapCut `HomePageDraftAbstractItem` `selectBox` (`18×18` at bottom-right of cover):
+                // `multiselected.svg` (cyan `#1AB5BE` circle + white checkmark) / `multiunselected.svg`.
+                if thumb_hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let is_sel = state.selected_project_ids.contains(&proj.draft_id);
+                let badge_tex = if is_sel {
+                    &sidebar_icons.draft_multi_selected
+                } else {
+                    &sidebar_icons.draft_multi_unselected
+                };
+                ui.painter().image(badge_tex.id(), more_rect, uv, Color32::WHITE);
+            } else if thumb_hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 let more_bg = if more_hovered {
                     Color32::from_rgba_unmultiplied(0, 0, 0, 178)
@@ -3346,21 +3696,66 @@ fn show_projects_section(
             if !is_renaming && allow_card_interact && !more_clicked {
                 let click_in_thumb = ui
                     .input(|i| i.pointer.interact_pos())
-                    .is_some_and(|p| thumb_rect.contains(p) && !more_rect.contains(p));
+                    .is_some_and(|p| thumb_rect.contains(p) && (multi_select_mode || !more_rect.contains(p)));
                 if card_resp.clicked() && click_in_thumb {
-                    open_project_id = Some(proj.draft_id.clone());
+                    if multi_select_mode {
+                        if !state.selected_project_ids.remove(&proj.draft_id) {
+                            state.selected_project_ids.insert(proj.draft_id.clone());
+                        }
+                    } else {
+                        open_project_id = Some(proj.draft_id.clone());
+                    }
                 } else if card_resp.secondary_clicked() {
                     let pos = ui
                         .input(|i| i.pointer.interact_pos())
                         .unwrap_or(thumb_rect.center());
-                    open_ctx_menu = Some(HomeProjectContextMenu {
-                        draft_id: proj.draft_id.clone(),
-                        pos,
-                    });
+                    if multi_select_mode {
+                        open_multi_ctx_pos = Some(pos);
+                    } else {
+                        open_ctx_menu = Some(HomeProjectContextMenu {
+                            draft_id: proj.draft_id.clone(),
+                            pos,
+                        });
+                    }
                 }
             }
         }
     }
+
+    // Paint CapCut's translucent marquee selection rectangle (`MultiSelectMouseArea.qml`:
+    // `color: LVColor.White0A`, `border.color: LVColor.White1A`, `border.width: 1`, `radius: 2`)
+    // directly over the Projects cards while dragging.
+    if let Some(marquee_rect) = state.marquee_select.screen_rect(scroll_y) {
+        let clamped = marquee_rect.intersect(clip_rect);
+        if clamped.is_positive() {
+            ui.painter().rect(
+                clamped,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(250, 250, 250, 20), // `LVColor.White0A`
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(250, 250, 250, 31)), // `LVColor.White1A`
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    // Right-clicking empty Projects space while in multi-select mode also opens CapCut's multi menu.
+    if multi_select_mode
+        && open_multi_ctx_pos.is_none()
+        && allow_card_interact
+        && ui.input(|i| {
+            i.pointer.secondary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| marquee_zone.contains(p))
+        })
+    {
+        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+            open_multi_ctx_pos = Some(p);
+        }
+    }
+
+    // Reset one-frame marquee click suppression now that all cards have been processed.
+    state.marquee_select.suppress_click = false;
 
     if let Some((draft_id, new_name)) = commit_rename {
         let root = state.projects_root.clone();
@@ -3377,7 +3772,155 @@ fn show_projects_section(
     let opened_ctx_this_frame = open_ctx_menu.is_some();
     if let Some(menu) = open_ctx_menu {
         state.project_ctx_menu = Some(menu);
+        state.multi_ctx_menu = None;
         state.project_view_menu_open = false;
+    }
+
+    let opened_multi_ctx_this_frame = open_multi_ctx_pos.is_some();
+    if let Some(pos) = open_multi_ctx_pos {
+        state.multi_ctx_menu = Some(pos);
+        state.project_ctx_menu = None;
+        state.project_view_menu_open = false;
+    }
+
+    // Exact CapCut `10.1.0.4336` multi-select right-click menu (`contextMenuCom` in
+    // `HomePageOpenProjectNewUI.qml`: `w=137`, `h=72`, `#303030`, `Upload` + `Delete` with `D.svg`).
+    if let Some(menu_origin) = state.multi_ctx_menu {
+        let screen = ui.ctx().content_rect();
+        let menu_w = 137.0;
+        let menu_h = 72.0; // `4 + 32 + 32 + 4`
+        let pop_pos = Pos2::new(
+            menu_origin
+                .x
+                .clamp(screen.min.x + 8.0, (screen.max.x - menu_w - 8.0).max(8.0))
+                .round(),
+            menu_origin
+                .y
+                .clamp(screen.min.y + 8.0, (screen.max.y - menu_h - 8.0).max(8.0))
+                .round(),
+        );
+        let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(menu_w, menu_h));
+        let mut close_multi = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut chosen_multi: Option<HomeDraftMenuAction> = if ui.input(|i| {
+            i.key_pressed(egui::Key::D)
+                || i.key_pressed(egui::Key::Delete)
+                || i.key_pressed(egui::Key::Backspace)
+        }) {
+            close_multi = true;
+            Some(HomeDraftMenuAction::Delete)
+        } else {
+            None
+        };
+
+        egui::Area::new(egui::Id::NULL.with("home_project_multi_context_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_pos)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 5.0)).expand(3.0),
+                    CornerRadius::same(10),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 52),
+                );
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 2.0)).expand(1.5),
+                    CornerRadius::same(9),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                );
+                let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                painter.rect(
+                    rect,
+                    CornerRadius::same(8),
+                    menu_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x1E, 0x1E, 0x20)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_stroke(
+                    rect.shrink(1.0),
+                    CornerRadius::same(7),
+                    Stroke::new(1.0, Color32::from_rgb(0x3B, 0x3B, 0x3E)),
+                    egui::StrokeKind::Inside,
+                );
+
+                let mut y = rect.min.y + 4.0;
+                for &(key, label, act, has_d) in &[
+                    ("multi_upload", "Upload", HomeDraftMenuAction::Upload, false),
+                    ("multi_delete", "Delete", HomeDraftMenuAction::Delete, true),
+                ] {
+                    let row = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 6.0, y),
+                        Vec2::new(rect.width() - 12.0, 32.0),
+                    );
+                    let resp = ui.interact(
+                        row,
+                        egui::Id::NULL.with(("home_proj_multi_ctx", key)),
+                        Sense::click(),
+                    );
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let hb = Color32::from_rgb(0x42, 0x42, 0x46);
+                        painter.rect_filled(row.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(4), hb);
+                        hb
+                    } else {
+                        menu_bg
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new((rect.min.x + 14.0).round(), row.center().y.round()),
+                        label,
+                        11.5,
+                        CtWeight::SemiBold,
+                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                        rbg,
+                    );
+                    if has_d {
+                        let d_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 14.0 - 22.0).round(),
+                                (row.center().y - 13.0).round(),
+                            ),
+                            Vec2::new(22.0, 26.0),
+                        );
+                        painter.image(sidebar_icons.shortcut_key_d.id(), d_rect, uv, Color32::WHITE);
+                    }
+                    if resp.clicked() {
+                        chosen_multi = Some(act);
+                        close_multi = true;
+                    }
+                    y += 32.0;
+                }
+            });
+
+        let clicked_out = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !pop_rect.contains(p))
+        });
+        if let Some(act) = chosen_multi {
+            let now = ui.input(|i| i.time);
+            match act {
+                HomeDraftMenuAction::Upload => {
+                    let count = state.selected_project_ids.len();
+                    state.clear_project_selection();
+                    let msg = if count == 1 {
+                        "Project saved locally".to_owned()
+                    } else {
+                        format!("{count} projects saved locally")
+                    };
+                    state.show_toast(msg, now);
+                }
+                HomeDraftMenuAction::Delete => {
+                    trash_selected_projects(state, now);
+                }
+                _ => {}
+            }
+        }
+        if close_multi || (!opened_multi_ctx_this_frame && clicked_out) {
+            state.multi_ctx_menu = None;
+        }
     }
 
     // Exact CapCut `10.1.0.4336` `HomePageDraftMenu.qml` (`LVMenu` `#303030`, `r=8`, `w=137`, `h=141`):
@@ -3665,9 +4208,10 @@ fn paint_project_cover_thumb(
     proj: &timeline::SavedProjectSummary,
     cover_cache: &mut ProjectCoverTextureCache,
 ) {
-    let fallback_bg = Color32::from_rgb(0x1C, 0x1C, 0x20);
+    // Exact CapCut `HomePageDraftBoxItem.qml` (`color: LVColor.Black00`): empty drafts render a
+    // clean pure-black `#000000` rounded square with zero placeholder icon inside.
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius), fallback_bg);
+        .rect_filled(rect, CornerRadius::same(radius), Color32::BLACK);
     if let Some(tex_id) = cover_cache.get_or_load(
         ui.ctx(),
         &proj.draft_id,
@@ -3680,24 +4224,210 @@ fn paint_project_cover_thumb(
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-    } else {
-        // Minimal clean dark placeholder emblem for text/audio-only projects without a video frame cover.
-        let c = rect.center();
-        let box_s = (rect.width() * 0.34).clamp(12.0, 38.0);
-        let emblem = Rect::from_center_size(c, Vec2::new(box_s, box_s * 0.72));
-        ui.painter().rect_stroke(
-            emblem,
-            CornerRadius::same(3),
-            Stroke::new(1.2, Color32::from_rgb(0x46, 0x46, 0x4E)),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().line_segment(
-            [
-                Pos2::new(c.x, emblem.min.y - 4.0),
-                Pos2::new(c.x, emblem.max.y + 4.0),
-            ],
-            Stroke::new(1.2, Color32::from_rgb(0x52, 0x52, 0x5A)),
-        );
+    }
+}
+
+/// Moves every currently selected project in `state.selected_project_ids` to Trash, refreshes Home,
+/// clears multi-select mode, and shows CapCut's centered white pill toast.
+fn trash_selected_projects(state: &mut HomeWorkspaceState, now: f64) {
+    let root = state.projects_root.clone();
+    let ids: Vec<String> = state.selected_project_ids.iter().cloned().collect();
+    let mut moved = 0usize;
+    for id in ids {
+        if timeline::move_project_to_trash(&root, &id).is_ok() {
+            moved += 1;
+        }
+    }
+    state.clear_project_selection();
+    if moved > 0 {
+        state.refresh_projects(&root);
+        let msg = if moved == 1 {
+            "Moved to Trash".to_owned()
+        } else {
+            format!("Moved {moved} projects to Trash")
+        };
+        state.show_toast(msg, now);
+    }
+}
+
+/// Computes the screen rect of CapCut's bottom floating white `multiOpertaionBar` (`h=32`,
+/// `bottomMargin: 32`, horizontally centered inside `content_clip`).
+fn compute_multi_operation_bar_rect(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    content_clip: Rect,
+    selected_count: usize,
+) -> Option<Rect> {
+    if selected_count == 0 {
+        return None;
+    }
+    let label = format!("{selected_count} selected");
+    let pill_bg = Color32::from_rgb(0xE7, 0xE7, 0xE7);
+    let label_fg = Color32::from_rgb(0x07, 0x07, 0x09);
+    let text_w = cleartype_text
+        .measure_width(ui, &label, 11.5, CtWeight::SemiBold, label_fg, pill_bg)
+        .ceil();
+    // Exact `HomePageOpenProjectNewUI.qml` `operationBarLayout`:
+    // leftMargin 10 + (12 checkbox + 6 gap + text_w) + 16 + 1 divider + 16 + 24 upload + 16 + 24 delete + 16 + 24 cancel + 10 rightMargin.
+    let bar_w = (10.0 + 12.0 + 6.0 + text_w + 16.0 + 1.0 + 16.0 + 24.0 + 16.0 + 24.0 + 16.0 + 24.0 + 10.0).round();
+    let bar_h = 32.0;
+    let x = (content_clip.center().x - bar_w * 0.5).round();
+    let y = (content_clip.max.y - 32.0 - bar_h).round();
+    Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(bar_w, bar_h)))
+}
+
+/// Renders CapCut `10.1.0.4336`'s exact floating bottom light multi-operation action pill bar
+/// (`multiOpertaionBar` in `HomePageOpenProjectNewUI.qml`: `h=32, r=8, bg=#E7E7E7`, soft drop
+/// shadow, `[✓ 2 selected | Upload | Delete | Cancel]`).
+fn show_multi_operation_bar(
+    ui: &egui::Ui,
+    content_clip: Rect,
+    state: &mut HomeWorkspaceState,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let selected_count = state.selected_project_ids.len();
+    let Some(bar_rect) = compute_multi_operation_bar_rect(
+        ui,
+        cleartype_text,
+        content_clip,
+        selected_count,
+    ) else {
+        return;
+    };
+    let visible_projects = state.visible_projects();
+    let total_vis = visible_projects.len();
+    let sel_vis = visible_projects
+        .iter()
+        .filter(|p| state.selected_project_ids.contains(&p.draft_id))
+        .count();
+    let all_selected = total_vis > 0 && sel_vis == total_vis;
+    let label = format!("{selected_count} selected");
+    let pill_bg = Color32::from_rgb(0xE7, 0xE7, 0xE7); // `LVColor.Alpha90W` over `#090909`
+    let label_fg = Color32::from_rgb(0x07, 0x07, 0x09); // `LVColor.Black0` (16.28:1 contrast)
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    let mut toggle_all = false;
+    let mut upload_clicked = false;
+    let mut delete_clicked = false;
+    let mut cancel_clicked = false;
+
+    egui::Area::new(egui::Id::NULL.with("home_projects_multi_op_bar"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(bar_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(bar_rect.size(), Sense::click());
+            let painter = ui.painter();
+
+            // Soft CapCut `DropShadow` (`Alpha50B`)
+            let shadow = egui::Shadow {
+                offset: [0, 6],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+            };
+            painter.add(shadow.as_shape(rect, CornerRadius::same(8)));
+            painter.rect_filled(rect, CornerRadius::same(8), pill_bg);
+
+            let cy = rect.center().y.round();
+            let mut x = (rect.min.x + 10.0).round();
+
+            // 1. Select-all checkbox (`12×12`) + `6px` gap + `"N selected"` text (`11.5px` SemiBold).
+            let cb_rect = Rect::from_min_size(Pos2::new(x, (cy - 6.0).round()), Vec2::splat(12.0));
+            let cb_resp = ui.interact(
+                cb_rect.expand(4.0),
+                egui::Id::NULL.with("multi_bar_select_all_cb"),
+                Sense::click(),
+            );
+            if cb_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let cb_tex = if all_selected {
+                &sidebar_icons.multi_cb_checked
+            } else {
+                &sidebar_icons.multi_cb_partial
+            };
+            painter.image(cb_tex.id(), cb_rect, uv, Color32::WHITE);
+            if cb_resp.clicked() {
+                toggle_all = true;
+            }
+            x += 12.0 + 6.0;
+
+            let text_w = cleartype_text
+                .measure_width(ui, &label, 11.5, CtWeight::SemiBold, label_fg, pill_bg)
+                .ceil();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(x, cy),
+                &label,
+                11.5,
+                CtWeight::SemiBold,
+                label_fg,
+                pill_bg,
+            );
+            x += text_w + 16.0;
+
+            // 2. Vertical `1×12` divider (`LVColor.Text_Secondary` subtle grey on `#E7E7E7`).
+            paint_crisp_rect(
+                painter,
+                Rect::from_min_size(Pos2::new(x.round(), (cy - 6.0).round()), Vec2::new(1.0, 12.0)),
+                Color32::from_rgb(0xC2, 0xC2, 0xC2),
+            );
+            x += 1.0 + 16.0;
+
+            // 3. Action buttons (`24×24`, `radius: 4`, `#FFFFFF` hover mask, `spacing: 16`):
+            //    Upload (`upload_icon.svg`), Delete (`delete.svg`), Cancel (`cancel.svg`).
+            let btns: [(&str, &egui::TextureHandle, &str); 3] = [
+                ("multi_bar_upload_btn", &sidebar_icons.multi_bar_upload, "Upload"),
+                ("multi_bar_delete_btn", &sidebar_icons.multi_bar_delete, "Delete"),
+                ("multi_bar_cancel_btn", &sidebar_icons.multi_bar_cancel, "Cancel"),
+            ];
+            for (idx, (id_salt, tex, tip)) in btns.into_iter().enumerate() {
+                let btn_rect = Rect::from_min_size(
+                    Pos2::new(x.round(), (cy - 12.0).round()),
+                    Vec2::splat(24.0),
+                );
+                let resp = ui.interact(btn_rect, egui::Id::NULL.with(id_salt), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    painter.rect_filled(btn_rect, CornerRadius::same(4), Color32::WHITE);
+                }
+                painter.image(tex.id(), btn_rect, uv, Color32::WHITE);
+                if resp.clicked() {
+                    match idx {
+                        0 => upload_clicked = true,
+                        1 => delete_clicked = true,
+                        _ => cancel_clicked = true,
+                    }
+                }
+                let _ = resp.on_hover_text(tip);
+                x += 24.0 + 16.0;
+            }
+        });
+
+    let now = ui.input(|i| i.time);
+    if toggle_all {
+        if all_selected {
+            state.clear_project_selection();
+        } else {
+            for p in &visible_projects {
+                state.selected_project_ids.insert(p.draft_id.clone());
+            }
+        }
+    } else if upload_clicked {
+        let count = state.selected_project_ids.len();
+        state.clear_project_selection();
+        let msg = if count == 1 {
+            "Project saved locally".to_owned()
+        } else {
+            format!("{count} projects saved locally")
+        };
+        state.show_toast(msg, now);
+    } else if delete_clicked {
+        trash_selected_projects(state, now);
+    } else if cancel_clicked {
+        state.clear_project_selection();
     }
 }
 
@@ -5742,6 +6472,125 @@ mod tests {
         assert!(home_state.project_ctx_menu.is_none());
         assert!(home_state.saved_projects.is_empty());
         assert_eq!(home_state.trashed_projects.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn marquee_drag_selects_multiple_cards_and_delete_moves_all_to_trash() {
+        let tmp = std::env::temp_dir().join(format!(
+            "alur_home_marquee_test_{}",
+            timeline::now_unix_us()
+        ));
+        let root = tmp.to_string_lossy().into_owned();
+        let mut ws1 = timeline::EditorWorkspaceState::new_project("1229", &root);
+        ws1.draft_id = "draft_m1".to_owned();
+        timeline::save_project_atomic(&mut ws1).expect("save draft 1");
+        let mut ws2 = timeline::EditorWorkspaceState::new_project("1229(1)", &root);
+        ws2.draft_id = "draft_m2".to_owned();
+        timeline::save_project_atomic(&mut ws2).expect("save draft 2");
+
+        let ctx = egui::Context::default();
+        let mut account = AccountSummary::default();
+        let mut active_nav = SidebarNavItem::Home;
+        let mut more_tools_expanded = true;
+        let mut spaces_expanded = true;
+        let mut promo_slide = 0usize;
+        let mut home_state = HomeWorkspaceState::default();
+        home_state.refresh_projects(&root);
+        assert_eq!(home_state.saved_projects.len(), 2);
+
+        let suite_textures = SuiteTextures::default();
+        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
+        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
+
+        let mut run_frame =
+            |hs: &mut HomeWorkspaceState, events: Vec<egui::Event>, time: f64| -> HomeAction {
+                let mut act = HomeAction::None;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
+                        act = show_workspace(
+                            ui,
+                            &mut account,
+                            &mut active_nav,
+                            &mut more_tools_expanded,
+                            &mut spaces_expanded,
+                            &mut promo_slide,
+                            hs,
+                            &suite_textures,
+                            &mut sidebar_icons,
+                            &mut cleartype_text,
+                            None,
+                        );
+                    });
+                });
+                out.textures_delta.clear();
+                act
+            };
+
+        // Card 0: x=240..364, y=266..390; Card 1: x=374..498, y=266..390.
+        // Press near left edge of Card 0 (248, 300) and drag across Card 1 to (560, 380).
+        let p0 = Pos2::new(248.0, 300.0);
+        let p1 = Pos2::new(560.0, 380.0);
+        let _ = run_frame(&mut home_state, vec![egui::Event::PointerMoved(p0)], 0.10);
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.12,
+        );
+        let a_drag = run_frame(&mut home_state, vec![egui::Event::PointerMoved(p1)], 0.14);
+        assert_eq!(a_drag, HomeAction::None);
+        assert!(home_state.marquee_select.active, "marquee drag must activate past 20px");
+        assert_eq!(
+            home_state.selected_project_ids.len(),
+            2,
+            "marquee spanning both cards must select both projects"
+        );
+
+        // Release mouse: marquee hides, both remain selected, and neither project opens.
+        let a_rel = run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.16,
+        );
+        assert_eq!(a_rel, HomeAction::None);
+        assert!(!home_state.marquee_select.active);
+        assert_eq!(home_state.selected_project_ids.len(), 2);
+
+        // Press `D` in multi-select mode -> moves BOTH selected projects to Trash & exits multi-select.
+        let _ = run_frame(
+            &mut home_state,
+            vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.22,
+        );
+        assert!(home_state.selected_project_ids.is_empty());
+        assert!(home_state.saved_projects.is_empty());
+        assert_eq!(home_state.trashed_projects.len(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
