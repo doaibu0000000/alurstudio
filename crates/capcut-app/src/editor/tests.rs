@@ -71,16 +71,14 @@ fn default_media_and_attributes_layouts_match_capcut_schematics() {
 
 #[test]
 fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
-    // Default 1268×650 Vertical layout Timeline toolbar (~848×32): slider hidden, total 330px, rightMargin 4px.
+    // Narrow Vertical layout Timeline toolbar (~848×32): slider hidden, starts at `magnet`, total 281px, rightMargin 4px.
     let narrow_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
     let layout = compute_timeline_right_toolbar_layout(narrow_tb);
     assert!(layout.zoom_slider.is_none());
-    assert_eq!(layout.zoom_in.max.x - layout.voiceover.min.x, 330.0);
+    assert_eq!(layout.zoom_in.max.x - layout.magnet.min.x, 281.0);
     assert_eq!(layout.zoom_in.max.x, narrow_tb.max.x - 4.0);
 
-    // Exact 12px uniform spacing (`MainTimeLineToolBar.qml` `toolRightButtons.spacing: 12`).
-    assert_eq!(layout.sep_left.min.x - layout.voiceover.max.x, 12.0);
-    assert_eq!(layout.magnet.min.x - layout.sep_left.max.x, 12.0);
+    // Exact 12px uniform spacing (`toolRightButtons.spacing: 12`).
     assert_eq!(layout.snapping.min.x - layout.magnet.max.x, 12.0);
     assert_eq!(layout.linkage_main.min.x - layout.snapping.max.x, 12.0);
     assert_eq!(layout.linkage_arrow.min.x - layout.linkage_main.max.x, 1.0);
@@ -92,17 +90,15 @@ fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
     assert_eq!(layout.zoom_out.min.x - layout.zoom_fit.max.x, 12.0);
     assert_eq!(layout.zoom_in.min.x - layout.zoom_out.max.x, 12.0);
 
-    // Both vertical dividers are top-anchored (`y = tb.min.y`, `1×16`).
-    assert_eq!(layout.sep_left.min.y, narrow_tb.min.y);
-    assert_eq!(layout.sep_left.height(), 16.0);
+    // Right vertical divider is top-anchored (`y = tb.min.y`, `1×16`).
     assert_eq!(layout.sep_right.min.y, narrow_tb.min.y);
     assert_eq!(layout.sep_right.height(), 16.0);
 
-    // Wide Timeline toolbar (>= 944px, e.g. Default layout): 96px `VESlider` appears cleanly.
+    // Wide Timeline toolbar (>= 944px, e.g. Default layout): 96px `VESlider` appears cleanly (`389px`).
     let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
     let wide = compute_timeline_right_toolbar_layout(wide_tb);
     let slider = wide.zoom_slider.expect("zoom slider visible on wide timeline");
-    assert_eq!(wide.zoom_in.max.x - wide.voiceover.min.x, 438.0);
+    assert_eq!(wide.zoom_in.max.x - wide.magnet.min.x, 389.0);
     assert_eq!(slider.width(), 96.0);
     assert_eq!(slider.min.x - wide.zoom_out.max.x, 12.0);
     assert_eq!(wide.zoom_in.min.x - slider.max.x, 12.0);
@@ -110,13 +106,13 @@ fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
 
 #[test]
 fn timeline_left_toolbar_layout_and_scroll_match_capcut_qml() {
-    // Default 1268×650 Vertical layout Timeline toolbar (`848×32`):
-    // header spacing 4/8/44/8, scrollable 9 unselected items at 12px spacing (`312px`), `<`/`>` switch pill visible.
+    // Full-width inline left toolbar (no `<`/`>` pill, no voiceover mic):
+    // Even at `848×32`, all 9 unselected items (`312px`) fit in one straight row with zero scroll!
     let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
     let right_tb = compute_timeline_right_toolbar_layout(tb);
     let empty_items = build_timeline_left_items(None);
     assert_eq!(empty_items.len(), 9);
-    let left_0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &empty_items, 0.0);
+    let left_0 = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &empty_items, 0.0);
 
     assert_eq!(left_0.content_width, 312.0);
     assert_eq!(left_0.add_btn.min.x, tb.min.x + 4.0);
@@ -129,27 +125,15 @@ fn timeline_left_toolbar_layout_and_scroll_match_capcut_qml() {
     for i in 0..8 {
         assert_eq!(left_0.item_rects[i + 1].min.x - left_0.item_rects[i].max.x, 12.0);
     }
-    let sw = left_0.switch_btn.expect("overflow switch pill visible at 848px width");
-    assert_eq!(sw.width(), 32.0);
-    // First 7 items (Undo..Add marker) sit inside viewport; items 8-9 (AI extend, AI edit) overflow.
-    assert!(left_0.item_rects[6].max.x <= left_0.viewport.max.x);
-    assert!(left_0.item_rects[8].max.x > left_0.viewport.max.x);
+    assert_eq!(left_0.max_scroll, 0.0);
+    assert!(left_0.visible_mask.iter().all(|&v| v));
+    assert!(left_0.item_rects[8].max.x <= left_0.viewport.max.x);
 
-    // After clicking `<`, `contentX` jumps to `max_scroll` (`contentWidth - viewport.width`).
-    let left_1 = compute_timeline_left_toolbar_layout(
-        tb,
-        right_tb.voiceover.min.x,
-        &empty_items,
-        left_0.max_scroll,
-    );
-    assert!(left_1.item_rects[0].max.x <= left_1.viewport.min.x);
-    assert!(left_1.item_rects[8].min.x >= left_1.viewport.min.x);
-
-    // Wide Timeline (`Default` layout `1252px`): all 9 unselected tools fit with no `<` switch pill needed.
+    // Wide Timeline (`Default` layout `1252px`): all 9 unselected tools fit inline cleanly.
     let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
     let wide_right = compute_timeline_right_toolbar_layout(wide_tb);
-    let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.voiceover.min.x, &empty_items, 0.0);
-    assert!(wide_left.switch_btn.is_none());
+    let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.magnet.min.x, &empty_items, 0.0);
+    assert_eq!(wide_left.max_scroll, 0.0);
     assert!(wide_left.item_rects[8].max.x <= wide_left.viewport.max.x);
 }
 
@@ -176,52 +160,40 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(audio_list[7], I::AutoMarkBeats);
     assert_eq!(audio_list[11], I::VocalIsolation);
 
-    // Exact pixel verification at 1268×650 (`tb = 848×32`, `viewport.width = 256px`) for Video selected:
+    // At Default desktop width (`1252px`), EVERY toolbar mode (including full 18-item Video)
+    // sits inline in one straight row with zero scroll and zero `<`/`>` pill!
+    let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
+    let wide_rt = compute_timeline_right_toolbar_layout(wide_tb);
+    for list in [&none_list, &video_list, &photo_list, &audio_list] {
+        let lay = compute_timeline_left_toolbar_layout(wide_tb, wide_rt.magnet.min.x, list, 0.0);
+        assert_eq!(lay.max_scroll, 0.0, "Full desktop toolbar must fit inline without scrolling");
+        assert!(lay.visible_mask.iter().all(|&v| v));
+        assert!(lay.item_rects.last().unwrap().max.x <= wide_rt.magnet.min.x - 12.0);
+    }
+
+    // At narrow `848px` Vertical width, wheel stops still keep every rendered icon 100% whole
+    // and never collide with `magnet`.
     let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
     let right_tb = compute_timeline_right_toolbar_layout(tb);
-    let v0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, 0.0);
+    let v0 = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &video_list, 0.0);
     assert_eq!(v0.content_width, 613.0);
-    assert_eq!(v0.viewport.width(), 256.0);
-    assert_eq!(v0.page_stops, vec![0.0, 252.0, 373.0]);
-    assert_eq!(v0.max_scroll, 373.0);
-    // Page 1 (`scroll_x = 0`): `Undo..Marker` (`0..=6`) 100% whole; `Crop` (`7`) hidden until next page.
-    for idx in 0..=6 {
-        assert!(v0.visible_mask[idx]);
-        assert!(v0.item_rects[idx].min.x >= v0.viewport.min.x);
-        assert!(v0.item_rects[idx].max.x <= v0.viewport.max.x - 4.0);
-    }
-    assert!(!v0.visible_mask[7]);
+    assert!(v0.max_scroll > 0.0);
+    let v_end = compute_timeline_left_toolbar_layout(tb, right_tb.magnet.min.x, &video_list, v0.max_scroll);
+    assert!(v_end.visible_mask[17], "Last button EnhanceAudio must be 100% visible at max_scroll");
+    assert!(v_end.item_rects[17].max.x <= v_end.viewport.max.x + 0.5);
 
-    // Page 2 (`scroll_x = 252`): middle tools (`Crop..RemoveBackground`) all 100% whole with zero slicing!
-    let v1 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.page_stops[1]);
-    for idx in 7..=13 {
-        assert!(v1.visible_mask[idx], "Page 2 item {idx} must be visible");
-        assert!(v1.item_rects[idx].min.x >= v1.viewport.min.x);
-        assert!(v1.item_rects[idx].max.x <= v1.viewport.max.x - 4.0);
-    }
-
-    // Page 3 (`scroll_x = 373`, last page): `AiEdit..EnhanceAudio` (`11..=17`) ALL 100% whole with
-    // zero right-edge clipping (`EnhanceAudio` ends 8px clear before the `>` switch pill!).
-    let v2 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.max_scroll);
-    assert!(!v2.visible_mask[10], "AiExtend must not appear half-sliced on the left edge");
-    for idx in 11..=17 {
-        assert!(v2.visible_mask[idx], "Last page item {idx} must be fully visible");
-        assert!(v2.item_rects[idx].min.x >= v2.viewport.min.x);
-        assert!(v2.item_rects[idx].max.x <= v2.viewport.max.x - 4.0);
-    }
-
-    // Sweep EVERY window width from `620px` to `1600px` for both 18-item Video and 17-item
-    // audio-extracted Video toolbars: ZERO partially clipped icons and EVERY button reachable!
+    // Sweep widths `620px..=1600px` for all 4 selection toolbars + audio-extracted Video:
+    // ZERO partially clipped icons and EVERY button reachable!
     let mut extracted_video_list = video_list.clone();
     extracted_video_list.retain(|it| *it != I::EnhanceAudio);
     for list in [&video_list, &extracted_video_list, &photo_list, &audio_list] {
         for w in (620..=1600).step_by(7) {
             let sweep_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(w as f32, 32.0));
             let sweep_rt = compute_timeline_right_toolbar_layout(sweep_tb);
-            let base = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.voiceover.min.x, list, 0.0);
+            let base = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.magnet.min.x, list, 0.0);
             let mut ever_visible = vec![false; list.len()];
-            for &stop in &base.page_stops {
-                let lay = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.voiceover.min.x, list, stop);
+            for &stop in &base.item_scroll_stops {
+                let lay = compute_timeline_left_toolbar_layout(sweep_tb, sweep_rt.magnet.min.x, list, stop);
                 for (idx, &vis) in lay.visible_mask.iter().enumerate() {
                     if vis {
                         ever_visible[idx] = true;
@@ -239,7 +211,7 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
                     assert!(
                         ever_visible[idx],
                         "Button {it:?} (idx {idx}) unreachable at width={w} across stops {:?}",
-                        base.page_stops
+                        base.item_scroll_stops
                     );
                 }
             }
@@ -18004,9 +17976,9 @@ fn capcut_10_audio_drag_empty_timeline_ruler_gating_and_post_drop_toolbar_header
     let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
     let audio_items = build_timeline_left_items(st.selected_timeline_clip_kind());
     assert_eq!(audio_items.len(), 12);
-    let left_tb = compute_timeline_left_toolbar_layout(tb_rect, right_tb.voiceover.min.x, &audio_items, 0.0);
-    assert!(left_tb.switch_btn.is_some(), "< switch pill must appear for 12 Audio toolbar items at 848px");
-    assert!(left_tb.item_rects[6].max.x <= left_tb.viewport.max.x, "Undo..Marker must all fit cleanly");
+    let left_tb = compute_timeline_left_toolbar_layout(tb_rect, right_tb.magnet.min.x, &audio_items, 0.0);
+    assert_eq!(left_tb.max_scroll, 0.0, "All 12 Audio toolbar items fit inline at 848px once switch & voiceover are removed");
+    assert!(left_tb.visible_mask.iter().all(|&v| v), "All 12 Audio toolbar items must be 100% visible");
 
     let shapes_after = step_tl(&ctx, &mut st, &mut ui_st, &mut ct, 0.15, Pos2::new(300.0, 420.0));
     let has_main_placeholder = shapes_after.iter().any(|cs| {

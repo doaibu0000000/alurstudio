@@ -59,11 +59,11 @@ pub(super) fn show_timeline_panel(
     let left_items = build_timeline_left_items_for_state(state);
     let pre_left_tb = compute_timeline_left_toolbar_layout(
         tb_rect,
-        right_tb.voiceover.min.x,
+        right_tb.magnet.min.x,
         &left_items,
         ui_state.timeline_left_scroll_x,
     );
-    if pre_left_tb.switch_btn.is_some() {
+    if pre_left_tb.max_scroll > 0.5 {
         ui_state.timeline_left_scroll_x =
             pre_left_tb.snap_scroll_x(ui_state.timeline_left_scroll_x);
         let pointer_in_left = ui.input(|i| {
@@ -108,7 +108,7 @@ pub(super) fn show_timeline_panel(
     }
     let left_tb = compute_timeline_left_toolbar_layout(
         tb_rect,
-        right_tb.voiceover.min.x,
+        right_tb.magnet.min.x,
         &left_items,
         ui_state.timeline_left_scroll_x,
     );
@@ -727,34 +727,7 @@ pub(super) fn show_timeline_panel(
         }
     }
 
-    // --- Scroll toggle pill (`leftSwitchBtn`, `MainTimeLineToolBar.qml` L745-785: `32×32`, `24×24` `<` / `>`) ---
-    if let Some(sw_rect) = left_tb.switch_btn {
-        let sw_resp = ui.interact(sw_rect, egui::Id::NULL.with("tl_left_switch"), Sense::click());
-        let sw_tint = if sw_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xEB, 0xEB, 0xEB)
-        };
-        let at_last_page = left_tb.is_at_last_page(ui_state.timeline_left_scroll_x);
-        let sw_tex = if at_last_page {
-            &editor_icons.tl_scroll_right
-        } else {
-            &editor_icons.tl_scroll_left
-        };
-        let sw_icon_rect = Rect::from_center_size(sw_rect.center().round(), Vec2::splat(24.0));
-        ui.painter().image(sw_tex.id(), sw_icon_rect, uv, sw_tint);
-        if sw_resp.clicked() {
-            ui_state.timeline_left_scroll_x =
-                left_tb.next_page_scroll_x(ui_state.timeline_left_scroll_x);
-            ui_state.left_tb_popup_item = None;
-            ui_state.left_tb_popup_anchor = None;
-        }
-    } else if ui_state.timeline_left_scroll_x > 0.0 {
-        ui_state.timeline_left_scroll_x = 0.0;
-    }
-
-    // --- Right Toolbar (`MainTimeLineToolBar.qml` `toolRightButtons`, `spacing: 12`, `rightMargin: 4`) ---
+    // --- Right Toolbar (`spacing: 12`, `rightMargin: 4`) ---
     // Native 24×24 icon button helper matching `MainTimeLineToolBarBtn.qml` (`radius: 4`, hover `#3B3B3B`,
     // `opacity: 0.4` when disabled).
     let mut draw_right_btn = |ui: &mut egui::Ui,
@@ -798,33 +771,7 @@ pub(super) fn show_timeline_panel(
         resp
     };
 
-    // 1. Voiceover microphone (`audioRecord`, `voiceover.svg`, 24×24 -> `RecordDialog.qml`).
-    if draw_right_btn(
-        ui,
-        "tl_voiceover",
-        right_tb.voiceover,
-        &editor_icons.tl_voiceover,
-        false,
-        true,
-        "Voiceover",
-    )
-    .clicked()
-    {
-        if ui_state.voiceover_dialog.open {
-            ui_state.voiceover_dialog.close();
-        } else {
-            ui_state.voiceover_dialog.open_and_scan();
-        }
-    }
-
-    // 2. Top-anchored vertical separator (`MainTimeLineToolBar.qml` L957-962: `1×16`, `#3B3B3B`, y = 0).
-    ui.painter().rect_filled(
-        right_tb.sep_left,
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x3B, 0x3B, 0x3B),
-    );
-
-    // 3. Main track magnet (`mainTrackAdsorb`, `24×24`, cyan `#00C1CD` on `#1B1B1C` when ON).
+    // 1. Main track magnet (`mainTrackAdsorb`, `24×24`, cyan `#00C1CD` on `#1B1B1C` when ON).
     let mag_tex = if state.timeline.main_track_magnet {
         &editor_icons.tl_magnet_on
     } else {

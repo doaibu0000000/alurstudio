@@ -13,9 +13,9 @@ pub(super) fn select_tool_icon(
     }
 }
 
-/// Exact Timeline left-toolbar geometry (`toolHeaderButtons` + item-snapped scrollable
-/// `leftTabBar` + `leftSwitchBtn`). Every visible button is guaranteed 100% whole inside
-/// `viewport` (never sliced in half at any window width or scroll position).
+/// Exact Timeline left-toolbar geometry (`toolHeaderButtons` + full-width `leftTabBar`).
+/// Left buttons expand directly across the toolbar up to the right toolbar without a `<`/`>`
+/// switch pill, while still guaranteeing every rendered icon is 100% whole inside `viewport`.
 #[derive(Debug, Clone)]
 pub(super) struct TimelineLeftToolbarLayout {
     pub(super) add_btn: Rect,
@@ -28,15 +28,13 @@ pub(super) struct TimelineLeftToolbarLayout {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) content_width: f32,
     pub(super) max_scroll: f32,
-    pub(super) page_stops: Vec<f32>,
     pub(super) item_scroll_stops: Vec<f32>,
-    pub(super) switch_btn: Option<Rect>,
 }
 
 impl TimelineLeftToolbarLayout {
     /// Clamps and snaps `scroll_x` to the nearest whole-item aligned stop in `item_scroll_stops`.
     pub(super) fn snap_scroll_x(&self, scroll_x: f32) -> f32 {
-        if self.switch_btn.is_none() || self.item_scroll_stops.is_empty() {
+        if self.max_scroll <= 0.5 || self.item_scroll_stops.is_empty() {
             return 0.0;
         }
         let clamped = scroll_x.clamp(0.0, self.max_scroll);
@@ -54,7 +52,7 @@ impl TimelineLeftToolbarLayout {
 
     /// Steps one whole-item stop forward (`delta > 0`) or backward (`delta < 0`).
     pub(super) fn step_scroll_x(&self, scroll_x: f32, delta: f32) -> f32 {
-        if self.switch_btn.is_none() || self.item_scroll_stops.len() <= 1 {
+        if self.max_scroll <= 0.5 || self.item_scroll_stops.len() <= 1 {
             return 0.0;
         }
         let snapped = self.snap_scroll_x(scroll_x);
@@ -70,32 +68,13 @@ impl TimelineLeftToolbarLayout {
         };
         self.item_scroll_stops[next_idx]
     }
-
-    /// Advances to the next whole-item page stop, or wraps back to `0.0` once on the last page.
-    pub(super) fn next_page_scroll_x(&self, scroll_x: f32) -> f32 {
-        if self.switch_btn.is_none() || self.page_stops.len() <= 1 {
-            return 0.0;
-        }
-        for &stop in &self.page_stops {
-            if stop > scroll_x + 0.5 {
-                return stop;
-            }
-        }
-        0.0
-    }
-
-    /// Returns `true` when scrolled to the final page stop (`>` returns to start).
-    pub(super) fn is_at_last_page(&self, scroll_x: f32) -> bool {
-        self.max_scroll > 0.5 && scroll_x >= self.max_scroll - 0.5
-    }
 }
 
 /// Computes exact physical-pixel rects for the dynamic left toolbar:
 /// - `toolHeaderButtons`: `leftMargin: 4`, `spacing: 8`, `add (24)`, `sep (1×16)`, `IconComboBox (44×24)`, `sep (1×16)`
 /// - `leftTabBar`: `leftMargin: 8`, `leftToolbarContent` `leftMargin: 8`, dynamic items (`24×24`
-///   button or `1×16` separator) at `spacing: 12`
-/// - `leftSwitchBtn`: `32×32` `<`/`>` pill anchored to `currentDraftDescription.left` (`center.x - 30`) when overflowing.
-/// - Whole-icon visibility & item-aligned page stops guarantee no icon is ever sliced in half.
+///   button or `1×16` separator) at `spacing: 12`, spanning cleanly up to `right_toolbar_min_x - 12`
+///   so all tools sit inline in a single straight row without a `<`/`>` switch pill.
 pub(super) fn compute_timeline_left_toolbar_layout(
     tb_rect: Rect,
     right_toolbar_min_x: f32,
@@ -107,9 +86,7 @@ pub(super) fn compute_timeline_left_toolbar_layout(
     const BTN: f32 = 24.0;
     const COMBO_W: f32 = 44.0;
     const LEFT_PAD: f32 = 8.0;
-    const RIGHT_CLEARANCE: f32 = 4.0;
     const ITEM_SPACING: f32 = 12.0;
-    const SWITCH_W: f32 = 32.0;
 
     let btn_y = (tb_rect.min.y + 4.0).round();
     let sep_y = (tb_rect.min.y + 8.0).round();
@@ -140,41 +117,23 @@ pub(super) fn compute_timeline_left_toolbar_layout(
     let content_width = items_sum + (items.len().saturating_sub(1) as f32) * ITEM_SPACING;
     let natural_end = rel_max.last().copied().unwrap_or(0.0);
 
-    // `leftSwitchBtn` anchors to `currentDraftDescription.left` (`center.x - 30`), never crossing `right_tb`.
-    let center_limit = (tb_rect.center().x - 30.0)
-        .min(right_toolbar_min_x - 12.0)
-        .max(left_tab_min_x + 48.0)
+    // Span directly across the full toolbar width up to the right toolbar (no center cap, no `<`/`>` pill).
+    let viewport_max_x = (right_toolbar_min_x - 12.0)
+        .max(left_tab_min_x + BTN)
         .round();
-    let available_no_switch = center_limit - left_tab_min_x;
-    let needs_switch = natural_end > available_no_switch;
-
-    let (viewport_max_x, switch_btn) = if needs_switch {
-        let sw_min_x = (center_limit - SWITCH_W).max(left_tab_min_x + 24.0).round();
-        let sw = Rect::from_min_size(
-            Pos2::new(sw_min_x, tb_rect.min.y.round()),
-            Vec2::new(SWITCH_W, tb_rect.height()),
-        );
-        (sw.min.x, Some(sw))
-    } else {
-        (center_limit, None)
-    };
     let viewport = Rect::from_min_max(
         Pos2::new(left_tab_min_x, tb_rect.min.y),
         Pos2::new(viewport_max_x, tb_rect.max.y),
     );
-    let usable_w = if needs_switch {
-        (viewport.width() - RIGHT_CLEARANCE).max(BTN)
-    } else {
-        viewport.width()
-    };
-    let usable_right = viewport.min.x + usable_w;
+    let usable_w = viewport.width();
+    let usable_right = viewport.max.x;
+    let needs_scroll = natural_end > usable_w + 0.5;
 
-    // Compute whole-item aligned tail scroll stop so the last page aligns its leftmost visible
-    // button at `viewport.min.x + 8px` and keeps the rightmost button 100% inside `usable_right`.
+    // Whole-item aligned scroll stops remain active for mouse-wheel fallback on ultra-narrow windows.
     let last_non_sep = items
         .iter()
         .rposition(|it| !matches!(it, TimelineLeftItem::Separator));
-    let tail_scroll = if needs_switch {
+    let tail_scroll = if needs_scroll {
         if let Some(last_idx) = last_non_sep {
             let last_end = rel_max[last_idx];
             let tail_first = (0..=last_idx)
@@ -191,9 +150,8 @@ pub(super) fn compute_timeline_left_toolbar_layout(
         0.0
     };
 
-    // Every non-separator item start in `[0, tail_scroll]` forms a clean whole-item wheel stop.
     let mut item_scroll_stops = vec![0.0f32];
-    if needs_switch && tail_scroll > 0.5 {
+    if needs_scroll && tail_scroll > 0.5 {
         for (i, &item) in items.iter().enumerate() {
             if matches!(item, TimelineLeftItem::Separator) {
                 continue;
@@ -210,32 +168,8 @@ pub(super) fn compute_timeline_left_toolbar_layout(
         }
     }
 
-    // Page stops advance across the first overflowing button so every tool is reachable in full.
-    let mut page_stops = vec![0.0f32];
-    if needs_switch && tail_scroll > 0.5 {
-        let mut cur_scroll = 0.0f32;
-        let mut safety = 0usize;
-        while cur_scroll + 0.5 < tail_scroll && safety < items.len() {
-            safety += 1;
-            let next_idx = (0..items.len()).find(|&i| {
-                !matches!(items[i], TimelineLeftItem::Separator)
-                    && (rel_max[i] - cur_scroll) > usable_w + 0.5
-            });
-            let Some(ni) = next_idx else {
-                break;
-            };
-            let candidate = (rel_min[ni] - LEFT_PAD).round();
-            if candidate <= cur_scroll + 0.5 || candidate >= tail_scroll - 0.5 {
-                break;
-            }
-            page_stops.push(candidate);
-            cur_scroll = candidate;
-        }
-        page_stops.push(tail_scroll);
-    }
-
     let max_scroll = tail_scroll;
-    let clamped_scroll = if needs_switch {
+    let clamped_scroll = if needs_scroll {
         scroll_x.clamp(0.0, max_scroll).round()
     } else {
         0.0
@@ -285,9 +219,7 @@ pub(super) fn compute_timeline_left_toolbar_layout(
         visible_mask,
         content_width,
         max_scroll,
-        page_stops,
         item_scroll_stops,
-        switch_btn,
     }
 }
 
@@ -2836,11 +2768,9 @@ pub(super) fn show_select_tool_popup(
     }
 }
 
-/// Exact CapCut 9.9 Timeline right-toolbar item geometry (`MainTimeLineToolBar.qml` `toolRightButtons`).
+/// Timeline right-toolbar item geometry (`magnet`, `snapping`, `linkage`, `preview`, zoom controls).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TimelineRightToolbarLayout {
-    pub(super) voiceover: Rect,
-    pub(super) sep_left: Rect,
     pub(super) magnet: Rect,
     pub(super) snapping: Rect,
     pub(super) linkage_main: Rect,
@@ -2854,9 +2784,9 @@ pub(super) struct TimelineRightToolbarLayout {
     pub(super) zoom_in: Rect,
 }
 
-/// Computes exact physical-pixel rects for `MainTimeLineToolBar.qml`'s `toolRightButtons` `Row`
-/// (`spacing: 12`, `rightMargin: 4`, `24×24` icon buttons, `38×24` `VEAnimSwitchMenuButton` split pills,
-/// top-anchored `1×16` vertical dividers, and adaptive `96px` `VESlider` when `tb_rect.width() >= 944px`).
+/// Computes exact physical-pixel rects for the right toolbar `Row`
+/// (`spacing: 12`, `rightMargin: 4`, `24×24` icon buttons, `38×24` split pills,
+/// top-anchored `1×16` vertical divider, and adaptive `96px` `VESlider` when `tb_rect.width() >= 944px`).
 pub(super) fn compute_timeline_right_toolbar_layout(tb_rect: Rect) -> TimelineRightToolbarLayout {
     const SPACING: f32 = 12.0;
     const RIGHT_MARGIN: f32 = 4.0;
@@ -2864,19 +2794,12 @@ pub(super) fn compute_timeline_right_toolbar_layout(tb_rect: Rect) -> TimelineRi
     const ARROW_W: f32 = 13.0;
     const SPLIT_GAP: f32 = 1.0;
     const SLIDER_W: f32 = 96.0;
-    // Matches `MainTimeLineToolBar.qml` L85-127: `constRightX (438 + 4) <= root.width / 2 - 30`.
     let show_slider = tb_rect.width() >= 944.0;
-    let total_width = if show_slider { 438.0 } else { 330.0 };
+    let total_width = if show_slider { 389.0 } else { 281.0 };
 
     let btn_y = (tb_rect.min.y + 4.0).round();
     let sep_y = tb_rect.min.y.round();
     let mut x = (tb_rect.max.x - RIGHT_MARGIN - total_width).round();
-
-    let voiceover = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
-    x += BTN + SPACING;
-
-    let sep_left = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
-    x += 1.0 + SPACING;
 
     let magnet = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
     x += BTN + SPACING;
@@ -2918,8 +2841,6 @@ pub(super) fn compute_timeline_right_toolbar_layout(tb_rect: Rect) -> TimelineRi
     let zoom_in = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
 
     TimelineRightToolbarLayout {
-        voiceover,
-        sep_left,
         magnet,
         snapping,
         linkage_main,

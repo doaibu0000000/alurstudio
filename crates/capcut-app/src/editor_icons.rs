@@ -179,9 +179,6 @@ pub struct EditorIconTextures {
     pub tl_reduce_noise_on: TextureHandle,
     pub tl_vocal_isolation: TextureHandle,
     pub tl_vocal_isolation_on: TextureHandle,
-    pub tl_scroll_left: TextureHandle,
-    pub tl_scroll_right: TextureHandle,
-    pub tl_voiceover: TextureHandle,
     pub tl_magnet_on: TextureHandle,
     pub tl_magnet_off: TextureHandle,
     pub tl_snap_on: TextureHandle,
@@ -533,9 +530,6 @@ impl EditorIconTextures {
             tl_reduce_noise_on: upload("ed_tl_reduce_noise_on", 24.0, 24.0, 24, 24, OPS_TL_REDUCE_NOISE_ON),
             tl_vocal_isolation: upload("ed_tl_vocal_isolation", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION),
             tl_vocal_isolation_on: upload("ed_tl_vocal_isolation_on", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION_ON),
-            tl_scroll_left: upload("ed_tl_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
-            tl_scroll_right: upload("ed_tl_scroll_right", 24.0, 24.0, 24, 24, OPS_TL_SCROLL_RIGHT),
-            tl_voiceover: upload("ed_tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
             tl_magnet_on: upload("ed_tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             tl_magnet_off: upload("ed_tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
             tl_snap_on: upload("ed_tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
@@ -1531,12 +1525,6 @@ const OPS_TAB_SCROLL_LEFT: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M9.585 12.44C9.345 12.196 9.345 11.804 9.585 11.561L12.944 8.162L13.833 9.041L10.909 12L13.833 14.959L12.944 15.838L9.585 12.44Z", color: Color32::from_rgb(0xCC, 0xCC, 0xCC) },
 ];
 
-// CapCut 9.9 REA SVG: `SwitchToRight_New.svg` (`FusionUI.dll`, viewBox `0 0 24 24`)
-const OPS_TL_SCROLL_RIGHT: &[DrawOp] = &[
-    DrawOp::FillNonZero { path: "M10 2L14 2C16.209 2 18 3.791 18 6L18 18C18 20.209 16.209 22 14 22L10 22C7.791 22 6 20.209 6 18L6 6C6 3.791 7.791 2 10 2Z", color: Color32::from_rgb(0x4F, 0x4F, 0x4F) },
-    DrawOp::FillEvenOdd { path: "M14.331 12.44C14.572 12.196 14.572 11.804 14.331 11.561L10.973 8.162L10.084 9.041L13.008 12L10.084 14.959L10.973 15.838L14.331 12.44Z", color: Color32::from_rgb(0xCC, 0xCC, 0xCC) },
-];
-
 // CapCut 9.9 REA SVG: `addMedia.svg` (viewBox `0 0 18 18`)
 const OPS_IMPORT_PLUS: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.4 9L12.6 9M9 12.6L9 5.4", width: 1.350, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
@@ -2133,12 +2121,6 @@ const OPS_TL_VOCAL_ISOLATION: &[DrawOp] = &[
 const OPS_TL_VOCAL_ISOLATION_ON: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M4 0L20 0C22.209 0 24 1.791 24 4L24 20C24 22.209 22.209 24 20 24L4 24C1.791 24 0 22.209 0 20L0 4C0 1.791 1.791 0 4 0Z", color: Color32::from_rgb(0x1B, 0x1B, 0x1C) },
     DrawOp::FillNonZero { path: "M13.342 15.271C13.756 15.271 14.092 15.607 14.092 16.021C14.092 16.643 14.596 17.146 15.217 17.146L19.895 17.146C20.198 17.146 20.471 17.329 20.587 17.609C20.703 17.889 20.639 18.212 20.425 18.426L18.342 20.51L18.285 20.561C17.987 20.803 17.554 20.781 17.282 20.509C17.01 20.237 16.988 19.804 17.23 19.506L17.281 19.449L18.084 18.646L15.217 18.646C13.767 18.646 12.592 17.471 12.592 16.021C12.592 15.607 12.928 15.271 13.342 15.271ZM16.2 6C16.677 6 17.135 6.19 17.473 6.527C17.81 6.865 18 7.323 18 7.8L18 15.778L15.263 15.778C15.195 14.665 14.273 13.798 13.158 13.798C11.992 13.798 11.046 14.744 11.046 15.91C11.046 16.674 11.256 17.388 11.62 18L7.8 18C7.323 18 6.865 17.81 6.527 17.473C6.19 17.135 6 16.677 6 16.2L6 7.8C6 6.806 6.806 6 7.8 6L16.2 6ZM12 7.558C11.788 7.558 11.584 7.642 11.434 7.792C11.284 7.942 11.2 8.146 11.2 8.358L11.2 12L11.204 12.082C11.245 12.491 11.589 12.802 12 12.802C12.411 12.802 12.755 12.491 12.796 12.082L12.8 12L12.8 8.357C12.8 8.145 12.716 7.941 12.566 7.791C12.416 7.641 12.212 7.557 12 7.557ZM9 9.2C8.788 9.2 8.584 9.284 8.434 9.434C8.284 9.584 8.2 9.788 8.2 10L8.2 11L8.204 11.082C8.245 11.491 8.589 11.802 9 11.802C9.411 11.802 9.755 11.491 9.796 11.082L9.8 11L9.8 10C9.8 9.788 9.716 9.584 9.566 9.434C9.416 9.284 9.212 9.2 9 9.2ZM15 9.2C14.788 9.2 14.584 9.284 14.434 9.434C14.284 9.584 14.2 9.788 14.2 10L14.2 11L14.204 11.082C14.245 11.491 14.589 11.802 15 11.802C15.411 11.802 15.755 11.491 15.796 11.082L15.8 11L15.8 10C15.8 9.788 15.716 9.584 15.566 9.434C15.416 9.284 15.212 9.2 15 9.2Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
-];
-
-// CapCut 9.9 REA SVG: `voiceover.svg` (viewBox `0 0 24 24`)
-const OPS_TL_VOICEOVER: &[DrawOp] = &[
-    DrawOp::FillNonZero { path: "M17 11.5C17.414 11.5 17.755 11.838 17.701 12.248C17.361 14.828 15.331 16.859 12.751 17.199L12.751 18.5C12.751 18.914 12.415 19.25 12.001 19.25C11.587 19.25 11.251 18.914 11.251 18.5L11.251 17.2C8.669 16.861 6.638 14.829 6.298 12.248C6.245 11.838 6.586 11.5 7 11.5C7.414 11.5 7.743 11.838 7.816 12.246C8.181 14.271 9.943 15.743 12.001 15.743C14.058 15.743 15.82 14.271 16.185 12.246C16.257 11.838 16.586 11.5 17 11.5Z", color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
-    DrawOp::FillEvenOdd { path: "M12 5.25C13.519 5.25 14.75 6.481 14.75 8L14.75 11.5C14.75 13.019 13.519 14.25 12 14.25C10.481 14.25 9.25 13.019 9.25 11.5L9.25 8C9.25 6.481 10.481 5.25 12 5.25ZM12 6.75C11.31 6.75 10.75 7.31 10.75 8L10.75 11.5C10.75 12.19 11.31 12.75 12 12.75C12.69 12.75 13.25 12.19 13.25 11.5L13.25 8C13.25 7.31 12.69 6.75 12 6.75Z", color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
 ];
 
 // CapCut 9.9 REA SVG: `main_track_magnet_on.svg` (viewBox `0 0 24 24`)
@@ -3850,9 +3832,6 @@ mod tests {
             ("tl_marker", 24.0, 24.0, 24, 24, OPS_TL_MARKER),
             ("tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
             ("tl_ai_smart_edit", 24.0, 24.0, 24, 24, OPS_TL_AI_SMART_EDIT),
-            ("tl_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
-            ("tl_scroll_right", 24.0, 24.0, 24, 24, OPS_TL_SCROLL_RIGHT),
-            ("tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
             ("tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             ("tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
             ("tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
