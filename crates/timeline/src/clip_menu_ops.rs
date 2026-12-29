@@ -293,7 +293,7 @@ pub fn parse_clip_presets_json(raw: &str) -> Vec<SavedClipPreset> {
             blend_opacity: get_f32("blend_opacity", 100.0),
             volume_db: get_f32("volume_db", 0.0),
             auto_adjust: get_bool("auto_adjust", false),
-            auto_adjust_intensity: get_u8("auto_adjust_intensity", 50),
+            auto_adjust_intensity: get_u8("auto_adjust_intensity", crate::clip::AUTO_ADJUST_DEFAULT_INTENSITY),
             enhance_quality: get_bool("enhance_quality", false),
             stabilize: get_bool("stabilize", false),
             reduce_image_noise: get_bool("reduce_image_noise", false),

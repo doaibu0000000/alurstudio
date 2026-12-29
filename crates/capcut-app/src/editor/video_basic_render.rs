@@ -493,6 +493,58 @@ pub(super) fn resolve_auto_removal_alpha_texture(
     Some(id)
 }
 
+/// Real-time CapCut `10.1.0.4336` `Auto adjust` (`smart_color`) cached Player texture
+/// keyed per `clip_id` by `(frame_sig, intensity)`.
+pub(super) fn resolve_auto_adjust_clip_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    src_img: &egui::ColorImage,
+    frame_sig: u64,
+    intensity: u8,
+) -> egui::TextureId {
+    if let Some((cached_sig, cached_int, tex)) = ui_state.auto_adjust_textures.get(&clip_id)
+        && *cached_sig == frame_sig
+        && *cached_int == intensity
+    {
+        return tex.id();
+    }
+
+    let adjusted = build_auto_adjusted_color_image(src_img, intensity);
+    match ui_state.auto_adjust_textures.get_mut(&clip_id) {
+        Some((csig, cint, tex)) => {
+            *csig = frame_sig;
+            *cint = intensity;
+            tex.set(adjusted, egui::TextureOptions::LINEAR);
+            tex.id()
+        }
+        None => {
+            let tex = ctx.load_texture(
+                format!("ed_auto_adj_{clip_id}"),
+                adjusted,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = tex.id();
+            ui_state
+                .auto_adjust_textures
+                .insert(clip_id, (frame_sig, intensity, tex));
+            id
+        }
+    }
+}
+
+/// Applies `::timeline::apply_auto_adjust_rgba` to a decoded `egui::ColorImage`.
+pub(super) fn build_auto_adjusted_color_image(
+    src_img: &egui::ColorImage,
+    intensity: u8,
+) -> egui::ColorImage {
+    let [w, h] = src_img.resolution();
+    let src_bytes = src_img.as_raw();
+    let mut out_bytes = vec![0u8; src_bytes.len()];
+    ::timeline::apply_auto_adjust_rgba(src_bytes, intensity, &mut out_bytes);
+    egui::ColorImage::from_rgba_unmultiplied([w, h], &out_bytes)
+}
+
 /// Zero-reencode live Player cutout compositing for `Video > Remove BG > Custom removal`:
 /// seeks `crmask_<sig>.gray` in `O(1)` (`~0.35 ms/frame`), multiplies alpha directly onto the
 /// decoded viewport frame `src_img`, and renders any active `Stroke` outline live at 60 FPS!

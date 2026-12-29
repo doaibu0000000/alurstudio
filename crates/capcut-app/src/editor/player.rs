@@ -6344,6 +6344,8 @@ fn paint_timeline_composited_layers(
                 };
 
             if let Some(ref tex) = preview_tex {
+                let needs_auto_adjust =
+                    clip.quick_tools.auto_adjust && clip.quick_tools.auto_adjust_intensity > 0;
                 let has_visible_canvas = clip.meta.basic_fx.canvas_enabled
                     && clip.meta.basic_fx.canvas_mode_idx > 0;
                 let needs_custom_rmbg_alpha = custom_rmbg_sig.is_some()
@@ -6355,29 +6357,52 @@ fn paint_timeline_composited_layers(
                 let (paint_tex_id, paint_tint) = if eff_mode != capcut_core::editor::VideoBlendMode::Default
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                 {
+                    let adj_owned = needs_auto_adjust.then(|| {
+                        build_auto_adjusted_color_image(src_ci, clip.quick_tools.auto_adjust_intensity)
+                    });
+                    let blend_src = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
+                    let blend_sig = if needs_auto_adjust {
+                        fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
+                    } else {
+                        fgen
+                    };
                     let blended_id = resolve_blended_clip_texture(
                         ui.ctx(),
                         ui_state,
                         clip.id,
-                        src_ci,
+                        blend_src,
                         prev_layer_img.as_deref(),
                         active_canvas_solid,
                         eff_mode,
                         eff_opacity,
-                        fgen,
+                        blend_sig,
                     );
                     (blended_id, Color32::WHITE)
                 } else if needs_custom_rmbg_alpha
                     && let Some((fgen, ref src_ci)) = cur_layer_img
-                    && let Some(alpha_id) = resolve_custom_removal_alpha_texture(
-                        ui.ctx(),
-                        ui_state,
-                        clip,
-                        &asset.path,
-                        src_ci,
-                        fgen,
-                        src_time,
-                    )
+                    && let Some(alpha_id) = {
+                        let adj_owned = needs_auto_adjust.then(|| {
+                            build_auto_adjusted_color_image(
+                                src_ci,
+                                clip.quick_tools.auto_adjust_intensity,
+                            )
+                        });
+                        let src_ref = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
+                        let adj_sig = if needs_auto_adjust {
+                            fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
+                        } else {
+                            fgen
+                        };
+                        resolve_custom_removal_alpha_texture(
+                            ui.ctx(),
+                            ui_state,
+                            clip,
+                            &asset.path,
+                            src_ref,
+                            adj_sig,
+                            src_time,
+                        )
+                    }
                 {
                     (
                         alpha_id,
@@ -6385,18 +6410,47 @@ fn paint_timeline_composited_layers(
                     )
                 } else if needs_rmbg_alpha
                     && let Some((fgen, ref src_ci)) = cur_layer_img
-                    && let Some(alpha_id) = resolve_auto_removal_alpha_texture(
-                        ui.ctx(),
-                        ui_state,
-                        clip,
-                        &asset.path,
-                        src_ci,
-                        fgen,
-                        src_time,
-                    )
+                    && let Some(alpha_id) = {
+                        let adj_owned = needs_auto_adjust.then(|| {
+                            build_auto_adjusted_color_image(
+                                src_ci,
+                                clip.quick_tools.auto_adjust_intensity,
+                            )
+                        });
+                        let src_ref = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
+                        let adj_sig = if needs_auto_adjust {
+                            fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
+                        } else {
+                            fgen
+                        };
+                        resolve_auto_removal_alpha_texture(
+                            ui.ctx(),
+                            ui_state,
+                            clip,
+                            &asset.path,
+                            src_ref,
+                            adj_sig,
+                            src_time,
+                        )
+                    }
                 {
                     (
                         alpha_id,
+                        Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
+                    )
+                } else if needs_auto_adjust
+                    && let Some((fgen, ref src_ci)) = cur_layer_img
+                {
+                    let adj_id = resolve_auto_adjust_clip_texture(
+                        ui.ctx(),
+                        ui_state,
+                        clip.id,
+                        src_ci,
+                        fgen,
+                        clip.quick_tools.auto_adjust_intensity,
+                    );
+                    (
+                        adj_id,
                         Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
                     )
                 } else {

@@ -347,6 +347,9 @@ impl Default for AudioBasicSettings {
     }
 }
 
+/// CapCut `10.1.0.4336` `Auto adjust` (`smart_color`) default intensity (`0..=100`).
+pub const AUTO_ADJUST_DEFAULT_INTENSITY: u8 = 80;
+
 /// Per-clip CapCut 10.0 quick-toolbar effect/transform/audio toggles (`MainTimeLineToolBar.qml`
 /// + `MainTimelineToolbarPopup.qml`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -369,7 +372,7 @@ pub struct ClipQuickTools {
     pub auto_removal_expand: i8,
     /// Auto color adjust (`Auto adjust`, `auto_adjust2.svg`).
     pub auto_adjust: bool,
-    /// Auto adjust intensity (`0..=100`, default `50`).
+    /// Auto adjust intensity (`0..=100`, CapCut `10.1.0.4336` default `80`).
     pub auto_adjust_intensity: u8,
     /// Video stabilization (`Enhance visuals` -> `Stabilize`).
     pub stabilize: bool,
@@ -418,7 +421,7 @@ impl Default for ClipQuickTools {
             auto_removal_feather: 0,
             auto_removal_expand: 0,
             auto_adjust: false,
-            auto_adjust_intensity: 50,
+            auto_adjust_intensity: AUTO_ADJUST_DEFAULT_INTENSITY,
             stabilize: false,
             stabilize_level: VideoStabilizeLevel::Recommended,
             enhance_quality: false,

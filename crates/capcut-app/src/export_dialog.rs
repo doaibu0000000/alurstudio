@@ -2243,6 +2243,12 @@ pub fn build_timeline_export_snapshot_for_clips(
                 }
             }
         }
+        if clip.quick_tools.auto_adjust
+            && let Some(aa_vf) =
+                ::timeline::build_auto_adjust_ffmpeg_filter(clip.quick_tools.auto_adjust_intensity)
+        {
+            inline_vf_filters.push(aa_vf);
+        }
 
         let eff_blend = clip.effective_blend_at(clip.start_secs);
         let relight_lights = effective_relight_lights_at(clip, clip.start_secs);

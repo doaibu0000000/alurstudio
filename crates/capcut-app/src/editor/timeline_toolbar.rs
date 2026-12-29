@@ -267,6 +267,370 @@ pub(super) fn paint_popup_slider_row(
     None
 }
 
+struct PopupSpinSliderResult {
+    new_value: Option<i32>,
+    record_undo: bool,
+    editing_active: bool,
+    consumed_escape: bool,
+}
+
+/// Paints CapCut `10.1.0.4336` `ParamSettingSliderViewEx` + `VESpinBoxSlider` row inside a
+/// `240px`-wide `MainTimelineToolbarPopup.qml` (`Intensity`, left `1×7` zero-tick `|`, `2px`
+/// bright white `#FAFAFA` filled track + `#5A5A5E` unfilled track, `8×12` white rounded capsule
+/// thumb `r=3`, `54×22` `#1C1C1C` editable numeric box + `2px` gap + `16×22` `#3B3B3B` `^/v`
+/// stepper pill). Renders at CapCut `opacity: 0.3` dimmed palette when `enabled == false`.
+#[allow(clippy::too_many_arguments)]
+fn paint_popup_vespinbox_slider_row(
+    ui: &mut egui::Ui,
+    id: &str,
+    row_rect: Rect,
+    label: &str,
+    value: i32,
+    min_val: i32,
+    max_val: i32,
+    default_val: i32,
+    enabled: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> PopupSpinSliderResult {
+    let mut out = PopupSpinSliderResult {
+        new_value: None,
+        record_undo: false,
+        editing_active: false,
+        consumed_escape: false,
+    };
+    let bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let cy = row_rect.center().y.round();
+
+    let (
+        label_fg,
+        fill_col,
+        track_col,
+        thumb_col,
+        box_bg,
+        val_fg,
+        step_bg,
+        step_hover_bg,
+        chev_col,
+    ) = if enabled {
+        (
+            Color32::from_rgb(0xE0, 0xE0, 0xE4),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0x5A, 0x5A, 0x5E),
+            Color32::WHITE,
+            Color32::from_rgb(0x1C, 0x1C, 0x1C),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0x3B, 0x3B, 0x3B),
+            Color32::from_rgb(0x4A, 0x4A, 0x4E),
+            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+        )
+    } else {
+        (
+            Color32::from_rgb(0x6D, 0x6D, 0x71),
+            Color32::from_rgb(0x58, 0x58, 0x5C),
+            Color32::from_rgb(0x3D, 0x3D, 0x40),
+            Color32::from_rgb(0x6E, 0x6E, 0x72),
+            Color32::from_rgb(0x28, 0x28, 0x2A),
+            Color32::from_rgb(0x6D, 0x6D, 0x71),
+            Color32::from_rgb(0x35, 0x35, 0x37),
+            Color32::from_rgb(0x35, 0x35, 0x37),
+            Color32::from_rgb(0x68, 0x68, 0x6C),
+        )
+    };
+
+    // 1. Label (`leftMargin: 12`, double-click resets to `default_val` per `ParamSettingSliderView.qml`).
+    let lbl_w = cleartype_text.measure_width(ui, label, 11.0, CtWeight::Regular, label_fg, bg);
+    let lbl_rect = Rect::from_min_size(
+        Pos2::new(row_rect.min.x + 12.0, cy - 11.0),
+        Vec2::new(lbl_w.max(44.0), 22.0),
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(row_rect.min.x + 12.0, cy),
+        label,
+        11.0,
+        CtWeight::Regular,
+        label_fg,
+        bg,
+    );
+    if enabled {
+        let lbl_resp = ui.interact(lbl_rect, egui::Id::NULL.with((id, "lbl")), Sense::click());
+        if lbl_resp.double_clicked() && value != default_val {
+            out.new_value = Some(default_val.clamp(min_val, max_val));
+            out.record_undo = true;
+        }
+    }
+
+    // 2. CapCut `VESlider` (`relX = 67..137`, left zero-tick `|`, `2px` white fill, `8×12` capsule thumb).
+    let track_min_x = (row_rect.min.x + 67.0).round();
+    let track_max_x = (row_rect.min.x + 137.0).round();
+    let thumb_w = 8.0;
+    let thumb_h = 12.0;
+    let thumb_min_cx = track_min_x + thumb_w * 0.5;
+    let thumb_max_cx = (track_max_x - thumb_w * 0.5).max(thumb_min_cx + 1.0);
+    let span = (max_val - min_val).max(1) as f32;
+    let slider_hit = Rect::from_min_max(
+        Pos2::new(track_min_x - 3.0, cy - 10.0),
+        Pos2::new(track_max_x + 3.0, cy + 10.0),
+    );
+    if enabled {
+        let s_resp = ui.interact(
+            slider_hit,
+            egui::Id::NULL.with((id, "slider")),
+            Sense::click_and_drag(),
+        );
+        if s_resp.hovered() || s_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if s_resp.double_clicked() {
+            if value != default_val {
+                out.new_value = Some(default_val.clamp(min_val, max_val));
+                out.record_undo = true;
+            }
+        } else if s_resp.clicked() || s_resp.dragged() {
+            if let Some(pos) = s_resp.interact_pointer_pos() {
+                let t = ((pos.x - thumb_min_cx) / (thumb_max_cx - thumb_min_cx)).clamp(0.0, 1.0);
+                let next = (min_val as f32 + t * span).round() as i32;
+                let clamped = next.clamp(min_val, max_val);
+                if clamped != value {
+                    out.new_value = Some(clamped);
+                    out.record_undo = s_resp.clicked() || s_resp.drag_started();
+                }
+            }
+        }
+    }
+
+    let cur_val = out.new_value.unwrap_or(value).clamp(min_val, max_val);
+    let frac = ((cur_val - min_val) as f32 / span).clamp(0.0, 1.0);
+    let thumb_cx = (thumb_min_cx + frac * (thumb_max_cx - thumb_min_cx)).round();
+
+    // Unfilled track (`2px` tall)
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            Pos2::new(track_min_x, cy - 1.0),
+            Pos2::new(track_max_x, cy + 1.0),
+        ),
+        CornerRadius::same(1),
+        track_col,
+    );
+    // Filled track (`track_min_x..thumb_cx`, bright `#FAFAFA`)
+    if thumb_cx > track_min_x + 0.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(track_min_x, cy - 1.0),
+                Pos2::new(thumb_cx, cy + 1.0),
+            ),
+            CornerRadius::same(1),
+            fill_col,
+        );
+    }
+    // Left `0` mark tick (`1×7px` vertical white stop matching CapCut `media_1798540865461_755841d6.png`)
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(track_min_x, cy - 3.5), Vec2::new(1.0, 7.0)),
+        CornerRadius::ZERO,
+        fill_col,
+    );
+    // Vertical rounded white capsule thumb (`8×12`, `r=3`)
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(thumb_cx, cy), Vec2::new(thumb_w, thumb_h)),
+        CornerRadius::same(3),
+        thumb_col,
+    );
+
+    // 3. CapCut `VESpinBox` (`54×22` dark `#1C1C1C` value input + `2px` gap + `16×22` `#3B3B3B` stepper).
+    let box_rect = Rect::from_min_size(
+        Pos2::new((row_rect.max.x - 12.0 - 72.0).round(), (cy - 11.0).round()),
+        Vec2::new(54.0, 22.0),
+    );
+    let step_rect = Rect::from_min_size(
+        Pos2::new((row_rect.max.x - 12.0 - 16.0).round(), (cy - 11.0).round()),
+        Vec2::new(16.0, 22.0),
+    );
+
+    let edit_active_id = egui::Id::NULL.with((id, "spin_editing"));
+    let edit_buf_id = egui::Id::NULL.with((id, "spin_buf"));
+    let edit_widget_id = egui::Id::NULL.with((id, "spin_te"));
+    let mut is_editing = enabled
+        && ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(edit_active_id))
+            .unwrap_or(false);
+
+    if is_editing {
+        out.editing_active = true;
+        let mut buf = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(edit_buf_id))
+            .unwrap_or_else(|| cur_val.to_string());
+        ui.painter()
+            .rect_filled(box_rect, CornerRadius::same(4), box_bg);
+        ui.painter().rect_stroke(
+            box_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+            egui::StrokeKind::Inside,
+        );
+        let te_rect = box_rect.shrink2(Vec2::new(4.0, 3.0));
+        let te_resp = ui.put(
+            te_rect,
+            egui::TextEdit::singleline(&mut buf)
+                .id(edit_widget_id)
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::CENTER_CENTER)
+                .font(egui::FontId::proportional(11.0))
+                .text_color(val_fg)
+                .char_limit(4),
+        );
+        buf.retain(|ch| ch.is_ascii_digit() || (min_val < 0 && ch == '-'));
+        let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc_pressed {
+            is_editing = false;
+            out.editing_active = false;
+            out.consumed_escape = true;
+        } else if enter_pressed || te_resp.lost_focus() {
+            if let Ok(parsed) = buf.trim().parse::<i32>() {
+                let clamped = parsed.clamp(min_val, max_val);
+                if clamped != value {
+                    out.new_value = Some(clamped);
+                    out.record_undo = true;
+                }
+            }
+            is_editing = false;
+            out.editing_active = false;
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(edit_buf_id, buf));
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(edit_active_id, is_editing));
+    } else {
+        ui.painter()
+            .rect_filled(box_rect, CornerRadius::same(4), box_bg);
+        let val_str = cur_val.to_string();
+        cleartype_text.paint_center_w(
+            ui,
+            box_rect.center().round(),
+            &val_str,
+            11.0,
+            CtWeight::Regular,
+            val_fg,
+            box_bg,
+        );
+        if enabled {
+            let b_resp = ui.interact(
+                box_rect,
+                egui::Id::NULL.with((id, "spin_box")),
+                Sense::click(),
+            );
+            if b_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() >= 1.0 {
+                    let step = if scroll_y > 0.0 { 1 } else { -1 };
+                    let clamped = (cur_val + step).clamp(min_val, max_val);
+                    if clamped != value {
+                        out.new_value = Some(clamped);
+                        out.record_undo = true;
+                    }
+                }
+            }
+            if b_resp.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(edit_active_id, true);
+                    d.insert_temp(edit_buf_id, cur_val.to_string());
+                });
+                ui.memory_mut(|m| m.request_focus(edit_widget_id));
+                out.editing_active = true;
+            }
+        }
+    }
+
+    // Stepper pill (`16×22`, top half `+1`, bottom half `-1`, vertical drag scrub).
+    let up_rect = Rect::from_min_size(step_rect.min, Vec2::new(step_rect.width(), 11.0));
+    let dn_rect = Rect::from_min_size(
+        Pos2::new(step_rect.min.x, step_rect.min.y + 11.0),
+        Vec2::new(step_rect.width(), 11.0),
+    );
+    let mut step_hovered_up = false;
+    let mut step_hovered_dn = false;
+    if enabled {
+        let up_resp = ui.interact(up_rect, egui::Id::NULL.with((id, "step_up")), Sense::click_and_drag());
+        let dn_resp = ui.interact(dn_rect, egui::Id::NULL.with((id, "step_dn")), Sense::click_and_drag());
+        step_hovered_up = up_resp.hovered();
+        step_hovered_dn = dn_resp.hovered();
+        if step_hovered_up || step_hovered_dn || up_resp.dragged() || dn_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if up_resp.clicked() {
+            let clamped = (cur_val + 1).clamp(min_val, max_val);
+            if clamped != value {
+                out.new_value = Some(clamped);
+                out.record_undo = true;
+            }
+        } else if dn_resp.clicked() {
+            let clamped = (cur_val - 1).clamp(min_val, max_val);
+            if clamped != value {
+                out.new_value = Some(clamped);
+                out.record_undo = true;
+            }
+        } else if up_resp.dragged() || dn_resp.dragged() {
+            let dy = if up_resp.dragged() {
+                up_resp.drag_delta().y
+            } else {
+                dn_resp.drag_delta().y
+            };
+            if dy.abs() > 0.5 {
+                let next = (cur_val as f32 - dy * 0.5).round() as i32;
+                let clamped = next.clamp(min_val, max_val);
+                if clamped != value {
+                    out.new_value = Some(clamped);
+                    out.record_undo = up_resp.drag_started() || dn_resp.drag_started();
+                }
+            }
+        }
+    }
+
+    ui.painter()
+        .rect_filled(step_rect, CornerRadius::same(4), step_bg);
+    if step_hovered_up {
+        ui.painter().rect_filled(
+            up_rect,
+            CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
+            step_hover_bg,
+        );
+    } else if step_hovered_dn {
+        ui.painter().rect_filled(
+            dn_rect,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 4,
+                se: 4,
+            },
+            step_hover_bg,
+        );
+    }
+
+    let ax = step_rect.center().x;
+    let ay = step_rect.center().y;
+    let chev_stroke = Stroke::new(1.4, chev_col);
+    // Crisp up chevron `^`
+    ui.painter()
+        .line_segment([Pos2::new(ax - 2.6, ay - 2.2), Pos2::new(ax, ay - 4.8)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(ax, ay - 4.8), Pos2::new(ax + 2.6, ay - 2.2)], chev_stroke);
+    // Crisp down chevron `v`
+    ui.painter()
+        .line_segment([Pos2::new(ax - 2.6, ay + 2.2), Pos2::new(ax, ay + 4.8)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(ax, ay + 4.8), Pos2::new(ax + 2.6, ay + 2.2)], chev_stroke);
+
+    out
+}
+
 /// Paints CapCut `10.1.0.4336` `PanelSettingsGroup.qml` `TaskProgress` (`16×16`,
 /// `radius = 6`, `lineWidth = 2`, track `#33FFFFFF`, round-capped clockwise white arc `#FFFFFF`).
 fn paint_panel_task_progress_circle(painter: &egui::Painter, rect: Rect, progress: f32) {
@@ -323,9 +687,9 @@ pub(super) fn show_left_toolbar_hover_popup(
         // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:408-468` `autoRemovalPopup`
         // (`totalWidth: 240`, `totalHeight: 72`, `useCheck: false`, `TaskProgress` circle in top-right).
         TimelineLeftItem::RemoveBackground => (240.0, 72.0),
-        TimelineLeftItem::AutoAdjust => {
-            if qt.auto_adjust { (240.0, 82.0) } else { (240.0, 88.0) }
-        }
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:546-592` `autoAdjustPopup`
+        // (`totalWidth: 240`, `totalHeight: 74`, `ToolSpliter` at `topMargin: 34`, `useCheck: false`).
+        TimelineLeftItem::AutoAdjust => (240.0, 74.0),
         TimelineLeftItem::EnhanceVisuals => (240.0, 116.0),
         TimelineLeftItem::ExtractAudio => {
             if qt.vocal_isolation { (240.0, 150.0) } else { (240.0, 116.0) }
@@ -368,6 +732,8 @@ pub(super) fn show_left_toolbar_hover_popup(
     let fg_muted = Color32::from_rgb(0x9A, 0x9A, 0xA0);
     let divider_col = Color32::from_rgb(0x3B, 0x3B, 0x3E);
     let mut close_now = false;
+    let mut keep_open_for_edit = false;
+    let mut consumed_escape = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_tl_left_hover_popup"))
         .order(egui::Order::Foreground)
@@ -620,67 +986,73 @@ pub(super) fn show_left_toolbar_hover_popup(
                     );
                 }
                 TimelineLeftItem::AutoAdjust => {
-                    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:546-592` (`autoAdjustPopup`)
+                    // + `PanelSettingsGroup.qml` + `VESpinBoxSlider.qml`:
+                    // - `240×74` in both idle and active states (`useCheck: false`, no checkbox).
+                    // - Header at `topMargin: 8`, `titleBar.height: 22` (`cy = rect.min.y + 19.0`).
+                    // - Full-width `ToolSpliter` (`leftMargin/rightMargin: 4`, `topMargin: 34`, `#404040`).
+                    // - `Intensity` `VESpinBoxSlider` row (`0..=100`, default `80`), dimmed when off.
+                    let title_cy = (rect.min.y + 19.0).round();
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(hdr.min.x + 12.0, hdr.center().y.round()),
+                        Pos2::new(rect.min.x + 12.0, title_cy),
                         "Auto adjust",
                         11.5,
                         CtWeight::SemiBold,
                         fg_primary,
                         bg,
                     );
-                    let title_w = cleartype_text.measure_width(ui, "Auto adjust", 11.5, CtWeight::SemiBold, fg_primary, bg);
+                    let title_w = cleartype_text.measure_width(
+                        ui,
+                        "Auto adjust",
+                        11.5,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
                     ui.painter().image(
                         editor_icons.proj_vip_diamond.id(),
                         Rect::from_min_size(
-                            Pos2::new((hdr.min.x + 16.0 + title_w).round(), (hdr.center().y - 7.0).round()),
+                            Pos2::new(
+                                (rect.min.x + 16.0 + title_w).round(),
+                                (title_cy - 7.0).round(),
+                            ),
                             Vec2::splat(14.0),
                         ),
                         uv,
                         Color32::WHITE,
                     );
-                    let cb_rect = Rect::from_min_size(
-                        Pos2::new(hdr.max.x - 24.0, (hdr.center().y - 6.0).round()),
-                        Vec2::splat(12.0),
-                    );
-                    let cb_resp = ui.interact(cb_rect.expand(4.0), egui::Id::NULL.with("pop_aa_cb"), Sense::click());
-                    if cb_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    paint_popup_checkbox(ui.painter(), cb_rect, qt.auto_adjust, editor_icons);
-                    if cb_resp.clicked() {
-                        let _ = state.mutate_selected_clip_quick_tools(true, |q| q.auto_adjust = !q.auto_adjust);
-                    }
+                    // Exact `ToolSpliter` (`topMargin: 34`, `leftMargin/rightMargin: 4`, `Line_Level2` `#404040`)
                     ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, (rect.min.y + 34.0).round()),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
                         CornerRadius::ZERO,
-                        divider_col,
+                        Color32::from_rgb(0x40, 0x40, 0x40),
                     );
-                    if qt.auto_adjust {
-                        let r1 = Rect::from_min_size(Pos2::new(rect.min.x, hdr.max.y + 6.0), Vec2::new(rect.width(), 34.0));
-                        if let Some(v) = paint_popup_slider_row(ui, "pop_aa_int", r1, "Intensity", i32::from(qt.auto_adjust_intensity), 0, 100, cleartype_text) {
-                            let _ = state.mutate_selected_clip_quick_tools(false, |q| q.auto_adjust_intensity = v as u8);
-                        }
-                    } else {
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(rect.min.x + 12.0, hdr.max.y + 18.0),
-                            "Auto-adjust color, brightness, and",
-                            11.0,
-                            CtWeight::Regular,
-                            fg_muted,
-                            bg,
-                        );
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(rect.min.x + 12.0, hdr.max.y + 34.0),
-                            "contrast for balanced visuals.",
-                            11.0,
-                            CtWeight::Regular,
-                            fg_muted,
-                            bg,
-                        );
+                    let row_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x, (rect.min.y + 40.0).round()),
+                        Vec2::new(rect.width(), 22.0),
+                    );
+                    let res = paint_popup_vespinbox_slider_row(
+                        ui,
+                        "pop_aa_int",
+                        row_rect,
+                        "Intensity",
+                        i32::from(qt.auto_adjust_intensity),
+                        0,
+                        100,
+                        i32::from(::timeline::AUTO_ADJUST_DEFAULT_INTENSITY),
+                        qt.auto_adjust,
+                        cleartype_text,
+                    );
+                    keep_open_for_edit |= res.editing_active;
+                    consumed_escape |= res.consumed_escape;
+                    if let Some(v) = res.new_value {
+                        let _ = state.mutate_selected_clip_quick_tools(res.record_undo, |q| {
+                            q.auto_adjust_intensity = v.clamp(0, 100) as u8;
+                        });
                     }
                 }
                 TimelineLeftItem::EnhanceVisuals => {
@@ -1315,12 +1687,15 @@ pub(super) fn show_left_toolbar_hover_popup(
                 .interact_pos()
                 .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
     });
-    if close_now || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close_now
+        || clicked_out
+        || (!consumed_escape && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
         ui_state.left_tb_popup_item = None;
         ui_state.left_tb_popup_anchor = None;
         ui_state.left_tb_popup_leave_since = None;
         ui_state.left_tb_popup_last_open_at = now;
-    } else if over_popup || over_anchor_or_bridge {
+    } else if over_popup || over_anchor_or_bridge || keep_open_for_edit {
         ui_state.left_tb_popup_leave_since = None;
     } else {
         let leave_since = *ui_state.left_tb_popup_leave_since.get_or_insert(now);

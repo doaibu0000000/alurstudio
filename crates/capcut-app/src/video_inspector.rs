@@ -314,6 +314,7 @@ pub fn show_video_inspector_panel(
         crate::inspector_adjust::render_adjust_inspector_tab(
             ui,
             adj_rect,
+            state,
             panel_bg,
             editor_icons,
             cleartype_text,
