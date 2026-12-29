@@ -622,6 +622,9 @@ pub struct EditorUiState {
     pub media_click_over_popup: bool,
     pub media_textures: HashMap<u64, egui::TextureHandle>,
     pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
+    /// High-density `8×8` (`64`-tile, `800×736`) per-video timeline filmstrip atlases so split
+    /// clips show crisp per-scene thumbnails without sparse-keyframe shift or black trailing tiles.
+    pub media_timeline_atlases: HashMap<u64, egui::TextureHandle>,
     pub media_trim_ranges: HashMap<u64, (f32, f32)>,
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
     /// Per-Timeline-clip live video frame textures (`clip_id -> (asset_id, TextureHandle)`)
@@ -3419,6 +3422,11 @@ pub(crate) fn apply_screen_record_edit_action(
         if let Some(strip) = media::decode_video_filmstrip(&bg_path, bg_dur) {
             let img = egui::ColorImage::from_rgba_unmultiplied(strip.dimensions(), &strip.rgba);
             let _ = tx.send(MediaImportEvent::Filmstrip { job_id, image: img });
+            bg_ctx.request_repaint();
+        }
+        if let Some(atlas) = media::decode_video_timeline_atlas(&bg_path, bg_dur) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(atlas.dimensions(), &atlas.rgba);
+            let _ = tx.send(MediaImportEvent::TimelineAtlas { job_id, image: img });
             bg_ctx.request_repaint();
         }
         let peaks = audio::extract_audio_waveform_peaks(&bg_path);

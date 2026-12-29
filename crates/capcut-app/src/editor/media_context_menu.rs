@@ -403,6 +403,7 @@ pub(super) fn poll_media_context_async(
                 ) {
                     ui_state.media_textures.remove(&media_id);
                     ui_state.media_filmstrips.remove(&media_id);
+                    ui_state.media_timeline_atlases.remove(&media_id);
                     ui_state.reset_player_cache();
                     if let Some(asset) = state.media_by_id(media_id) {
                         ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
@@ -464,6 +465,7 @@ pub(super) fn execute_delete_media_now(
     for id in media_ids {
         ui_state.media_textures.remove(id);
         ui_state.media_filmstrips.remove(id);
+        ui_state.media_timeline_atlases.remove(id);
         ui_state.media_trim_ranges.remove(id);
         ui_state.media_waveforms.remove(id);
         ui_state.media_restore_luts.remove(id);

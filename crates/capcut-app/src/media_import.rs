@@ -16,9 +16,9 @@ use audio::extract_audio_waveform_peaks;
 use capcut_core::editor::MediaAssetKind;
 use eframe::egui;
 use media::{
-    RgbaFrame, decode_video_filmstrip, decode_video_frame_fast, dedup_import_batch_paths,
-    extract_shell_thumbnail, hidden_command, parse_image_dimensions, parse_mp4_header,
-    parse_wav_header, probe_with_ffprobe,
+    RgbaFrame, decode_video_filmstrip, decode_video_frame_fast, decode_video_timeline_atlas,
+    dedup_import_batch_paths, extract_shell_thumbnail, hidden_command, parse_image_dimensions,
+    parse_mp4_header, parse_wav_header, probe_with_ffprobe,
 };
 pub use media::local_time_hms;
 
@@ -72,8 +72,13 @@ pub enum MediaImportEvent {
         job_id: u64,
         image: egui::ColorImage,
     },
-    /// Stage 2c (parallel background): 12-tile filmstrip for Timeline clip rendering.
+    /// Stage 2c (parallel background): 12-tile filmstrip for Media panel & instant Timeline paint.
     Filmstrip {
+        job_id: u64,
+        image: egui::ColorImage,
+    },
+    /// Stage 2c+ (parallel background): `8×8` (`64`-tile) crisp Timeline filmstrip atlas.
+    TimelineAtlas {
         job_id: u64,
         image: egui::ColorImage,
     },
@@ -508,6 +513,15 @@ fn ingest_media_paths_staged(
                         });
                         ctx_f.request_repaint();
                     }
+                    if let Some(atlas) =
+                        decode_video_timeline_atlas(&path_f, film_dur).map(rgba_to_color_image)
+                    {
+                        let _ = tx_f.send(MediaImportEvent::TimelineAtlas {
+                            job_id,
+                            image: atlas,
+                        });
+                        ctx_f.request_repaint();
+                    }
                 });
             }
         } else if kind == MediaAssetKind::Photo {
@@ -583,6 +597,15 @@ fn ingest_media_paths_staged(
                         let _ = tx_a.send(MediaImportEvent::Filmstrip {
                             job_id,
                             image: strip,
+                        });
+                        ctx_a.request_repaint();
+                    }
+                    if let Some(atlas) =
+                        decode_video_timeline_atlas(&path_a, film_dur).map(rgba_to_color_image)
+                    {
+                        let _ = tx_a.send(MediaImportEvent::TimelineAtlas {
+                            job_id,
+                            image: atlas,
                         });
                         ctx_a.request_repaint();
                     }

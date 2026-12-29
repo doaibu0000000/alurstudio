@@ -6169,14 +6169,54 @@ pub(super) fn paint_timeline_clip(
             let painter = ui.painter().with_clip_rect(vis_strip);
             painter.rect_filled(vis_strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
             let tile_w = TIMELINE_FRAME_TILE_W;
-            if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
+            if let Some(atlas) = ui_state.media_timeline_atlases.get(&asset.id) {
+                let ts = atlas.resolution_vec2();
+                let cols = ::media::VIDEO_TIMELINE_ATLAS_COLS;
+                let rows = ::media::VIDEO_TIMELINE_ATLAS_ROWS;
+                let tiles = ::media::VIDEO_TIMELINE_ATLAS_TILES;
+                let src_aspect = (ts.x / (cols as f32)) / (ts.y / (rows as f32)).max(1.0);
+                let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
+                while strip_inner.min.x + k * tile_w < vis_strip.max.x {
+                    let x = (strip_inner.min.x + k * tile_w).round();
+                    let t = compute_timeline_tile_source_secs(
+                        clip,
+                        k,
+                        tile_w,
+                        strip_inner.width(),
+                        px_per_sec,
+                    );
+                    let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
+                    let idx = (frac * (tiles as f32)).floor() as usize;
+                    let tile_uv = compute_timeline_atlas_tile_cover_uv(
+                        src_aspect,
+                        tile_w,
+                        strip_h,
+                        idx,
+                        cols,
+                        rows,
+                    );
+                    painter.image(
+                        atlas.id(),
+                        Rect::from_min_size(Pos2::new(x, strip_inner.min.y), Vec2::new(tile_w, strip_h)),
+                        tile_uv,
+                        Color32::WHITE,
+                    );
+                    k += 1.0;
+                }
+            } else if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
                 let ts = tex.resolution_vec2();
                 let tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
                 let src_aspect = (ts.x / (tiles as f32)) / ts.y.max(1.0);
                 let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
                 while strip_inner.min.x + k * tile_w < vis_strip.max.x {
                     let x = (strip_inner.min.x + k * tile_w).round();
-                    let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
+                    let t = compute_timeline_tile_source_secs(
+                        clip,
+                        k,
+                        tile_w,
+                        strip_inner.width(),
+                        px_per_sec,
+                    );
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
                     let idx = (frac * (tiles as f32)).floor() as usize;
                     let tile_uv = compute_timeline_tile_cover_uv(src_aspect, tile_w, strip_h, idx, tiles);

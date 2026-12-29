@@ -2670,6 +2670,80 @@ pub(super) fn compute_timeline_tile_cover_uv(
     )
 }
 
+/// Computes center-cropped UV coordinates (`Qt::KeepAspectRatioByExpanding`) for tile `tile_idx`
+/// inside a `cols × rows` 2D filmstrip atlas (e.g. `8×8 = 64` tiles) painted into a `tile_w × tile_h`
+/// Timeline slot.
+#[inline]
+pub(super) fn compute_timeline_atlas_tile_cover_uv(
+    src_aspect: f32,
+    tile_w: f32,
+    tile_h: f32,
+    tile_idx: usize,
+    cols: usize,
+    rows: usize,
+) -> Rect {
+    let c = cols.max(1);
+    let r = rows.max(1);
+    let clamped = tile_idx.min(c * r - 1);
+    let col = (clamped % c) as f32;
+    let row = (clamped / c) as f32;
+    let inv_c = 1.0 / (c as f32);
+    let inv_r = 1.0 / (r as f32);
+
+    let src_a = if src_aspect.is_finite() && src_aspect > 1e-4 {
+        src_aspect
+    } else {
+        1.0
+    };
+    let dst_a = (tile_w.max(1.0)) / (tile_h.max(1.0));
+    let (local_u0, local_u1, local_v0, local_v1) = if src_a > dst_a {
+        let u_span = (dst_a / src_a).clamp(0.01, 1.0);
+        let pad = 0.5 * (1.0 - u_span);
+        (pad, 1.0 - pad, 0.0, 1.0)
+    } else {
+        let v_span = (src_a / dst_a).clamp(0.01, 1.0);
+        let pad = 0.5 * (1.0 - v_span);
+        (0.0, 1.0, pad, 1.0 - pad)
+    };
+    Rect::from_min_max(
+        Pos2::new((col + local_u0) * inv_c, (row + local_v0) * inv_r),
+        Pos2::new((col + local_u1) * inv_c, (row + local_v1) * inv_r),
+    )
+}
+
+/// Computes the exact source video timestamp sampled by Timeline filmstrip tile `k` (`0, 1, 2, ...`),
+/// clamped strictly within `[clip.trim_in_secs .. clip.trim_out_secs]` so short split clips never
+/// sample frames from neighboring scenes past `clip.trim_out_secs`.
+#[inline]
+pub(super) fn compute_timeline_tile_source_secs(
+    clip: &TimelineClip,
+    tile_k: f32,
+    tile_w: f32,
+    strip_width: f32,
+    px_per_sec: f32,
+) -> f64 {
+    let safe_pps = f64::from(px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
+    let start_px = (tile_k * tile_w).max(0.0);
+    let end_px = ((tile_k + 1.0) * tile_w).min(strip_width.max(start_px));
+    let visible_span = (end_px - start_px).max(0.0);
+    // Anchor the first tile near the clip's opening frame (matching CapCut's `MainTimeLineSegmentVideo`)
+    // so short 1–3s split clips always display their own opening scene instead of drifting toward the tail.
+    let sample_px = if tile_k < 0.5 {
+        start_px + visible_span * 0.25
+    } else {
+        start_px + visible_span * 0.5
+    };
+    let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+    let src_offset = (f64::from(sample_px) / safe_pps) * speed;
+    let max_t = (clip.trim_out_secs - 0.001).max(clip.trim_in_secs);
+    let raw_t = if clip.quick_tools.reversed {
+        clip.trim_out_secs - src_offset
+    } else {
+        clip.trim_in_secs + src_offset
+    };
+    raw_t.clamp(clip.trim_in_secs, max_t)
+}
+
 /// Computes the strict clip rectangle for a timeline clip's `18px` caption band
 /// (`MainTimeLineSegmentVideo.qml` L1366 `videoContent { clip: true; anchors.fill: parent }`),
 /// ensuring filename and duration pills never overflow narrow or dragged clips.

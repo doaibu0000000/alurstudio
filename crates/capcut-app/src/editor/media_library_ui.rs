@@ -987,6 +987,11 @@ pub(super) fn ensure_library_asset_in_workspace(
                 let _ = tx.send(MediaImportEvent::Filmstrip { job_id, image: img });
                 ctx_bg.request_repaint();
             }
+            if let Some(atlas) = media::decode_video_timeline_atlas(&path_bg, film_dur) {
+                let img = ColorImage::from_rgba_unmultiplied(atlas.dimensions(), &atlas.rgba);
+                let _ = tx.send(MediaImportEvent::TimelineAtlas { job_id, image: img });
+                ctx_bg.request_repaint();
+            }
             let peaks = audio::extract_audio_waveform_peaks(&path_bg);
             if !peaks.is_empty() {
                 let _ = tx.send(MediaImportEvent::Waveform { job_id, peaks });
