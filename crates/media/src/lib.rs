@@ -29,12 +29,13 @@ pub use decode::{
 };
 pub use probe::{
     DefaultMediaProbe, compute_playback_dimensions, compute_viewport_playback_dimensions,
-    dedup_import_batch_paths, fit_even_dimensions, local_time_hms, parse_image_dimensions,
-    parse_mp4_header, parse_wav_header, probe_with_ffprobe,
+    dedup_import_batch_paths, fit_even_dimensions, local_time_hms, mp4_has_audio_track,
+    parse_image_dimensions, parse_mp4_header, parse_wav_header, probe_with_ffprobe,
 };
 pub use seek::{SeekFrameWorker, SeekMode, SeekResult};
 pub use video_slot::{
-    PlaybackShared, TimelineVideoClipSpec, TimelineVideoSlot, run_video_decode_loop,
+    PlaybackShared, ReversePlaybackWindow, TimelineVideoClipSpec, TimelineVideoSlot,
+    compute_reverse_playback_windows, run_video_decode_loop,
 };
 
 /// Maximum smooth bridge duration while `ffmpeg` Lanczos-3 warms up frame #0 (`~0..95ms`).

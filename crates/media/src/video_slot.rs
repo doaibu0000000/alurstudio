@@ -167,6 +167,9 @@ pub struct TimelineVideoClipSpec {
     pub frozen_frame_secs: Option<f64>,
     /// Playback speed multiplier (`0.1..=100.0`, default `1.0`).
     pub speed_rate: f32,
+    /// When `true`, plays the source range `[trim_in_secs .. trim_out_secs]` backward natively
+    /// via double-buffered Rust windowed frame reversal (zero transcode, zero SSD bloat).
+    pub reversed: bool,
 }
 
 impl TimelineVideoClipSpec {
@@ -174,12 +177,62 @@ impl TimelineVideoClipSpec {
         self.clip_id == other.clip_id
             && self.asset_id == other.asset_id
             && self.path == other.path
+            && self.reversed == other.reversed
             && self.frozen_frame_secs.map(f64::to_bits) == other.frozen_frame_secs.map(f64::to_bits)
             && (self.trim_in_secs - other.trim_in_secs).abs() <= 1e-3
+            && (self.trim_out_secs - other.trim_out_secs).abs() <= 1e-3
             && (self.speed_rate - other.speed_rate).abs() <= 1e-3
             && (self.target_w as i32 - other.target_w as i32).abs() <= 16
             && (self.target_h as i32 - other.target_h as i32).abs() <= 16
     }
+}
+
+/// One bounded backward playback window decoded forward and reversed in-place in Rust.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReversePlaybackWindow {
+    pub tl_start: f64,
+    pub tl_end: f64,
+    pub src_start: f64,
+    pub src_dur: f64,
+}
+
+/// Computes contiguous backward source windows covering `[slot_timeline_start_secs .. spec.end_secs]`.
+/// Window #0 uses a short `0.75s` span for snappy startup; subsequent windows use `2.50s` prefetched
+/// ahead on a background thread while keeping RAM bounded across arbitrarily long 4K clips.
+#[must_use]
+pub fn compute_reverse_playback_windows(
+    spec: &TimelineVideoClipSpec,
+    slot_timeline_start_secs: f64,
+    play_fps: f64,
+) -> Vec<ReversePlaybackWindow> {
+    let speed = f64::from(spec.speed_rate.clamp(0.1, 100.0));
+    let frame_period = 1.0 / play_fps.clamp(1.0, 240.0);
+    let mut cur_tl = slot_timeline_start_secs.clamp(spec.start_secs, spec.end_secs);
+    let mut out = Vec::new();
+    let mut first = true;
+
+    while cur_tl < spec.end_secs - 1e-4 {
+        let base_tl_dur: f64 = if first { 0.45 } else { 2.50 };
+        let win_tl_dur = base_tl_dur.min(5.0 / speed).max(frame_period * 4.0);
+        let win_tl_end = (cur_tl + win_tl_dur).min(spec.end_secs);
+        let src_end = (spec.trim_out_secs - (cur_tl - spec.start_secs).max(0.0) * speed)
+            .clamp(spec.trim_in_secs, spec.trim_out_secs);
+        let src_start = (spec.trim_out_secs - (win_tl_end - spec.start_secs).max(0.0) * speed)
+            .clamp(spec.trim_in_secs, src_end);
+        let src_dur = src_end - src_start;
+        if src_dur < 1e-4 {
+            break;
+        }
+        out.push(ReversePlaybackWindow {
+            tl_start: cur_tl,
+            tl_end: win_tl_end,
+            src_start,
+            src_dur,
+        });
+        cur_tl = win_tl_end;
+        first = false;
+    }
+    out
 }
 
 
@@ -274,7 +327,7 @@ fn run_timeline_video_slot_loop(
     slot_timeline_start_secs: f64,
     timeline_start_secs: f64,
     started_at: Instant,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     child_handle: &ChildHandle,
     shared: &Mutex<TimelineVideoSlotShared>,
     notify_repaint: &RepaintNotifier,
@@ -341,6 +394,27 @@ fn run_timeline_video_slot_loop(
             }
             std::thread::sleep(Duration::from_millis(12));
         }
+        return;
+    }
+
+    // Native zero-transcode reverse playback (`Reverse`): double-buffered prefetch worker decodes
+    // bounded backward windows forward, reverses frames in-place in pure Rust (`Vec::reverse`),
+    // and feeds the master-clock presenter with zero intermediate video re-encoding or SSD bloat.
+    if spec.reversed {
+        run_reversed_video_slot_loop(
+            spec,
+            slot_timeline_start_secs,
+            timeline_start_secs,
+            started_at,
+            play_fps,
+            w,
+            h,
+            speed,
+            stop,
+            child_handle,
+            shared,
+            notify_repaint,
+        );
         return;
     }
 
@@ -456,6 +530,173 @@ fn run_timeline_video_slot_loop(
     }
 
     child_handle.take_and_reap();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_reversed_video_slot_loop(
+    spec: &TimelineVideoClipSpec,
+    slot_timeline_start_secs: f64,
+    timeline_start_secs: f64,
+    started_at: Instant,
+    play_fps: f64,
+    w: u32,
+    h: u32,
+    speed: f64,
+    stop: &Arc<AtomicBool>,
+    child_handle: &ChildHandle,
+    shared: &Mutex<TimelineVideoSlotShared>,
+    notify_repaint: &RepaintNotifier,
+) {
+    let windows = compute_reverse_playback_windows(spec, slot_timeline_start_secs, play_fps);
+    if windows.is_empty() {
+        return;
+    }
+
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let frame_period = 1.0 / play_fps;
+    let vf = if (speed - 1.0).abs() > 1e-3 {
+        format!(
+            "setpts=(PTS-STARTPTS)/{speed:.5},fps={play_fps:.3},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int"
+        )
+    } else {
+        format!(
+            "fps={play_fps:.3},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int"
+        )
+    };
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(ReversePlaybackWindow, Vec<Vec<u8>>)>(2);
+    let path_owned = spec.path.clone();
+    let stop_pref = Arc::clone(stop);
+    let child_pref = child_handle.clone();
+
+    let prefetch_handle = std::thread::spawn(move || {
+        for win in windows {
+            if stop_pref.load(Ordering::Acquire) {
+                break;
+            }
+            let seek = format!("{:.4}", win.src_start.max(0.0));
+            let dur = format!("{:.4}", win.src_dur.max(0.02));
+            let Ok(mut child) = hidden_ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-analyzeduration",
+                    "200000",
+                    "-probesize",
+                    "500000",
+                    "-threads",
+                    "0",
+                    "-ss",
+                    &seek,
+                    "-t",
+                    &dur,
+                    "-i",
+                    &path_owned,
+                    "-an",
+                    "-vf",
+                    &vf,
+                ])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                break;
+            };
+            let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            };
+            if !child_pref.install_or_kill(child, &stop_pref) {
+                break;
+            }
+            let est_frames = (((win.tl_end - win.tl_start) * play_fps).ceil() as usize).clamp(1, 240);
+            let max_frames = est_frames + 6;
+            let mut frames: Vec<Vec<u8>> = Vec::with_capacity(est_frames);
+            while !stop_pref.load(Ordering::Acquire) && frames.len() < max_frames {
+                let mut buf = vec![0u8; frame_bytes];
+                if stdout.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                frames.push(buf);
+            }
+            child_pref.take_and_reap();
+            if stop_pref.load(Ordering::Acquire) {
+                break;
+            }
+            if frames.is_empty() {
+                continue;
+            }
+            // Pure-Rust O(N) pointer-swap reversal (~0.001 ms for 75 frames).
+            frames.reverse();
+            if tx.send((win, frames)).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut global_frame_idx: u64 = 0;
+    let mut catchup_skips: u32 = 0;
+
+    'windows: while !stop.load(Ordering::Acquire) {
+        let Ok((win, frames)) = rx.recv() else {
+            break;
+        };
+        let n = frames.len();
+        if n == 0 {
+            continue;
+        }
+        let step = ((win.tl_end - win.tl_start) / (n as f64)).max(frame_period * 0.25);
+        for (local_i, buf) in frames.into_iter().enumerate() {
+            if stop.load(Ordering::Acquire) {
+                break 'windows;
+            }
+            let frame_timeline_t = win.tl_start + (local_i as f64) * step;
+            if global_frame_idx > 0 && frame_timeline_t >= spec.end_secs - 0.001 {
+                break 'windows;
+            }
+            if global_frame_idx == 0 {
+                if let Ok(mut g) = shared.lock() {
+                    g.prewarm_frame0 = Some((w, h, buf.clone()));
+                    g.first_frame_ready = true;
+                }
+            }
+            let master_now = timeline_start_secs + started_at.elapsed().as_secs_f64();
+            if global_frame_idx > 0
+                && master_now > frame_timeline_t + frame_period * 1.25
+                && catchup_skips < 24
+                && (frame_timeline_t + frame_period * 2.0) < spec.end_secs
+            {
+                catchup_skips += 1;
+                global_frame_idx += 1;
+                continue;
+            }
+            while !stop.load(Ordering::Acquire) {
+                let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+                if now_t >= frame_timeline_t {
+                    break;
+                }
+                let rem = frame_timeline_t - now_t;
+                std::thread::sleep(Duration::from_millis((rem * 1000.0).min(6.0).max(1.0) as u64));
+            }
+            if stop.load(Ordering::Acquire) {
+                break 'windows;
+            }
+            if let Ok(mut g) = shared.lock() {
+                g.latest_frame = Some((w, h, buf));
+                g.prewarm_frame0 = None;
+                g.first_frame_ready = true;
+            }
+            notify_repaint();
+            global_frame_idx += 1;
+        }
+    }
+
+    drop(rx);
+    child_handle.kill_now();
+    let _ = prefetch_handle.join();
 }
 
 

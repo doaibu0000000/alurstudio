@@ -41,7 +41,8 @@ mod prefs_store;
 
 pub use fast_pipeline::{
     build_video_export_plan_fast, cached_hw_capabilities, compute_video_export_signature,
-    warm_hw_encoder_probe_async, ExportHwCapabilities, HwVideoEncoder,
+    probe_has_audio_stream_cached, warm_hw_encoder_probe_async, ExportHwCapabilities,
+    HwVideoEncoder,
 };
 #[cfg(test)]
 pub use fast_pipeline::{
@@ -2324,15 +2325,16 @@ pub fn build_timeline_export_snapshot_for_clips(
         let include_audio = include_audio && frozen_frame_secs.is_none();
         let mut effective_trim_in_secs = clip.trim_in_secs.max(0.0);
         let mut export_reversed = clip.quick_tools.reversed && frozen_frame_secs.is_none();
-        if export_reversed
-            && resolved_path == PathBuf::from(&asset.path)
-            && let Some((rev_in, _rev_out)) = clip.reversed_media_window()
-        {
-            let rev_sig = clip.reverse_video_signature(&asset.path);
+        if export_reversed && resolved_path == PathBuf::from(&asset.path) {
+            let rev_sig = crate::editor::reverse_worker::compute_segment_reverse_signature(
+                &resolved_path,
+                clip.trim_in_secs,
+                clip.trim_out_secs,
+            );
             let rev_disk = crate::editor::reverse_worker::reverse_video_cache_path(rev_sig);
             if crate::editor::reverse_worker::has_valid_reverse_cache(&rev_disk) {
                 resolved_path = rev_disk;
-                effective_trim_in_secs = rev_in.max(0.0);
+                effective_trim_in_secs = 0.0;
                 export_reversed = false;
             }
         }
@@ -3638,6 +3640,46 @@ fn run_single_ffmpeg_task(
     Ok(())
 }
 
+/// Prepares any long reversed video clips (`> EXPORT_INLINE_REVERSE_MAX_SECS`, `6.0s`) via our
+/// zero-OOM all-core GOP-split parallel reverser so FFmpeg's inline `-vf reverse` never exhausts
+/// RAM on long 1080p/4K footage. Short reversed clips (`<= 6.0s`) stay single-pass inline lossless.
+pub(crate) fn prepare_long_reversed_clips_for_export(
+    snapshot: &mut ExportTimelineSnapshot,
+    cancel_flag: &Arc<AtomicBool>,
+) {
+    let n = snapshot.clips.len().min(snapshot.clip_basic_fx.len());
+    for i in 0..n {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return;
+        }
+        let fx = &snapshot.clip_basic_fx[i];
+        let clip = &snapshot.clips[i];
+        if !fx.reversed
+            || fx.frozen_frame_secs.is_some()
+            || clip.kind != MediaAssetKind::Video
+        {
+            continue;
+        }
+        let speed = f64::from(fx.speed_rate.clamp(0.1, 100.0));
+        let src_span = (clip.duration_secs * speed).max(0.05);
+        if src_span <= crate::editor::reverse_worker::EXPORT_INLINE_REVERSE_MAX_SECS {
+            continue;
+        }
+        let trim_in = clip.trim_in_secs.max(0.0);
+        let trim_out = trim_in + src_span;
+        if let Some(rev_mp4) = crate::editor::reverse_worker::ensure_reversed_video_for_export(
+            &clip.path,
+            trim_in,
+            trim_out,
+            cancel_flag,
+        ) {
+            snapshot.clips[i].path = rev_mp4;
+            snapshot.clips[i].trim_in_secs = 0.0;
+            snapshot.clip_basic_fx[i].reversed = false;
+        }
+    }
+}
+
 fn start_export_job(
     dialog: &mut ExportDialogState,
     state: &EditorWorkspaceState,
@@ -3648,7 +3690,7 @@ fn start_export_job(
         clean_custom_bitrate_input(&mut dialog.settings);
     }
     dialog.persist_current_prefs();
-    let snapshot =
+    let mut snapshot =
         build_timeline_export_snapshot_for_clips(state, dialog.selected_clip_ids.as_deref());
     let caption_clips: Vec<timeline::CaptionClip> = if state.caption_track_hidden {
         Vec::new()
@@ -3787,6 +3829,7 @@ fn start_export_job(
                 });
                 ctx.request_repaint();
 
+                prepare_long_reversed_clips_for_export(&mut snapshot, &cancel_worker);
                 let audio_flags = cached_audio_flags.get_or_insert_with(|| {
                     snapshot
                         .clips

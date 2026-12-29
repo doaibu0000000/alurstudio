@@ -678,10 +678,10 @@ pub(super) fn build_timeline_audio_specs_with_ui(
                     0.0,
                     clip.source_span_secs(),
                 )
-            } else if let Some((rev_path, rev_in, rev_out)) =
-                super::reverse_worker::resolve_cached_reverse_media(clip, &asset.path, ui_state)
+            } else if let Some((rev_wav, rev_in, rev_out)) =
+                super::reverse_worker::resolve_cached_reverse_audio(clip, &asset.path, ui_state)
             {
-                (rev_path.to_string_lossy().into_owned(), rev_in, rev_out)
+                (rev_wav.to_string_lossy().into_owned(), rev_in, rev_out)
             } else {
                 (asset.path.clone(), clip.trim_in_secs, clip.trim_out_secs)
             };
@@ -759,30 +759,21 @@ pub(super) fn build_timeline_video_spec(
         target_phys.0,
         target_phys.1,
     );
-    let (path, trim_in_secs, trim_out_secs) = if let Some((rev_path, rev_in, rev_out)) =
-        super::reverse_worker::resolve_cached_reverse_media(clip, &asset.path, Some(ui_state))
-    {
-        (rev_path.to_string_lossy().into_owned(), rev_in, rev_out)
-    } else {
-        (
-            resolve_clip_effective_video_path(clip, asset, ui_state),
-            clip.trim_in_secs,
-            clip.trim_out_secs,
-        )
-    };
+    let path = resolve_clip_effective_video_path(clip, asset, ui_state);
     Some(TimelineVideoClipSpec {
         clip_id: clip.id,
         asset_id: asset.id,
         path,
         start_secs: clip.start_secs,
         end_secs: clip.end_secs(),
-        trim_in_secs,
-        trim_out_secs,
+        trim_in_secs: clip.trim_in_secs,
+        trim_out_secs: clip.trim_out_secs,
         fps: asset.fps,
         target_w,
         target_h,
         frozen_frame_secs: clip.quick_tools.frozen_frame_secs,
         speed_rate: clip.meta.speed_rate,
+        reversed: clip.quick_tools.reversed && !clip.is_frozen(),
     })
 }
 

@@ -2606,9 +2606,15 @@ fn spawn_silent_pre_render(
 
     let worker_cancel = Arc::clone(&cancel_flag);
     let worker_shared = Arc::clone(&shared);
+    let mut snapshot = snapshot;
     let _ = std::thread::Builder::new()
         .name("alur-silent-export".to_owned())
         .spawn(move || {
+            super::prepare_long_reversed_clips_for_export(&mut snapshot, &worker_cancel);
+            if worker_cancel.load(Ordering::Relaxed) {
+                mark_pre_render_status(&worker_shared, PreRenderStatus::Failed);
+                return;
+            }
             let hw_caps = cached_hw_capabilities();
             let audio_flags: Vec<bool> = snapshot
                 .clips
