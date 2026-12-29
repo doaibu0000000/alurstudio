@@ -34613,9 +34613,8 @@ fn capcut_10_1_split_scenes_real_1080p_video_accuracy_and_speed() {
         .filter(|l| l.contains("pts_time:"))
         .count();
     eprintln!(
-        "[SplitScenes Benchmark 54s 1080p DASH 18-scenes (4 KFs)] NEW Rust dense noref={new_ms:.1}ms ({} cuts) | OLD full-res FFmpeg={old_ms:.1}ms ({old_cuts} cuts) | Speedup={:.2}x | cuts={cuts:?}",
+        "[SplitScenes Benchmark 54s 1080p DASH 18-scenes (4 KFs)] NEW TransNetV2 ONNX={new_ms:.1}ms ({} cuts) | OLD full-res FFmpeg={old_ms:.1}ms ({old_cuts} cuts) | cuts={cuts:?}",
         cuts.len(),
-        old_ms / new_ms.max(0.1)
     );
     assert_eq!(
         cuts.len(),

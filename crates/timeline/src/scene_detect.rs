@@ -42,6 +42,21 @@ pub const SCENE_DETECT_MIN_SHOT_SECS: f64 = 0.35;
 /// Minimum margin from the clip's trim-in / trim-out boundaries (`0.20 s`).
 pub const SCENE_DETECT_EDGE_MARGIN_SECS: f64 = 0.20;
 
+/// Official `soCzech/TransNetV2` ONNX neural shot-boundary detector frame width (`48 px`).
+pub const TRANSNETV2_WIDTH: usize = 48;
+/// Official `soCzech/TransNetV2` ONNX neural shot-boundary detector frame height (`27 px`).
+pub const TRANSNETV2_HEIGHT: usize = 27;
+/// RGB24 bytes per TransNetV2 input frame (`48 × 27 × 3 = 3,888` bytes — 530× smaller than 1080p).
+pub const TRANSNETV2_FRAME_BYTES: usize = TRANSNETV2_WIDTH * TRANSNETV2_HEIGHT * 3;
+/// TransNetV2 sliding inference window size (`100` frames).
+pub const TRANSNETV2_WINDOW_FRAMES: usize = 100;
+/// TransNetV2 center stride emitted per 100-frame batch (`50` frames, 25-frame context each side).
+pub const TRANSNETV2_STRIDE_FRAMES: usize = 50;
+/// TransNetV2 context padding on each side of the center 50 frames (`25` frames).
+pub const TRANSNETV2_PAD_FRAMES: usize = 25;
+/// Default TransNetV2 `single_frame_pred` shot-boundary probability threshold (`0.45`).
+pub const TRANSNETV2_DEFAULT_THRESHOLD: f32 = 0.45;
+
 const GRID_DIM: usize = 8;
 const GRID_CELLS: usize = GRID_DIM * GRID_DIM;
 const GRAD_DIMS: usize = GRID_CELLS * 2; // 128 dims (`compress_shot_detect_img_feat_dims`)
@@ -798,6 +813,112 @@ pub fn detect_scene_cuts_from_samples(
     kept.into_iter().map(|(t, _)| t).collect()
 }
 
+/// Converts per-frame `TransNetV2` neural probabilities (`single_pred` = hard-cut / transition
+/// peak probability, `all_pred` = gradual transition span probability) into exact frame-accurate
+/// source cut timestamps following official `soCzech/TransNetV2::predictions_to_scenes`:
+/// - In TransNetV2, `single_pred[k] >= threshold` marks frame `k` as the last frame of the
+///   outgoing shot (or peak of a gradual transition), so the new shot starts at `pts_secs[k + 1]`.
+/// - Also catches gentle multi-frame gradual dissolves/fades where `all_pred >= 0.50` across
+///   `>= 3` frames with `max(single_pred) >= 0.25` when no hard cut already sits inside that run.
+#[must_use]
+pub fn transnetv2_predictions_to_cuts(
+    pts_secs: &[f64],
+    single_pred: &[f32],
+    all_pred: &[f32],
+    clip_trim_in_secs: f64,
+    clip_trim_out_secs: f64,
+    threshold: f32,
+) -> Vec<f64> {
+    let n = pts_secs.len().min(single_pred.len());
+    if n < 4 || clip_trim_out_secs - clip_trim_in_secs < 0.6 {
+        return Vec::new();
+    }
+    let min_t = clip_trim_in_secs + SCENE_DETECT_EDGE_MARGIN_SECS;
+    let max_t = clip_trim_out_secs - SCENE_DETECT_EDGE_MARGIN_SECS;
+    if min_t >= max_t {
+        return Vec::new();
+    }
+
+    let mut candidates: Vec<(f64, f32)> = Vec::new();
+
+    // 1. Primary pass on `single_pred` (`>= threshold`): group contiguous active runs and emit
+    //    `pts_secs[peak + 1]` (exact first frame of the incoming shot!).
+    let mut i = 0usize;
+    while i < n {
+        if single_pred[i] >= threshold {
+            let mut peak_idx = i;
+            let mut peak_val = single_pred[i];
+            let mut j = i + 1;
+            while j < n && single_pred[j] >= threshold {
+                if single_pred[j] > peak_val {
+                    peak_val = single_pred[j];
+                    peak_idx = j;
+                }
+                j += 1;
+            }
+            let cut_frame = (peak_idx + 1).min(n - 1);
+            let t = pts_secs[cut_frame];
+            if t.is_finite() && t >= min_t && t <= max_t {
+                candidates.push((t, peak_val));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    // 2. Gradual transition pass on `all_pred` (`>= 0.50` across `>= 3` frames): rescues soft
+    //    cross-dissolves / fades where `single_pred` peaks between `0.25..threshold`.
+    if all_pred.len() >= n {
+        let mut k = 0usize;
+        while k < n {
+            if all_pred[k] >= 0.50 {
+                let start = k;
+                let mut peak_idx = k;
+                let mut peak_single = single_pred[k];
+                let mut m = k + 1;
+                while m < n && all_pred[m] >= 0.50 {
+                    if single_pred[m] > peak_single {
+                        peak_single = single_pred[m];
+                        peak_idx = m;
+                    }
+                    m += 1;
+                }
+                let run_len = m - start;
+                if run_len >= 3 && peak_single >= 0.25 && peak_single < threshold {
+                    let cut_frame = (peak_idx + 1).min(n - 1);
+                    let t = pts_secs[cut_frame];
+                    if t.is_finite() && t >= min_t && t <= max_t {
+                        candidates.push((t, peak_single));
+                    }
+                }
+                k = m;
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut kept: Vec<(f64, f32)> = Vec::with_capacity(candidates.len());
+    for (t, score) in candidates {
+        if let Some(last) = kept.last_mut()
+            && t - last.0 < SCENE_DETECT_MIN_SHOT_SECS
+        {
+            if score > last.1 {
+                *last = (t, score);
+            }
+        } else {
+            kept.push((t, score));
+        }
+    }
+    kept.into_iter().map(|(t, _)| t).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1032,5 +1153,35 @@ mod tests {
         }
         let cuts = detect_scene_cuts_from_samples(&samples, 0.0, 10_000.0 / 30.0);
         assert_eq!(cuts.len(), 9);
+    }
+
+    #[test]
+    fn transnetv2_postprocess_extracts_exact_hard_cuts_and_gradual_dissolves() {
+        let n = 300usize; // 10.0s @ 30fps
+        let pts: Vec<f64> = (0..n).map(|i| (i as f64) / 30.0).collect();
+        let mut single = vec![0.002_f32; n];
+        let mut all = vec![0.003_f32; n];
+
+        // Hard cut between frame 89 (2.967s) and frame 90 (3.000s): TransNetV2 fires on frame 89!
+        single[89] = 0.96;
+        all[89] = 0.97;
+
+        // Soft 6-frame cross-dissolve around frame 179 (6.000s): `all` >= 0.50, `single` peaks at 0.34.
+        for idx in 176..=182 {
+            all[idx] = 0.78;
+            single[idx] = if idx == 179 { 0.34 } else { 0.18 };
+        }
+
+        let cuts = transnetv2_predictions_to_cuts(
+            &pts,
+            &single,
+            &all,
+            0.0,
+            10.0,
+            TRANSNETV2_DEFAULT_THRESHOLD,
+        );
+        assert_eq!(cuts.len(), 2, "expected hard cut at 3.0s and dissolve at 6.0s, got {cuts:?}");
+        assert!((cuts[0] - 3.0).abs() < 1e-4, "expected exact 3.000s, got {}", cuts[0]);
+        assert!((cuts[1] - 6.0).abs() < 1e-4, "expected exact 6.000s, got {}", cuts[1]);
     }
 }

@@ -76,6 +76,7 @@ mod media_library_ui;
 mod media_panel;
 mod media_yours_presets_ui;
 mod onnx_rvm;
+mod onnx_shot_detect;
 mod playback;
 mod player;
 mod preset_style_thumbs;
