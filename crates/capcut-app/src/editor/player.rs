@@ -1282,6 +1282,10 @@ pub(super) fn show_player_panel(
     let panel_bg = rgb(EditorPalette::PANEL_BG);
     let now = ui.input(|i| i.time);
 
+    // Immediately stop & clear any background tasks whose clip was deleted earlier in this frame
+    // (e.g. Delete/D/Q/W/Ctrl+X/Trash/Undo), matching CapCut `VideoAlgController::removeSegment`.
+    prune_orphaned_clip_tasks(state, ui_state);
+
     // Header: `"Previewing — video"` / `"Previewing — Image"` / `"Previewing — Audio"` when
     // hovering or previewing a Media bin asset; else CapCut 10.0 `TaskCenterComboBox.qml`
     // (`Applying 1 feature...` / `Stabilize applied`) while background tasks are running or

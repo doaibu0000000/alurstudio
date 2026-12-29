@@ -894,6 +894,8 @@ pub struct EditorUiState {
     pub video_fx_cache: HashMap<(u64, u64), std::path::PathBuf>,
     pub video_fx_in_flight: HashSet<(u64, u64)>,
     pub video_fx_progress: HashMap<u64, (String, u8)>,
+    /// Per-clip cooperative cancellation flags for combined `Video > Basic` FFmpeg workers.
+    pub video_fx_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     /// Live 1-decimal `Video > Basic > Stabilize` analysis progress per `clip_id` (`0.0..=100.0`).
     pub stabilize_progress_pct: HashMap<u64, f32>,
     /// Clips whose `Stabilize` job is queued (`Waiting`, `0%` ring) behind another active visual
@@ -2649,6 +2651,12 @@ pub fn show_editor_workspace(
     show_timeline_context_modals(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    // Exact CapCut `10.1.0.4336` `VideoAlgController::removeSegment`: if any context menu,
+    // modal, or delete dialog removed a clip this frame, immediately cancel & kill its active
+    // or queued tasks and repaint so Player returns to `"Player-Timeline 01"` immediately.
+    if prune_orphaned_clip_tasks(state, ui_state) {
+        ui.ctx().request_repaint();
+    }
     if ui_state.audio_translator_confirm_open {
         let est_cost = state
             .selected_clip_audio_basic_snapshot()

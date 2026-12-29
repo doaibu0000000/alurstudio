@@ -289,13 +289,16 @@ pub(super) fn sync_and_poll_isolate_voice(
                     .isolate_voice_in_flight
                     .get(&clip_id)
                     .is_some_and(|(cur_sig, _)| *cur_sig == stem_sig);
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if matches {
                     ui_state.isolate_voice_in_flight.remove(&clip_id);
                     ui_state.isolate_voice_progress.remove(&clip_id);
-                    ui_state.task_center_last_finished =
-                        Some(("Isolate voice".to_owned(), now));
-                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
-                    any_ready = true;
+                    if clip_alive {
+                        ui_state.task_center_last_finished =
+                            Some(("Isolate voice".to_owned(), now));
+                        ui_state.task_center_last_finished_clip_id = Some(clip_id);
+                        any_ready = true;
+                    }
                 }
             }
             IsolateVoiceAsyncEvent::Failed { clip_id, stem_sig } => {

@@ -1518,19 +1518,22 @@ pub(super) fn poll_audio_translator(
                     .audio_translator_in_flight
                     .get(&clip_id)
                     .is_some_and(|(cur_sig, _)| *cur_sig == sig);
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if matches {
                     ui_state.audio_translator_in_flight.remove(&clip_id);
                     ui_state.audio_translator_progress.remove(&clip_id);
-                    let _ = state.commit_clip_audio_translator_applied(
-                        clip_id,
-                        source_idx,
-                        target_idx,
-                    );
-                    ui_state.task_center_last_finished =
-                        Some(("Audio translator".to_owned(), now_secs));
-                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
-                    ui_state.audio_translator_toast_until = Some(now_secs + 2.8);
-                    any_ready = true;
+                    if clip_alive {
+                        let _ = state.commit_clip_audio_translator_applied(
+                            clip_id,
+                            source_idx,
+                            target_idx,
+                        );
+                        ui_state.task_center_last_finished =
+                            Some(("Audio translator".to_owned(), now_secs));
+                        ui_state.task_center_last_finished_clip_id = Some(clip_id);
+                        ui_state.audio_translator_toast_until = Some(now_secs + 2.8);
+                        any_ready = true;
+                    }
                 }
             }
             AudioTranslatorAsyncEvent::Failed {

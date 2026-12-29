@@ -337,6 +337,8 @@ pub(super) fn trigger_stabilize_analysis_for_clip(
             "-y".to_owned(),
             "-v".to_owned(),
             "error".to_owned(),
+            "-stats_period".to_owned(),
+            "0.1".to_owned(),
             "-progress".to_owned(),
             "pipe:1".to_owned(),
             "-nostats".to_owned(),
@@ -652,6 +654,8 @@ pub(super) fn trigger_enhance_quality_for_clip(
                 "-y".to_owned(),
                 "-v".to_owned(),
                 "error".to_owned(),
+                "-stats_period".to_owned(),
+                "0.1".to_owned(),
                 "-progress".to_owned(),
                 "pipe:1".to_owned(),
                 "-nostats".to_owned(),
@@ -1549,10 +1553,17 @@ pub(super) fn trigger_video_fx_processing_for_clip(
         return;
     }
 
+    if let Some(prev_flag) = ui_state.video_fx_cancel_flags.remove(&clip.id) {
+        prev_flag.store(true, Ordering::Relaxed);
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
     ui_state.video_fx_in_flight.insert((clip.id, sig));
     ui_state
         .video_fx_progress
         .insert(clip.id, (plan.label.clone(), 1));
+    ui_state
+        .video_fx_cancel_flags
+        .insert(clip.id, Arc::clone(&cancel));
 
     let tx = ensure_video_fx_async_sender(ui_state);
     let clip_id = clip.id;
@@ -1562,6 +1573,9 @@ pub(super) fn trigger_video_fx_processing_for_clip(
     let ctx_clone = ctx.clone();
 
     std::thread::spawn(move || {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         if let Err(e) = std::fs::create_dir_all(&dir) {
             let _ = tx.send(VideoFxAsyncEvent::ProcessedClipFailed {
                 clip_id,
@@ -1601,6 +1615,10 @@ pub(super) fn trigger_video_fx_processing_for_clip(
                     None
                 }
             };
+            if cancel.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(dir.join(&trf_name));
+                return;
+            }
             if let Some(trf_file) = active_trf {
                 filters.push(format!(
                     "vidstabtransform=input={trf_file}:smoothing={}:zoom={}:interpol=bicubic",
@@ -1623,6 +1641,8 @@ pub(super) fn trigger_video_fx_processing_for_clip(
             "-y".to_owned(),
             "-v".to_owned(),
             "error".to_owned(),
+            "-stats_period".to_owned(),
+            "0.1".to_owned(),
             "-progress".to_owned(),
             "pipe:1".to_owned(),
             "-nostats".to_owned(),
@@ -1694,6 +1714,10 @@ pub(super) fn trigger_video_fx_processing_for_clip(
                 if let Some(stdout) = child.stdout.take() {
                     let reader = BufReader::new(stdout);
                     for line in reader.lines().map_while(Result::ok) {
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = child.kill();
+                            break;
+                        }
                         if let Some(us_str) = line.strip_prefix("out_time_us=")
                             && let Ok(us) = us_str.trim().parse::<u64>()
                         {
@@ -1716,15 +1740,27 @@ pub(super) fn trigger_video_fx_processing_for_clip(
                         }
                     }
                 }
-                child
-                    .wait_with_output()
-                    .is_ok_and(|o| o.status.success() && tmp_path.is_file())
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.wait();
+                    false
+                } else {
+                    child
+                        .wait_with_output()
+                        .is_ok_and(|o| o.status.success() && tmp_path.is_file())
+                }
             }
             Err(_) => false,
         };
 
         let _ = std::fs::remove_file(dir.join(&trf_name));
-        if ok && std::fs::rename(&tmp_path, &out_path).is_ok() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::ProcessedClipFailed {
+                clip_id,
+                sig,
+                message: String::new(),
+            });
+        } else if ok && std::fs::rename(&tmp_path, &out_path).is_ok() {
             let _ = tx.send(VideoFxAsyncEvent::ProcessedClipReady {
                 clip_id,
                 sig,
@@ -2493,6 +2529,267 @@ pub(super) fn handle_video_basic_action(
     }
 }
 
+/// Silently cancels and stops every active or queued background task belonging to timeline
+/// clips that no longer exist in `state.timeline_clips` (matching CapCut `10.1.0.4336`
+/// `VideoAlgController::removeSegment @ 0x185eedc75`: deleting a clip immediately terminates
+/// its tasks and restores Player header to `"Player-Timeline 01"` with no cancel toast).
+/// Returns `true` if any orphaned task or TaskCenter banner state was cleared.
+pub(super) fn prune_orphaned_clip_tasks(
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) -> bool {
+    let any_tracked = !ui_state.stabilize_progress_pct.is_empty()
+        || !ui_state.stabilize_queued_clips.is_empty()
+        || !ui_state.stabilize_cancel_flags.is_empty()
+        || !ui_state.stabilize_in_flight.is_empty()
+        || !ui_state.enhance_quality_progress.is_empty()
+        || !ui_state.enhance_quality_queued_clips.is_empty()
+        || !ui_state.enhance_quality_cancel_flags.is_empty()
+        || !ui_state.enhance_quality_in_flight.is_empty()
+        || !ui_state.auto_removal_progress.is_empty()
+        || !ui_state.auto_removal_cancel_flags.is_empty()
+        || !ui_state.auto_removal_in_flight.is_empty()
+        || !ui_state.custom_removal_progress.is_empty()
+        || !ui_state.custom_removal_cancel_flags.is_empty()
+        || !ui_state.custom_removal_in_flight.is_empty()
+        || !ui_state.video_fx_progress.is_empty()
+        || !ui_state.video_fx_cancel_flags.is_empty()
+        || !ui_state.video_fx_in_flight.is_empty()
+        || !ui_state.enhance_voice_progress.is_empty()
+        || !ui_state.enhance_voice_in_flight.is_empty()
+        || !ui_state.isolate_voice_progress.is_empty()
+        || !ui_state.isolate_voice_in_flight.is_empty()
+        || !ui_state.audio_translator_progress.is_empty()
+        || !ui_state.audio_translator_in_flight.is_empty()
+        || !ui_state.normalize_loudness_progress.is_empty()
+        || !ui_state.normalize_loudness_in_flight.is_empty()
+        || ui_state.task_center_last_finished_clip_id.is_some()
+        || ui_state.task_center_selected_group.is_some();
+    if !any_tracked {
+        return false;
+    }
+
+    let clip_exists = |cid: u64| state.timeline_clips.iter().any(|c| c.id == cid);
+    let mut changed = false;
+
+    // 1. Stabilize (running or queued)
+    let orphan_stab_flags: Vec<u64> = ui_state
+        .stabilize_cancel_flags
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_stab_flags {
+        if let Some(flag) = ui_state.stabilize_cancel_flags.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.stabilize_progress_pct.len();
+    ui_state.stabilize_progress_pct.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.stabilize_progress_pct.len() != before;
+    let before = ui_state.stabilize_queued_clips.len();
+    ui_state.stabilize_queued_clips.retain(|&cid| clip_exists(cid));
+    changed |= ui_state.stabilize_queued_clips.len() != before;
+    if !ui_state.stabilize_in_flight.is_empty() {
+        let mut live_sigs: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for &cid in ui_state.stabilize_progress_pct.keys() {
+            if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid)
+                && let Some(asset) = state.media_by_id(clip.media_id)
+            {
+                live_sigs.insert(clip.stabilize_motion_signature(&asset.path));
+            }
+        }
+        let before = ui_state.stabilize_in_flight.len();
+        ui_state.stabilize_in_flight.retain(|sig| live_sigs.contains(sig));
+        changed |= ui_state.stabilize_in_flight.len() != before;
+    }
+
+    // 2. Enhance quality (running or queued)
+    let orphan_enh_flags: Vec<u64> = ui_state
+        .enhance_quality_cancel_flags
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_enh_flags {
+        if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.enhance_quality_progress.len();
+    ui_state.enhance_quality_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.enhance_quality_progress.len() != before;
+    let before = ui_state.enhance_quality_queued_clips.len();
+    ui_state.enhance_quality_queued_clips.retain(|&cid| clip_exists(cid));
+    changed |= ui_state.enhance_quality_queued_clips.len() != before;
+    let before = ui_state.enhance_quality_in_flight.len();
+    ui_state.enhance_quality_in_flight.retain(|&(cid, _)| clip_exists(cid));
+    changed |= ui_state.enhance_quality_in_flight.len() != before;
+
+    // 3. Auto removal
+    let orphan_rmbg_flags: Vec<u64> = ui_state
+        .auto_removal_cancel_flags
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_rmbg_flags {
+        if let Some(flag) = ui_state.auto_removal_cancel_flags.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.auto_removal_progress.len();
+    ui_state.auto_removal_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.auto_removal_progress.len() != before;
+    ui_state.auto_removal_progress_exact.retain(|&cid, _| clip_exists(cid));
+    let before = ui_state.auto_removal_in_flight.len();
+    ui_state.auto_removal_in_flight.retain(|&(cid, _)| clip_exists(cid));
+    changed |= ui_state.auto_removal_in_flight.len() != before;
+
+    // 4. Custom removal
+    let orphan_crmbg_flags: Vec<u64> = ui_state
+        .custom_removal_cancel_flags
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_crmbg_flags {
+        if let Some(flag) = ui_state.custom_removal_cancel_flags.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.custom_removal_progress.len();
+    ui_state.custom_removal_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.custom_removal_progress.len() != before;
+    let before = ui_state.custom_removal_in_flight.len();
+    ui_state.custom_removal_in_flight.retain(|&(cid, _)| clip_exists(cid));
+    changed |= ui_state.custom_removal_in_flight.len() != before;
+
+    // 5. Combined heavy VideoFx
+    let orphan_vfx_flags: Vec<u64> = ui_state
+        .video_fx_cancel_flags
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_vfx_flags {
+        if let Some(flag) = ui_state.video_fx_cancel_flags.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.video_fx_progress.len();
+    ui_state.video_fx_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.video_fx_progress.len() != before;
+    let before = ui_state.video_fx_in_flight.len();
+    ui_state.video_fx_in_flight.retain(|&(cid, _)| clip_exists(cid));
+    changed |= ui_state.video_fx_in_flight.len() != before;
+
+    // 6. Audio background workers (`Enhance voice`, `Isolate voice`, `Audio translator`, `Normalize loudness`)
+    let orphan_ev: Vec<u64> = ui_state
+        .enhance_voice_in_flight
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_ev {
+        if let Some((_, flag)) = ui_state.enhance_voice_in_flight.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.enhance_voice_progress.len();
+    ui_state.enhance_voice_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.enhance_voice_progress.len() != before;
+
+    let orphan_iso: Vec<u64> = ui_state
+        .isolate_voice_in_flight
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_iso {
+        if let Some((_, flag)) = ui_state.isolate_voice_in_flight.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.isolate_voice_progress.len();
+    ui_state.isolate_voice_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.isolate_voice_progress.len() != before;
+
+    let orphan_at: Vec<u64> = ui_state
+        .audio_translator_in_flight
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_at {
+        if let Some((_, flag)) = ui_state.audio_translator_in_flight.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.audio_translator_progress.len();
+    ui_state.audio_translator_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.audio_translator_progress.len() != before;
+
+    let orphan_nl: Vec<u64> = ui_state
+        .normalize_loudness_in_flight
+        .keys()
+        .copied()
+        .filter(|&cid| !clip_exists(cid))
+        .collect();
+    for cid in orphan_nl {
+        if let Some((_, flag)) = ui_state.normalize_loudness_in_flight.remove(&cid) {
+            flag.store(true, Ordering::Relaxed);
+            changed = true;
+        }
+    }
+    let before = ui_state.normalize_loudness_progress.len();
+    ui_state.normalize_loudness_progress.retain(|&cid, _| clip_exists(cid));
+    changed |= ui_state.normalize_loudness_progress.len() != before;
+
+    // 7. TaskCenter finished banner, selected group, and popup visibility
+    if let Some(done_cid) = ui_state.task_center_last_finished_clip_id
+        && !clip_exists(done_cid)
+    {
+        ui_state.task_center_last_finished = None;
+        ui_state.task_center_last_finished_clip_id = None;
+        changed = true;
+    }
+    if let Some(sel_cid) = ui_state.task_center_selected_group
+        && !clip_exists(sel_cid)
+    {
+        ui_state.task_center_selected_group = None;
+        changed = true;
+    }
+    if changed {
+        ui_state.timeline_clip_fx_sigs.retain(|&cid, _| clip_exists(cid));
+        ui_state.timeline_clip_rmbg_sigs.retain(|&cid, _| clip_exists(cid));
+        ui_state.timeline_clip_still_keys.retain(|&cid, _| clip_exists(cid));
+        ui_state.timeline_clip_fast_scrub_keys.retain(|&cid, _| clip_exists(cid));
+        let any_tc_left = !ui_state.stabilize_progress_pct.is_empty()
+            || !ui_state.enhance_quality_progress.is_empty()
+            || !ui_state.auto_removal_progress.is_empty()
+            || !ui_state.custom_removal_progress.is_empty()
+            || !ui_state.video_fx_progress.is_empty()
+            || !ui_state.enhance_voice_progress.is_empty()
+            || !ui_state.isolate_voice_progress.is_empty()
+            || !ui_state.audio_translator_progress.is_empty()
+            || ui_state.task_center_last_finished.is_some();
+        if !any_tc_left {
+            ui_state.task_center_popup_open = false;
+            ui_state.task_center_selected_group = None;
+        }
+    }
+    changed
+}
+
 /// Polls completed `Video > Basic` background jobs on the UI thread.
 pub(super) fn poll_video_basic_async(
     ui: &egui::Ui,
@@ -2500,6 +2797,7 @@ pub(super) fn poll_video_basic_async(
     ui_state: &mut EditorUiState,
 ) {
     ensure_relight_presets_loaded(ui_state);
+    prune_orphaned_clip_tasks(state, ui_state);
     let mut events = Vec::new();
     if let Some(ref rx) = ui_state.video_fx_async_rx {
         while let Ok(ev) = rx.try_recv() {
@@ -2517,7 +2815,14 @@ pub(super) fn poll_video_basic_async(
                 label,
                 pct,
             } => {
-                ui_state.video_fx_progress.insert(clip_id, (label, pct));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
+                let active = ui_state
+                    .video_fx_cancel_flags
+                    .get(&clip_id)
+                    .is_some_and(|f| !f.load(Ordering::Relaxed));
+                if clip_alive && active {
+                    ui_state.video_fx_progress.insert(clip_id, (label, pct));
+                }
             }
             VideoFxAsyncEvent::ProcessedClipReady {
                 clip_id,
@@ -2526,38 +2831,47 @@ pub(super) fn poll_video_basic_async(
                 label,
                 is_photo,
             } => {
-                ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                let was_active = ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.video_fx_progress.remove(&clip_id);
-                ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
-                if is_photo {
-                    load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);
+                ui_state.video_fx_cancel_flags.remove(&clip_id);
+                if was_active && clip_alive {
+                    ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
+                    if is_photo {
+                        load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);
+                    }
+                    ui_state.timeline_clip_still_keys.remove(&clip_id);
+                    ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
+                    ui_state.timeline_still_key = None;
+                    ui_state.timeline_seek_dirty = true;
+                    if state.is_playing {
+                        start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
+                    ui_state.task_center_last_finished = Some((label.clone(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
+                    ui_state.show_toast(format!("{label} applied"), now);
                 }
-                ui_state.timeline_clip_still_keys.remove(&clip_id);
-                ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
-                ui_state.timeline_still_key = None;
-                ui_state.timeline_seek_dirty = true;
-                if state.is_playing {
-                    start_timeline_playback_engine(state, ui_state, ui.ctx());
-                }
-                ui_state.task_center_last_finished = Some((label.clone(), now));
-                ui_state.task_center_last_finished_clip_id = Some(clip_id);
-                ui_state.show_toast(format!("{label} applied"), now);
             }
             VideoFxAsyncEvent::ProcessedClipFailed {
                 clip_id,
                 sig,
                 message,
             } => {
-                ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                let was_active = ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.video_fx_progress.remove(&clip_id);
-                ui_state.show_toast(message, now);
+                ui_state.video_fx_cancel_flags.remove(&clip_id);
+                if was_active && clip_alive && !message.is_empty() {
+                    ui_state.show_toast(message, now);
+                }
             }
             VideoFxAsyncEvent::StabilizeProgress { clip_id, pct } => {
-                let cancelled = ui_state
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
+                let active = ui_state
                     .stabilize_cancel_flags
                     .get(&clip_id)
-                    .is_some_and(|f| f.load(Ordering::Relaxed));
-                if !cancelled {
+                    .is_some_and(|f| !f.load(Ordering::Relaxed));
+                if clip_alive && active {
                     ui_state.stabilize_queued_clips.remove(&clip_id);
                     ui_state.stabilize_progress_pct.insert(clip_id, pct);
                 }
@@ -2567,20 +2881,26 @@ pub(super) fn poll_video_basic_async(
                 motion_sig,
                 trajectory,
             } => {
-                ui_state.stabilize_in_flight.remove(&motion_sig);
+                let was_in_flight = ui_state.stabilize_in_flight.remove(&motion_sig);
+                let was_active = was_in_flight
+                    || ui_state.stabilize_progress_pct.contains_key(&clip_id)
+                    || ui_state.stabilize_cancel_flags.contains_key(&clip_id);
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.stabilize_queued_clips.remove(&clip_id);
                 ui_state.stabilize_progress_pct.remove(&clip_id);
                 ui_state.stabilize_cancel_flags.remove(&clip_id);
                 ui_state.stabilize_trajectories.insert(motion_sig, trajectory);
-                ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
-                ui_state.task_center_last_finished_clip_id = Some(clip_id);
-                ui_state.timeline_clip_still_keys.remove(&clip_id);
-                ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
-                ui_state.timeline_still_key = None;
-                ui_state.timeline_seek_dirty = true;
-                dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
-                if state.is_playing {
-                    start_timeline_playback_engine(state, ui_state, ui.ctx());
+                if was_active && clip_alive {
+                    ui_state.task_center_last_finished = Some(("Stabilize".to_owned(), now));
+                    ui_state.task_center_last_finished_clip_id = Some(clip_id);
+                    ui_state.timeline_clip_still_keys.remove(&clip_id);
+                    ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
+                    ui_state.timeline_still_key = None;
+                    ui_state.timeline_seek_dirty = true;
+                    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
+                    if state.is_playing {
+                        start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
                 }
             }
             VideoFxAsyncEvent::StabilizeFailed {
@@ -2588,13 +2908,17 @@ pub(super) fn poll_video_basic_async(
                 motion_sig,
                 message,
             } => {
-                ui_state.stabilize_in_flight.remove(&motion_sig);
+                let was_in_flight = ui_state.stabilize_in_flight.remove(&motion_sig);
+                let was_active = was_in_flight || ui_state.stabilize_progress_pct.contains_key(&clip_id);
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.stabilize_queued_clips.remove(&clip_id);
                 ui_state.stabilize_progress_pct.remove(&clip_id);
                 ui_state.stabilize_cancel_flags.remove(&clip_id);
-                dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
-                if !message.is_empty() {
-                    ui_state.show_timeline_toast(message, now);
+                if clip_alive {
+                    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
+                    if was_active && !message.is_empty() {
+                        ui_state.show_timeline_toast(message, now);
+                    }
                 }
             }
             VideoFxAsyncEvent::EnhanceQualityPhaseChanged {
@@ -2602,11 +2926,15 @@ pub(super) fn poll_video_basic_async(
                 eq_sig,
                 phase,
             } => {
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 let cancelled = ui_state
                     .enhance_quality_cancel_flags
                     .get(&clip_id)
                     .is_some_and(|f| f.load(Ordering::Relaxed));
-                if !cancelled && ui_state.enhance_quality_in_flight.contains(&(clip_id, eq_sig)) {
+                if clip_alive
+                    && !cancelled
+                    && ui_state.enhance_quality_in_flight.contains(&(clip_id, eq_sig))
+                {
                     ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.insert(clip_id, phase);
                 }
@@ -2619,13 +2947,15 @@ pub(super) fn poll_video_basic_async(
                 is_photo,
             } => {
                 let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.enhance_quality_cache.insert(eq_sig, path.clone());
                 let clip_stabilize_on = state
                     .timeline_clips
                     .iter()
                     .find(|c| c.id == clip_id)
                     .is_some_and(|c| c.quick_tools.stabilize);
-                if let Some(sig) = fx_sig
+                if clip_alive
+                    && let Some(sig) = fx_sig
                     && (!clip_stabilize_on || is_photo)
                 {
                     ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
@@ -2633,7 +2963,7 @@ pub(super) fn poll_video_basic_async(
                         load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);
                     }
                 }
-                if was_active {
+                if was_active && clip_alive {
                     ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.remove(&clip_id);
                     ui_state.enhance_quality_cancel_flags.remove(&clip_id);
@@ -2657,13 +2987,16 @@ pub(super) fn poll_video_basic_async(
                 message,
             } => {
                 let was_active = ui_state.enhance_quality_in_flight.remove(&(clip_id, eq_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if was_active {
                     ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.remove(&clip_id);
                     ui_state.enhance_quality_cancel_flags.remove(&clip_id);
-                    dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
-                    if !message.is_empty() {
-                        ui_state.show_timeline_toast(message, now);
+                    if clip_alive {
+                        dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
+                        if !message.is_empty() {
+                            ui_state.show_timeline_toast(message, now);
+                        }
                     }
                 }
             }
@@ -2673,11 +3006,15 @@ pub(super) fn poll_video_basic_async(
                 phase,
                 exact_pct,
             } => {
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 let cancelled = ui_state
                     .auto_removal_cancel_flags
                     .get(&clip_id)
                     .is_some_and(|f| f.load(Ordering::Relaxed));
-                if !cancelled && ui_state.auto_removal_in_flight.contains(&(clip_id, rmbg_sig)) {
+                if clip_alive
+                    && !cancelled
+                    && ui_state.auto_removal_in_flight.contains(&(clip_id, rmbg_sig))
+                {
                     ui_state.auto_removal_progress.insert(clip_id, phase);
                     ui_state
                         .auto_removal_progress_exact
@@ -2691,13 +3028,14 @@ pub(super) fn poll_video_basic_async(
                 is_photo,
             } => {
                 let was_active = ui_state.auto_removal_in_flight.remove(&(clip_id, rmbg_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.auto_removal_cache.insert(rmbg_sig, path.clone());
                 ui_state.auto_removal_mask_cache.clear();
                 ui_state.auto_removal_alpha_textures.remove(&clip_id);
-                if is_photo {
+                if clip_alive && is_photo {
                     load_auto_removal_photo_texture(ui.ctx(), ui_state, clip_id, rmbg_sig, &path);
                 }
-                if was_active {
+                if was_active && clip_alive {
                     ui_state.auto_removal_progress.remove(&clip_id);
                     ui_state.auto_removal_progress_exact.remove(&clip_id);
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
@@ -2720,11 +3058,12 @@ pub(super) fn poll_video_basic_async(
                 message,
             } => {
                 let was_active = ui_state.auto_removal_in_flight.remove(&(clip_id, rmbg_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if was_active {
                     ui_state.auto_removal_progress.remove(&clip_id);
                     ui_state.auto_removal_progress_exact.remove(&clip_id);
                     ui_state.auto_removal_cancel_flags.remove(&clip_id);
-                    if !message.is_empty() {
+                    if clip_alive && !message.is_empty() {
                         ui_state.show_timeline_toast(message, now);
                     }
                 }
@@ -2734,11 +3073,13 @@ pub(super) fn poll_video_basic_async(
                 mask_sig,
                 phase,
             } => {
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 let cancelled = ui_state
                     .custom_removal_cancel_flags
                     .get(&clip_id)
                     .is_some_and(|f| f.load(Ordering::Relaxed));
-                if !cancelled
+                if clip_alive
+                    && !cancelled
                     && ui_state
                         .custom_removal_in_flight
                         .contains(&(clip_id, mask_sig))
@@ -2754,6 +3095,7 @@ pub(super) fn poll_video_basic_async(
                 let was_active = ui_state
                     .custom_removal_in_flight
                     .remove(&(clip_id, mask_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 match output {
                     super::custom_removal_engine::CustomRemovalJobOutput::VideoMask {
                         meta,
@@ -2767,17 +3109,19 @@ pub(super) fn poll_video_basic_async(
                         ui_state
                             .custom_removal_photo_paths
                             .insert(mask_sig, png_path.clone());
-                        load_custom_removal_photo_texture(
-                            ui.ctx(),
-                            ui_state,
-                            clip_id,
-                            mask_sig,
-                            &png_path,
-                        );
+                        if clip_alive {
+                            load_custom_removal_photo_texture(
+                                ui.ctx(),
+                                ui_state,
+                                clip_id,
+                                mask_sig,
+                                &png_path,
+                            );
+                        }
                     }
                 }
                 ui_state.custom_removal_alpha_textures.remove(&clip_id);
-                if was_active {
+                if was_active && clip_alive {
                     ui_state.custom_removal_progress.remove(&clip_id);
                     ui_state.custom_removal_cancel_flags.remove(&clip_id);
                     if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
@@ -2797,10 +3141,11 @@ pub(super) fn poll_video_basic_async(
                 let was_active = ui_state
                     .custom_removal_in_flight
                     .remove(&(clip_id, mask_sig));
+                let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 if was_active {
                     ui_state.custom_removal_progress.remove(&clip_id);
                     ui_state.custom_removal_cancel_flags.remove(&clip_id);
-                    if !message.is_empty() {
+                    if clip_alive && !message.is_empty() {
                         ui_state.show_timeline_toast(message, now);
                     }
                 }
