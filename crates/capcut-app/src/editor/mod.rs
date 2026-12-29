@@ -524,9 +524,12 @@ pub struct EditorUiState {
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
     /// Active background multi-core `Split scenes` job (`Splitting scenes... XX%`).
     split_scenes_job: Option<split_scenes::SplitScenesJob>,
-    /// Active background parallel chunked `Reverse` job (`Reversing clip... XX%`).
+    /// Active background `Reverse` job (`Reversing clip...\nXX%`).
     reverse_clip_job: Option<reverse_worker::ReverseClipJob>,
-    /// Cached reversed video+audio `.mp4` paths keyed by `TimelineClip::reverse_video_signature`.
+    /// Per-project-session Reverse cache scope (isolated per `Create project` / app session,
+    /// cleaned up automatically on project switch or app exit — mirrors CapCut per-draft `reverse_path`).
+    pub(super) reverse_session: reverse_worker::ReverseSessionScope,
+    /// Current project session's reversed audio WAV paths keyed by `TimelineClip::reverse_video_signature`.
     pub(super) reverse_video_cache: HashMap<u64, std::path::PathBuf>,
     /// Active `VEListView.currentIndex` (`0..=3`, default `0` = `Freeze`) inside `moreActionPopup`.
     pub more_actions_highlight_idx: usize,

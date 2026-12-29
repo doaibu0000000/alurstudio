@@ -163,6 +163,11 @@ impl AlurStudioApp {
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
 
+        // Sweep any orphaned per-session Reverse temp folders left behind by previous app launches
+        // so fresh sessions never retain stale temp files on disk.
+        #[cfg(not(test))]
+        editor::reverse_worker::cleanup_stale_reverse_cache_on_startup();
+
         Self {
             screen: AppScreen::Home,
             header_state: HeaderState::default(),
