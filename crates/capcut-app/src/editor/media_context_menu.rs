@@ -534,7 +534,7 @@ pub(super) fn paint_free_badge_pill(
             Color32::from_rgb(0x92, 0x7B, 0xF8),
         );
     } else {
-        // `VEShortcutMenuItem.qml:51`: `opacity: 0.2` over `#303030` -> `#434157` pill, `#6A6879` label.
+        // `VEShortcutMenuItem.qml:51`: `opacity: 0.2` over `#303030` -> `#434157` pill, `#747284` label.
         let dim_bg = Color32::from_rgb(0x43, 0x41, 0x57);
         ui.painter().rect_filled(pill, CornerRadius::same(3), dim_bg);
         cleartype_text.paint_center_w(
@@ -547,6 +547,38 @@ pub(super) fn paint_free_badge_pill(
             dim_bg,
         );
     }
+}
+
+/// Paints CapCut `10.1.0.4336`'s `25×12` purple-indigo `[Free]` badge pill inside a
+/// `PanelSettingsGroup` (`MainTimelineToolbarPopup.qml:1060`), dimmed to exact `opacity: 0.3`
+/// over `#303030` (`#4C486E` pill, `#7E7B94` label) when `enabled == false`.
+pub(super) fn paint_free_badge_pill_panel(
+    ui: &egui::Ui,
+    left_center: Pos2,
+    enabled: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if enabled {
+        paint_free_badge_pill(ui, left_center, true, cleartype_text);
+        return;
+    }
+    const W: f32 = 25.0;
+    const H: f32 = 12.0;
+    let pill = Rect::from_min_size(
+        Pos2::new(left_center.x.round(), (left_center.y - H * 0.5).round()),
+        Vec2::new(W, H),
+    );
+    let dim_bg = Color32::from_rgb(0x4C, 0x48, 0x6E);
+    ui.painter().rect_filled(pill, CornerRadius::same(3), dim_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(pill.center().x, (pill.center().y - 0.5).round()),
+        "Free",
+        8.5,
+        CtWeight::SemiBold,
+        Color32::from_rgb(0x7E, 0x7B, 0x94),
+        dim_bg,
+    );
 }
 
 /// Paints a CapCut 10.0 `LVMenu` surface card (`#303030`, `r=8`, outer `#242424`, inner `#3A3A3D`,

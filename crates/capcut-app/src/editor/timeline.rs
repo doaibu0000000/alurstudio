@@ -56,7 +56,7 @@ pub(super) fn show_timeline_panel(
     // `leftTabBar` `leftMargin: 8` + `spacing: 12`, `leftSwitchBtn` `32×32`,
     // and `toolRightButtons` `spacing: 12, rightMargin: 4`).
     let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
-    let left_items = build_timeline_left_items(state.selected_timeline_clip_kind());
+    let left_items = build_timeline_left_items_for_state(state);
     let pre_left_tb = compute_timeline_left_toolbar_layout(
         tb_rect,
         right_tb.voiceover.min.x,
@@ -384,6 +384,9 @@ pub(super) fn show_timeline_panel(
         if enabled {
             let resp = ui.interact(hit, egui::Id::NULL.with(item.widget_id()), Sense::click());
             let popup_active = ui_state.left_tb_popup_item == Some(item);
+            if popup_active {
+                ui_state.left_tb_popup_anchor = Some(hit);
+            }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -626,13 +629,20 @@ pub(super) fn show_timeline_panel(
                 ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::ExtractAudio => {
-                if let Some(extracted) = state.extract_or_restore_audio_selected_clip() {
+                // Exact CapCut `10.1.0.4336` `MainTimeLineToolBarPopupViewModel::clickExtractAudioComb`
+                // (`VECreator.dll @ 0x182b908e0`): invokes `clickSplitAudio()` directly and keeps
+                // `extractAudioCombPopup` open so the user sees the updated checked state and
+                // dimmed/disabled `Isolate voice` row immediately.
+                if state.extract_or_restore_audio_selected_clip().is_some() {
                     cache_dirty = true;
-                    ui_state.show_toast(
-                        if extracted { "Audio extracted" } else { "Audio restored" },
-                        now,
-                    );
+                    sync_track_live_audio(state, ui_state);
+                    if state.is_playing && ui_state.timeline_playback.is_some() {
+                        super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+                    }
                 }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::EnhanceQuality => {
                 let next_on = !state
