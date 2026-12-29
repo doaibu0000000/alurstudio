@@ -58,6 +58,10 @@ pub struct SidebarIconTextures {
     pub share_empty_cloud: TextureHandle,
     pub banner_left: TextureHandle,
     pub banner_right: TextureHandle,
+    pub draft_cloud: TextureHandle,
+    pub draft_cloud_sm: TextureHandle,
+    pub draft_more_btn: TextureHandle,
+    pub shortcut_key_d: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -95,13 +99,15 @@ impl PrewarmedSidebarIcons {
         let w_14 = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
         let h_12 = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
         let h_24 = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+        let w_22 = ((out_size as f32) * (22.0 / 16.0)).round().max(22.0) as usize;
+        let h_26 = ((out_size as f32) * (26.0 / 16.0)).round().max(26.0) as usize;
 
         enum Spec {
             Icon(&'static str, f32, usize, &'static [DrawOp]),
             Rect(&'static str, f32, f32, usize, usize, &'static [DrawOp]),
         }
 
-        let specs: [Spec; 48] = [
+        let specs: [Spec; 52] = [
             Spec::Icon("sb_icon_home_normal", 16.0, out_size, HOME_NORMAL_OPS),
             Spec::Icon("sb_icon_home_selected", 16.0, out_size, HOME_SELECTED_OPS),
             Spec::Icon("sb_icon_templates_normal", 16.0, out_size, TEMPLATES_NORMAL_OPS),
@@ -150,6 +156,10 @@ impl PrewarmedSidebarIcons {
             Spec::Rect("share_icon_empty_cloud", 96.0, 96.0, out_size * 6, out_size * 6, SHARE_EMPTY_CLOUD_OPS),
             Spec::Rect("banner_arrow_left", 14.0, 24.0, w_14, h_24, BANNER_LEFT_OPS),
             Spec::Rect("banner_arrow_right", 14.0, 24.0, w_14, h_24, BANNER_RIGHT_OPS),
+            Spec::Icon("draft_icon_cloud", 18.0, sz_18, DRAFT_CLOUD_OPS),
+            Spec::Icon("draft_icon_cloud_sm", 18.0, sz_12, DRAFT_CLOUD_OPS),
+            Spec::Icon("draft_icon_more", 18.0, sz_18, DRAFT_MORE_BTN_OPS),
+            Spec::Rect("menu_shortcut_d", 24.0, 28.0, w_22, h_26, MENU_SHORTCUT_D_OPS),
         ];
         let active = &specs[..];
         let workers = std::thread::available_parallelism()
@@ -199,7 +209,7 @@ impl SidebarIconTextures {
     /// Uploads pre-rasterized sidebar icon images directly into GPU textures (`< 1 ms`).
     pub fn from_prewarmed(ctx: &egui::Context, pre: PrewarmedSidebarIcons) -> Self {
         let target = desired_raster_size(ctx.pixels_per_point());
-        let pre = if pre.raster_size == target && pre.images.len() == 48 {
+        let pre = if pre.raster_size == target && pre.images.len() == 52 {
             pre
         } else {
             PrewarmedSidebarIcons::rasterize_parallel_at_size(target)
@@ -207,7 +217,7 @@ impl SidebarIconTextures {
         let mut it = pre.images.into_iter().map(|(id, img)| {
             ctx.load_texture(id, img, TextureOptions::NEAREST)
         });
-        let mut next = || it.next().expect("48 prewarmed sidebar icons");
+        let mut next = || it.next().expect("52 prewarmed sidebar icons");
         Self {
             raster_size: pre.raster_size,
             home_normal: next(),
@@ -258,6 +268,10 @@ impl SidebarIconTextures {
             share_empty_cloud: next(),
             banner_left: next(),
             banner_right: next(),
+            draft_cloud: next(),
+            draft_cloud_sm: next(),
+            draft_more_btn: next(),
+            shortcut_key_d: next(),
         }
     }
 
@@ -635,6 +649,35 @@ const PROJECTS_SYNC_ON_OPS: &[DrawOp] = &[
 const PROJECTS_SYNC_OFF_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     path: "M1.58325 10.0417C1.58325 8.57897 2.56207 7.34489 3.90043 6.95872L4.84581 7.90409L4.23521 8.07642C3.37709 8.3186 2.74992 9.1084 2.74992 10.0417C2.74992 11.1692 3.664 12.0833 4.79159 12.0833H9.02505L10.1917 13.25H4.79159C3.01967 13.25 1.58325 11.8136 1.58325 10.0417ZM13.2499 10.0417C13.2499 10.4195 13.1473 10.7734 12.9684 11.0769L13.8104 11.9189C14.1918 11.3911 14.4166 10.7426 14.4166 10.0417C14.4166 8.57246 13.429 7.33391 12.0815 6.95361C12.0827 6.91366 12.0833 6.87356 12.0833 6.83333C12.0833 4.57817 10.2551 2.75 7.99992 2.75C7.05708 2.75 6.18888 3.06955 5.4977 3.60625L6.33187 4.44042C6.80457 4.1103 7.37963 3.91667 7.99992 3.91667C9.61075 3.91667 10.9166 5.2225 10.9166 6.83333C10.9166 6.86231 10.9162 6.89116 10.9153 6.91987L10.889 7.8293L11.7646 8.07642C12.6228 8.3186 13.2499 9.1084 13.2499 10.0417ZM12.6376 13.1031C12.8328 12.9079 12.8328 12.5913 12.6376 12.396L4.68262 4.44107C4.48736 4.24581 4.17077 4.24581 3.97551 4.44107L3.85766 4.55893C3.6624 4.75419 3.6624 5.07077 3.85766 5.26603L11.8126 13.221C12.0079 13.4162 12.3245 13.4162 12.5197 13.221L12.6376 13.1031Z",
     color: WHITE,
+}];
+
+// Exact CapCut `:/HomeScene/resources/draft_cloud.svg` (`18×18`, `stroke="#FAFAFA"`, `stroke-width="1.5"`).
+const DRAFT_CLOUD_OPS: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M13.111 6.71785L13.1292 7.20949L13.5875 7.3886C14.9342 7.91499 15.8861 9.22508 15.8861 10.7557C15.8861 12.7514 14.2683 14.3692 12.2726 14.3692C12.2522 14.3692 12.2319 14.369 12.2116 14.3687L12.2116 14.3686H12.1993H5.80074V14.3685L5.78844 14.3687C5.76817 14.369 5.74782 14.3692 5.72741 14.3692C3.73172 14.3692 2.11389 12.7514 2.11389 10.7557C2.11389 9.15327 3.1574 7.79265 4.60394 7.31999L5.09202 7.16051L5.1199 6.64779C5.23438 4.54195 6.97901 2.86914 9.11384 2.86914C11.2723 2.86914 13.0317 4.57908 13.111 6.71785Z",
+    width: 1.5,
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+// Exact CapCut `:/HomeScene/resources/more_btn.svg` (`18×18`, 3 crisp `1.6×1.6` `#FAFAFA` squares).
+const DRAFT_MORE_BTN_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4.9 8.2H6.5V9.8H4.9Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M8.2 8.2H9.8V9.8H8.2Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M11.5 8.2H13.1V9.8H11.5Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/GeneralBizUI/.../D.svg` (`24×28`, rendered at `22×26` with `ColorOverlay` `#FAFAFA`).
+const MENU_SHORTCUT_D_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M13.59 9.6C12.9 9.2 12.11 9 11.22 9H8.23V19.07H11.15C12.05 19.07 12.87 18.87 13.57 18.48C14.27 18.09 14.82 17.53 15.2 16.8C15.58 16.08 15.77 15.23 15.77 14.29V13.79C15.77 12.86 15.58 12.02 15.2 11.29C14.82 10.57 14.28 10 13.59 9.6ZM10.07 10.51H11.22C12.09 10.51 12.77 10.79 13.22 11.34C13.68 11.9 13.91 12.72 13.91 13.78V14.33C13.9 15.37 13.66 16.18 13.18 16.74C12.71 17.29 12.02 17.57 11.13 17.57H10.06V10.51H10.07Z",
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
 }];
 
 // Exact CapCut `:/HomeScene/resources/empty.svg` (100×66 timeline clip + offset playhead)
@@ -1570,5 +1613,15 @@ mod tests {
         // Sidebar promo carousel hover arrow pills (`btn_banner_left.svg`, `btn_banner_right.svg`)
         assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_LEFT_OPS)) > 60_000);
         assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_RIGHT_OPS)) > 60_000);
+        // Home project card & context menu SVGs (`draft_cloud.svg`, `more_btn.svg`, `D.svg`)
+        let cloud_18 = rasterize_icon(18.0, 18, DRAFT_CLOUD_OPS);
+        assert!(alpha_sum(&cloud_18) > 10_000);
+        assert_eq!(pixel_alpha(&cloud_18, 9, 9), 0, "cloud interior must remain transparent");
+        let more_18 = rasterize_icon(18.0, 18, DRAFT_MORE_BTN_OPS);
+        assert!(alpha_sum(&more_18) > 1_200);
+        assert!(pixel_alpha(&more_18, 9, 9) > 180, "center dot of more_btn.svg must be opaque");
+        let key_d = rasterize_linear_rect(24.0, 28.0, 22, 26, MENU_SHORTCUT_D_OPS);
+        assert!(alpha_sum(&key_d) > 6_000);
+        assert_eq!(pixel_alpha(&key_d, 11, 13), 0, "inner counter of D.svg must remain transparent");
     }
 }
