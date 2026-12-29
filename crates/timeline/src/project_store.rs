@@ -2675,7 +2675,8 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
         qt.auto_removal_feather = obj_u64(q, "auto_removal_feather").unwrap_or(0) as u8;
         qt.auto_removal_expand = obj_i64(q, "auto_removal_expand").unwrap_or(0) as i8;
         qt.auto_adjust = obj_bool(q, "auto_adjust").unwrap_or(false);
-        qt.auto_adjust_intensity = obj_u64(q, "auto_adjust_intensity").unwrap_or(50) as u8;
+        qt.auto_adjust_intensity = obj_u64(q, "auto_adjust_intensity")
+            .unwrap_or(u64::from(crate::clip::AUTO_ADJUST_DEFAULT_INTENSITY)) as u8;
         qt.stabilize = obj_bool(q, "stabilize").unwrap_or(false);
         qt.stabilize_level =
             stabilize_level_from_u8(obj_u64(q, "stabilize_level").unwrap_or(0) as u8);

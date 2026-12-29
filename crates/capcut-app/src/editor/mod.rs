@@ -1014,6 +1014,7 @@ pub struct EditorUiState {
     pub canvas_pattern_textures: HashMap<usize, egui::TextureHandle>,
     pub canvas_brand_textures: HashMap<String, egui::TextureHandle>,
     pub blend_composite_cache: Option<(u64, (u64, u64), egui::TextureHandle)>,
+    pub auto_adjust_textures: HashMap<u64, (u64, u8, egui::TextureHandle)>,
     pub auto_removal_alpha_textures: HashMap<u64, (u64, egui::TextureHandle)>,
     pub auto_removal_mask_cache:
         HashMap<String, Option<(auto_removal_engine::AutoRemovalMaskMeta, std::path::PathBuf)>>,

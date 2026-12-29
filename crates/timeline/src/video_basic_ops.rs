@@ -969,3 +969,202 @@ impl EditorWorkspaceState {
         true
     }
 }
+
+/// Computes per-channel 256-entry RGB lookup tables for CapCut-style `Auto adjust` (`smart_color`):
+/// robust 2%–98% dynamic-range contrast normalization + bounded grey-world white balance +
+/// subtle midtone S-curve clarity.
+#[must_use]
+pub fn compute_auto_adjust_luts(rgba: &[u8]) -> [[u8; 256]; 3] {
+    let n_px = rgba.len() / 4;
+    if n_px == 0 {
+        let mut id = [0u8; 256];
+        for (i, slot) in id.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        return [id, id, id];
+    }
+
+    let step = (n_px / 8192).max(1);
+    let mut hist = [0u32; 256];
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+    let mut i = 0usize;
+    while i < n_px {
+        let p = i * 4;
+        if rgba[p + 3] >= 16 {
+            let r = rgba[p];
+            let g = rgba[p + 1];
+            let b = rgba[p + 2];
+            let luma = ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as usize;
+            hist[luma.min(255)] += 1;
+            sum_r += u64::from(r);
+            sum_g += u64::from(g);
+            sum_b += u64::from(b);
+            count += 1;
+        }
+        i += step;
+    }
+
+    if count == 0 {
+        let mut id = [0u8; 256];
+        for (idx, slot) in id.iter_mut().enumerate() {
+            *slot = idx as u8;
+        }
+        return [id, id, id];
+    }
+
+    // 2nd and 98th percentile luminance bounds for robust auto levels (clamped so dark night
+    // scenes keep rich blacks instead of lifting sensor noise).
+    let target_lo = (count as f64 * 0.02).round() as u64;
+    let target_hi = (count as f64 * 0.98).round() as u64;
+    let mut acc = 0u64;
+    let mut p_lo = 0usize;
+    let mut p_hi = 255usize;
+    let mut found_lo = false;
+    for (bin, &c) in hist.iter().enumerate() {
+        acc += u64::from(c);
+        if !found_lo && acc >= target_lo {
+            p_lo = bin;
+            found_lo = true;
+        }
+        if acc >= target_hi {
+            p_hi = bin;
+            break;
+        }
+    }
+
+    let lo = (p_lo as f32).min(48.0);
+    let hi = (p_hi as f32).max(lo + 80.0).max(170.0);
+    let inv_span = (244.0 / (hi - lo)).clamp(1.0, 1.38);
+
+    // Bounded grey-world white balance (`0.90..=1.10`) so color casts neutralize naturally.
+    let mr = (sum_r as f32 / count as f32).max(12.0);
+    let mg = (sum_g as f32 / count as f32).max(12.0);
+    let mb = (sum_b as f32 / count as f32).max(12.0);
+    let mean_gray = (mr + mg + mb) / 3.0;
+    let gains = [
+        (mean_gray / mr).clamp(0.90, 1.10),
+        (mean_gray / mg).clamp(0.92, 1.08),
+        (mean_gray / mb).clamp(0.90, 1.10),
+    ];
+    // Adaptive shadow/midtone lift when overall frame is dim.
+    let mid_gamma = if mean_gray < 95.0 { 0.92_f32 } else { 0.97_f32 };
+
+    let mut luts = [[0u8; 256]; 3];
+    for ch in 0..3 {
+        let gain = gains[ch];
+        for v in 0..256 {
+            let stretched = (((v as f32) - lo) * inv_span + 4.0).clamp(0.0, 255.0) / 255.0;
+            let gamma_ed = stretched.powf(mid_gamma);
+            // Gentle S-curve clarity blend (`12%` weight) + white-balance gain.
+            let s_curve = gamma_ed * gamma_ed * (3.0 - 2.0 * gamma_ed);
+            let toned = (gamma_ed * 0.88 + s_curve * 0.12) * gain;
+            luts[ch][v] = (toned.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+    luts
+}
+
+/// Applies CapCut `10.1.0.4336` `Auto adjust` (`smart_color`) to `src_rgba` into `out_rgba`
+/// scaled by `intensity` (`0..=100`, default `80`). `intensity == 0` is an exact passthrough.
+pub fn apply_auto_adjust_rgba(src_rgba: &[u8], intensity: u8, out_rgba: &mut [u8]) {
+    let len = src_rgba.len().min(out_rgba.len());
+    if len == 0 {
+        return;
+    }
+    if intensity == 0 {
+        out_rgba[..len].copy_from_slice(&src_rgba[..len]);
+        return;
+    }
+
+    let luts = compute_auto_adjust_luts(&src_rgba[..len]);
+    let w_num = u32::from(intensity.min(100));
+    let inv_w = 100 - w_num;
+    // Gentle vibrance boost (`+14%` at 100%, scaled linearly with intensity) in fixed-point Q8.
+    let sat_q8 = 256 + ((w_num * 36 + 50) / 100);
+    let n_px = len / 4;
+    for i in 0..n_px {
+        let p = i * 4;
+        let r0 = src_rgba[p];
+        let g0 = src_rgba[p + 1];
+        let b0 = src_rgba[p + 2];
+        let a0 = src_rgba[p + 3];
+
+        let lr = u32::from(luts[0][usize::from(r0)]);
+        let lg = u32::from(luts[1][usize::from(g0)]);
+        let lb = u32::from(luts[2][usize::from(b0)]);
+
+        let br = (u32::from(r0) * inv_w + lr * w_num + 50) / 100;
+        let bg = (u32::from(g0) * inv_w + lg * w_num + 50) / 100;
+        let bb = (u32::from(b0) * inv_w + lb * w_num + 50) / 100;
+
+        let luma = (br * 77 + bg * 150 + bb * 29) >> 8;
+        let sr = (luma as i32 + (((br as i32 - luma as i32) * sat_q8 as i32) >> 8)).clamp(0, 255) as u8;
+        let sg = (luma as i32 + (((bg as i32 - luma as i32) * sat_q8 as i32) >> 8)).clamp(0, 255) as u8;
+        let sb = (luma as i32 + (((bb as i32 - luma as i32) * sat_q8 as i32) >> 8)).clamp(0, 255) as u8;
+
+        out_rgba[p] = sr;
+        out_rgba[p + 1] = sg;
+        out_rgba[p + 2] = sb;
+        out_rgba[p + 3] = a0;
+    }
+}
+
+/// Builds the matching FFmpeg `eq` color-enhancement filter string for `Auto adjust` export.
+#[must_use]
+pub fn build_auto_adjust_ffmpeg_filter(intensity: u8) -> Option<String> {
+    if intensity == 0 {
+        return None;
+    }
+    let s = f32::from(intensity.min(100)) / 100.0;
+    let contrast = 1.0 + 0.14 * s;
+    let brightness = 0.02 * s;
+    let saturation = 1.0 + 0.14 * s;
+    let gamma = 1.0 + 0.04 * s;
+    Some(format!(
+        "eq=contrast={contrast:.3}:brightness={brightness:.3}:saturation={saturation:.3}:gamma={gamma:.3}"
+    ))
+}
+
+#[cfg(test)]
+mod auto_adjust_tests {
+    use super::*;
+
+    #[test]
+    fn capcut_10_1_auto_adjust_default_80_lut_and_ffmpeg_filter_work() {
+        assert_eq!(crate::clip::AUTO_ADJUST_DEFAULT_INTENSITY, 80);
+        assert_eq!(
+            crate::clip::ClipQuickTools::default().auto_adjust_intensity,
+            80
+        );
+        assert!(build_auto_adjust_ffmpeg_filter(0).is_none());
+        let f80 = build_auto_adjust_ffmpeg_filter(80).expect("filter active at 80");
+        assert!(f80.contains("eq=contrast=1.112"));
+        assert!(f80.contains("saturation=1.112"));
+
+        // Flat low-contrast warm-tinted 4×4 RGBA frame.
+        let mut src = Vec::with_capacity(16 * 4);
+        for i in 0..16u8 {
+            src.extend_from_slice(&[70 + i * 4, 58 + i * 4, 48 + i * 4, 255]);
+        }
+        let mut out0 = vec![0u8; src.len()];
+        apply_auto_adjust_rgba(&src, 0, &mut out0);
+        assert_eq!(out0, src, "intensity=0 must be bit-identical passthrough");
+
+        let mut out80 = vec![0u8; src.len()];
+        apply_auto_adjust_rgba(&src, 80, &mut out80);
+        assert_ne!(out80, src, "intensity=80 must enhance dynamic range & balance");
+        // Alpha channel strictly preserved.
+        for px in out80.chunks_exact(4) {
+            assert_eq!(px[3], 255);
+        }
+        // Bright pixel becomes brighter than dark pixel (monotonic contrast stretch).
+        let dark_luma = u32::from(out80[0]) + u32::from(out80[1]) + u32::from(out80[2]);
+        let hi_p = 15 * 4;
+        let bright_luma =
+            u32::from(out80[hi_p]) + u32::from(out80[hi_p + 1]) + u32::from(out80[hi_p + 2]);
+        assert!(bright_luma > dark_luma + 120);
+    }
+}

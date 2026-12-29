@@ -68,11 +68,13 @@ const ADJUST_EFFECTS_SLIDERS: [AdjustSliderSpec; 5] = [
     AdjustSliderSpec { id: "ed_adj_vig", label: "Vignette", min_val: -50.0, max_val: 50.0, grad: None },
 ];
 
-/// Renders CapCut 9.9 `Adjust` inspector body inside `body_rect`.
+/// Renders CapCut 9.9 `Adjust` inspector body inside `body_rect`, live-syncing `Auto adjust`
+/// (`smart_color`) toggle & `Intensity` (`0..=100`, default `80`) with the selected timeline clip.
 #[allow(clippy::too_many_arguments)]
 pub fn render_adjust_inspector_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
+    state: &mut timeline::EditorWorkspaceState,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -214,6 +216,15 @@ pub fn render_adjust_inspector_tab(
             let mut y = (scroll_rect.min.y - scroll_y).round();
 
             // 2. Top 3 Pro rows: `Auto adjust` (expandable with `Intensity`), `Color match`, `Color correction`.
+            let clip_auto_adjust = state
+                .selected_timeline_clip()
+                .map(|c| (c.quick_tools.auto_adjust, c.quick_tools.auto_adjust_intensity));
+            if let Some((aa_on, aa_int)) = clip_auto_adjust {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::NULL.with(("ed_adj_top_chk", 0usize)), aa_on);
+                    d.insert_temp(egui::Id::NULL.with("ed_adj_auto_int"), f32::from(aa_int));
+                });
+            }
             for (idx, &label) in ADJUST_TOP_ROWS.iter().enumerate() {
                 let row_cy = (y + 22.0).round();
                 let cid = egui::Id::NULL.with(("ed_adj_top_chk", idx));
@@ -222,8 +233,11 @@ pub fn render_adjust_inspector_tab(
                 let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
                 paint_checkbox_hit(ui, &format!("ed_adj_tc_{idx}"), cr, scroll_rect, &mut checked);
                 ui.ctx().data_mut(|d| d.insert_temp(cid, checked));
-                if idx == 0 && !was_checked && checked {
-                    ui.ctx().data_mut(|d| d.insert_temp(auto_exp_id, true));
+                if idx == 0 && checked != was_checked {
+                    let _ = state.mutate_selected_clip_quick_tools(true, |q| q.auto_adjust = checked);
+                    if checked {
+                        ui.ctx().data_mut(|d| d.insert_temp(auto_exp_id, true));
+                    }
                 } else if idx == 1 && !was_checked && checked {
                     ui.ctx().data_mut(|d| d.insert_temp(match_exp_id, true));
                 } else if idx == 2 && !was_checked && checked {
@@ -280,7 +294,10 @@ pub fn render_adjust_inspector_tab(
                         ui.ctx().data_mut(|d| {
                             match idx {
                                 0 => {
-                                    d.insert_temp(egui::Id::NULL.with("ed_adj_auto_int"), 52.0_f32);
+                                    d.insert_temp(
+                                        egui::Id::NULL.with("ed_adj_auto_int"),
+                                        f32::from(timeline::AUTO_ADJUST_DEFAULT_INTENSITY),
+                                    );
                                 }
                                 1 => {
                                     d.insert_temp(egui::Id::NULL.with("ed_adj_match_int"), 80.0_f32);
@@ -292,6 +309,12 @@ pub fn render_adjust_inspector_tab(
                             }
                             d.insert_temp(cid, false);
                         });
+                        if idx == 0 {
+                            let _ = state.mutate_selected_clip_quick_tools(true, |q| {
+                                q.auto_adjust = false;
+                                q.auto_adjust_intensity = timeline::AUTO_ADJUST_DEFAULT_INTENSITY;
+                            });
+                        }
                         checked = false;
                     }
                 }
@@ -304,13 +327,17 @@ pub fn render_adjust_inspector_tab(
 
                 y += 44.0;
                 if idx == 0 && is_exp {
+                    let prev_aa_int = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_adj_auto_int")))
+                        .unwrap_or(f32::from(timeline::AUTO_ADJUST_DEFAULT_INTENSITY));
                     paint_adjust_slider(
                         ui,
                         "ed_adj_auto_int",
                         "Intensity",
                         0.0,
                         100.0,
-                        52.0,
+                        f32::from(timeline::AUTO_ADJUST_DEFAULT_INTENSITY),
                         None,
                         checked,
                         left_x,
@@ -320,6 +347,17 @@ pub fn render_adjust_inspector_tab(
                         panel_bg,
                         cleartype_text,
                     );
+                    let next_aa_int = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_adj_auto_int")))
+                        .unwrap_or(prev_aa_int)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
+                    if (f32::from(next_aa_int) - prev_aa_int).abs() > 0.5 {
+                        let _ = state.mutate_selected_clip_quick_tools(false, |q| {
+                            q.auto_adjust_intensity = next_aa_int;
+                        });
+                    }
                     y += 4.0;
                 } else if idx == 1 && is_exp {
                     cleartype_text.paint_left_center_w(

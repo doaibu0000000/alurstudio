@@ -35515,3 +35515,129 @@ fn capcut_10_1_remove_background_toolbar_popup_circle_and_cutout_pill_match_rea(
         "TaskProgress circle must hide once Auto removal finishes"
     );
 }
+
+#[test]
+fn capcut_10_1_auto_adjust_toolbar_popup_vespinbox_slider_and_default_80_match_rea() {
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("AutoAdjust10_1", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let mid = st.add_imported_media(
+        "C:/Media/ClipDown.App_sample.mp4".to_owned(),
+        "ClipDown.App_sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "14:10:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "14:10:01".to_owned())
+        .expect("video clip added");
+    st.select_single_timeline_clip(cid);
+    assert_eq!(
+        st.timeline_clips[0].quick_tools.auto_adjust_intensity,
+        ::timeline::AUTO_ADJUST_DEFAULT_INTENSITY
+    );
+
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+
+    let mut run_tl = |st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      events: Vec<egui::Event>,
+                      t: f64| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+            },
+        );
+        out.textures_delta.clear();
+    };
+
+    // 1. Idle `Auto adjust` popup (`240×74`, NO checkbox, slider/stepper disabled while OFF).
+    run_tl(&mut st, &mut ui_st, vec![], 1.0);
+    let btn_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_adjust"))
+        .expect("Auto adjust toolbar button rendered")
+        .rect;
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::AutoAdjust);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, vec![], 1.1);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_aa_cb")).is_none(),
+        "CapCut 10.1 autoAdjustPopup uses `useCheck: false` (no checkbox)"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with(("pop_aa_int", "step_up"))).is_none(),
+        "Intensity stepper must be non-interactable while Auto adjust is OFF"
+    );
+
+    // 2. Enable Auto adjust: `Intensity` slider, `54×22` dark spinbox, and `16×22` stepper
+    //    become active at default `80`.
+    st.mutate_selected_clip_quick_tools(true, |q| q.auto_adjust = true);
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::AutoAdjust);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, vec![], 1.2);
+
+    let box_rect = ctx
+        .read_response(egui::Id::NULL.with(("pop_aa_int", "spin_box")))
+        .expect("54x22 dark numeric spinbox registered when Auto adjust ON")
+        .rect;
+    assert_eq!(box_rect.width(), 54.0);
+    assert_eq!(box_rect.height(), 22.0);
+
+    let up_rect = ctx
+        .read_response(egui::Id::NULL.with(("pop_aa_int", "step_up")))
+        .expect("top stepper half registered")
+        .rect;
+    let dn_rect = ctx
+        .read_response(egui::Id::NULL.with(("pop_aa_int", "step_dn")))
+        .expect("bottom stepper half registered")
+        .rect;
+    assert_eq!(up_rect.width(), 16.0);
+    assert_eq!(up_rect.height() + dn_rect.height(), 22.0);
+
+    // 3. Click stepper Up (`80 -> 81`), then stepper Down (`81 -> 80`).
+    let click_at = |pt: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pt),
+            egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::AutoAdjust);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, click_at(up_rect.center()), 1.3);
+    assert_eq!(st.timeline_clips[0].quick_tools.auto_adjust_intensity, 81);
+
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::AutoAdjust);
+    ui_st.left_tb_popup_anchor = Some(btn_rect);
+    run_tl(&mut st, &mut ui_st, click_at(dn_rect.center()), 1.4);
+    assert_eq!(st.timeline_clips[0].quick_tools.auto_adjust_intensity, 80);
+
+    // 4. Real-time Player auto-adjust texture resolver caches cleanly per (frame_sig, intensity).
+    let sample_img = egui::ColorImage::from_rgba_unmultiplied([4, 4], &[80u8; 64]);
+    let t1 = resolve_auto_adjust_clip_texture(&ctx, &mut ui_st, cid, &sample_img, 1, 80);
+    let t2 = resolve_auto_adjust_clip_texture(&ctx, &mut ui_st, cid, &sample_img, 1, 80);
+    assert_eq!(t1, t2);
+    assert!(ui_st.auto_adjust_textures.contains_key(&cid));
+}
