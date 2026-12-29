@@ -36406,3 +36406,184 @@ fn capcut_10_1_new_project_isolates_all_feature_caches_and_reopen_reuses_same_dr
     delete_project_cache_dir(&st_b.draft_id);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn capcut_10_1_extract_audio_toolbar_popup_layout_disabled_isolate_and_combo_parity() {
+    let mut st = EditorWorkspaceState::new_project("ExtractAudioPopupParity", "C:/Drafts");
+    let vid = st.add_imported_media(
+        "C:/Media/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1080,
+        1920,
+        30.0,
+        "20:30:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(vid, 0.0, 1.0, "20:30:01".to_owned())
+        .expect("video clip");
+    st.select_single_timeline_clip(cid);
+
+    // 1. Before extraction: toolbar contains both `ExtractAudio` and `EnhanceAudio`,
+    //    popup height is `120px` (`36 + 40 + 44`), and toolbar button is inactive.
+    let before_items = build_timeline_left_items_for_state(&st);
+    assert!(before_items.contains(&TimelineLeftItem::ExtractAudio));
+    assert!(before_items.contains(&TimelineLeftItem::EnhanceAudio));
+    assert_eq!(timeline_toolbar::extract_audio_popup_height(&st), 120.0);
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.extract_audio_group_active());
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tb_rect = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1264.0, 36.0));
+    let anchor = Rect::from_min_size(Pos2::new(400.0, 386.0), Vec2::splat(24.0));
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::ExtractAudio);
+    ui_st.left_tb_popup_anchor = Some(anchor);
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            timeline_toolbar::show_left_toolbar_hover_popup(
+                ui,
+                TimelineLeftItem::ExtractAudio,
+                anchor,
+                tb_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // Popup origin: x = 400, y = tb_rect.max.y + 2 = 418.
+    let popup_min = Pos2::new(400.0, 418.0);
+    // Row 1 (`Extract audio`): y_sec1 = 418 + 36 = 454, center y = 474.
+    let row1_pos = Pos2::new(popup_min.x + 48.0, popup_min.y + 56.0);
+    // Row 2 (`Isolate voice`): y_sec2 = 418 + 76 = 494, center y = 513.
+    let row2_pos = Pos2::new(popup_min.x + 48.0, popup_min.y + 95.0);
+    // Combo (`Remove vocal` / `Keep vocal`): y = 494 + 38 = 532, h = 22 -> center y = 543.
+    let combo_pos = Pos2::new(popup_min.x + 80.0, popup_min.y + 125.0);
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+
+    // 2. Clicking Row 2 (`Isolate voice`) enables vocal isolation, expands popup to `150px`,
+    //    and activates `ExtractAudio` toolbar button cyan state.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, row2_pos);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation_keep);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.extract_audio_group_active());
+    assert_eq!(timeline_toolbar::extract_audio_popup_height(&st), 150.0);
+
+    // Open `VEComboBox` and pick item 0 (`"Remove vocal"`, `keep == false`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, combo_pos);
+    // Dropdown opens below combo (`y = 532 + 22 + 3 = 557`, `pad_v = 4`, item 0 center = `557 + 4 + 14 = 575`).
+    let dd_item0 = Pos2::new(popup_min.x + 80.0, popup_min.y + 157.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, dd_item0);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation);
+    assert!(
+        !st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation_keep,
+        "Picking index 0 in VEComboBox must switch Isolate voice to Remove vocal"
+    );
+
+    // 3. Clicking Row 1 (`Extract audio`) detaches audio onto the audio track, moves
+    //    `vocal_isolation` onto the detached Audio clip, clears it on the Video clip, hides
+    //    `EnhanceAudio` from the toolbar, collapses popup back to `120px`, and disables Row 2!
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, row1_pos);
+    let vid_after = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().clone();
+    assert!(vid_after.quick_tools.audio_extracted);
+    assert!(!vid_after.quick_tools.vocal_isolation);
+    assert!(vid_after.quick_tools.extract_audio_group_active());
+    let extracted_id = vid_after
+        .quick_tools
+        .extracted_audio_clip_id
+        .expect("companion extracted audio clip");
+    let extracted_clip = st.timeline_clips.iter().find(|c| c.id == extracted_id).unwrap();
+    assert!(extracted_clip.quick_tools.is_extracted_audio);
+    assert!(extracted_clip.quick_tools.vocal_isolation);
+    assert!(!extracted_clip.quick_tools.vocal_isolation_keep);
+
+    let after_items = build_timeline_left_items_for_state(&st);
+    assert!(after_items.contains(&TimelineLeftItem::ExtractAudio));
+    assert!(
+        !after_items.contains(&TimelineLeftItem::EnhanceAudio),
+        "VECreator.dll @ 0x182a4684d hides EnhanceAudio once embedded audio is extracted"
+    );
+    assert_eq!(timeline_toolbar::extract_audio_popup_height(&st), 120.0);
+    assert_eq!(
+        ui_st.left_tb_popup_item,
+        Some(TimelineLeftItem::ExtractAudio),
+        "Extract audio popup must stay open after toggling Extract audio"
+    );
+
+    // Clicking disabled Row 2 (`Isolate voice`, opacity 0.3) while audio is extracted must be ignored.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, row2_pos);
+    assert!(
+        !st.timeline_clips.iter().find(|c| c.id == cid).unwrap().quick_tools.vocal_isolation,
+        "Disabled Isolate voice row must ignore clicks while audio is extracted"
+    );
+
+    // 4. Unchecking Row 1 (`Extract audio`) restores embedded audio and audio flags from the
+    //    companion clip, re-shows `EnhanceAudio`, and re-enables `Isolate voice` (`150px`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, row1_pos);
+    let vid_restored = st.timeline_clips.iter().find(|c| c.id == cid).unwrap();
+    assert!(!vid_restored.quick_tools.audio_extracted);
+    assert!(vid_restored.quick_tools.vocal_isolation);
+    assert!(!vid_restored.quick_tools.vocal_isolation_keep);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(build_timeline_left_items_for_state(&st).contains(&TimelineLeftItem::EnhanceAudio));
+    assert_eq!(timeline_toolbar::extract_audio_popup_height(&st), 150.0);
+}

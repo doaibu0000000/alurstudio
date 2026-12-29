@@ -784,6 +784,38 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
     }
 }
 
+/// Returns `true` when the active timeline selection includes at least one clip whose embedded
+/// audio has not been extracted (`VECreator.dll` `0x182b92960` `hasActiveEmbeddedAudio`, driving
+/// `MainTimeLineToolBarViewModel::audioCombEnabled` and `EnhanceAudio` button visibility).
+fn selected_video_has_embedded_audio(state: &EditorWorkspaceState) -> bool {
+    let ids = state.selected_timeline_clip_ids_effective();
+    if ids.is_empty() {
+        return state
+            .selected_timeline_clip()
+            .is_some_and(|c| !c.quick_tools.audio_extracted);
+    }
+    ids.iter().any(|cid| {
+        state
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == *cid)
+            .is_some_and(|c| !c.quick_tools.audio_extracted)
+    })
+}
+
+/// Selection-state-aware CapCut `10.1.0.4336` `MainTimeLineToolBarViewModel::updateLeftButtonList`
+/// (`VECreator.dll @ 0x182a466c3..0x182a468b0`): hides `EnhanceAudio` (`0x8c`) once a selected
+/// Video clip's embedded audio has been extracted (`audio_extracted == true`), keeping
+/// `ExtractAudio` (`0x8e`) active in cyan so the user can recover embedded audio.
+fn build_timeline_left_items_for_state(state: &EditorWorkspaceState) -> Vec<TimelineLeftItem> {
+    let selected_kind = state.selected_timeline_clip_kind();
+    let mut items = build_timeline_left_items(selected_kind);
+    if selected_kind == Some(MediaAssetKind::Video) && !selected_video_has_embedded_audio(state) {
+        items.retain(|it| *it != TimelineLeftItem::EnhanceAudio);
+    }
+    items
+}
+
 /// Stage of CapCut 10.0 `WebReviewExport` (`CCReviewPreExport` -> `CCReviewSharing` -> `CCReviewShare`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum ShareDialogStage {

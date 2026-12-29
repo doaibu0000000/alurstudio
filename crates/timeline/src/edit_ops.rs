@@ -2102,8 +2102,13 @@ impl EditorWorkspaceState {
             audio_tools.normalize_loudness = clip.quick_tools.normalize_loudness;
             audio_tools.vocal_isolation = clip.quick_tools.vocal_isolation;
             audio_tools.vocal_isolation_keep = clip.quick_tools.vocal_isolation_keep;
-            self.timeline_clips[idx].quick_tools.audio_extracted = true;
-            self.timeline_clips[idx].quick_tools.extracted_audio_clip_id = Some(audio_id);
+            let video_qt = &mut self.timeline_clips[idx].quick_tools;
+            video_qt.audio_extracted = true;
+            video_qt.extracted_audio_clip_id = Some(audio_id);
+            video_qt.reduce_noise = false;
+            video_qt.enhance_voice = false;
+            video_qt.normalize_loudness = false;
+            video_qt.vocal_isolation = false;
             self.timeline_clips.push(TimelineClip {
                 id: audio_id,
                 media_id: clip.media_id,
@@ -2123,10 +2128,21 @@ impl EditorWorkspaceState {
             Some(true)
         } else {
             let companion_id = self.timeline_clips[idx].quick_tools.extracted_audio_clip_id.take();
-            self.timeline_clips[idx].quick_tools.audio_extracted = false;
             if let Some(aid) = companion_id {
+                if let Some(companion) = self.timeline_clips.iter().find(|c| c.id == aid).cloned() {
+                    let video_clip = &mut self.timeline_clips[idx];
+                    video_clip.quick_tools.reduce_noise = companion.quick_tools.reduce_noise;
+                    video_clip.quick_tools.enhance_voice = companion.quick_tools.enhance_voice;
+                    video_clip.quick_tools.normalize_loudness = companion.quick_tools.normalize_loudness;
+                    video_clip.quick_tools.vocal_isolation = companion.quick_tools.vocal_isolation;
+                    video_clip.quick_tools.vocal_isolation_keep = companion.quick_tools.vocal_isolation_keep;
+                    video_clip.volume_db = companion.volume_db;
+                }
+                self.timeline_clips[idx].quick_tools.audio_extracted = false;
                 self.timeline_clips.retain(|c| c.id != aid);
                 self.compact_empty_overlay_tracks();
+            } else {
+                self.timeline_clips[idx].quick_tools.audio_extracted = false;
             }
             Some(false)
         }
