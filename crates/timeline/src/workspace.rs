@@ -51,6 +51,12 @@ pub struct EditorWorkspaceState {
     pub templates_yours_expanded: bool,
     pub templates_group_expanded: bool,
     pub selected_ai_avatar_tool: AiAvatarTreeItem,
+    /// Stable unique draft identifier (`UUID`-style uppercase hex, preserved across saves/reloads).
+    pub draft_id: String,
+    /// Unix epoch microseconds when this project draft was created (`tm_draft_create`).
+    pub draft_created_at_us: u64,
+    /// Concrete folder name inside `details.projects_root` once persisted on disk (`1229`, `1229(1)`, ...).
+    pub draft_folder_name: Option<String>,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -326,6 +332,9 @@ impl EditorWorkspaceState {
             templates_yours_expanded: false,
             templates_group_expanded: true,
             selected_ai_avatar_tool: AiAvatarTreeItem::default(),
+            draft_id: crate::project_store::generate_draft_id(),
+            draft_created_at_us: crate::project_store::now_unix_us(),
+            draft_folder_name: None,
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),

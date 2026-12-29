@@ -1085,6 +1085,72 @@ pub(super) fn trigger_reverse_action(
     true
 }
 
+/// Silently pre-warms reversed stereo PCM WAV caches in the background when reopening a saved
+/// project containing reversed clips, so pressing Play plays reversed audio immediately without
+/// popping the `LVLoadingDialog` modal.
+pub(crate) fn prewarm_reversed_audio_for_loaded_project(
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: egui::Context,
+) {
+    let mut tasks: Vec<(u64, String, f64, f64, PathBuf)> = Vec::new();
+    let mut seen_sigs: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for clip in &state.timeline_clips {
+        if !clip.quick_tools.reversed {
+            continue;
+        }
+        let Some(asset) = state.media_by_id(clip.media_id) else {
+            continue;
+        };
+        if asset.kind != MediaAssetKind::Video || !Path::new(&asset.path).is_file() {
+            continue;
+        }
+        let (base_in, base_out) = clip
+            .quick_tools
+            .reversed_source_range
+            .unwrap_or((clip.trim_in_secs, clip.trim_out_secs));
+        let sig = clip.reverse_video_signature(&asset.path);
+        if !seen_sigs.insert(sig) || ui_state.reverse_video_cache.contains_key(&sig) {
+            continue;
+        }
+        if !source_has_audio_fast(&asset.path) {
+            ui_state.reverse_video_cache.insert(sig, PathBuf::new());
+            continue;
+        }
+        let out_wav = ui_state.reverse_session.audio_cache_path(sig);
+        tasks.push((sig, asset.path.clone(), base_in, base_out, out_wav));
+    }
+    if tasks.is_empty() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    ui_state.reverse_prewarm_rx = Some(rx);
+    let _ = thread::Builder::new()
+        .name("alur-rev-reopen-prewarm".to_owned())
+        .spawn(move || {
+            let cancel = AtomicBool::new(false);
+            let pids = Mutex::new(Vec::<u32>::new());
+            let prog = AtomicU32::new(0);
+            for (sig, path, trim_in, trim_out, out_wav) in tasks {
+                if let Ok(maybe_wav) = reverse_audio_segment_pure_rust(
+                    &path,
+                    trim_in,
+                    trim_out,
+                    &out_wav,
+                    0,
+                    1000,
+                    &cancel,
+                    &pids,
+                    &prog,
+                    None,
+                ) {
+                    let _ = tx.send((sig, maybe_wav.unwrap_or_default()));
+                    ctx.request_repaint();
+                }
+            }
+        });
+}
+
 /// Polls an active `ReverseClipJob` and renders CapCut `10.1.0.4336`'s exact centered `320×184`
 /// `#303030` `LVLoadingDialog` (`"Reversing clip... XX%"`, 50 fps animated AlurStudio mark,
 /// `120×22` `#4F4F4F` `Cancel` button + `Esc` cancel).
@@ -1096,6 +1162,24 @@ pub(super) fn poll_and_show_reverse_modal(
     brand_mark: Option<&egui::TextureHandle>,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    if let Some(ref rx) = ui_state.reverse_prewarm_rx {
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok((sig, wav_path)) => {
+                    ui_state.reverse_video_cache.insert(sig, wav_path);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            ui_state.reverse_prewarm_rx = None;
+        }
+    }
     let now = ui.input(|i| i.time);
     let mut user_cancelled = false;
     let mut failed = false;

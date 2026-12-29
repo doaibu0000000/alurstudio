@@ -21,6 +21,7 @@ mod linkage_dialog;
 mod media_import;
 mod media_playback;
 mod project_inspector;
+mod project_persistence;
 mod safe_area_masks;
 mod screen_recorder_engine;
 mod screen_recorder_review;
