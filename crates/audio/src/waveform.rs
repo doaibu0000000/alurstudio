@@ -227,6 +227,52 @@ fn extract_pcm16_wav_peaks_fast(path: &Path) -> Option<Vec<f32>> {
     Some(peaks)
 }
 
+/// Pure-Rust zero-I/O waveform peak extractor directly from in-memory stereo `f32` PCM slices
+/// (`-1.0..=1.0`), matching `extract_audio_waveform_peaks` (`2,100 Hz` CapCut `.waveDataV2`
+/// buckets, `max(|L|, |R|) / 32768.0` quantized to PCM16) in `< 1 ms` without re-reading WAV files.
+#[must_use]
+pub fn extract_stereo_f32_waveform_peaks(
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+) -> Vec<f32> {
+    let n = left.len().min(right.len());
+    if n == 0 || sample_rate == 0 {
+        return Vec::new();
+    }
+    let frames_per_peak = ((f64::from(sample_rate) / 2100.0).round() as usize).max(1);
+    let bucket_count = n.div_ceil(frames_per_peak);
+    let mut peaks = Vec::with_capacity(bucket_count.min(MAX_WAVEFORM_PEAKS));
+    const INV32768: f32 = 1.0 / 32768.0;
+    let mut idx = 0usize;
+    while idx < n {
+        let end = (idx + frames_per_peak).min(n);
+        let mut peak_i = 0.0_f32;
+        for i in idx..end {
+            let l = (left[i].clamp(-1.0, 1.0) * 32767.0).round().abs();
+            let r = (right[i].clamp(-1.0, 1.0) * 32767.0).round().abs();
+            let m = l.max(r);
+            if m > peak_i {
+                peak_i = m;
+            }
+        }
+        peaks.push((peak_i * INV32768).min(1.0));
+        idx = end;
+    }
+    while peaks.len() > MAX_WAVEFORM_PEAKS {
+        let mut next = Vec::with_capacity(peaks.len().div_ceil(2));
+        for pair in peaks.chunks(2) {
+            next.push(if pair.len() == 2 {
+                pair[0].max(pair[1])
+            } else {
+                pair[0]
+            });
+        }
+        peaks = next;
+    }
+    peaks
+}
+
 /// Streams native `44.1 kHz` stereo PCM from `ffmpeg` (or reads PCM16 `.wav` files directly in
 /// pure Rust in ~2 ms) and folds every `21` frames (`2,100 Hz`) into true full-scale
 /// `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2` (`V3_jianyingpro`).

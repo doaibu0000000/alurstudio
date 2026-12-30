@@ -35,8 +35,13 @@ use super::onnx_rvm::{ensure_ort_dml_dll_ready, OrtGenericSession};
 /// studio-grade vocal separation matching CapCut `10.1.0.4336`'s ByteDance `VocalBeautify`.
 pub const MEL_ROFORMER_ONNX_URL: &str =
     "https://huggingface.co/phuongnse/mel-roformer-kim-onnx/resolve/main/mel-roformer.fp16.onnx";
-/// Primary HuggingFace direct download for UVR MDX-Net `Kim_Vocal_2.onnx` (`66.76 MB`, used by
-/// `Isolate voice` and as offline fallback for `Enhance voice`).
+/// Official UVR5 flagship `UVR_MDXNET_1_9703.onnx` (`28.33 MB`, 9.703 SDR, `primary_stem = Vocals`,
+/// `n_fft = 6144`, `dim_f = 2048`, `dim_t = 256`, `compensate = 1.03`): ~4×–6× faster than
+/// `Kim_Vocal_2.onnx` with zero DirectML VRAM spilling and studio vocal isolation quality.
+pub const UVR_MDXNET_1_9703_ONNX_URL: &str =
+    "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR_MDXNET_1_9703.onnx";
+/// Primary HuggingFace direct download for UVR MDX-Net `Kim_Vocal_2.onnx` (`66.76 MB`, offline
+/// fallback for `Isolate voice` and `Enhance voice`).
 pub const KIM_VOCAL_2_ONNX_URL: &str =
     "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/Kim_Vocal_2.onnx";
 /// Fallback mirror for `Kim_Vocal_2.onnx`.
@@ -71,9 +76,9 @@ const MDX_N_BINS: usize = MDX_N_FFT / 2 + 1; // 3841
 const MDX_DIM_F: usize = 3_072;
 const MDX_DIM_T: usize = 256;
 const MDX_HOP: usize = 1_024;
+#[cfg(test)]
 const MDX_TRIM: usize = MDX_N_FFT / 2; // 3840
 const MDX_CHUNK_SIZE: usize = MDX_HOP * (MDX_DIM_T - 1); // 261_120
-const MDX_GEN_SIZE: usize = MDX_CHUNK_SIZE - 2 * MDX_TRIM; // 253_440
 const MDX_COMPENSATE: f32 = 1.009;
 
 // Exact UVR5 `model_data_new.json` constants for `Reverb_HQ_By_FoxJoy.onnx`
@@ -108,6 +113,11 @@ pub(crate) fn audio_models_dir() -> PathBuf {
 #[must_use]
 pub(crate) fn mel_roformer_model_path() -> PathBuf {
     audio_models_dir().join("mel-roformer.fp16.onnx")
+}
+
+#[must_use]
+pub(crate) fn uvr_mdxnet_1_9703_model_path() -> PathBuf {
+    audio_models_dir().join("UVR_MDXNET_1_9703.onnx")
 }
 
 #[must_use]
@@ -146,6 +156,17 @@ fn physical_worker_count() -> usize {
     } else {
         logical.clamp(2, 6)
     }
+}
+
+/// Optimal CPU `intra_op_num_threads` when paired with a DirectML GPU worker thread: uses
+/// `logical - 1` (e.g., 11 on 6C/12T) so CPU AVX2/AVX-512 GEMM runs at peak throughput while
+/// reserving 1 logical thread for zero-stall GPU command submission.
+#[inline]
+fn hybrid_cpu_intra_threads() -> i32 {
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    logical.saturating_sub(1).clamp(2, 12) as i32
 }
 
 /// Optimal ONNX Runtime `intra_op_num_threads` for large GEMM/MatMul transformers
@@ -303,8 +324,41 @@ fn download_model_if_missing(
     Err(last_err)
 }
 
+/// Ensures `onnxruntime.dll` (DirectML-capable when supported) and the fastest available UVR
+/// vocal separation model (`UVR_MDXNET_1_9703.onnx` `28.3 MB` primary, falling back to local
+/// `Kim_Vocal_2.onnx` if offline) are ready locally for `Audio > Basic > Isolate voice`.
+fn ensure_isolate_voice_model_ready<F>(
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(PathBuf, PathBuf, MdxVocalModel), String>
+where
+    F: FnMut(f32),
+{
+    let dll = ensure_ort_dml_dll_ready(cancel, |p| on_progress(p * 0.20))?;
+    let fast_model = uvr_mdxnet_1_9703_model_path();
+    if download_model_if_missing(&[UVR_MDXNET_1_9703_ONNX_URL], &fast_model, 25_000_000, cancel)
+        .is_ok()
+    {
+        on_progress(100.0);
+        return Ok((dll, fast_model, MdxVocalModel::UvrMdxNet1_9703));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    let kim = kim_vocal_2_model_path();
+    download_model_if_missing(
+        &[KIM_VOCAL_2_ONNX_URL, KIM_VOCAL_2_ONNX_FALLBACK_URL],
+        &kim,
+        40_000_000,
+        cancel,
+    )?;
+    on_progress(100.0);
+    Ok((dll, kim, MdxVocalModel::KimVocal2))
+}
+
 /// Ensures `onnxruntime.dll` (DirectML-capable when supported) and `Kim_Vocal_2.onnx` (`66.76 MB`)
-/// are ready locally (used by `Audio > Basic > Isolate voice`).
+/// are ready locally.
+#[allow(dead_code)]
 pub(crate) fn ensure_kim_vocal_2_model_ready<F>(
     cancel: &AtomicBool,
     mut on_progress: F,
@@ -1539,7 +1593,7 @@ fn decode_audio_f32_stereo(
 }
 
 /// Writes centered-mono or stereo `f32` samples (`-1.0..=1.0`) to a standard 16-bit PCM WAV file
-/// atomically (temp write + rename).
+/// atomically (temp write + rename) using multi-core direct PCM16 slice encoding.
 pub(crate) fn write_pcm16_wav_stereo(
     path: &Path,
     sr: u32,
@@ -1551,26 +1605,54 @@ pub(crate) fn write_pcm16_wav_stereo(
         let _ = std::fs::create_dir_all(parent);
     }
     let data_bytes = (n * 4) as u32;
-    let mut buf = Vec::with_capacity(44 + data_bytes as usize);
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
-    buf.extend_from_slice(b"WAVE");
-    buf.extend_from_slice(b"fmt ");
-    buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    buf.extend_from_slice(&2u16.to_le_bytes()); // stereo
-    buf.extend_from_slice(&sr.to_le_bytes());
-    buf.extend_from_slice(&(sr * 4).to_le_bytes());
-    buf.extend_from_slice(&4u16.to_le_bytes());
-    buf.extend_from_slice(&16u16.to_le_bytes());
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&data_bytes.to_le_bytes());
-    for i in 0..n {
-        let l = (left[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        let r = (right[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        buf.extend_from_slice(&l.to_le_bytes());
-        buf.extend_from_slice(&r.to_le_bytes());
+    let mut buf = vec![0u8; 44 + (data_bytes as usize)];
+    buf[0..4].copy_from_slice(b"RIFF");
+    buf[4..8].copy_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
+    buf[8..12].copy_from_slice(b"WAVE");
+    buf[12..16].copy_from_slice(b"fmt ");
+    buf[16..20].copy_from_slice(&16u32.to_le_bytes());
+    buf[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
+    buf[22..24].copy_from_slice(&2u16.to_le_bytes()); // stereo
+    buf[24..28].copy_from_slice(&sr.to_le_bytes());
+    buf[28..32].copy_from_slice(&(sr * 4).to_le_bytes());
+    buf[32..34].copy_from_slice(&4u16.to_le_bytes());
+    buf[34..36].copy_from_slice(&16u16.to_le_bytes());
+    buf[36..40].copy_from_slice(b"data");
+    buf[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+
+    let pcm = &mut buf[44..];
+    let encode_range = |dst: &mut [u8], l_slice: &[f32], r_slice: &[f32]| {
+        for ((frame, &lv), &rv) in dst
+            .chunks_exact_mut(4)
+            .zip(l_slice.iter())
+            .zip(r_slice.iter())
+        {
+            let l = (lv.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            let r = (rv.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            let lb = l.to_le_bytes();
+            let rb = r.to_le_bytes();
+            frame[0] = lb[0];
+            frame[1] = lb[1];
+            frame[2] = rb[0];
+            frame[3] = rb[1];
+        }
+    };
+    if n >= 65_536 {
+        let workers = physical_worker_count().clamp(2, 8);
+        let frames_per = n.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (idx, dst_chunk) in pcm.chunks_mut(frames_per * 4).enumerate() {
+                let start = idx * frames_per;
+                let end = (start + dst_chunk.len() / 4).min(n);
+                let l_sl = &left[start..end];
+                let r_sl = &right[start..end];
+                s.spawn(move || encode_range(dst_chunk, l_sl, r_sl));
+            }
+        });
+    } else {
+        encode_range(pcm, &left[..n], &right[..n]);
     }
+
     static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_file_name(format!(
@@ -2376,12 +2458,732 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Hybrid DirectML GPU + Multi-Core CPU `Kim_Vocal_2.onnx` Separator
+// Stage 1: Extreme Pure-Rust MDX-Net Protobuf Optimizer + Contiguous `[4, T, F]`
+//          Parallel STFT/ISTFT + Zero-Stall Hybrid GPU/CPU Vocal Separator
 // ---------------------------------------------------------------------------
 
-fn separate_vocals_kim_vocal_2_stereo<F>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdxVocalModel {
+    /// UVR5 flagship `UVR_MDXNET_1_9703.onnx` (`28.33 MB`, 9.703 SDR, `n_fft=6144`, `dim_f=2048`,
+    /// `max_dim_t=256`, `compensate=1.03`, `primary_stem=Vocals`).
+    UvrMdxNet1_9703,
+    /// UVR5 `Kim_Vocal_2.onnx` (`66.76 MB`, `n_fft=7680`, `dim_f=3072`, `compensate=1.009`,
+    /// `primary_stem=Vocals`): uses `max_dim_t=160` on DirectML GPUs to avoid 4 GB VRAM spilling.
+    KimVocal2,
+}
+
+impl MdxVocalModel {
+    #[inline]
+    const fn n_fft(self) -> usize {
+        match self {
+            Self::UvrMdxNet1_9703 => REVERB_N_FFT, // 6144
+            Self::KimVocal2 => MDX_N_FFT,          // 7680
+        }
+    }
+
+    #[inline]
+    const fn dim_f(self) -> usize {
+        match self {
+            Self::UvrMdxNet1_9703 => 2_048,
+            Self::KimVocal2 => MDX_DIM_F, // 3072
+        }
+    }
+
+    #[inline]
+    const fn trim(self) -> usize {
+        self.n_fft() / 2
+    }
+
+    #[inline]
+    const fn compensate(self) -> f32 {
+        match self {
+            Self::UvrMdxNet1_9703 => 1.03,
+            Self::KimVocal2 => MDX_COMPENSATE, // 1.009
+        }
+    }
+
+    #[inline]
+    const fn max_dim_t(self, use_gpu: bool, dynamic_t: bool) -> usize {
+        if !dynamic_t {
+            return MDX_DIM_T;
+        }
+        match self {
+            // `UVR_MDXNET_1_9703` fits cleanly in 4 GB VRAM even at `T = 256` (`0.405 s/chunk`).
+            Self::UvrMdxNet1_9703 => 256,
+            // `Kim_Vocal_2` hits a 2× PCIe VRAM-spill cliff at `T >= 192` on 4 GB DirectML GPUs;
+            // `T = 160` runs 1.70× faster on GPU while staying wider than its ~130-frame RF.
+            Self::KimVocal2 => if use_gpu { 160 } else { 256 },
+        }
+    }
+}
+
+fn pb_read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut res = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() && shift < 64 {
+        let b = buf[*pos];
+        *pos += 1;
+        res |= u64::from(b & 0x7F) << shift;
+        if (b & 0x80) == 0 {
+            return Some(res);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn pb_write_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            out.push(b | 0x80);
+        } else {
+            out.push(b);
+            break;
+        }
+    }
+}
+
+fn pb_write_bytes_field(out: &mut Vec<u8>, field_num: u64, data: &[u8]) {
+    pb_write_varint(out, (field_num << 3) | 2);
+    pb_write_varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn pb_write_varint_field(out: &mut Vec<u8>, field_num: u64, val: u64) {
+    pb_write_varint(out, field_num << 3);
+    pb_write_varint(out, val);
+}
+
+fn pb_skip_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<(usize, usize)> {
+    match wire_type {
+        0 => {
+            let start = *pos;
+            pb_read_varint(buf, pos)?;
+            Some((start, *pos))
+        }
+        1 => {
+            let start = *pos;
+            *pos = pos.checked_add(8)?;
+            (*pos <= buf.len()).then_some((start, *pos))
+        }
+        2 => {
+            let len = pb_read_varint(buf, pos)? as usize;
+            let start = *pos;
+            *pos = pos.checked_add(len)?;
+            (*pos <= buf.len()).then_some((start, *pos))
+        }
+        5 => {
+            let start = *pos;
+            *pos = pos.checked_add(4)?;
+            (*pos <= buf.len()).then_some((start, *pos))
+        }
+        _ => None,
+    }
+}
+
+fn pb_make_value_info_4d_dyn(name: &str, dim_f: u64) -> Vec<u8> {
+    let mut shape = Vec::with_capacity(48);
+    let write_dim_param = |dst: &mut Vec<u8>, p: &str| {
+        let mut dim = Vec::with_capacity(p.len() + 4);
+        pb_write_bytes_field(&mut dim, 2, p.as_bytes());
+        pb_write_bytes_field(dst, 1, &dim);
+    };
+    let write_dim_val = |dst: &mut Vec<u8>, v: u64| {
+        let mut dim = Vec::with_capacity(12);
+        pb_write_varint_field(&mut dim, 1, v);
+        pb_write_bytes_field(dst, 1, &dim);
+    };
+    write_dim_param(&mut shape, "batch_size");
+    write_dim_val(&mut shape, 4);
+    write_dim_param(&mut shape, "dim_t");
+    write_dim_val(&mut shape, dim_f);
+
+    let mut tensor_type = Vec::with_capacity(shape.len() + 8);
+    pb_write_varint_field(&mut tensor_type, 1, 1); // FLOAT
+    pb_write_bytes_field(&mut tensor_type, 2, &shape);
+
+    let mut type_proto = Vec::with_capacity(tensor_type.len() + 8);
+    pb_write_bytes_field(&mut type_proto, 1, &tensor_type);
+
+    let mut vi = Vec::with_capacity(type_proto.len() + name.len() + 8);
+    pb_write_bytes_field(&mut vi, 1, name.as_bytes());
+    pb_write_bytes_field(&mut vi, 2, &type_proto);
+    vi
+}
+
+struct ParsedOnnxNode<'a> {
+    op_type: &'a str,
+    inputs: Vec<&'a str>,
+    outputs: Vec<&'a str>,
+    attrs_and_extra: Vec<u8>,
+    raw_field: &'a [u8],
+}
+
+impl<'a> ParsedOnnxNode<'a> {
+    fn parse(buf: &'a [u8], payload: (usize, usize), raw_field: &'a [u8]) -> Option<Self> {
+        let mut op_type = "";
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        let mut attrs_and_extra = Vec::new();
+        let mut pos = payload.0;
+        while pos < payload.1 {
+            let fstart = pos;
+            let tag = pb_read_varint(buf, &mut pos)?;
+            let fn_id = tag >> 3;
+            let wt = tag & 7;
+            let span = pb_skip_field(buf, &mut pos, wt)?;
+            match (fn_id, wt) {
+                (1, 2) => inputs.push(std::str::from_utf8(&buf[span.0..span.1]).ok()?),
+                (2, 2) => outputs.push(std::str::from_utf8(&buf[span.0..span.1]).ok()?),
+                (4, 2) => op_type = std::str::from_utf8(&buf[span.0..span.1]).ok()?,
+                _ => attrs_and_extra.extend_from_slice(&buf[fstart..pos]),
+            }
+        }
+        Some(Self {
+            op_type,
+            inputs,
+            outputs,
+            attrs_and_extra,
+            raw_field,
+        })
+    }
+
+    fn encode_node_field(&self, inputs: &[&str], outputs: &[&str]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(self.raw_field.len() + 16);
+        for inp in inputs {
+            pb_write_bytes_field(&mut body, 1, inp.as_bytes());
+        }
+        for out in outputs {
+            pb_write_bytes_field(&mut body, 2, out.as_bytes());
+        }
+        pb_write_bytes_field(&mut body, 4, self.op_type.as_bytes());
+        body.extend_from_slice(&self.attrs_and_extra);
+        let mut field = Vec::with_capacity(body.len() + 8);
+        pb_write_bytes_field(&mut field, 1, &body);
+        field
+    }
+}
+
+/// Bit-exact pure-Rust ONNX protobuf graph optimizer for UVR TFC-TDF-UNet MDX-Net models
+/// (`UVR_MDXNET_1_9703.onnx`, `Kim_Vocal_2.onnx`):
+/// 1. Commutes the two expensive full-channel `Transpose` nodes (`[B, C, F, T] <-> [B, C, T, F]`)
+///    out through the pointwise `1×1` input/output `Conv + Relu` layers, saving ~90 ms/chunk and
+///    enabling 100% sequential row-major `[4, T, dim_f]` STFT/ISTFT writes.
+/// 2. Rewrites the time dimension `T` to dynamic `"dim_t"` so short clips, tail chunks, and
+///    4 GB VRAM-safe GPU chunks (`T = 64..256` in steps of `32`) run with zero wasted padding.
+fn optimize_mdx_onnx_remove_transposes_and_dynamic_t(src: &[u8], dim_f: u64) -> Option<Vec<u8>> {
+    let mut model_out = Vec::with_capacity(src.len());
+    let mut pos = 0usize;
+    let mut transformed_graph = false;
+
+    while pos < src.len() {
+        let fstart = pos;
+        let tag = pb_read_varint(src, &mut pos)?;
+        let fn_id = tag >> 3;
+        let wt = tag & 7;
+        let span = pb_skip_field(src, &mut pos, wt)?;
+        if fn_id != 7 || wt != 2 {
+            model_out.extend_from_slice(&src[fstart..pos]);
+            continue;
+        }
+
+        let mut nodes: Vec<ParsedOnnxNode<'_>> = Vec::with_capacity(192);
+        let mut other_fields: Vec<(u64, &[u8])> = Vec::with_capacity(256);
+        let mut gpos = span.0;
+        while gpos < span.1 {
+            let gfstart = gpos;
+            let gtag = pb_read_varint(src, &mut gpos)?;
+            let gfn = gtag >> 3;
+            let gwt = gtag & 7;
+            let gspan = pb_skip_field(src, &mut gpos, gwt)?;
+            if gfn == 1 && gwt == 2 {
+                nodes.push(ParsedOnnxNode::parse(src, gspan, &src[gfstart..gpos])?);
+            } else if gfn == 13 && gwt == 2 {
+                // Drop static intermediate value_info annotations so ORT re-infers dynamic `dim_t`.
+            } else {
+                other_fields.push((gfn, &src[gfstart..gpos]));
+            }
+        }
+
+        let n = nodes.len();
+        if n < 10
+            || nodes[0].op_type != "Conv"
+            || nodes[0].inputs.first().copied() != Some("input")
+            || nodes[1].op_type != "Relu"
+            || nodes[2].op_type != "Transpose"
+            || nodes[n - 2].op_type != "Transpose"
+            || nodes[n - 1].op_type != "Conv"
+            || nodes[n - 1].outputs.first().copied() != Some("output")
+            || nodes[2].outputs.is_empty()
+            || nodes[n - 2].inputs.is_empty()
+            || nodes[n - 1].inputs.is_empty()
+        {
+            return None;
+        }
+
+        let tr0_out = nodes[2].outputs[0];
+        let tr1_in = nodes[n - 2].inputs[0];
+        let mut graph_out = Vec::with_capacity(span.1 - span.0);
+
+        for (idx, node) in nodes.iter().enumerate() {
+            if idx == 2 || idx == n - 2 {
+                continue;
+            }
+            if idx == 1 {
+                graph_out.extend_from_slice(&node.encode_node_field(&node.inputs, &[tr0_out]));
+            } else if idx == n - 1 {
+                let mut new_in = node.inputs.clone();
+                new_in[0] = tr1_in;
+                graph_out.extend_from_slice(&node.encode_node_field(&new_in, &node.outputs));
+            } else {
+                graph_out.extend_from_slice(node.raw_field);
+            }
+        }
+
+        for (gfn, raw) in other_fields {
+            if gfn == 11 {
+                let vi = pb_make_value_info_4d_dyn("input", dim_f);
+                pb_write_bytes_field(&mut graph_out, 11, &vi);
+            } else if gfn == 12 {
+                let vi = pb_make_value_info_4d_dyn("output", dim_f);
+                pb_write_bytes_field(&mut graph_out, 12, &vi);
+            } else {
+                graph_out.extend_from_slice(raw);
+            }
+        }
+
+        pb_write_bytes_field(&mut model_out, 7, &graph_out);
+        transformed_graph = true;
+    }
+
+    transformed_graph.then_some(model_out)
+}
+
+/// Ensures a sibling cached `<stem>.notrans_dyn.onnx` optimized graph exists on disk (built once
+/// in ~15 ms with zero network I/O), returning `(path, is_optimized)`.
+fn ensure_optimized_mdx_model(model_path: &Path, dim_f: usize) -> (PathBuf, bool) {
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mdx");
+    let opt_path = model_path.with_file_name(format!("{stem}.notrans_dyn.onnx"));
+    let src_mtime = std::fs::metadata(model_path).and_then(|m| m.modified()).ok();
+    let opt_fresh = std::fs::metadata(&opt_path).is_ok_and(|m| {
+        m.is_file()
+            && m.len() > 10_000_000
+            && match (src_mtime, m.modified().ok()) {
+                (Some(sm), Some(om)) => om >= sm,
+                _ => true,
+            }
+    });
+    if opt_fresh {
+        return (opt_path, true);
+    }
+    let Ok(src_bytes) = std::fs::read(model_path) else {
+        return (model_path.to_path_buf(), false);
+    };
+    let Some(opt_bytes) = optimize_mdx_onnx_remove_transposes_and_dynamic_t(&src_bytes, dim_f as u64)
+    else {
+        return (model_path.to_path_buf(), false);
+    };
+    let tmp = opt_path.with_file_name(format!("{stem}.notrans_dyn.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &opt_bytes).is_ok() {
+        let _ = std::fs::remove_file(&opt_path);
+        if std::fs::rename(&tmp, &opt_path).is_ok() {
+            return (opt_path, true);
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    (model_path.to_path_buf(), false)
+}
+
+fn shared_inv_cola_6144() -> &'static [f32; MDX_HOP] {
+    static LUT: OnceLock<[f32; MDX_HOP]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let win = shared_hann6144();
+        let mut env = [0.0_f32; MDX_HOP];
+        for (n, &w) in win.iter().enumerate() {
+            env[n & (MDX_HOP - 1)] += w * w;
+        }
+        for e in &mut env {
+            *e = if *e > 1e-8 { 1.0 / *e } else { 0.0 };
+        }
+        env
+    })
+}
+
+fn shared_inv_cola_7680() -> &'static [f32; MDX_HOP] {
+    static LUT: OnceLock<[f32; MDX_HOP]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let win = shared_hann7680();
+        let mut env = [0.0_f32; MDX_HOP];
+        for (n, &w) in win.iter().enumerate() {
+            env[n & (MDX_HOP - 1)] += w * w;
+        }
+        for e in &mut env {
+            *e = if *e > 1e-8 { 1.0 / *e } else { 0.0 };
+        }
+        env
+    })
+}
+
+/// Contiguous row-major `[4, dim_t, dim_f]` stereo STFT (`n_fft=6144` or `7680`), packing BOTH
+/// stereo channels into 1 complex FFT per frame with zero strided cache misses.
+fn mdx_stft_stereo_tf(
+    model: MdxVocalModel,
+    seg_l: &[f32],
+    seg_r: &[f32],
+    dim_t: usize,
+    tensor_in: &mut [f32],
+) {
+    let dim_f = model.dim_f();
+    let plane = dim_t * dim_f;
+    let (l_re, rest) = tensor_in.split_at_mut(plane);
+    let (l_im, rest) = rest.split_at_mut(plane);
+    let (r_re, r_im) = rest.split_at_mut(plane);
+
+    let len = seg_l.len().min(seg_r.len());
+    match model {
+        MdxVocalModel::UvrMdxNet1_9703 => {
+            let plan = shared_fft6144();
+            let window = shared_hann6144();
+            let half = REVERB_N_FFT / 2;
+            let mut frame_in = Box::new([Complex::default(); REVERB_N_FFT]);
+            let mut frame_out = Box::new([Complex::default(); REVERB_N_FFT]);
+            for t in 0..dim_t {
+                let base = (t * MDX_HOP) as isize - (half as isize);
+                if base >= 0 && (base as usize) + REVERB_N_FFT <= len {
+                    let b = base as usize;
+                    let sl = &seg_l[b..b + REVERB_N_FFT];
+                    let sr = &seg_r[b..b + REVERB_N_FFT];
+                    for n in 0..REVERB_N_FFT {
+                        let w = window[n];
+                        frame_in[n] = Complex::new(sl[n] * w, sr[n] * w);
+                    }
+                } else {
+                    for n in 0..REVERB_N_FFT {
+                        let idx = reflect_index(base + n as isize, len);
+                        let w = window[n];
+                        frame_in[n] = Complex::new(seg_l[idx] * w, seg_r[idx] * w);
+                    }
+                }
+                plan.fft(&frame_in, &mut frame_out);
+                let row = t * dim_f;
+                let lr_row = &mut l_re[row..row + dim_f];
+                let li_row = &mut l_im[row..row + dim_f];
+                let rr_row = &mut r_re[row..row + dim_f];
+                let ri_row = &mut r_im[row..row + dim_f];
+                lr_row[0] = frame_out[0].re;
+                li_row[0] = 0.0;
+                rr_row[0] = frame_out[0].im;
+                ri_row[0] = 0.0;
+                for f in 1..dim_f {
+                    let a = frame_out[f];
+                    let b = frame_out[REVERB_N_FFT - f];
+                    lr_row[f] = 0.5 * (a.re + b.re);
+                    li_row[f] = 0.5 * (a.im - b.im);
+                    rr_row[f] = 0.5 * (a.im + b.im);
+                    ri_row[f] = 0.5 * (b.re - a.re);
+                }
+            }
+        }
+        MdxVocalModel::KimVocal2 => {
+            let plan = shared_fft7680();
+            let window = shared_hann7680();
+            let half = MDX_N_FFT / 2;
+            let mut frame_in = Box::new([Complex::default(); MDX_N_FFT]);
+            let mut frame_out = Box::new([Complex::default(); MDX_N_FFT]);
+            for t in 0..dim_t {
+                let base = (t * MDX_HOP) as isize - (half as isize);
+                if base >= 0 && (base as usize) + MDX_N_FFT <= len {
+                    let b = base as usize;
+                    let sl = &seg_l[b..b + MDX_N_FFT];
+                    let sr = &seg_r[b..b + MDX_N_FFT];
+                    for n in 0..MDX_N_FFT {
+                        let w = window[n];
+                        frame_in[n] = Complex::new(sl[n] * w, sr[n] * w);
+                    }
+                } else {
+                    for n in 0..MDX_N_FFT {
+                        let idx = reflect_index(base + n as isize, len);
+                        let w = window[n];
+                        frame_in[n] = Complex::new(seg_l[idx] * w, seg_r[idx] * w);
+                    }
+                }
+                plan.fft(&frame_in, &mut frame_out);
+                let row = t * dim_f;
+                let lr_row = &mut l_re[row..row + dim_f];
+                let li_row = &mut l_im[row..row + dim_f];
+                let rr_row = &mut r_re[row..row + dim_f];
+                let ri_row = &mut r_im[row..row + dim_f];
+                lr_row[0] = frame_out[0].re;
+                li_row[0] = 0.0;
+                rr_row[0] = frame_out[0].im;
+                ri_row[0] = 0.0;
+                for f in 1..dim_f {
+                    let a = frame_out[f];
+                    let b = frame_out[MDX_N_FFT - f];
+                    lr_row[f] = 0.5 * (a.re + b.re);
+                    li_row[f] = 0.5 * (a.im - b.im);
+                    rr_row[f] = 0.5 * (a.im + b.im);
+                    ri_row[f] = 0.5 * (b.re - a.re);
+                }
+            }
+        }
+    }
+}
+
+/// Contiguous row-major `[4, dim_t, dim_f]` stereo ISTFT returning the exact trimmed window
+/// `[trim - left_xf .. trim + copy_len + right_xf]` already normalized by the precomputed
+/// 1024-sample COLA LUT and `model.compensate()` (zero `w_env` buffer, zero `w*w` accumulation,
+/// zero division per sample).
+fn mdx_istft_stereo_tf_trimmed(
+    model: MdxVocalModel,
+    out_data: &[f32],
+    dim_t: usize,
+    left_xf: usize,
+    out_len: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let dim_f = model.dim_f();
+    let plane = dim_t * dim_f;
+    let l_re = &out_data[0..plane];
+    let l_im = &out_data[plane..2 * plane];
+    let r_re = &out_data[2 * plane..3 * plane];
+    let r_im = &out_data[3 * plane..4 * plane];
+
+    let n_fft = model.n_fft();
+    let comp = model.compensate();
+    let padded_len = (dim_t - 1) * MDX_HOP + n_fft;
+    let mut acc_l = vec![0.0_f32; padded_len];
+    let mut acc_r = vec![0.0_f32; padded_len];
+
+    match model {
+        MdxVocalModel::UvrMdxNet1_9703 => {
+            let plan = shared_fft6144();
+            let window = shared_hann6144();
+            let inv_cola = shared_inv_cola_6144();
+            let mut spec = Box::new([Complex::default(); REVERB_N_FFT]);
+            let mut time = Box::new([Complex::default(); REVERB_N_FFT]);
+            for t in 0..dim_t {
+                let row = t * dim_f;
+                let lr_row = &l_re[row..row + dim_f];
+                let li_row = &l_im[row..row + dim_f];
+                let rr_row = &r_re[row..row + dim_f];
+                let ri_row = &r_im[row..row + dim_f];
+                spec[0] = Complex::new(lr_row[0], rr_row[0]);
+                for f in 1..dim_f {
+                    let lr = lr_row[f];
+                    let li = li_row[f];
+                    let rr = rr_row[f];
+                    let ri = ri_row[f];
+                    spec[f] = Complex::new(lr - ri, li + rr);
+                    spec[REVERB_N_FFT - f] = Complex::new(lr + ri, rr - li);
+                }
+                for f in dim_f..REVERB_N_BINS {
+                    spec[f] = Complex::default();
+                    if f > 0 && f < REVERB_N_FFT / 2 {
+                        spec[REVERB_N_FFT - f] = Complex::default();
+                    }
+                }
+                plan.ifft(&spec, &mut time);
+                let start = t * MDX_HOP;
+                let al = &mut acc_l[start..start + REVERB_N_FFT];
+                let ar = &mut acc_r[start..start + REVERB_N_FFT];
+                for n in 0..REVERB_N_FFT {
+                    let w = window[n];
+                    al[n] += time[n].re * w;
+                    ar[n] += time[n].im * w;
+                }
+            }
+            let mut est_l = Vec::with_capacity(out_len);
+            let mut est_r = Vec::with_capacity(out_len);
+            // Output sample `i = trim - left_xf + k` sits at `acc[n_fft - left_xf + k]`.
+            let base = REVERB_N_FFT - left_xf;
+            for k in 0..out_len {
+                let p = base + k;
+                let sc = inv_cola[p & (MDX_HOP - 1)] * comp;
+                est_l.push(acc_l[p] * sc);
+                est_r.push(acc_r[p] * sc);
+            }
+            (est_l, est_r)
+        }
+        MdxVocalModel::KimVocal2 => {
+            let plan = shared_fft7680();
+            let window = shared_hann7680();
+            let inv_cola = shared_inv_cola_7680();
+            let mut spec = Box::new([Complex::default(); MDX_N_FFT]);
+            let mut time = Box::new([Complex::default(); MDX_N_FFT]);
+            for t in 0..dim_t {
+                let row = t * dim_f;
+                let lr_row = &l_re[row..row + dim_f];
+                let li_row = &l_im[row..row + dim_f];
+                let rr_row = &r_re[row..row + dim_f];
+                let ri_row = &r_im[row..row + dim_f];
+                spec[0] = Complex::new(lr_row[0], rr_row[0]);
+                for f in 1..dim_f {
+                    let lr = lr_row[f];
+                    let li = li_row[f];
+                    let rr = rr_row[f];
+                    let ri = ri_row[f];
+                    spec[f] = Complex::new(lr - ri, li + rr);
+                    spec[MDX_N_FFT - f] = Complex::new(lr + ri, rr - li);
+                }
+                for f in dim_f..MDX_N_BINS {
+                    spec[f] = Complex::default();
+                    if f > 0 && f < MDX_N_FFT / 2 {
+                        spec[MDX_N_FFT - f] = Complex::default();
+                    }
+                }
+                plan.ifft(&spec, &mut time);
+                let start = t * MDX_HOP;
+                let al = &mut acc_l[start..start + MDX_N_FFT];
+                let ar = &mut acc_r[start..start + MDX_N_FFT];
+                for n in 0..MDX_N_FFT {
+                    let w = window[n];
+                    al[n] += time[n].re * w;
+                    ar[n] += time[n].im * w;
+                }
+            }
+            let mut est_l = Vec::with_capacity(out_len);
+            let mut est_r = Vec::with_capacity(out_len);
+            let base = MDX_N_FFT - left_xf;
+            for k in 0..out_len {
+                let p = base + k;
+                let sc = inv_cola[p & (MDX_HOP - 1)] * comp;
+                est_l.push(acc_l[p] * sc);
+                est_r.push(acc_r[p] * sc);
+            }
+            (est_l, est_r)
+        }
+    }
+}
+
+/// Half-width (`256` samples -> `512`-sample / `11.6 ms` total C1 raised-cosine crossfade) across
+/// every internal MDX chunk seam, using the already-computed full-COLA trim margin (`0 ms` extra
+/// inference cost and `0` extra chunks).
+const MDX_SEAM_HALF: usize = 256;
+
+#[derive(Clone, Copy)]
+struct MdxChunkPlan {
+    dst_start: usize,
+    copy_len: usize,
+    dim_t: usize,
+    chunk_size: usize,
+    left_xf: usize,
+    right_xf: usize,
+}
+
+fn plan_mdx_chunks(
+    total_len: usize,
+    trim: usize,
+    max_dim_t: usize,
+    dynamic_t: bool,
+) -> (Vec<MdxChunkPlan>, usize) {
+    let mut plans: Vec<MdxChunkPlan> = Vec::new();
+    let mut dst_start = 0usize;
+    let mut max_pad_end = trim + total_len + trim;
+
+    while dst_start < total_len {
+        let rem = total_len - dst_start;
+        let dim_t = if dynamic_t {
+            let mut chosen = max_dim_t;
+            let mut cand = 64usize;
+            while cand <= max_dim_t {
+                let cand_gen = MDX_HOP * (cand - 1) - 2 * trim;
+                if cand_gen >= rem {
+                    chosen = cand;
+                    break;
+                }
+                cand += 32;
+            }
+            chosen
+        } else {
+            MDX_DIM_T
+        };
+        let chunk_size = MDX_HOP * (dim_t - 1);
+        let gen_size = chunk_size - 2 * trim;
+        let copy_len = gen_size.min(rem);
+        max_pad_end = max_pad_end.max(dst_start + chunk_size);
+        plans.push(MdxChunkPlan {
+            dst_start,
+            copy_len,
+            dim_t,
+            chunk_size,
+            left_xf: 0,
+            right_xf: 0,
+        });
+        dst_start += gen_size;
+    }
+
+    // Assign matched symmetric crossfade half-widths on every internal chunk boundary so
+    // `plans[i].right_xf == plans[i + 1].left_xf` and left/right ramps never overlap.
+    for i in 0..plans.len().saturating_sub(1) {
+        let xf = MDX_SEAM_HALF
+            .min(plans[i].copy_len / 2)
+            .min(plans[i + 1].copy_len / 2);
+        plans[i].right_xf = xf;
+        plans[i + 1].left_xf = xf;
+    }
+    (plans, max_pad_end)
+}
+
+fn accumulate_mdx_chunk_with_seam_xfade(
+    plan: MdxChunkPlan,
+    el: &[f32],
+    er: &[f32],
+    vocal_l: &mut [f32],
+    vocal_r: &mut [f32],
+) {
+    let lxf = plan.left_xf;
+    let rxf = plan.right_xf;
+    let out_base = plan.dst_start - lxf;
+    let total_chunk = lxf + plan.copy_len + rxf;
+    debug_assert_eq!(el.len(), total_chunk);
+    debug_assert_eq!(er.len(), total_chunk);
+
+    // 1. Left C1 raised-cosine fade-in `[0 .. 2*lxf)`.
+    let l_ramp = 2 * lxf;
+    if l_ramp > 0 {
+        let inv = PI / (l_ramp as f64);
+        for j in 0..l_ramp {
+            let w = (0.5 * (1.0 - (((j as f64) + 0.5) * inv).cos())) as f32;
+            vocal_l[out_base + j] += el[j] * w;
+            vocal_r[out_base + j] += er[j] * w;
+        }
+    }
+
+    // 2. Interior unity-gain body `[2*lxf .. total_chunk - 2*rxf)`.
+    let r_ramp = 2 * rxf;
+    let mid_end = total_chunk - r_ramp;
+    for j in l_ramp..mid_end {
+        vocal_l[out_base + j] += el[j];
+        vocal_r[out_base + j] += er[j];
+    }
+
+    // 3. Right C1 raised-cosine fade-out `[total_chunk - 2*rxf .. total_chunk)`.
+    if r_ramp > 0 {
+        let inv = PI / (r_ramp as f64);
+        for m in 0..r_ramp {
+            let j = mid_end + m;
+            let w = (0.5 * (1.0 + (((m as f64) + 0.5) * inv).cos())) as f32;
+            vocal_l[out_base + j] += el[j] * w;
+            vocal_r[out_base + j] += er[j] * w;
+        }
+    }
+}
+
+/// Extreme zero-stall wave-pipelined Hybrid DirectML GPU + Multi-Core CPU stereo vocal separator:
+/// - Auto-optimizes ONNX graph (removes both 32/48-ch `Transpose` nodes & unlocks dynamic `T`).
+/// - Tight dynamic tail/short-clip `T` (`64..256` step `32`) + VRAM-safe `T=160` for `Kim_Vocal_2`.
+/// - Pre-computes all STFTs in each wave across all CPU cores in contiguous `[4, T, dim_f]` order,
+///   runs DirectML GPU + `(logical - 1)`-thread CPU back-to-back with **0 ms STFT/ISTFT stall**
+///   and adaptive straggler-free tail dispatch, then runs parallel COLA-LUT ISTFT across all cores.
+fn separate_vocals_mdx_extreme<F>(
     dll_path: &Path,
     model_path: &Path,
+    model: MdxVocalModel,
     orig_l: &[f32],
     orig_r: &[f32],
     cancel: &AtomicBool,
@@ -2395,307 +3197,523 @@ where
         return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
     }
 
-    let plan = shared_fft7680();
-    let window = shared_hann7680();
-    let num_chunks = total_len.div_ceil(MDX_GEN_SIZE);
-    let pad_right = num_chunks * MDX_GEN_SIZE - total_len + MDX_TRIM;
-    let padded_len = MDX_TRIM + total_len + pad_right;
+    let dim_f = model.dim_f();
+    let trim = model.trim();
+    let (eff_model_path, is_opt) = ensure_optimized_mdx_model(model_path, dim_f);
+
+    let expect_gpu = !DML_RUNTIME_FAILED.load(Ordering::Relaxed)
+        && OrtGenericSession::has_dml_support(dll_path);
+    let max_dim_t = model.max_dim_t(expect_gpu, is_opt);
+    let (all_plans, padded_len) = plan_mdx_chunks(total_len, trim, max_dim_t, is_opt);
 
     let mut pad_l = vec![0.0_f32; padded_len];
     let mut pad_r = vec![0.0_f32; padded_len];
-    pad_l[MDX_TRIM..MDX_TRIM + total_len].copy_from_slice(&orig_l[..total_len]);
-    pad_r[MDX_TRIM..MDX_TRIM + total_len].copy_from_slice(&orig_r[..total_len]);
+    pad_l[trim..trim + total_len].copy_from_slice(&orig_l[..total_len]);
+    pad_r[trim..trim + total_len].copy_from_slice(&orig_r[..total_len]);
 
     // Identify non-silent chunks (`peak >= 1e-5`); silent chunks cost `0 ms`!
-    let mut active_chunks: Vec<usize> = Vec::with_capacity(num_chunks);
-    for c in 0..num_chunks {
-        let start = c * MDX_GEN_SIZE;
-        let sl = &pad_l[start..start + MDX_CHUNK_SIZE];
-        let sr = &pad_r[start..start + MDX_CHUNK_SIZE];
+    let mut active_plans: Vec<MdxChunkPlan> = Vec::with_capacity(all_plans.len());
+    for plan in all_plans {
+        let sl = &pad_l[plan.dst_start..plan.dst_start + plan.chunk_size];
+        let sr = &pad_r[plan.dst_start..plan.dst_start + plan.chunk_size];
         let mut peak = 0.0_f32;
-        for i in (0..MDX_CHUNK_SIZE).step_by(8) {
+        for i in (0..plan.chunk_size).step_by(8) {
             peak = peak.max(sl[i].abs()).max(sr[i].abs());
             if peak >= 1e-5 {
                 break;
             }
         }
         if peak >= 1e-5 {
-            active_chunks.push(c);
+            active_plans.push(plan);
         }
     }
 
     let mut vocal_l = vec![0.0_f32; total_len];
     let mut vocal_r = vec![0.0_f32; total_len];
-    if active_chunks.is_empty() {
+    if active_plans.is_empty() {
         on_progress(1.0);
-        return Ok((vocal_l, vocal_r, orig_l[..total_len].to_vec(), orig_r[..total_len].to_vec()));
+        return Ok((
+            vocal_l,
+            vocal_r,
+            orig_l[..total_len].to_vec(),
+            orig_r[..total_len].to_vec(),
+        ));
     }
 
-    let plane = MDX_DIM_F * MDX_DIM_T;
-    let shape = [1i64, 4, MDX_DIM_F as i64, MDX_DIM_T as i64];
-    let phys_cores = physical_worker_count();
-
-    let process_single_chunk = |c: usize,
-                                sess: &OrtGenericSession,
-                                verify_dml_nonzero: bool,
-                                tensor_in: &mut Vec<f32>,
-                                out_buf: &mut Vec<f32>|
-     -> Result<(Vec<f32>, Vec<f32>), String> {
-        let start = c * MDX_GEN_SIZE;
-        let seg_l = &pad_l[start..start + MDX_CHUNK_SIZE];
-        let seg_r = &pad_r[start..start + MDX_CHUNK_SIZE];
-        mdx_stft_stereo(seg_l, seg_r, plan, window, tensor_in);
-        sess.run_f32_single_into(c"input", &shape, tensor_in, c"output", out_buf)?;
-        if out_buf.len() < 4 * plane {
-            return Err("Kim_Vocal_2 returned truncated output tensor".to_owned());
-        }
-        if verify_dml_nonzero && !tensor_is_sane_nonzero(out_buf) {
-            return Err("DirectML returned silent-zero or non-finite tensor (WDDM TDR)".to_owned());
-        }
-        Ok(mdx_istft_stereo(out_buf, plan, window))
+    let cpu_intra = if expect_gpu {
+        hybrid_cpu_intra_threads()
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 12) as i32)
+            .unwrap_or(6)
     };
 
-    if active_chunks.len() == 1 {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_owned());
-        }
-        let c = active_chunks[0];
-        let mut tensor_in = vec![0.0_f32; 4 * plane];
-        let mut out_buf = Vec::with_capacity(4 * plane);
-        let dml_sess = get_cached_dml_session(dll_path, model_path);
-        let res = if let Some(ref gpu) = dml_sess {
-            match process_single_chunk(c, gpu, true, &mut tensor_in, &mut out_buf) {
-                Ok(pair) => Ok(pair),
-                Err(_) => {
-                    DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
-                    let cpu = get_cached_cpu_session(dll_path, model_path, phys_cores.clamp(2, 8) as i32)?;
-                    process_single_chunk(c, &cpu, false, &mut tensor_in, &mut out_buf)
-                }
-            }
+    // Open/retrieve cached DirectML GPU & CPU sessions concurrently (0 ms once cached!).
+    let (dml_sess, cpu_sess_res) = if active_plans.len() == 1 {
+        let gpu = get_cached_dml_session(dll_path, &eff_model_path);
+        let cpu = if gpu.is_some() {
+            Ok(None)
         } else {
-            let cpu = get_cached_cpu_session(dll_path, model_path, phys_cores.clamp(2, 8) as i32)?;
-            process_single_chunk(c, &cpu, false, &mut tensor_in, &mut out_buf)
-        }?;
-        let dst_start = c * MDX_GEN_SIZE;
-        let copy_len = MDX_GEN_SIZE.min(total_len.saturating_sub(dst_start));
-        for i in 0..copy_len {
-            vocal_l[dst_start + i] = res.0[MDX_TRIM + i] * MDX_COMPENSATE;
-            vocal_r[dst_start + i] = res.1[MDX_TRIM + i] * MDX_COMPENSATE;
-        }
-        on_progress(1.0);
-    } else {
-        // Hybrid DirectML GPU + Multi-Core CPU dynamic work-stealing scheduler:
-        // When DirectML GPU is active, pair 1 GPU worker with 1 multi-threaded CPU helper
-        // (`intra = phys_cores - 1`) instead of `N` slow single-threaded workers so CPU threads
-        // never steal all chunks at `t = 0` and cause a 15-25s tail stall while the GPU sits idle.
-        // On CPU-only hosts, run `phys_cores` parallel `intra = 1` workers for full throughput.
-        let expect_gpu = !DML_RUNTIME_FAILED.load(Ordering::Relaxed)
-            && OrtGenericSession::has_dml_support(dll_path);
-        let cpu_intra = if expect_gpu {
-            phys_cores.saturating_sub(1).clamp(2, 6) as i32
-        } else {
-            1i32
+            get_cached_cpu_session(dll_path, &eff_model_path, cpu_intra).map(Some)
         };
-        let (dml_sess, cpu_sess_res) = std::thread::scope(|s| {
-            let h_gpu = s.spawn(|| get_cached_dml_session(dll_path, model_path));
-            let h_cpu = s.spawn(|| get_cached_cpu_session(dll_path, model_path, cpu_intra));
+        (gpu, cpu)
+    } else {
+        std::thread::scope(|s| {
+            let h_gpu = s.spawn(|| get_cached_dml_session(dll_path, &eff_model_path));
+            let h_cpu = s.spawn(|| {
+                get_cached_cpu_session(dll_path, &eff_model_path, cpu_intra).map(Some)
+            });
             (
                 h_gpu.join().ok().flatten(),
                 h_cpu
                     .join()
                     .unwrap_or_else(|_| Err("CPU ORT session thread panicked".to_owned())),
             )
-        });
-        let cpu_sess = cpu_sess_res?;
-        let use_gpu = dml_sess.is_some();
-        let cpu_workers = if use_gpu || cpu_intra > 1 {
-            1usize
-        } else {
-            phys_cores.clamp(2, 8).min(active_chunks.len())
-        };
-        let next_idx = AtomicUsize::new(0);
-        let total_active = active_chunks.len();
-        let total_workers = cpu_workers + usize::from(use_gpu);
-        let gpu_chunk_us = AtomicU64::new(0);
-        let cpu_chunk_us = AtomicU64::new(0);
-        let gpu_active_flag = AtomicBool::new(use_gpu);
-        let progress_signal = (Mutex::new((0usize, total_workers)), Condvar::new());
-        let results: Mutex<Vec<(usize, Vec<f32>, Vec<f32>)>> =
-            Mutex::new(Vec::with_capacity(total_active));
-        let first_err: Mutex<Option<String>> = Mutex::new(None);
+        })
+    };
 
-        struct WorkerExitGuard<'a>(&'a (Mutex<(usize, usize)>, Condvar));
-        impl Drop for WorkerExitGuard<'_> {
-            fn drop(&mut self) {
-                let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
-                g.1 = g.1.saturating_sub(1);
-                self.0.1.notify_one();
+    let cpu_sess_opt = cpu_sess_res?;
+    let use_gpu = dml_sess.is_some();
+    let total_active = active_plans.len();
+    let mut global_done = 0usize;
+
+    let run_chunk_stft = |plan: MdxChunkPlan| -> Vec<f32> {
+        let sl = &pad_l[plan.dst_start..plan.dst_start + plan.chunk_size];
+        let sr = &pad_r[plan.dst_start..plan.dst_start + plan.chunk_size];
+        let mut tensor_in = vec![0.0_f32; 4 * plan.dim_t * dim_f];
+        if is_opt {
+            mdx_stft_stereo_tf(model, sl, sr, plan.dim_t, &mut tensor_in);
+        } else {
+            match model {
+                MdxVocalModel::KimVocal2 => {
+                    mdx_stft_stereo(sl, sr, shared_fft7680(), shared_hann7680(), &mut tensor_in);
+                }
+                MdxVocalModel::UvrMdxNet1_9703 => {
+                    // Transpose fallback `[4, T, F] -> [4, F, T]` if unoptimized file was loaded.
+                    let mut tf = vec![0.0_f32; 4 * plan.dim_t * dim_f];
+                    mdx_stft_stereo_tf(model, sl, sr, plan.dim_t, &mut tf);
+                    let plane = plan.dim_t * dim_f;
+                    for ch in 0..4 {
+                        let src_p = &tf[ch * plane..(ch + 1) * plane];
+                        let dst_p = &mut tensor_in[ch * plane..(ch + 1) * plane];
+                        for t in 0..plan.dim_t {
+                            for f in 0..dim_f {
+                                dst_p[f * plan.dim_t + t] = src_p[t * dim_f + f];
+                            }
+                        }
+                    }
+                }
             }
         }
+        tensor_in
+    };
 
-        let record_chunk = |c: usize, est_l: Vec<f32>, est_r: Vec<f32>| {
-            if let Ok(mut guard) = results.lock() {
-                guard.push((c, est_l, est_r));
-            }
-            let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
-            g.0 += 1;
-            progress_signal.1.notify_one();
-        };
-
-        std::thread::scope(|s| {
-            // Optional DirectML GPU worker thread (gracefully falls back to CPU on any error).
-            if let Some(ref gpu_arc) = dml_sess {
-                let gpu = Arc::clone(gpu_arc);
-                let cpu_fb = Arc::clone(&cpu_sess);
-                let active_ref = &active_chunks;
-                let next_ref = &next_idx;
-                let err_ref = &first_err;
-                let record_ref = &record_chunk;
-                let sig_ref = &progress_signal;
-                let gpu_us_ref = &gpu_chunk_us;
-                let gpu_flag_ref = &gpu_active_flag;
-                s.spawn(move || {
-                    let _exit_guard = WorkerExitGuard(sig_ref);
-                    let mut tensor_in = vec![0.0_f32; 4 * plane];
-                    let mut out_buf = Vec::with_capacity(4 * plane);
-                    let mut gpu_alive = true;
-                    loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if slot >= active_ref.len() {
-                            return;
-                        }
-                        let c = active_ref[slot];
-                        let t_chunk = std::time::Instant::now();
-                        let step_res = if gpu_alive {
-                            match process_single_chunk(c, &gpu, true, &mut tensor_in, &mut out_buf) {
-                                Ok(pair) => {
-                                    gpu_us_ref.store(
-                                        t_chunk.elapsed().as_micros().max(1) as u64,
-                                        Ordering::Relaxed,
-                                    );
-                                    Ok(pair)
-                                }
-                                Err(_) => {
-                                    gpu_alive = false;
-                                    gpu_flag_ref.store(false, Ordering::Relaxed);
-                                    DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
-                                    process_single_chunk(c, &cpu_fb, false, &mut tensor_in, &mut out_buf)
-                                }
-                            }
-                        } else {
-                            process_single_chunk(c, &cpu_fb, false, &mut tensor_in, &mut out_buf)
-                        };
-                        match step_res {
-                            Ok((el, er)) => record_ref(c, el, er),
-                            Err(e) => {
-                                if let Ok(mut eg) = err_ref.lock()
-                                    && eg.is_none()
-                                {
-                                    *eg = Some(e);
-                                }
-                                return;
-                            }
-                        }
-                    }
-                });
-            }
-
-            // Parallel CPU workers sharing ONE cached `intra = 1` session.
-            for _ in 0..cpu_workers {
-                let cpu = Arc::clone(&cpu_sess);
-                let active_ref = &active_chunks;
-                let next_ref = &next_idx;
-                let err_ref = &first_err;
-                let record_ref = &record_chunk;
-                let sig_ref = &progress_signal;
-                let gpu_us_ref = &gpu_chunk_us;
-                let cpu_us_ref = &cpu_chunk_us;
-                let gpu_flag_ref = &gpu_active_flag;
-                s.spawn(move || {
-                    let _exit_guard = WorkerExitGuard(sig_ref);
-                    let mut tensor_in = vec![0.0_f32; 4 * plane];
-                    let mut out_buf = Vec::with_capacity(4 * plane);
-                    loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        // Tail-straggler guard: when GPU is active and >2× faster per chunk than
-                        // a single `intra=1` CPU thread, yield the final 1..2 chunks to GPU so
-                        // we never stall 10s on a CPU tail when GPU finishes them in ~2.4s.
-                        if gpu_flag_ref.load(Ordering::Relaxed) {
-                            let cur = next_ref.load(Ordering::Relaxed);
-                            let rem = active_ref.len().saturating_sub(cur);
-                            let g_us = gpu_us_ref.load(Ordering::Relaxed);
-                            let c_us = cpu_us_ref.load(Ordering::Relaxed);
-                            if rem > 0 && rem <= 2 && g_us > 0 && c_us > g_us.saturating_mul(2) {
-                                return;
-                            }
-                        }
-                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if slot >= active_ref.len() {
-                            return;
-                        }
-                        let c = active_ref[slot];
-                        let t_chunk = std::time::Instant::now();
-                        match process_single_chunk(c, &cpu, false, &mut tensor_in, &mut out_buf) {
-                            Ok((el, er)) => {
-                                cpu_us_ref.store(
-                                    t_chunk.elapsed().as_micros().max(1) as u64,
-                                    Ordering::Relaxed,
-                                );
-                                record_ref(c, el, er);
-                            }
-                            Err(e) => {
-                                if let Ok(mut eg) = err_ref.lock()
-                                    && eg.is_none()
-                                {
-                                    *eg = Some(e);
-                                }
-                                return;
-                            }
-                        }
-                    }
-                });
-            }
-
-            // Emit progress strictly on the caller thread (zero `Send` requirement on `F`).
-            let mut last_reported = 0usize;
-            loop {
-                let (done, rem) = {
-                    let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
-                    while g.0 == last_reported && g.1 > 0 {
-                        g = progress_signal.1.wait(g).unwrap_or_else(|e| e.into_inner());
-                    }
-                    *g
-                };
-                if done != last_reported {
-                    last_reported = done;
-                    on_progress((done as f32) / (total_active as f32));
+    let run_chunk_istft = |plan: MdxChunkPlan, out_spec: &[f32]| -> (Vec<f32>, Vec<f32>) {
+        let out_len = plan.left_xf + plan.copy_len + plan.right_xf;
+        if is_opt {
+            mdx_istft_stereo_tf_trimmed(model, out_spec, plan.dim_t, plan.left_xf, out_len)
+        } else {
+            match model {
+                MdxVocalModel::KimVocal2 => {
+                    let (el, er) = mdx_istft_stereo(out_spec, shared_fft7680(), shared_hann7680());
+                    let comp = model.compensate();
+                    let start = trim - plan.left_xf;
+                    let l: Vec<f32> = el[start..start + out_len]
+                        .iter()
+                        .map(|&v| v * comp)
+                        .collect();
+                    let r: Vec<f32> = er[start..start + out_len]
+                        .iter()
+                        .map(|&v| v * comp)
+                        .collect();
+                    (l, r)
                 }
-                if rem == 0 {
-                    break;
+                MdxVocalModel::UvrMdxNet1_9703 => {
+                    let plane = plan.dim_t * dim_f;
+                    let mut tf = vec![0.0_f32; 4 * plane];
+                    for ch in 0..4 {
+                        let src_p = &out_spec[ch * plane..(ch + 1) * plane];
+                        let dst_p = &mut tf[ch * plane..(ch + 1) * plane];
+                        for f in 0..dim_f {
+                            for t in 0..plan.dim_t {
+                                dst_p[t * dim_f + f] = src_p[f * plan.dim_t + t];
+                            }
+                        }
+                    }
+                    mdx_istft_stereo_tf_trimmed(model, &tf, plan.dim_t, plan.left_xf, out_len)
                 }
             }
-        });
+        }
+    };
 
+    let make_shape = |dim_t: usize| -> [i64; 4] {
+        if is_opt {
+            [1i64, 4, dim_t as i64, dim_f as i64]
+        } else {
+            [1i64, 4, dim_f as i64, dim_t as i64]
+        }
+    };
+
+    if total_active == 1 {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".to_owned());
         }
-        if let Ok(mut eg) = first_err.lock()
-            && let Some(err) = eg.take()
-        {
-            return Err(err);
+        let plan = active_plans[0];
+        let tensor_in = run_chunk_stft(plan);
+        let shape = make_shape(plan.dim_t);
+        let expected_len = 4 * plan.dim_t * dim_f;
+        let mut out_buf = Vec::with_capacity(expected_len);
+
+        let infer_ok = if let Some(ref gpu) = dml_sess {
+            match gpu.run_f32_single_into(c"input", &shape, &tensor_in, c"output", &mut out_buf) {
+                Ok(()) if out_buf.len() >= expected_len && tensor_is_sane_nonzero(&out_buf) => true,
+                _ => {
+                    DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if !infer_ok {
+            let cpu = match cpu_sess_opt {
+                Some(ref c) => Arc::clone(c),
+                None => get_cached_cpu_session(dll_path, &eff_model_path, cpu_intra)?,
+            };
+            cpu.run_f32_single_into(c"input", &shape, &tensor_in, c"output", &mut out_buf)?;
+            if out_buf.len() < expected_len {
+                return Err("MDX model returned truncated output tensor".to_owned());
+            }
         }
-        if let Ok(mut guard) = results.lock() {
-            for (c, est_l, est_r) in guard.drain(..) {
-                let dst_start = c * MDX_GEN_SIZE;
-                let copy_len = MDX_GEN_SIZE.min(total_len.saturating_sub(dst_start));
-                for i in 0..copy_len {
-                    vocal_l[dst_start + i] = est_l[MDX_TRIM + i] * MDX_COMPENSATE;
-                    vocal_r[dst_start + i] = est_r[MDX_TRIM + i] * MDX_COMPENSATE;
+
+        let (el, er) = run_chunk_istft(plan, &out_buf);
+        accumulate_mdx_chunk_with_seam_xfade(plan, &el, &er, &mut vocal_l, &mut vocal_r);
+        on_progress(1.0);
+    } else {
+        let cpu_sess = match cpu_sess_opt {
+            Some(c) => c,
+            None => get_cached_cpu_session(dll_path, &eff_model_path, cpu_intra)?,
+        };
+        let gpu_us_per_frame = AtomicU64::new(0);
+        let cpu_us_per_frame = AtomicU64::new(0);
+        let gpu_alive_global = AtomicBool::new(use_gpu);
+
+        // Process in memory-capped waves of 16 chunks (~80-128 MB peak RAM even on 2-hour movies)
+        // so STFT and ISTFT run 100% in parallel across all cores while GPU + CPU infer back-to-back!
+        const WAVE_CHUNKS: usize = 16;
+        for wave in active_plans.chunks(WAVE_CHUNKS) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
+            let wave_len = wave.len();
+
+            // Phase A: Parallel multi-core contiguous STFT for all chunks in this wave (~15 ms!).
+            let stft_inputs: Vec<Vec<f32>> = {
+                let mut slots: Vec<Mutex<Vec<f32>>> =
+                    (0..wave_len).map(|_| Mutex::new(Vec::new())).collect();
+                let next_stft = AtomicUsize::new(0);
+                let stft_workers = std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(2, 12))
+                    .unwrap_or(6)
+                    .min(wave_len);
+                std::thread::scope(|s| {
+                    let slots_ref = &slots;
+                    let next_ref = &next_stft;
+                    for _ in 0..stft_workers {
+                        s.spawn(move || loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= wave_len {
+                                return;
+                            }
+                            let t_in = run_chunk_stft(wave[idx]);
+                            if let Ok(mut g) = slots_ref[idx].lock() {
+                                *g = t_in;
+                            }
+                        });
+                    }
+                });
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".to_owned());
+                }
+                slots
+                    .drain(..)
+                    .map(|m| m.into_inner().unwrap_or_default())
+                    .collect()
+            };
+
+            // Phase B: Zero-stall back-to-back Hybrid DirectML GPU + Multi-Core CPU inference!
+            let next_idx = AtomicUsize::new(0);
+            let run_gpu = gpu_alive_global.load(Ordering::Relaxed) && dml_sess.is_some();
+            let total_workers = 1 + usize::from(run_gpu);
+            let progress_signal = (Mutex::new((0usize, total_workers)), Condvar::new());
+            let spec_outputs: Vec<Mutex<Vec<f32>>> =
+                (0..wave_len).map(|_| Mutex::new(Vec::new())).collect();
+            let first_err: Mutex<Option<String>> = Mutex::new(None);
+
+            struct WaveExitGuard<'a>(&'a (Mutex<(usize, usize)>, Condvar));
+            impl Drop for WaveExitGuard<'_> {
+                fn drop(&mut self) {
+                    let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+                    g.1 = g.1.saturating_sub(1);
+                    self.0.1.notify_one();
+                }
+            }
+
+            let record_spec = |slot: usize, buf: Vec<f32>| {
+                if let Ok(mut sg) = spec_outputs[slot].lock() {
+                    *sg = buf;
+                }
+                let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.0 += 1;
+                progress_signal.1.notify_one();
+            };
+
+            std::thread::scope(|s| {
+                if run_gpu && let Some(ref gpu_arc) = dml_sess {
+                    let gpu = Arc::clone(gpu_arc);
+                    let cpu_fb = Arc::clone(&cpu_sess);
+                    let inputs_ref = &stft_inputs;
+                    let next_ref = &next_idx;
+                    let err_ref = &first_err;
+                    let record_ref = &record_spec;
+                    let sig_ref = &progress_signal;
+                    let gpu_us_ref = &gpu_us_per_frame;
+                    let cpu_us_ref = &cpu_us_per_frame;
+                    let gpu_alive_ref = &gpu_alive_global;
+
+                    s.spawn(move || {
+                        let _exit_guard = WaveExitGuard(sig_ref);
+                        let mut gpu_alive = true;
+                        loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            // Adaptive straggler guard: if GPU is >1.7× slower per frame than CPU
+                            // and only 1 chunk remains, let the faster CPU finish cleanly.
+                            if gpu_alive {
+                                let cur = next_ref.load(Ordering::Relaxed);
+                                if wave_len.saturating_sub(cur) == 1 {
+                                    let g_f = gpu_us_ref.load(Ordering::Relaxed);
+                                    let c_f = cpu_us_ref.load(Ordering::Relaxed);
+                                    if g_f > 0 && c_f > 0 && g_f > (c_f * 17) / 10 {
+                                        return;
+                                    }
+                                }
+                            }
+                            let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if slot >= wave_len {
+                                return;
+                            }
+                            let plan = wave[slot];
+                            let shape = make_shape(plan.dim_t);
+                            let expected = 4 * plan.dim_t * dim_f;
+                            let mut out_buf = Vec::with_capacity(expected);
+                            let t_chunk = std::time::Instant::now();
+
+                            let step_res = if gpu_alive {
+                                match gpu.run_f32_single_into(
+                                    c"input",
+                                    &shape,
+                                    &inputs_ref[slot],
+                                    c"output",
+                                    &mut out_buf,
+                                ) {
+                                    Ok(())
+                                        if out_buf.len() >= expected
+                                            && tensor_is_sane_nonzero(&out_buf) =>
+                                    {
+                                        let us_pf = (t_chunk.elapsed().as_micros() as u64)
+                                            / (plan.dim_t.max(1) as u64);
+                                        gpu_us_ref.store(us_pf.max(1), Ordering::Relaxed);
+                                        Ok(())
+                                    }
+                                    _ => {
+                                        gpu_alive = false;
+                                        gpu_alive_ref.store(false, Ordering::Relaxed);
+                                        DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
+                                        cpu_fb.run_f32_single_into(
+                                            c"input",
+                                            &shape,
+                                            &inputs_ref[slot],
+                                            c"output",
+                                            &mut out_buf,
+                                        )
+                                    }
+                                }
+                            } else {
+                                cpu_fb.run_f32_single_into(
+                                    c"input",
+                                    &shape,
+                                    &inputs_ref[slot],
+                                    c"output",
+                                    &mut out_buf,
+                                )
+                            };
+
+                            match step_res {
+                                Ok(()) if out_buf.len() >= expected => record_ref(slot, out_buf),
+                                Ok(()) => {
+                                    if let Ok(mut eg) = err_ref.lock()
+                                        && eg.is_none()
+                                    {
+                                        *eg = Some("MDX GPU returned truncated tensor".to_owned());
+                                    }
+                                    return;
+                                }
+                                Err(e) => {
+                                    if let Ok(mut eg) = err_ref.lock()
+                                        && eg.is_none()
+                                    {
+                                        *eg = Some(e);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                }
+
+                // Multi-core CPU worker (`intra = logical - 1`) running concurrently with GPU!
+                {
+                    let cpu = Arc::clone(&cpu_sess);
+                    let inputs_ref = &stft_inputs;
+                    let next_ref = &next_idx;
+                    let err_ref = &first_err;
+                    let record_ref = &record_spec;
+                    let sig_ref = &progress_signal;
+                    let gpu_us_ref = &gpu_us_per_frame;
+                    let cpu_us_ref = &cpu_us_per_frame;
+                    let gpu_alive_ref = &gpu_alive_global;
+
+                    s.spawn(move || {
+                        let _exit_guard = WaveExitGuard(sig_ref);
+                        loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if gpu_alive_ref.load(Ordering::Relaxed) {
+                                let cur = next_ref.load(Ordering::Relaxed);
+                                if wave_len.saturating_sub(cur) == 1 {
+                                    let g_f = gpu_us_ref.load(Ordering::Relaxed);
+                                    let c_f = cpu_us_ref.load(Ordering::Relaxed);
+                                    if g_f > 0 && c_f > 0 && c_f > (g_f * 17) / 10 {
+                                        return;
+                                    }
+                                }
+                            }
+                            let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if slot >= wave_len {
+                                return;
+                            }
+                            let plan = wave[slot];
+                            let shape = make_shape(plan.dim_t);
+                            let expected = 4 * plan.dim_t * dim_f;
+                            let mut out_buf = Vec::with_capacity(expected);
+                            let t_chunk = std::time::Instant::now();
+                            match cpu.run_f32_single_into(
+                                c"input",
+                                &shape,
+                                &inputs_ref[slot],
+                                c"output",
+                                &mut out_buf,
+                            ) {
+                                Ok(()) if out_buf.len() >= expected => {
+                                    let us_pf = (t_chunk.elapsed().as_micros() as u64)
+                                        / (plan.dim_t.max(1) as u64);
+                                    cpu_us_ref.store(us_pf.max(1), Ordering::Relaxed);
+                                    record_ref(slot, out_buf);
+                                }
+                                Ok(()) => {
+                                    if let Ok(mut eg) = err_ref.lock()
+                                        && eg.is_none()
+                                    {
+                                        *eg = Some("MDX CPU returned truncated tensor".to_owned());
+                                    }
+                                    return;
+                                }
+                                Err(e) => {
+                                    if let Ok(mut eg) = err_ref.lock()
+                                        && eg.is_none()
+                                    {
+                                        *eg = Some(e);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                }
+
+                let mut last_reported = 0usize;
+                loop {
+                    let (done, rem) = {
+                        let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                        while g.0 == last_reported && g.1 > 0 {
+                            g = progress_signal.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                        *g
+                    };
+                    if done != last_reported {
+                        last_reported = done;
+                        on_progress(((global_done + done) as f32) / (total_active as f32));
+                    }
+                    if rem == 0 {
+                        break;
+                    }
+                }
+            });
+
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
+            if let Ok(mut eg) = first_err.lock()
+                && let Some(err) = eg.take()
+            {
+                return Err(err);
+            }
+            global_done += wave_len;
+
+            // Phase C: Parallel multi-core COLA-LUT ISTFT across all chunks in this wave (~15 ms!).
+            let specs_ready: Vec<Vec<f32>> = spec_outputs
+                .into_iter()
+                .map(|m| m.into_inner().unwrap_or_default())
+                .collect();
+            let istft_results: Mutex<Vec<(usize, Vec<f32>, Vec<f32>)>> =
+                Mutex::new(Vec::with_capacity(wave_len));
+            let next_istft = AtomicUsize::new(0);
+            let istft_workers = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 12))
+                .unwrap_or(6)
+                .min(wave_len);
+            std::thread::scope(|s| {
+                let specs_ref = &specs_ready;
+                let res_ref = &istft_results;
+                let next_ref = &next_istft;
+                for _ in 0..istft_workers {
+                    s.spawn(move || loop {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= wave_len {
+                            return;
+                        }
+                        let (el, er) = run_chunk_istft(wave[idx], &specs_ref[idx]);
+                        if let Ok(mut g) = res_ref.lock() {
+                            g.push((idx, el, er));
+                        }
+                    });
+                }
+            });
+            if let Ok(mut guard) = istft_results.into_inner() {
+                for (idx, el, er) in guard.drain(..) {
+                    accumulate_mdx_chunk_with_seam_xfade(
+                        wave[idx],
+                        &el,
+                        &er,
+                        &mut vocal_l,
+                        &mut vocal_r,
+                    );
                 }
             }
         }
@@ -2708,6 +3726,28 @@ where
         bg_r.push(orig_r[i] - vocal_r[i]);
     }
     Ok((vocal_l, vocal_r, bg_l, bg_r))
+}
+
+fn separate_vocals_kim_vocal_2_stereo<F>(
+    dll_path: &Path,
+    model_path: &Path,
+    orig_l: &[f32],
+    orig_r: &[f32],
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), String>
+where
+    F: FnMut(f32),
+{
+    separate_vocals_mdx_extreme(
+        dll_path,
+        model_path,
+        MdxVocalModel::KimVocal2,
+        orig_l,
+        orig_r,
+        cancel,
+        on_progress,
+    )
 }
 
 /// Multi-Core CPU `44.1 kHz` stereo neural DeReverb (`Reverb_HQ_By_FoxJoy.onnx`,
@@ -4120,11 +5160,12 @@ where
     Ok(())
 }
 
-/// Runs a single-pass Hybrid GPU/CPU UVR MDX-Net `Kim_Vocal_2.onnx` stereo vocal separation
-/// matching CapCut 10.0/10.1 `Audio > Basic > Isolate voice`, writing BOTH 48 kHz stereo PCM WAV
-/// stems in parallel in pure Rust (zero post-neural FFmpeg subprocesses).
+/// Runs an extreme single-pass Hybrid GPU/CPU UVR MDX-Net (`UVR_MDXNET_1_9703.onnx` primary,
+/// `Kim_Vocal_2.onnx` offline fallback) stereo vocal separation matching CapCut `Audio > Basic >
+/// Isolate voice`, writing BOTH 48 kHz stereo PCM WAV stems in parallel AND returning both exact
+/// 2,100 Hz waveform peak vectors directly from memory (zero disk re-read, zero FFmpeg post-pass).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_neural_isolate_voice_stems_with_progress<F>(
+pub(crate) fn render_neural_isolate_voice_stems_and_peaks_with_progress<F>(
     source_path: &Path,
     trim_in_secs: f64,
     duration_secs: f64,
@@ -4132,7 +5173,7 @@ pub(crate) fn render_neural_isolate_voice_stems_with_progress<F>(
     remove_wav: &Path,
     cancel: &AtomicBool,
     mut on_progress: F,
-) -> Result<(), String>
+) -> Result<(Vec<f32>, Vec<f32>), String>
 where
     F: FnMut(f32),
 {
@@ -4140,7 +5181,12 @@ where
         && std::fs::metadata(remove_wav).is_ok_and(|m| m.is_file() && m.len() > 44);
     if stems_ready {
         on_progress(99.5);
-        return Ok(());
+        let (kp, rp) = std::thread::scope(|s| {
+            let hk = s.spawn(|| audio::extract_audio_waveform_peaks(keep_wav));
+            let hr = s.spawn(|| audio::extract_audio_waveform_peaks(remove_wav));
+            (hk.join().unwrap_or_default(), hr.join().unwrap_or_default())
+        });
+        return Ok((kp, rp));
     }
     if let Some(parent) = keep_wav.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -4149,14 +5195,41 @@ where
         let _ = std::fs::create_dir_all(parent);
     }
     on_progress(0.5);
-    let (dll, kim_model) =
-        ensure_kim_vocal_2_model_ready(cancel, |p| on_progress(0.5 + p * 0.08))?;
+    let (dll, model_path, model_kind) =
+        ensure_isolate_voice_model_ready(cancel, |p| on_progress(0.5 + p * 0.08))?;
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_owned());
     }
     on_progress(10.0);
-    let (orig_l, orig_r) =
-        decode_audio_f32_stereo(source_path, trim_in_secs, duration_secs, MDX_SR)?;
+    // Overlap FFmpeg stereo decode with cold DirectML GPU + CPU ORT session initialization so
+    // the very first Isolate voice click pays zero serial decode+session penalty!
+    let (eff_path, _) = ensure_optimized_mdx_model(&model_path, model_kind.dim_f());
+    let expect_gpu = !DML_RUNTIME_FAILED.load(Ordering::Relaxed)
+        && OrtGenericSession::has_dml_support(&dll);
+    let need_cpu = !expect_gpu || duration_secs <= 0.0 || duration_secs > 5.5;
+    let cpu_intra = if expect_gpu {
+        hybrid_cpu_intra_threads()
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 12) as i32)
+            .unwrap_or(6)
+    };
+    let decode_res = std::thread::scope(|s| {
+        let h_dec =
+            s.spawn(|| decode_audio_f32_stereo(source_path, trim_in_secs, duration_secs, MDX_SR));
+        let h_gpu = expect_gpu.then(|| s.spawn(|| get_cached_dml_session(&dll, &eff_path)));
+        let h_cpu = need_cpu.then(|| s.spawn(|| get_cached_cpu_session(&dll, &eff_path, cpu_intra)));
+        if let Some(h) = h_gpu {
+            let _ = h.join();
+        }
+        if let Some(h) = h_cpu {
+            let _ = h.join();
+        }
+        h_dec
+            .join()
+            .unwrap_or_else(|_| Err("audio decode thread panicked".to_owned()))
+    });
+    let (orig_l, orig_r) = decode_res?;
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_owned());
     }
@@ -4165,46 +5238,93 @@ where
     }
     on_progress(14.0);
 
-    let (mut vocal_l, mut vocal_r, mut bg_l, mut bg_r) = separate_vocals_kim_vocal_2_stereo(
+    let (mut vocal_l, mut vocal_r, mut bg_l, mut bg_r) = separate_vocals_mdx_extreme(
         &dll,
-        &kim_model,
+        &model_path,
+        model_kind,
         &orig_l,
         &orig_r,
         cancel,
-        |frac| on_progress(14.0 + frac * 76.0),
+        |frac| on_progress(14.0 + frac * 78.0),
     )?;
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_owned());
     }
 
-    for s in vocal_l.iter_mut().chain(vocal_r.iter_mut()) {
-        *s = soft_limit_sample(*s);
-    }
-    for s in bg_l.iter_mut().chain(bg_r.iter_mut()) {
-        *s = soft_limit_sample(*s);
-    }
+    on_progress(93.0);
+    // Fused parallel soft-limit + 44.1 -> 48 kHz polyphase resample across 4 channels (no nested
+    // oversubscription), followed by parallel WAV write + direct in-memory 2,100 Hz waveform peaks.
+    let bank = BANK_44K_TO_48K.get_or_init(|| PolyphaseBank::build(MDX_SR, OUT_SR, 160));
+    let out_len = ((vocal_l.len() as f64) * f64::from(OUT_SR) / f64::from(MDX_SR))
+        .round()
+        .max(1.0) as usize;
+    let ratio = f64::from(MDX_SR) / f64::from(OUT_SR);
 
-    on_progress(92.0);
+    let proc_ch = |ch: &mut [f32]| -> Vec<f32> {
+        for v in ch.iter_mut() {
+            *v = soft_limit_sample(*v);
+        }
+        let mut out = vec![0.0_f32; out_len];
+        resample_range_polyphase(ch, bank, ratio, 0, &mut out);
+        out
+    };
+    let (vl48, vr48, bl48, br48) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| proc_ch(&mut vocal_l));
+        let h2 = s.spawn(|| proc_ch(&mut vocal_r));
+        let h3 = s.spawn(|| proc_ch(&mut bg_l));
+        let h4 = s.spawn(|| proc_ch(&mut bg_r));
+        (
+            h1.join().unwrap_or_default(),
+            h2.join().unwrap_or_default(),
+            h3.join().unwrap_or_default(),
+            h4.join().unwrap_or_default(),
+        )
+    });
+
     let (keep_res, rem_res) = std::thread::scope(|s| {
-        let hk = s.spawn(|| -> Result<(), String> {
-            let vl48 = resample_mono(&vocal_l, MDX_SR, OUT_SR, None);
-            let vr48 = resample_mono(&vocal_r, MDX_SR, OUT_SR, None);
-            write_pcm16_wav_stereo(keep_wav, OUT_SR, &vl48, &vr48)
+        let hk = s.spawn(|| -> Result<Vec<f32>, String> {
+            write_pcm16_wav_stereo(keep_wav, OUT_SR, &vl48, &vr48)?;
+            Ok(audio::extract_stereo_f32_waveform_peaks(&vl48, &vr48, OUT_SR))
         });
-        let hr = s.spawn(|| -> Result<(), String> {
-            let bl48 = resample_mono(&bg_l, MDX_SR, OUT_SR, None);
-            let br48 = resample_mono(&bg_r, MDX_SR, OUT_SR, None);
-            write_pcm16_wav_stereo(remove_wav, OUT_SR, &bl48, &br48)
+        let hr = s.spawn(|| -> Result<Vec<f32>, String> {
+            write_pcm16_wav_stereo(remove_wav, OUT_SR, &bl48, &br48)?;
+            Ok(audio::extract_stereo_f32_waveform_peaks(&bl48, &br48, OUT_SR))
         });
         (
             hk.join().unwrap_or_else(|_| Err("keep stem thread panicked".to_owned())),
             hr.join().unwrap_or_else(|_| Err("remove stem thread panicked".to_owned())),
         )
     });
-    keep_res?;
-    rem_res?;
+    let keep_peaks = keep_res?;
+    let remove_peaks = rem_res?;
     on_progress(99.5);
-    Ok(())
+    Ok((keep_peaks, remove_peaks))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn render_neural_isolate_voice_stems_with_progress<F>(
+    source_path: &Path,
+    trim_in_secs: f64,
+    duration_secs: f64,
+    keep_wav: &Path,
+    remove_wav: &Path,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(f32),
+{
+    render_neural_isolate_voice_stems_and_peaks_with_progress(
+        source_path,
+        trim_in_secs,
+        duration_secs,
+        keep_wav,
+        remove_wav,
+        cancel,
+        on_progress,
+    )
+    .map(|_| ())
 }
 
 /// Runs the full CapCut 10.0/10.1-matched 2-stem neural Enhance voice pipeline:
@@ -4761,5 +5881,307 @@ mod tests {
             err_l < 1e-4 && err_r < 1e-4,
             "6144 stereo STFT->ISTFT error: L={err_l} R={err_r}"
         );
+    }
+
+    #[test]
+    fn extreme_mdx_contiguous_tf_stft_istft_chunk_planner_and_onnx_optimizer() {
+        // 1. Contiguous `[4, dim_t, dim_f]` STFT -> COLA-LUT trimmed ISTFT exact roundtrip for
+        //    both `UVR_MDXNET_1_9703` (`6144/2048`) and `Kim_Vocal_2` (`7680/3072`) across
+        //    dynamic `dim_t` tiers (`64`, `96`, `160`, `256`).
+        for &(model, dim_t) in &[
+            (MdxVocalModel::UvrMdxNet1_9703, 64usize),
+            (MdxVocalModel::UvrMdxNet1_9703, 96usize),
+            (MdxVocalModel::UvrMdxNet1_9703, 256usize),
+            (MdxVocalModel::KimVocal2, 64usize),
+            (MdxVocalModel::KimVocal2, 160usize),
+        ] {
+            let trim = model.trim();
+            let chunk_size = MDX_HOP * (dim_t - 1);
+            let copy_len = chunk_size - 2 * trim;
+            let sig_l: Vec<f32> = (0..chunk_size)
+                .map(|i| {
+                    let t = (i as f64) / f64::from(MDX_SR);
+                    (0.45 * (2.0 * PI * 360.0 * t).sin() + 0.25 * (2.0 * PI * 2200.0 * t).cos())
+                        as f32
+                })
+                .collect();
+            let sig_r: Vec<f32> = (0..chunk_size)
+                .map(|i| {
+                    let t = (i as f64) / f64::from(MDX_SR);
+                    (0.40 * (2.0 * PI * 540.0 * t).cos() + 0.20 * (2.0 * PI * 3700.0 * t).sin())
+                        as f32
+                })
+                .collect();
+            let mut tensor = vec![0.0_f32; 4 * dim_t * model.dim_f()];
+            mdx_stft_stereo_tf(model, &sig_l, &sig_r, dim_t, &mut tensor);
+            let (rec_l, rec_r) = mdx_istft_stereo_tf_trimmed(model, &tensor, dim_t, 0, copy_len);
+            assert_eq!(rec_l.len(), copy_len);
+            assert_eq!(rec_r.len(), copy_len);
+            let inv_comp = 1.0 / model.compensate();
+            let err_l = (0..copy_len)
+                .map(|k| (rec_l[k] * inv_comp - sig_l[trim + k]).abs())
+                .fold(0.0_f32, f32::max);
+            let err_r = (0..copy_len)
+                .map(|k| (rec_r[k] * inv_comp - sig_r[trim + k]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                err_l < 1e-4 && err_r < 1e-4,
+                "Contiguous TF STFT->ISTFT roundtrip failed for {model:?} T={dim_t}: L={err_l} R={err_r}"
+            );
+        }
+
+        // Verify symmetric C1 seam crossfade sums bit-exact to 1.0 across adjacent chunks.
+        let (xf_plans, _) = plan_mdx_chunks(600_000, 3072, 256, true);
+        assert!(xf_plans.len() >= 3);
+        let mut stitch_l = vec![0.0_f32; 600_000];
+        let mut stitch_r = vec![0.0_f32; 600_000];
+        for &p in &xf_plans {
+            let len = p.left_xf + p.copy_len + p.right_xf;
+            let ones = vec![1.0_f32; len];
+            accumulate_mdx_chunk_with_seam_xfade(p, &ones, &ones, &mut stitch_l, &mut stitch_r);
+        }
+        let max_seam_err = stitch_l
+            .iter()
+            .zip(stitch_r.iter())
+            .map(|(l, r)| (l - 1.0).abs().max((r - 1.0).abs()))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_seam_err < 1e-6,
+            "C1 seam crossfade unity partition failed, max_err={max_seam_err}"
+        );
+
+        // 2. Dynamic chunk planner covers arbitrary lengths seamlessly with tight tail `dim_t`.
+        for &(total_len, trim, max_t, expected_last_t) in &[
+            (22_050usize, 3072usize, 256usize, 64usize),       // 0.5 s -> single tight T=64 chunk
+            (132_300usize, 3072usize, 256usize, 160usize),     // 3.0 s -> single tight T=160 chunk
+            (2_365_304usize, 3072usize, 256usize, 96usize),    // 53.635 s -> 9xT256 + 1xT96 tail
+            (2_365_304usize, 3840usize, 160usize, 64usize),    // Kim_Vocal_2 VRAM-safe 15xT160 + 1xT64 tail
+        ] {
+            let (plans, padded_len) = plan_mdx_chunks(total_len, trim, max_t, true);
+            assert!(!plans.is_empty());
+            let mut cursor = 0usize;
+            for p in &plans {
+                assert_eq!(p.dst_start, cursor);
+                assert!(p.dst_start + p.chunk_size <= padded_len);
+                cursor += p.copy_len;
+            }
+            assert_eq!(cursor, total_len);
+            assert_eq!(plans.last().unwrap().dim_t, expected_last_t);
+        }
+
+        // 3. Pure-Rust ONNX protobuf optimizer commutes both Transposes and unlocks dynamic `dim_t`.
+        let encode_node = |op: &str, ins: &[&str], outs: &[&str]| -> Vec<u8> {
+            let mut body = Vec::new();
+            for i in ins {
+                pb_write_bytes_field(&mut body, 1, i.as_bytes());
+            }
+            for o in outs {
+                pb_write_bytes_field(&mut body, 2, o.as_bytes());
+            }
+            pb_write_bytes_field(&mut body, 4, op.as_bytes());
+            let mut field = Vec::new();
+            pb_write_bytes_field(&mut field, 1, &body);
+            field
+        };
+        let mut graph = Vec::new();
+        graph.extend_from_slice(&encode_node("Conv", &["input", "w0", "b0"], &["t0"]));
+        graph.extend_from_slice(&encode_node("Relu", &["t0"], &["t1"]));
+        graph.extend_from_slice(&encode_node("Transpose", &["t1"], &["t2"]));
+        for mid in 0..5usize {
+            let a = format!("t{}", 2 + mid);
+            let b = format!("t{}", 3 + mid);
+            graph.extend_from_slice(&encode_node("Conv", &[a.as_str()], &[b.as_str()]));
+        }
+        graph.extend_from_slice(&encode_node("Transpose", &["t7"], &["t8"]));
+        graph.extend_from_slice(&encode_node("Conv", &["t8", "wf", "bf"], &["output"]));
+        let vi_in = pb_make_value_info_4d_dyn("input", 2048);
+        let vi_out = pb_make_value_info_4d_dyn("output", 2048);
+        pb_write_bytes_field(&mut graph, 11, &vi_in);
+        pb_write_bytes_field(&mut graph, 12, &vi_out);
+        let mut model_proto = Vec::new();
+        pb_write_varint_field(&mut model_proto, 1, 7);
+        pb_write_bytes_field(&mut model_proto, 7, &graph);
+
+        let opt = optimize_mdx_onnx_remove_transposes_and_dynamic_t(&model_proto, 2048)
+            .expect("valid MDX protobuf must optimize cleanly");
+        let opt_str = String::from_utf8_lossy(&opt);
+        assert!(!opt_str.contains("Transpose"), "both Transpose nodes must be removed");
+        assert!(opt_str.contains("dim_t"), "dynamic dim_t symbol must be written");
+        // Re-running on already-optimized protobuf (no Transpose at idx 2) returns None safely.
+        assert!(optimize_mdx_onnx_remove_transposes_and_dynamic_t(&opt, 2048).is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_extreme_isolate_voice_53s_clip() {
+        let clip = PathBuf::from(
+            r"C:\Users\agung\.gemini\antigravity\brain\a9adde01-044e-44e7-80e4-3d6789d3c7cb\.user_uploaded\media_1798516207083_fa11290b.mp4",
+        );
+        if !clip.is_file() {
+            return;
+        }
+        let out_dir = PathBuf::from(
+            r"C:\Users\agung\.gemini\antigravity\brain\a9adde01-044e-44e7-80e4-3d6789d3c7cb\scratch\isolate_extreme_bench",
+        );
+        let _ = std::fs::create_dir_all(&out_dir);
+        let keep_wav = out_dir.join("keep_vocal.wav");
+        let rem_wav = out_dir.join("remove_vocal.wav");
+        for p in [&keep_wav, &rem_wav] {
+            let _ = std::fs::remove_file(p);
+        }
+
+        let cancel = AtomicBool::new(false);
+
+        // 1. Cold end-to-end Isolate voice (decode + session open + separate + 48k resample + WAV + peaks).
+        let t0 = std::time::Instant::now();
+        let (kp_cold, rp_cold) = render_neural_isolate_voice_stems_and_peaks_with_progress(
+            &clip,
+            0.0,
+            53.635,
+            &keep_wav,
+            &rem_wav,
+            &cancel,
+            |p| {
+                eprintln!(
+                    "[isolate 53.6s cold] {p:.1}% ({:.3}s)",
+                    t0.elapsed().as_secs_f32()
+                )
+            },
+        )
+        .expect("Isolate voice cold render must succeed");
+        let dt_cold = t0.elapsed().as_secs_f32();
+        eprintln!(
+            "[isolate 53.6s] TOTAL COLD: {dt_cold:.3}s (keep_peaks={}, remove_peaks={})",
+            kp_cold.len(),
+            rp_cold.len()
+        );
+
+        // 2. Warm end-to-end Isolate voice (sessions already cached, delete WAVs to run full pipeline).
+        for p in [&keep_wav, &rem_wav] {
+            let _ = std::fs::remove_file(p);
+        }
+        let t_warm = std::time::Instant::now();
+        let (kp_warm, rp_warm) = render_neural_isolate_voice_stems_and_peaks_with_progress(
+            &clip,
+            0.0,
+            53.635,
+            &keep_wav,
+            &rem_wav,
+            &cancel,
+            |p| {
+                eprintln!(
+                    "[isolate 53.6s warm] {p:.1}% ({:.3}s)",
+                    t_warm.elapsed().as_secs_f32()
+                )
+            },
+        )
+        .expect("Isolate voice warm render must succeed");
+        let dt_warm = t_warm.elapsed().as_secs_f32();
+        eprintln!(
+            "[isolate 53.6s] TOTAL WARM: {dt_warm:.3}s ({:.1}x realtime, keep_peaks={}, remove_peaks={})",
+            53.635 / dt_warm.max(0.001),
+            kp_warm.len(),
+            rp_warm.len()
+        );
+
+        // 3. Cached WAV hit (instant parallel waveform load).
+        let t_cache = std::time::Instant::now();
+        let (kp_c, rp_c) = render_neural_isolate_voice_stems_and_peaks_with_progress(
+            &clip,
+            0.0,
+            53.635,
+            &keep_wav,
+            &rem_wav,
+            &cancel,
+            |_| {},
+        )
+        .expect("Isolate voice cached hit must succeed");
+        eprintln!(
+            "[isolate 53.6s] CACHED HIT: {:.1}ms (keep={}, rem={})",
+            t_cache.elapsed().as_secs_f32() * 1000.0,
+            kp_c.len(),
+            rp_c.len()
+        );
+
+        // 4. Quality & Speed comparison: `UVR_MDXNET_1_9703` vs `Kim_Vocal_2` on exact same 44.1k audio.
+        let (dll, uvr_path, _) = ensure_isolate_voice_model_ready(&cancel, |_| {}).unwrap();
+        let kim_path = kim_vocal_2_model_path();
+        if kim_path.is_file() {
+            let (orig_l, orig_r) = decode_audio_f32_stereo(&clip, 0.0, 53.635, MDX_SR).unwrap();
+            let t_uvr = std::time::Instant::now();
+            let (uv_l, uv_r, ub_l, ub_r) = separate_vocals_mdx_extreme(
+                &dll,
+                &uvr_path,
+                MdxVocalModel::UvrMdxNet1_9703,
+                &orig_l,
+                &orig_r,
+                &cancel,
+                |_| {},
+            )
+            .unwrap();
+            let dt_uvr = t_uvr.elapsed().as_secs_f32();
+
+            let t_kim = std::time::Instant::now();
+            let (kv_l, kv_r, kb_l, kb_r) = separate_vocals_mdx_extreme(
+                &dll,
+                &kim_path,
+                MdxVocalModel::KimVocal2,
+                &orig_l,
+                &orig_r,
+                &cancel,
+                |_| {},
+            )
+            .unwrap();
+            let dt_kim = t_kim.elapsed().as_secs_f32();
+
+            let corr = |a: &[f32], b: &[f32]| -> f64 {
+                let mut dot = 0.0_f64;
+                let mut na = 0.0_f64;
+                let mut nb = 0.0_f64;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    let xd = f64::from(x);
+                    let yd = f64::from(y);
+                    dot += xd * yd;
+                    na += xd * xd;
+                    nb += yd * yd;
+                }
+                dot / (na.sqrt() * nb.sqrt() + 1e-12)
+            };
+            let rms_db = |a: &[f32]| -> f64 {
+                let sum: f64 = a.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+                20.0 * ((sum / (a.len().max(1) as f64)).sqrt() + 1e-12).log10()
+            };
+            let seam_max_jump = |a: &[f32], step: usize| -> f32 {
+                let mut mx = 0.0_f32;
+                let mut pos = step;
+                while pos < a.len() {
+                    mx = mx.max((a[pos] - a[pos - 1]).abs());
+                    pos += step;
+                }
+                mx
+            };
+            eprintln!(
+                "[quality] UVR_MDXNET_1_9703 sep={dt_uvr:.3}s vs Kim_Vocal_2_accel sep={dt_kim:.3}s"
+            );
+            eprintln!(
+                "[quality] Vocal corr L={:.4} R={:.4} | BG corr L={:.4} R={:.4}",
+                corr(&uv_l, &kv_l),
+                corr(&uv_r, &kv_r),
+                corr(&ub_l, &kb_l),
+                corr(&ub_r, &kb_r)
+            );
+            eprintln!(
+                "[quality] Vocal RMS dB: UVR={:.2} dB vs Kim={:.2} dB | BG RMS dB: UVR={:.2} dB vs Kim={:.2} dB",
+                rms_db(&uv_l),
+                rms_db(&kv_l),
+                rms_db(&ub_l),
+                rms_db(&kb_l)
+            );
+            eprintln!(
+                "[quality] Max chunk-seam jump: UVR={:.5} vs Kim={:.5}",
+                seam_max_jump(&uv_l, 254_976),
+                seam_max_jump(&kv_l, 155_136)
+            );
+        }
     }
 }
