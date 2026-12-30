@@ -10,13 +10,13 @@ Dokumen ini memetakan seluruh crate aktif maupun terencana di repositori AlurStu
 
 ### Crate Aktif (`members` di `Cargo.toml`)
 
-| Crate | Status | Tanggung Jawab |
-|---|---|---|
-| `crates/capcut-core` | `active` | Fondasi domain murni (`0` internal deps): identitas aplikasi, token warna/tema (`LVColor`), metrik tata letak, navigasi, dan DTO proyek/media bebas-UI. |
-| `crates/timeline` | `active` | Model timeline non-destruktif bebas-UI: multi-track, clip, linkage, evaluator (`TimelineEvaluator`), operasi edit undo/redo (`EditCommand`), dan `EditorWorkspaceState`. |
-| `crates/media` | `active` | Engine media bebas-UI: `RgbaFrame`, `RepaintNotifier`, trait `MediaProbe`/`VideoDecoder`/`FrameCache`, parser header MP4 murni, decode FFmpeg, scrub frame cache, seek worker, dan video slot. |
-| `crates/audio` | `active` | Engine audio bebas-UI: trait `AudioEngine`/`AudioSink`/`AudioEffect`, lookahead master limiter DSP, VU metering `dBToRatio`, waveform peak folder 2100 Hz, mixer stereo multi-track, dan playback/scrub audio. |
-| `crates/capcut-app` | `active` | Shell aplikasi desktop native (`alurstudio`), rendering UI (`egui`/`eframe`) modular (`editor/*`), adaptor GUI untuk `media`/`audio`, integrasi jendela OS, dan komposisi workspace. |
+| Crate | Status | Dependensi Internal | Tanggung Jawab |
+|---|---|---|---|
+| `crates/capcut-core` | `active` | *(tidak ada — 0 deps)* | Fondasi domain murni: identitas aplikasi (`AlurStudio`), token warna/tema (`LVColor`), metrik tata letak, navigasi, katalog *Voice filters* & *Voice characters*, serta DTO proyek/media/speed/transform bebas-UI. |
+| `crates/timeline` | `active` | `capcut-core` | Model timeline non-destruktif bebas-UI: multi-track, clip, linkage, marker, evaluator (`TimelineEvaluator`), operasi edit undo/redo (`EditCommand`), `EditorWorkspaceState`, `project_store`, katalog fitur, serta modul domain (`auto_adjust`, `auto_removal`, `custom_removal`, `enhance_quality`, `stabilize`, `scene_detect`, `screen_record`). |
+| `crates/media` | `active` | `capcut-core` | Engine media bebas-UI: `RgbaFrame`, `RepaintNotifier`, `ChildHandle`, trait `MediaProbe`/`VideoDecoder`/`FrameCache`, parser header murni (MP4/MOV, WAV, PNG/JPEG/BMP/WebP), decode FFmpeg & thumbnail, scrub frame cache, seek worker, dan video slot (termasuk *reverse playback windows*). |
+| `crates/audio` | `active` | `capcut-core`, `media` | Engine audio bebas-UI: trait `AudioEngine`/`AudioSink`/`AudioEffect`, lookahead master limiter DSP & *scrub grain shaper*, VU metering `dBToRatio`, waveform peak folder 2100 Hz, mixer stereo multi-track (`Fill channel`), filter reader FFmpeg, dan playback/scrub audio. |
+| `crates/capcut-app` | `active` | `capcut-core`, `timeline`, `media`, `audio` | Shell aplikasi desktop native (`alurstudio`), rendering UI (`egui`/`eframe`) modular (`editor/*`), adaptor GUI untuk `media`/`audio`, integrasi jendela OS, dan komposisi workspace. |
 
 ### Crate Terencana (Kerangka `README.md` saja, belum masuk `Cargo.toml`)
 
@@ -66,14 +66,16 @@ Dependensi wajib mengalir **dari lapisan atas ke lapisan bawah** (`app / cli -> 
 
 1. **`capcut-core` adalah akar (zero internal dependencies)**:
    - Tidak boleh bergantung pada `capcut-app`, `cli`, crate UI (`egui`/`eframe`), atau crate fitur mana pun.
-2. **`plugin-api` hanya bergantung pada `capcut-core`**:
-   - Menyediakan trait dan tipe DTO stabil yang dapat diimplementasikan baik oleh crate bawaan (`effects`, `media`, `export`) maupun plugin eksternal.
-3. **Crate fitur/engine hanya bergantung ke bawah atau pada trait saudara**:
+2. **Grafik dependensi aktual (5 crate aktif di `Cargo.toml` saat ini)**:
    - `timeline` → `capcut-core`
    - `media` → `capcut-core`
+   - `audio` → `capcut-core`, `media`
+   - `capcut-app` → `capcut-core`, `timeline`, `media`, `audio`
+3. **Target batas dependensi saat crate `planned` (Tingkat 5) diaktifkan**:
+   - `plugin-api` → `capcut-core` (trait dan tipe DTO stabil untuk crate bawaan maupun plugin eksternal)
    - `text` → `capcut-core`
    - `effects` → `capcut-core`, `plugin-api`
-   - `audio` → `capcut-core`, `timeline`, `media` (via trait decoder)
+   - `audio` → `capcut-core`, `media` (opsional `timeline` bila integrasi evaluasi audio dipindahkan)
    - `render` → `capcut-core`, `timeline`, `media`, `effects`, `text` (via trait)
    - `project` → `capcut-core`, `timeline`
    - `export` → `capcut-core`, `timeline`, `render`, `audio`, `media` (via trait)
@@ -101,4 +103,4 @@ Untuk menjaga fleksibilitas pergantian backend (FFmpeg, `wgpu`, codec native OS,
 ## 4. Transisi Menuju Tingkat 4 & 5
 
 - Penamaan crate aktif (`capcut-core`, `capcut-app`) dipertahankan selama fase kerangka ini; migrasi penamaan ke prefix `alur-` akan dijalankan sebagai tugas terpisah.
-- Setiap crate `planned` baru boleh ditambahkan ke `members` di `Cargo.toml` setelah memenuhi kriteria pemicu di [AGENTS.md](../../AGENTS.md) dan disertai unit test yang lolos.
+- Setiap crate `planned` baru hanya boleh ditambahkan ke `members` di `Cargo.toml` setelah implementasi nyatanya dimulai (bukan kerangka kosong), memenuhi pemicu pemecahan crate (ukuran/kompleksitas modul, kebutuhan pakai ulang lintas binary, isolasi dependensi berat/native, kematangan kontrak trait, stabilitas API plugin, atau waktu kompilasi inkremental — selaras panduan lokal `AGENTS.md` yang tidak dilacak di git), serta lolos `cargo check` dan unit test dengan 0 warning.
