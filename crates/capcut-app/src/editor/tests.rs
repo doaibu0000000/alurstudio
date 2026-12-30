@@ -148,7 +148,7 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(none_list.len(), 8);
     assert_eq!(video_list.len(), 17);
     assert_eq!(photo_list.len(), 15);
-    assert_eq!(audio_list.len(), 12);
+    assert_eq!(audio_list.len(), 14);
     assert_eq!(video_list[7], I::Crop);
     assert_eq!(video_list[8], I::MoreActions);
     assert_eq!(video_list[9], I::Separator);
@@ -158,8 +158,13 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(photo_list[8], I::Mirror);
     assert_eq!(photo_list[9], I::Rotate);
     assert_eq!(photo_list[12], I::EnhanceQuality);
-    assert_eq!(audio_list[7], I::AutoMarkBeats);
-    assert_eq!(audio_list[11], I::VocalIsolation);
+    assert_eq!(audio_list[7], I::Separator);
+    assert_eq!(audio_list[8], I::Transcript);
+    assert_eq!(audio_list[9], I::AutoMarkBeats);
+    assert_eq!(audio_list[10], I::NormalizeLoudness);
+    assert_eq!(audio_list[11], I::EnhanceVoice);
+    assert_eq!(audio_list[12], I::ReduceNoise);
+    assert_eq!(audio_list[13], I::VocalIsolation);
 
     // At BOTH compact Vertical (`848px`, `780px`), slider threshold (`944px`), and wide desktop
     // (`1252px`), EVERY toolbar mode (including ALL 17 Video tools!) fits 100% inline at once
@@ -17992,10 +17997,10 @@ fn capcut_10_audio_drag_empty_timeline_ruler_gating_and_post_drop_toolbar_header
     let tb_rect = Rect::from_min_size(tl_rect.min, Vec2::new(tl_rect.width(), 32.0));
     let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
     let audio_items = build_timeline_left_items(st.selected_timeline_clip_kind());
-    assert_eq!(audio_items.len(), 12);
+    assert_eq!(audio_items.len(), 14);
     let left_tb = compute_timeline_left_toolbar_layout(tb_rect, right_tb.magnet.min.x, &audio_items, 0.0);
-    assert_eq!(left_tb.max_scroll, 0.0, "All 12 Audio toolbar items fit inline at 848px once switch & voiceover are removed");
-    assert!(left_tb.visible_mask.iter().all(|&v| v), "All 12 Audio toolbar items must be 100% visible");
+    assert_eq!(left_tb.max_scroll, 0.0, "All 14 Audio toolbar items fit inline at 848px");
+    assert!(left_tb.visible_mask.iter().all(|&v| v), "All 14 Audio toolbar items must be 100% visible");
 
     let shapes_after = step_tl(&ctx, &mut st, &mut ui_st, &mut ct, 0.15, Pos2::new(300.0, 420.0));
     let has_main_placeholder = shapes_after.iter().any(|cs| {
@@ -36622,4 +36627,204 @@ fn capcut_10_1_extract_audio_toolbar_popup_layout_disabled_isolate_and_combo_par
     assert_eq!(st.timeline_clips.len(), 1);
     assert!(build_timeline_left_items_for_state(&st).contains(&TimelineLeftItem::EnhanceAudio));
     assert_eq!(timeline_toolbar::extract_audio_popup_height(&st), 150.0);
+}
+
+#[test]
+fn capcut_10_1_audio_toolbar_all_6_tools_order_and_popups_parity() {
+    use TimelineLeftItem as I;
+    let mut st = EditorWorkspaceState::new_project("AudioToolbarParity", "C:/Drafts");
+    let aid = st.add_imported_media(
+        "C:/Media/voice.wav".to_owned(),
+        "voice.wav".to_owned(),
+        MediaAssetKind::Audio,
+        10.0,
+        0,
+        0,
+        0.0,
+        "08:15:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(aid, 0.0, 1.0, "08:15:01".to_owned())
+        .expect("audio clip");
+    st.select_single_timeline_clip(cid);
+
+    // 1. Exact CapCut 10.1.0.4336 Audio toolbar order (`Separator` + 6 Audio tools after `Marker`).
+    let items = build_timeline_left_items_for_state(&st);
+    assert_eq!(
+        &items[6..],
+        &[
+            I::Marker,
+            I::Separator,
+            I::Transcript,
+            I::AutoMarkBeats,
+            I::NormalizeLoudness,
+            I::EnhanceVoice,
+            I::ReduceNoise,
+            I::VocalIsolation,
+        ]
+    );
+    for tool in [
+        I::Transcript,
+        I::AutoMarkBeats,
+        I::NormalizeLoudness,
+        I::EnhanceVoice,
+        I::ReduceNoise,
+        I::VocalIsolation,
+    ] {
+        assert!(tool.has_rich_popup(), "{tool:?} must expose its CapCut 10.1 hover popup");
+    }
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tb_rect = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+    let anchor = Rect::from_min_size(Pos2::new(320.0, 384.0), Vec2::splat(24.0));
+    let popup_min = Pos2::new(320.0, tb_rect.max.y + 2.0);
+
+    let step = |ctx: &egui::Context,
+                item: TimelineLeftItem,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            timeline_toolbar::show_left_toolbar_hover_popup(
+                ui,
+                item,
+                anchor,
+                tb_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    item: TimelineLeftItem,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, item, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            item,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            item,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 2. `Auto mark beats` (`aiBeatPopup`, 4 items: None / Beats 1 / Beats 2 / Melody).
+    //    Row 2 (`Beats 2`, index 2): y = popup_min.y + 46 + 2 * 36 + 18 = popup_min.y + 136.
+    ui_st.left_tb_popup_item = Some(I::AutoMarkBeats);
+    step(&ctx, I::AutoMarkBeats, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    click_at(
+        &ctx,
+        I::AutoMarkBeats,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.1,
+        Pos2::new(popup_min.x + 80.0, popup_min.y + 136.0),
+    );
+    assert_eq!(st.selected_timeline_clip().unwrap().quick_tools.ai_beat_mode, Some(1));
+    assert!(ui_st.left_tb_popup_item.is_none(), "Picking aiBeat row closes popup");
+
+    // Clicking row 0 (`None`, y = popup_min.y + 46 + 18 = popup_min.y + 64) clears beat markers.
+    ui_st.left_tb_popup_item = Some(I::AutoMarkBeats);
+    click_at(
+        &ctx,
+        I::AutoMarkBeats,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(popup_min.x + 80.0, popup_min.y + 64.0),
+    );
+    assert_eq!(st.selected_timeline_clip().unwrap().quick_tools.ai_beat_mode, None);
+
+    // 3. `Enhance voice` (`enhanceVoicePopup`, 240×78): Intensity slider disabled when OFF,
+    //    snaps to 25-step degrees (`[0, 25, 50, 75, 100]`) when ON.
+    //    Slider spans x = popup_min.x + 68 .. popup_min.x + 240 - 12 - 34 - 10 = popup_min.x + 184, y = popup_min.y + 59.
+    let slider_mid = Pos2::new(popup_min.x + 126.0, popup_min.y + 59.0);
+    let default_intensity = st.selected_clip_audio_basic_snapshot().enhance_voice_intensity;
+    click_at(&ctx, I::EnhanceVoice, &mut st, &mut ui_st, &mut ct, 0.3, slider_mid);
+    assert_eq!(
+        st.selected_clip_audio_basic_snapshot().enhance_voice_intensity,
+        default_intensity,
+        "Intensity slider must stay disabled while Enhance voice is OFF"
+    );
+    assert!(st.set_selected_clip_enhance_voice(true));
+    click_at(&ctx, I::EnhanceVoice, &mut st, &mut ui_st, &mut ct, 0.4, slider_mid);
+    assert_eq!(
+        st.selected_clip_audio_basic_snapshot().enhance_voice_intensity,
+        50,
+        "Clicking midpoint of Enhance voice Intensity degree slider must snap to 50"
+    );
+
+    // 4. `Isolate voice` standalone (`vocalIsolationPopup`, 240×84): `VEComboBox` disabled when OFF,
+    //    switches cleanly between `Remove vocal` (0) and `Keep vocal` (1) when ON.
+    let vi_combo = Pos2::new(popup_min.x + 100.0, popup_min.y + 59.0);
+    assert!(st.selected_clip_audio_basic_snapshot().isolate_voice_keep);
+    assert!(st.set_selected_clip_isolate_voice(true));
+    click_at(&ctx, I::VocalIsolation, &mut st, &mut ui_st, &mut ct, 0.5, vi_combo);
+    // Dropdown opens below combo (`y = popup_min.y + 48 + 22 + 3 + 4 + 14 = popup_min.y + 91`).
+    click_at(
+        &ctx,
+        I::VocalIsolation,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(popup_min.x + 100.0, popup_min.y + 91.0),
+    );
+    assert!(
+        !st.selected_clip_audio_basic_snapshot().isolate_voice_keep,
+        "Picking index 0 in standalone Isolate voice VEComboBox must select Remove vocal"
+    );
+
+    // 5. Smoke-render `Transcript`, `NormalizeLoudness`, and `ReduceNoise` popups cleanly.
+    step(&ctx, I::Transcript, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    assert!(st.set_selected_clip_normalize_loudness(true));
+    step(&ctx, I::NormalizeLoudness, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
+    step(&ctx, I::ReduceNoise, &mut st, &mut ui_st, &mut ct, 0.9, vec![]);
 }

@@ -633,6 +633,7 @@ pub enum TimelineLeftItem {
     ExtractAudio,
     EnhanceAudio,
     EnhanceQuality,
+    Transcript,
     AutoMarkBeats,
     NormalizeLoudness,
     EnhanceVoice,
@@ -664,6 +665,7 @@ impl TimelineLeftItem {
                 | Self::ExtractAudio
                 | Self::EnhanceAudio
                 | Self::EnhanceQuality
+                | Self::Transcript
                 | Self::AutoMarkBeats
                 | Self::NormalizeLoudness
                 | Self::EnhanceVoice
@@ -696,6 +698,7 @@ impl TimelineLeftItem {
             Self::ExtractAudio => "tl_extract_audio",
             Self::EnhanceAudio => "tl_enhance_audio",
             Self::EnhanceQuality => "tl_enhance_quality",
+            Self::Transcript => "tl_transcript",
             Self::AutoMarkBeats => "tl_ai_beat",
             Self::NormalizeLoudness => "tl_normalize_loudness",
             Self::EnhanceVoice => "tl_enhance_voice",
@@ -767,6 +770,8 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::DeleteRight,
             I::Delete,
             I::Marker,
+            I::Separator,
+            I::Transcript,
             I::AutoMarkBeats,
             I::NormalizeLoudness,
             I::EnhanceVoice,
