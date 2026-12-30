@@ -3,16 +3,41 @@
 Status: active
 
 ## Tanggung Jawab
-Mengelola model data dan operasi penyuntingan timeline non-destruktif (multi-track, pemotongan, pergeseran, dan evaluasi nilai properti berdasarkan waktu) tanpa ketergantungan pada UI.
+Model data domain timeline non-destruktif bebas-UI untuk AlurStudio: manajemen multi-track & clip, evaluasi komposisi berbasis waktu, operasi penyuntingan undo/redo, persistensi proyek, katalog aset/efek/teks, serta algoritma domain bebas-UI.
 
-## Rencana Sub-Modul
-- `track`: manajemen layer video, audio, teks, dan efek beserta urutan z-index dan status lock/mute.
-- `clip`: rentang waktu sumber/timeline, trim, split, speed ramp, dan referensi aset media.
-- `keyframe`: titik animasi, kurva easing, dan interpolasi parameter secara deterministik.
-- `snapping`: kalkulasi magnetik playhead, tepi klip, dan marker.
-- `edit_ops`: operasi ripple, roll, slip, slide, serta command pattern untuk undo/redo.
+## Modul Publik Saat Ini (`src/lib.rs`)
+
+### Inti Timeline, Evaluasi & Persistensi
+- `workspace`: `EditorWorkspaceState` (state utama timeline/proyek, caption clips, undo/redo, seleksi, zoom multi-jam).
+- `track`: header & konfigurasi Main/Overlay/Audio track (`lock`, `hide`, `mute`, tinggi track, ukuran waveform, `TimelineToolState`).
+- `clip`: `TimelineClip`, `ClipExtendedMeta`, `ClipQuickTools`, rentang waktu sumber/timeline, dan properti dasar clip.
+- `evaluator`: trait `TimelineEvaluator`, resolusi layer video/audio aktif, lookahead transisi, navigasi titik potong (`prev/next_cut_point`), dan dimensi kanvas.
+- `edit_ops`: operasi edit non-destruktif (tambah, trim, split, magnet/ripple, freeze, reverse, mirror, rotate, hapus, undo/redo), trait `EditCommand`, serta konstanta (`PHOTO_MAX_DURATION_SECS`, `TIMELINE_MIN_CLIP_DURATION_SECS`, `FREEZE_DEFAULT_DURATION_SECS`, `FreezeClipOutcome`).
+- `clip_menu_ops`: operasi menu konteks clip timeline beserta undo.
+- `linkage`: pengaturan & perilaku *Main track linkage* (penautan overlay/audio/caption terhadap Main Track).
+- `markers`: marker timeline & clip-scoped (warna, navigasi O(log n), split, dan undo).
+- `project_store`: serialisasi/deserialisasi proyek, pemulihan `.bak`, rename, duplikasi, serta trash/restore.
+
+### Operasi Domain Inspector
+- `transform_ops`: transformasi spasial, keyframe, alignment/distribusi multi-clip, crop/rotasi, dan UV stabilisasi.
+- `video_basic_ops`: operasi inspector `Video > Basic` (blend, relight, opacity, dan kontrol dasar video).
+- `audio_basic_ops`: operasi inspector `Audio > Basic / Speed / Voice changer` (volume, fade, normalisasi `-23 LUFS`, fill channel, reduce noise, enhance/isolate voice, audio translator).
+- `text_basic_ops` & `text_font_size`: styling teks/caption, spasi karakter/baris, title case, keyframe warna, dan penskalaan ukuran font linier.
+
+### Algoritma Domain Bebas-UI
+- `auto_adjust`: pipeline warna `VideoVHDRPipelineV4` multi-thread & filter FFmpeg.
+- `auto_removal` & `custom_removal`: pemrosesan matte *Auto removal*, kuas/penghapus *Custom removal*, dan propagasi tepi objek.
+- `enhance_quality`: parameter kalibrasi & preview sharpening `Enhance quality`.
+- `stabilize`: estimasi gerak robust & parser `.trf` vidstab.
+- `scene_detect`: deteksi potongan adegan (*Split scenes*: hard cut, dissolve, fade-through-black).
+- `screen_record`: geometri area tangkap genap, countdown, trim range, dan hit-test *Screen recorder*.
+
+### Katalog & Pustaka Fitur
+- `audio_library`, `effects_library`, `filters_library`, `transitions_library`, `sticker_library`, `templates_library`, `text_library`, `font_catalog_domain`, `tts`, dan `ai_avatar`.
 
 ## Batas Dependensi & Trait
-- Bergantung pada: `capcut-core` (tipe waktu rasional, ID stabil, error inti).
-- Tidak boleh bergantung pada: UI (`capcut-app`), GPU renderer konkret, atau codec konkret.
-- Kontrak batas: trait `TimelineEvaluator` dan `EditCommand` untuk memisahkan evaluasi frame dari layer UI dan render.
+- **Bergantung pada**: `capcut-core` (sesuai `crates/timeline/Cargo.toml`, tanpa dependensi eksternal tambahan).
+- **Tidak boleh bergantung pada**: UI (`capcut-app`, `egui`/`eframe`), `media`, `audio`, GPU renderer konkret, atau codec konkret.
+- **Trait batas publik**:
+  - `TimelineEvaluator` (`evaluator.rs`: `total_duration_secs`, `active_video_clip_at`, `active_audio_clips`) — diimplementasikan oleh `EditorWorkspaceState`.
+  - `EditCommand` (`edit_ops.rs`: `apply(&self, state: &mut EditorWorkspaceState) -> bool`) — kontrak perintah edit non-destruktif.
