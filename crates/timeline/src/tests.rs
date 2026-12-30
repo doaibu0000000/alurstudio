@@ -5326,3 +5326,142 @@ fn capcut_10_1_deferred_main_track_left_trim_magnet_and_linked_overlays() {
     assert!((clip1_un.trim_in_secs - 6.266667).abs() < 1e-4);
     assert!((clip2_un.start_secs - clip1_un.end_secs()).abs() < 1e-4);
 }
+
+#[test]
+fn markers_title_smpte_reversed_speed_mapping_and_empty_scope_edges() {
+    // 1. Title sanitization strips forbidden filename chars & newlines and caps at 40 Unicode chars.
+    assert_eq!(sanitize_marker_title("Intro/:*?<>|\\Line\r\nEnd"), "IntroLineEnd");
+    let long_unicode: String = "é".repeat(55);
+    let sanitized = sanitize_marker_title(&long_unicode);
+    assert_eq!(sanitized.chars().count(), CAPCUT_MARKER_TITLE_MAX_LEN);
+
+    // 2. SMPTE formatter & parser edge cases (negative time, fps clamp, colon variants, raw digits).
+    assert_eq!(format_marker_smpte(-5.0, 30.0), "00:00:00:00");
+    assert_eq!(format_marker_smpte(2.0, 0.0), "00:00:02:00");
+    assert_eq!(format_marker_smpte(1.5, 500.0), "00:00:01:120");
+    assert_eq!(parse_marker_smpte("", 30.0), None);
+    assert_eq!(parse_marker_smpte("   ", 30.0), None);
+    assert_eq!(parse_marker_smpte("abc", 30.0), None);
+    assert_eq!(parse_marker_smpte("1:2:3:4:5", 30.0), None);
+    assert!((parse_marker_smpte("12:15", 30.0).unwrap() - 12.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("01:02:15", 30.0).unwrap() - 62.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("01:02:03:15", 30.0).unwrap() - 3_723.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("::15", 30.0).unwrap() - 0.5).abs() < 1e-4);
+    assert!((parse_marker_smpte("10000", 30.0).unwrap() - 60.0).abs() < 1e-4);
+    assert!((parse_marker_smpte("15", 30.0).unwrap() - 0.5).abs() < 1e-4);
+
+    // 3. `TimelineMarker::color_rgb` wraps modulo palette length and `hover_message` matches format.
+    let marker = TimelineMarker {
+        id: 1,
+        time_secs: 2.5,
+        clip_id: None,
+        color_idx: 7, // 7 % 5 == 2 (Amber Orange)
+        title: "Beat Drop".to_owned(),
+        edited_title: true,
+    };
+    assert_eq!(marker.color_rgb(), CAPCUT_MARKER_COLORS_RGB[2]);
+    assert_eq!(marker.hover_message(2.5, 30.0), "Beat Drop\n00:00:02:15");
+
+    // 4. Reversed + 2.0x speed source <-> timeline mapping and out-of-trim rejection.
+    let mut state = EditorWorkspaceState::new_project("markers-edge", "C:/Drafts");
+    let media_id = state.add_imported_media(
+        "C:/Media/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let clip_id = state.add_media_to_timeline(media_id, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+    {
+        let clip = state.timeline_clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+        clip.start_secs = 10.0;
+        clip.trim_in_secs = 2.0;
+        clip.trim_out_secs = 10.0;
+        clip.meta.speed_rate = 2.0;
+        clip.quick_tools.reversed = true;
+    }
+    let clip = state.timeline_clips.iter().find(|c| c.id == clip_id).unwrap();
+    assert_eq!(clip_source_to_timeline_secs(clip, 1.5), None);
+    assert_eq!(clip_source_to_timeline_secs(clip, 10.5), None);
+    assert!((clip_source_to_timeline_secs(clip, 10.0).unwrap() - 10.0).abs() < 1e-6);
+    assert!((clip_source_to_timeline_secs(clip, 6.0).unwrap() - 12.0).abs() < 1e-6);
+    assert!((clip_source_to_timeline_secs(clip, 2.0).unwrap() - 14.0).abs() < 1e-6);
+    assert!((clip_timeline_to_source_secs(clip, 12.0) - 6.0).abs() < 1e-6);
+    assert!((clip_timeline_to_source_secs(clip, 0.0) - 10.0).abs() < 1e-6);
+    assert!((clip_timeline_to_source_secs(clip, 99.0) - 2.0).abs() < 1e-6);
+
+    // 5. Nonexistent ID mutations, empty scope bulk-delete, inverted range, and snap exclusion.
+    assert!(!state.update_marker_title(999, "Ghost", true));
+    assert!(!state.update_marker_color(999, 2, true));
+    assert!(!state.delete_marker_by_id(999));
+    assert_eq!(state.move_marker_to_timeline_secs(999, 5.0, true), None);
+    assert_eq!(state.delete_all_ruler_markers(), 0);
+    assert_eq!(state.delete_all_markers_in_clip(clip_id), 0);
+    assert!(state.visible_ruler_markers_in_range(10.0, 2.0).is_empty());
+
+    // Place 1 ruler marker (at 5.0s) and 1 clip marker (at 12.0s), verify snap exclusion & scoped bulk delete.
+    state.clear_timeline_selection();
+    state.timeline_playhead_secs = 5.0;
+    let ruler_id = state.add_timeline_marker(false);
+    state.select_single_timeline_clip(clip_id);
+    state.timeline_playhead_secs = 12.0;
+    let clip_marker_id = state.add_timeline_marker(true);
+    assert_ne!(ruler_id, clip_marker_id);
+    assert_eq!(state.marker_snap_candidates_near(12.0, 0.5, None).len(), 1);
+    assert!(state.marker_snap_candidates_near(12.0, 0.5, Some(clip_id)).is_empty());
+    assert_eq!(state.all_visible_marker_timestamps(&[clip_id]).len(), 1);
+
+    assert_eq!(state.delete_all_markers_in_clip(clip_id), 1);
+    assert_eq!(state.ruler_markers_slice().len(), 1);
+    assert_eq!(state.delete_all_ruler_markers(), 1);
+    assert!(state.timeline_markers.is_empty());
+}
+
+#[test]
+fn linkage_item_kinds_tri_state_select_all_and_per_category_toggle_edges() {
+    // 1. All 9 categories expose unique stable IDs and non-empty labels in CapCut's exact order.
+    assert_eq!(LinkageItemKind::ALL.len(), 9);
+    let ids: Vec<&str> = LinkageItemKind::ALL.iter().map(|k| k.id()).collect();
+    assert_eq!(
+        ids,
+        vec!["text", "effect", "sticker", "filter", "adjust", "vice", "music", "sound", "tts"]
+    );
+    for kind in LinkageItemKind::ALL {
+        assert!(!kind.label().is_empty());
+    }
+
+    // 2. Default state is partial (7 of 9 checked; `Overlay` and `Audio` unchecked).
+    let mut cfg = MainTrackLinkageSettings::default();
+    assert_eq!(cfg.selected_count(), 7);
+    assert!(!cfg.all_selected());
+    assert!(!cfg.none_selected());
+    assert!(!cfg.get(LinkageItemKind::Overlay));
+    assert!(!cfg.get(LinkageItemKind::Audio));
+
+    // 3. Tri-state `toggle_select_all`: partial (7) -> all (9) -> none (0) -> all (9).
+    cfg.toggle_select_all();
+    assert!(cfg.all_selected());
+    assert_eq!(cfg.selected_count(), 9);
+
+    cfg.toggle_select_all();
+    assert!(cfg.none_selected());
+    assert_eq!(cfg.selected_count(), 0);
+
+    cfg.toggle_select_all();
+    assert!(cfg.all_selected());
+
+    // 4. Toggling each category flips ONLY that exact category without altering the other 8.
+    cfg.set_all(false);
+    for target in LinkageItemKind::ALL {
+        cfg.toggle(target);
+        assert_eq!(cfg.selected_count(), 1);
+        for other in LinkageItemKind::ALL {
+            assert_eq!(cfg.get(other), other == target);
+        }
+        cfg.toggle(target);
+        assert!(cfg.none_selected());
+    }
+}
