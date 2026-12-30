@@ -318,7 +318,14 @@ pub(super) fn show_timeline_panel(
                     )
                 }
                 TimelineLeftItem::EnhanceAudio => {
-                    let on = sel_qt.enhance_audio_active();
+                    let ab = state.selected_clip_audio_basic_snapshot();
+                    let on = sel_qt.enhance_audio_active()
+                        || ab.reduce_noise
+                        || ab.reduce_noise_mixed
+                        || ab.enhance_voice
+                        || ab.enhance_voice_mixed
+                        || ab.normalize_loudness
+                        || ab.normalize_loudness_mixed;
                     (
                         if on {
                             &editor_icons.tl_enhance_audio_on
@@ -537,11 +544,29 @@ pub(super) fn show_timeline_panel(
                     ui_state.show_toast("Select a video or photo clip to crop", now);
                 }
             }
-            TimelineLeftItem::MoreActions | TimelineLeftItem::EnhanceAudio => {
-                if item == TimelineLeftItem::MoreActions
-                    && ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions)
-                {
+            TimelineLeftItem::MoreActions => {
+                if ui_state.left_tb_popup_item != Some(TimelineLeftItem::MoreActions) {
                     ui_state.more_actions_highlight_idx = 0;
+                }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
+            }
+            TimelineLeftItem::EnhanceAudio => {
+                // Exact CapCut `10.1.0.4336` `MainTimeLineToolBarPopupViewModel::clickSoundQuality`
+                // (`VECreator.dll @ 0x182b91a50`): clicking `Enhance audio` enables every disabled
+                // member among `{Reduce noise, Enhance voice, Normalize loudness}`, or disables all
+                // three when all three are already ON, while keeping `soundQualityPopup` open with
+                // expanded `Intensity` degree slider and live `TaskProgress` circles.
+                let (rn_next, ev_next, nl_next) = state.toggle_enhance_audio_group();
+                if nl_next.is_some() {
+                    sync_track_live_audio(state, ui_state);
+                }
+                if (rn_next.is_some() || ev_next.is_some() || nl_next.is_some())
+                    && state.is_playing
+                    && ui_state.timeline_playback.is_some()
+                {
+                    super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
                 }
                 ui_state.left_tb_popup_item = Some(item);
                 ui_state.left_tb_popup_anchor = Some(anchor);
@@ -6004,10 +6029,22 @@ pub(super) fn paint_timeline_clip(
             let mut cursor_x = (rect.min.x.max(vis_clip.min.x) + 4.0)
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
                 .round();
+            let enh_voice_pct = ui_state.enhance_voice_progress.get(&clip.id).copied();
+            let norm_loud_active = ui_state
+                .normalize_loudness_progress
+                .get(&clip.id)
+                .is_some_and(|&p| p < 100);
+            let iso_voice_pct = ui_state.isolate_voice_progress.get(&clip.id).copied();
+            let audio_trans_active = ui_state.audio_translator_progress.contains_key(&clip.id);
+            let active_audio_tasks = usize::from(enh_voice_pct.is_some())
+                + usize::from(norm_loud_active)
+                + usize::from(iso_voice_pct.is_some())
+                + usize::from(audio_trans_active);
+
             // CapCut `10.1.0.4336` `MainTimeLineSegmentVideo.qml:835-883` exact pill order:
             // 1. Completed effect pills (`Enhance quality`, `Stabilize`, etc., suppressed while active)
-            // 2. Active `algorithmInfo` progress pill (`Applying 2 features...` or
-            //    `Applying Stabilize... 50.3%` / `Waiting to apply Stabilize...`) right before `fileName`
+            // 2. Active `algorithmInfo` progress pill (`Applying 2 features...` across both video
+            //    and audio background jobs, or single-task pill) right before `fileName`
             if !is_audio_only {
                 let stab_pct = ui_state.stabilize_progress_pct.get(&clip.id).copied();
                 let stab_processing = stab_pct.is_some();
@@ -6019,7 +6056,8 @@ pub(super) fn paint_timeline_clip(
                     ui_state.custom_removal_progress.contains_key(&clip.id);
                 let active_feature_tasks = usize::from(stab_processing)
                     + usize::from(enh_phase.is_some())
-                    + usize::from(rmbg_processing || custom_rmbg_processing);
+                    + usize::from(rmbg_processing || custom_rmbg_processing)
+                    + active_audio_tasks;
 
                 for badge in clip.active_effect_badges() {
                     if (stab_processing && badge == "Stabilize")
@@ -6181,6 +6219,114 @@ pub(super) fn paint_timeline_clip(
                             );
                             cursor_x = (e_rect.max.x + 4.0).round();
                         }
+                    } else if audio_trans_active {
+                        let at_txt = "Applying Audio translator...";
+                        let aw = cleartype_text.measure_width(
+                            ui,
+                            at_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        if cursor_x < vis_head.max.x {
+                            let a_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((aw + 8.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(a_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(a_rect.min.x + 4.0, a_rect.center().y.round()),
+                                at_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (a_rect.max.x + 4.0).round();
+                        }
+                    } else if let Some(iso_pct) = iso_voice_pct {
+                        let iso_txt = format!("Isolating voice... {:.1}%", iso_pct.clamp(0.0, 99.9));
+                        let iw = cleartype_text.measure_width(
+                            ui,
+                            &iso_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        if cursor_x < vis_head.max.x {
+                            let i_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((iw + 8.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(i_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(i_rect.min.x + 4.0, i_rect.center().y.round()),
+                                &iso_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (i_rect.max.x + 4.0).round();
+                        }
+                    } else if let Some(ev_pct) = enh_voice_pct {
+                        let enh_txt = format!("Enhancing voice... {:.1}%", ev_pct.clamp(0.0, 99.9));
+                        let ew = cleartype_text.measure_width(
+                            ui,
+                            &enh_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        if cursor_x < vis_head.max.x {
+                            let e_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((ew + 8.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(e_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(e_rect.min.x + 4.0, e_rect.center().y.round()),
+                                &enh_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (e_rect.max.x + 4.0).round();
+                        }
+                    } else if norm_loud_active {
+                        let norm_txt = "Applying Loudness normalization...";
+                        let nw = cleartype_text.measure_width(
+                            ui,
+                            norm_txt,
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            pill_bg,
+                        );
+                        if cursor_x < vis_head.max.x {
+                            let n_rect = Rect::from_min_size(
+                                Pos2::new(cursor_x, pill_y),
+                                Vec2::new((nw + 8.0).round(), pill_h),
+                            );
+                            ui.painter().rect_filled(n_rect, CornerRadius::same(2), pill_bg);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(n_rect.min.x + 4.0, n_rect.center().y.round()),
+                                norm_txt,
+                                10.0,
+                                CtWeight::Regular,
+                                fg,
+                                pill_bg,
+                            );
+                            cursor_x = (n_rect.max.x + 4.0).round();
+                        }
                     } else if !stab_processing
                         && let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id)
                     {
@@ -6283,7 +6429,26 @@ pub(super) fn paint_timeline_clip(
                     pill_bg,
                 );
                 let tc_x = (name_pill.max.x + 4.0).round();
-                if ui_state.audio_translator_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
+                if is_audio_only && active_audio_tasks >= 2 && tc_x < vis_head.max.x {
+                    // CapCut `10.1.0.4336` `MainTimeLineSegmentAudio.qml` multi-feature badge
+                    // (`Applying 2 features...`) rendered right of the audio clip filename.
+                    let multi_txt = format!("Applying {active_audio_tasks} features...");
+                    let mw = cleartype_text.measure_width(ui, &multi_txt, 10.0, CtWeight::Regular, fg, pill_bg);
+                    let mpill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((mw + 4.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(mpill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(mpill.min.x + 2.0, mpill.center().y.round()),
+                        &multi_txt,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                } else if is_audio_only && audio_trans_active && tc_x < vis_head.max.x {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_100.png`):
                     // `"Applying Audio translator..."` rendered immediately right of the clip filename.
                     let at_txt = "Applying Audio translator...";
@@ -6302,10 +6467,7 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
-                } else if let Some(&iso_pct) = ui_state
-                    .isolate_voice_progress
-                    .get(&clip.id)
-                    .filter(|_| tc_x < vis_head.max.x)
+                } else if let Some(iso_pct) = iso_voice_pct.filter(|_| is_audio_only && tc_x < vis_head.max.x)
                 {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_058.png`):
                     // `"Isolating voice... 11.7%"` rendered immediately right of the clip filename.
@@ -6325,10 +6487,7 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
-                } else if let Some(&enh_pct) = ui_state
-                    .enhance_voice_progress
-                    .get(&clip.id)
-                    .filter(|_| tc_x < vis_head.max.x)
+                } else if let Some(enh_pct) = enh_voice_pct.filter(|_| is_audio_only && tc_x < vis_head.max.x)
                 {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`f_028.png`, `f_030.png`):
                     // `"Enhancing voice... 7.8%"` rendered immediately right of the clip filename.
@@ -6348,7 +6507,7 @@ pub(super) fn paint_timeline_clip(
                         fg,
                         pill_bg,
                     );
-                } else if ui_state.normalize_loudness_progress.contains_key(&clip.id) && tc_x < vis_head.max.x {
+                } else if is_audio_only && norm_loud_active && tc_x < vis_head.max.x {
                     // CapCut 10.0 `MainTimeLineSegmentAudio.qml` `algorithmInfo` pill (`m_08.png`..`m_10.png`):
                     // `"Applying Loudness normalization..."` rendered immediately right of the clip filename.
                     let norm_txt = "Applying Loudness normalization...";

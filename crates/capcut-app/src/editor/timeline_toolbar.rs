@@ -1048,6 +1048,396 @@ fn paint_popup_vespinbox_slider_row(
     out
 }
 
+/// Paints CapCut `10.1.0.4336` `ParamSettingSliderView` + `VESpinBoxSlider.SliderType.Degree`
+/// (`degreeTable: [0, 25, 50, 75, 100]`, `stepSize: 25`, `default: 75`) inside a `240px`-wide
+/// `MainTimelineToolbarPopup.qml` (`enhanceVoicePopup` standalone & inside `soundQualityPopup`):
+/// - `"Intensity"` (`11.0px Regular` at `leftMargin: 12`, double-click resets to `75`).
+/// - Track `dx = 67..137` (`#494949` unfilled, `#FAFAFA` filled `0..thumb`, 5 crisp `1×8px`
+///   vertical `#FAFAFA` ticks at `0/25/50/75/100`, `8×11` pure `#FFFFFF` capsule thumb `r=3`).
+/// - `VESpinBox` flush at `rightMargin: 12` (`54×22` `#1C1C1C` editable integer box + `2px` gap +
+///   `16×22` `#3B3B3B` `^/v` stepper pill stepping by `±25`).
+#[allow(clippy::too_many_arguments)]
+fn paint_popup_degree_spinbox_slider_row(
+    ui: &mut egui::Ui,
+    id: &str,
+    row_rect: Rect,
+    label: &str,
+    value: u8,
+    default_val: u8,
+    is_mix: bool,
+    enabled: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> PopupSpinSliderResult {
+    let mut out = PopupSpinSliderResult {
+        new_value: None,
+        record_undo: false,
+        editing_active: false,
+        consumed_escape: false,
+    };
+    let bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let cy = row_rect.center().y.round();
+    let step = ::timeline::ENHANCE_VOICE_STEP;
+    let cur_snapped = ::timeline::snap_enhance_voice_intensity(f32::from(value));
+    let def_snapped = ::timeline::snap_enhance_voice_intensity(f32::from(default_val));
+
+    let (
+        label_fg,
+        fill_col,
+        track_col,
+        tick_col,
+        thumb_col,
+        box_bg,
+        val_fg,
+        step_bg,
+        step_hover_bg,
+        chev_col,
+    ) = if enabled {
+        (
+            Color32::from_rgb(0xE0, 0xE0, 0xE4),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0x49, 0x49, 0x49),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::WHITE,
+            Color32::from_rgb(0x1C, 0x1C, 0x1C),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0x3B, 0x3B, 0x3B),
+            Color32::from_rgb(0x4A, 0x4A, 0x4E),
+            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+        )
+    } else {
+        (
+            Color32::from_rgb(0x6D, 0x6D, 0x71),
+            Color32::from_rgb(0x58, 0x58, 0x5C),
+            Color32::from_rgb(0x3D, 0x3D, 0x40),
+            Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 56),
+            Color32::from_rgb(0x6E, 0x6E, 0x72),
+            Color32::from_rgb(0x28, 0x28, 0x2A),
+            Color32::from_rgb(0x6D, 0x6D, 0x71),
+            Color32::from_rgb(0x35, 0x35, 0x37),
+            Color32::from_rgb(0x35, 0x35, 0x37),
+            Color32::from_rgb(0x68, 0x68, 0x6C),
+        )
+    };
+
+    // 1. Label (`leftMargin: 12`, double-click resets to `default_val`).
+    let lbl_w = cleartype_text.measure_width(ui, label, 11.0, CtWeight::Regular, label_fg, bg);
+    let lbl_rect = Rect::from_min_size(
+        Pos2::new(row_rect.min.x + 12.0, cy - 11.0),
+        Vec2::new(lbl_w.max(44.0), 22.0),
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(row_rect.min.x + 12.0, cy),
+        label,
+        11.0,
+        CtWeight::Regular,
+        label_fg,
+        bg,
+    );
+    if enabled {
+        let lbl_resp = ui.interact(lbl_rect, egui::Id::NULL.with((id, "lbl")), Sense::click());
+        if lbl_resp.double_clicked() && (cur_snapped != def_snapped || is_mix) {
+            out.new_value = Some(i32::from(def_snapped));
+            out.record_undo = true;
+        }
+    }
+
+    // 2. CapCut `VEDegreeSlider` (`dx = 67..137`, 5 vertical `1×8` ticks `[0,25,50,75,100]`, `8×11` capsule thumb).
+    let track_min_x = (row_rect.min.x + 67.0).round();
+    let track_max_x = (row_rect.min.x + 137.0).round();
+    let slider_hit = Rect::from_min_max(
+        Pos2::new(track_min_x - 4.0, cy - 10.0),
+        Pos2::new(track_max_x + 4.0, cy + 10.0),
+    );
+    if enabled {
+        let s_resp = ui.interact(
+            slider_hit,
+            egui::Id::NULL.with((id, "slider")),
+            Sense::click_and_drag(),
+        );
+        if s_resp.hovered() || s_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if s_resp.dragged() {
+            out.editing_active = true;
+        }
+        if s_resp.double_clicked() {
+            if cur_snapped != def_snapped || is_mix {
+                out.new_value = Some(i32::from(def_snapped));
+                out.record_undo = true;
+            }
+        } else if s_resp.clicked() || s_resp.dragged() {
+            if let Some(pos) = s_resp.interact_pointer_pos() {
+                let t = ((pos.x - track_min_x) / (track_max_x - track_min_x).max(1.0)).clamp(0.0, 1.0);
+                let snapped = ::timeline::snap_enhance_voice_intensity(t * 100.0);
+                if snapped != cur_snapped || is_mix {
+                    out.new_value = Some(i32::from(snapped));
+                    out.record_undo = s_resp.clicked() || s_resp.drag_started();
+                }
+            }
+        }
+    } else {
+        let s_resp = ui.interact(slider_hit, egui::Id::NULL.with((id, "slider_dis")), Sense::hover());
+        if s_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        }
+    }
+
+    let display_val = out
+        .new_value
+        .map(|v| ::timeline::snap_enhance_voice_intensity(v as f32))
+        .unwrap_or(cur_snapped);
+    let frac = (f32::from(display_val) / 100.0).clamp(0.0, 1.0);
+    let thumb_cx = (track_min_x + frac * (track_max_x - track_min_x)).round();
+
+    // Unfilled track (`2px` tall)
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            Pos2::new(track_min_x, cy - 1.0),
+            Pos2::new(track_max_x, cy + 1.0),
+        ),
+        CornerRadius::same(1),
+        track_col,
+    );
+    // Filled track (`track_min_x..thumb_cx`)
+    if !is_mix && thumb_cx > track_min_x + 0.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(track_min_x, cy - 1.0),
+                Pos2::new(thumb_cx, cy + 1.0),
+            ),
+            CornerRadius::same(1),
+            fill_col,
+        );
+    }
+    // 5 crisp `1×8px` vertical ticks at `0%, 25%, 50%, 75%, 100%`
+    for idx in 0..=4 {
+        let tx = (track_min_x + (idx as f32 / 4.0) * (track_max_x - track_min_x)).round();
+        ui.painter().rect_filled(
+            Rect::from_min_max(Pos2::new(tx, cy - 4.0), Pos2::new(tx + 1.0, cy + 4.0)),
+            CornerRadius::ZERO,
+            tick_col,
+        );
+    }
+    // `8×11` vertical rounded white capsule thumb (`r=3`)
+    if !is_mix {
+        ui.painter().rect_filled(
+            Rect::from_center_size(Pos2::new(thumb_cx, cy), Vec2::new(8.0, 11.0)),
+            CornerRadius::same(3),
+            thumb_col,
+        );
+    }
+
+    // 3. CapCut `VESpinBox` (`54×22` `#1C1C1C` value box + `2px` gap + `16×22` `#3B3B3B` stepper).
+    let box_rect = Rect::from_min_size(
+        Pos2::new((row_rect.max.x - 12.0 - 72.0).round(), (cy - 11.0).round()),
+        Vec2::new(54.0, 22.0),
+    );
+    let step_rect = Rect::from_min_size(
+        Pos2::new((row_rect.max.x - 12.0 - 16.0).round(), (cy - 11.0).round()),
+        Vec2::new(16.0, 22.0),
+    );
+
+    let edit_active_id = egui::Id::NULL.with((id, "spin_editing"));
+    let edit_buf_id = egui::Id::NULL.with((id, "spin_buf"));
+    let edit_widget_id = egui::Id::NULL.with((id, "spin_te"));
+    let mut is_editing = enabled
+        && ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(edit_active_id))
+            .unwrap_or(false);
+
+    if is_editing {
+        out.editing_active = true;
+        let mut buf = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(edit_buf_id))
+            .unwrap_or_else(|| display_val.to_string());
+        ui.painter()
+            .rect_filled(box_rect, CornerRadius::same(4), box_bg);
+        ui.painter().rect_stroke(
+            box_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+            egui::StrokeKind::Inside,
+        );
+        let te_rect = box_rect.shrink2(Vec2::new(4.0, 3.0));
+        let te_resp = ui.put(
+            te_rect,
+            egui::TextEdit::singleline(&mut buf)
+                .id(edit_widget_id)
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::CENTER_CENTER)
+                .font(egui::FontId::proportional(11.0))
+                .text_color(val_fg)
+                .char_limit(3),
+        );
+        buf.retain(|ch| ch.is_ascii_digit());
+        let (enter_pressed, esc_pressed, up_pressed, down_pressed) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+            )
+        });
+        if esc_pressed {
+            is_editing = false;
+            out.editing_active = false;
+            out.consumed_escape = true;
+        } else if up_pressed || down_pressed {
+            let base = buf
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .map(::timeline::snap_enhance_voice_intensity)
+                .unwrap_or(display_val);
+            let nv = if up_pressed {
+                base.saturating_add(step).min(100)
+            } else {
+                base.saturating_sub(step)
+            };
+            buf = nv.to_string();
+            if nv != cur_snapped || is_mix {
+                out.new_value = Some(i32::from(nv));
+                out.record_undo = true;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(edit_buf_id, buf));
+        } else if enter_pressed || te_resp.lost_focus() {
+            if let Ok(parsed) = buf.trim().parse::<f32>() {
+                let snapped = ::timeline::snap_enhance_voice_intensity(parsed);
+                if snapped != cur_snapped || is_mix {
+                    out.new_value = Some(i32::from(snapped));
+                    out.record_undo = true;
+                }
+            }
+            is_editing = false;
+            out.editing_active = false;
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(edit_buf_id, buf));
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(edit_active_id, is_editing));
+    } else {
+        ui.painter()
+            .rect_filled(box_rect, CornerRadius::same(4), box_bg);
+        let val_str = if is_mix && out.new_value.is_none() {
+            "-".to_owned()
+        } else {
+            display_val.to_string()
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            box_rect.center().round(),
+            &val_str,
+            11.0,
+            CtWeight::Regular,
+            val_fg,
+            box_bg,
+        );
+        if enabled {
+            let b_resp = ui.interact(
+                box_rect,
+                egui::Id::NULL.with((id, "spin_box")),
+                Sense::click(),
+            );
+            if b_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() >= 1.0 {
+                    let nv = if scroll_y > 0.0 {
+                        display_val.saturating_add(step).min(100)
+                    } else {
+                        display_val.saturating_sub(step)
+                    };
+                    if nv != cur_snapped || is_mix {
+                        out.new_value = Some(i32::from(nv));
+                        out.record_undo = true;
+                    }
+                }
+            }
+            if b_resp.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(edit_active_id, true);
+                    d.insert_temp(edit_buf_id, display_val.to_string());
+                });
+                ui.memory_mut(|m| m.request_focus(edit_widget_id));
+                out.editing_active = true;
+            }
+        }
+    }
+
+    // Stepper pill (`16×22`, top half `+25`, bottom half `-25`).
+    let up_rect = Rect::from_min_size(step_rect.min, Vec2::new(step_rect.width(), 11.0));
+    let dn_rect = Rect::from_min_size(
+        Pos2::new(step_rect.min.x, step_rect.min.y + 11.0),
+        Vec2::new(step_rect.width(), 11.0),
+    );
+    let mut step_hovered_up = false;
+    let mut step_hovered_dn = false;
+    if enabled {
+        let up_resp = ui.interact(up_rect, egui::Id::NULL.with((id, "step_up")), Sense::click());
+        let dn_resp = ui.interact(dn_rect, egui::Id::NULL.with((id, "step_dn")), Sense::click());
+        step_hovered_up = up_resp.hovered();
+        step_hovered_dn = dn_resp.hovered();
+        if step_hovered_up || step_hovered_dn {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if up_resp.clicked() {
+            let nv = display_val.saturating_add(step).min(100);
+            if nv != cur_snapped || is_mix {
+                out.new_value = Some(i32::from(nv));
+                out.record_undo = true;
+            }
+        } else if dn_resp.clicked() {
+            let nv = display_val.saturating_sub(step);
+            if nv != cur_snapped || is_mix {
+                out.new_value = Some(i32::from(nv));
+                out.record_undo = true;
+            }
+        }
+    }
+
+    ui.painter()
+        .rect_filled(step_rect, CornerRadius::same(4), step_bg);
+    if step_hovered_up {
+        ui.painter().rect_filled(
+            up_rect,
+            CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
+            step_hover_bg,
+        );
+    } else if step_hovered_dn {
+        ui.painter().rect_filled(
+            dn_rect,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 4,
+                se: 4,
+            },
+            step_hover_bg,
+        );
+    }
+
+    let ax = step_rect.center().x;
+    let ay = step_rect.center().y;
+    let chev_stroke = Stroke::new(1.4, chev_col);
+    ui.painter()
+        .line_segment([Pos2::new(ax - 2.6, ay - 2.2), Pos2::new(ax, ay - 4.8)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(ax, ay - 4.8), Pos2::new(ax + 2.6, ay - 2.2)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(ax - 2.6, ay + 2.2), Pos2::new(ax, ay + 4.8)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(ax, ay + 4.8), Pos2::new(ax + 2.6, ay + 2.2)], chev_stroke);
+
+    out
+}
+
 /// Paints CapCut `10.1.0.4336` `PanelSettingsGroup.qml` `TaskProgress` (`16×16`,
 /// `radius = 6`, `lineWidth = 2`, track `#33FFFFFF`, round-capped clockwise white arc `#FFFFFF`).
 fn paint_panel_task_progress_circle(painter: &egui::Painter, rect: Rect, progress: f32) {
@@ -1086,6 +1476,16 @@ pub(super) fn extract_audio_popup_height(state: &EditorWorkspaceState) -> f32 {
     let ab_snap = state.selected_clip_audio_basic_snapshot();
     let iso_expanded = audio_comb_enabled && ab_snap.isolate_voice && !ab_snap.isolate_voice_mixed;
     if iso_expanded { 150.0 } else { 120.0 }
+}
+
+/// Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:1187-1231` `soundQualityPopup` height:
+/// `36` header (`commonTitleHeight`) + `40` `reduceNoisePopup` + `40` `enhanceVoicePopup`
+/// (`+24 = 64` when `Enhance voice` is checked and expanded with `Intensity` degree slider) +
+/// `72` `normalizeLoudnessPopup` -> `188.0` unchecked, `212.0` checked.
+pub(super) fn enhance_audio_popup_height(state: &EditorWorkspaceState) -> f32 {
+    let ab_snap = state.selected_clip_audio_basic_snapshot();
+    let ev_expanded = ab_snap.enhance_voice && !ab_snap.enhance_voice_mixed;
+    if ev_expanded { 212.0 } else { 188.0 }
 }
 
 /// Interactive CapCut Desktop 10.0 `MainTimelineToolbarPopup.qml` hover/click popup rendered
@@ -1138,7 +1538,9 @@ pub(super) fn show_left_toolbar_hover_popup(
         // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:974-1135,1254-1294`
         // (`extractAudioCombPopup`): `totalWidth = 240`, `totalHeight = 36 + 40 + (44 | 74)` -> `120` / `150`.
         TimelineLeftItem::ExtractAudio => (240.0, extract_audio_popup_height(state)),
-        TimelineLeftItem::EnhanceAudio => (240.0, 152.0),
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:715-973,1186-1231`
+        // (`soundQualityPopup`): `totalWidth = 240`, `totalHeight = 36 + 40 + (40 | 64) + 72` -> `188` / `212`.
+        TimelineLeftItem::EnhanceAudio => (240.0, enhance_audio_popup_height(state)),
         // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml` Audio standalone popups:
         // - `Transcript`: `defaultPopup` (`desc == ""`, `"Transcript"` + Pro diamond)
         // - `AutoMarkBeats`: `aiBeatPopup` (`4 * 36 + 52 = 196`, `None / Beats 1 / Beats 2 / Melody`)
@@ -2243,92 +2645,487 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                 }
                 TimelineLeftItem::EnhanceAudio => {
-                    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:1186-1231`
+                    // (`soundQualityPopup`):
+                    // Header `"Enhance audio"` (`36px`) +
+                    // Section 1 `Reduce noise [Pro]` (`40px`, `ToolSpliter` `#404040`, no progress) +
+                    // Section 2 `Enhance voice [Pro]` (`40px`, or `64px` when checked showing inline
+                    // `Intensity` degree slider `[0,25,50,75,100]` + `75 ^v` spinbox + right `TaskProgress`) +
+                    // Section 3 `Normalize loudness [Pro]` (`72px`, right `TaskProgress` + 2-line description).
+                    let spliter_col = Color32::from_rgb(0x40, 0x40, 0x40);
+                    let disabled_fg = Color32::from_rgb(0x68, 0x68, 0x6A);
+                    let summary_fg = Color32::from_rgb(0x88, 0x88, 0x90);
+                    let sel_clip = state.selected_timeline_clip();
+                    let row_enabled = sel_clip.is_some_and(|c| {
+                        !state.is_track_locked(c.track_index)
+                            && match state.effective_clip_kind(c) {
+                                Some(MediaAssetKind::Audio) => true,
+                                Some(MediaAssetKind::Video) => !c.quick_tools.audio_extracted,
+                                _ => false,
+                            }
+                    });
+                    let ab_snap = state.selected_clip_audio_basic_snapshot();
+                    let rn_state = if !row_enabled {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    } else if ab_snap.reduce_noise_mixed {
+                        ::timeline::UniformScaleCheckState::PartiallyChecked
+                    } else if ab_snap.reduce_noise {
+                        ::timeline::UniformScaleCheckState::Checked
+                    } else {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    };
+                    let ev_state = if !row_enabled {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    } else if ab_snap.enhance_voice_mixed {
+                        ::timeline::UniformScaleCheckState::PartiallyChecked
+                    } else if ab_snap.enhance_voice {
+                        ::timeline::UniformScaleCheckState::Checked
+                    } else {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    };
+                    let nl_state = if !row_enabled {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    } else if ab_snap.normalize_loudness_mixed {
+                        ::timeline::UniformScaleCheckState::PartiallyChecked
+                    } else if ab_snap.normalize_loudness {
+                        ::timeline::UniformScaleCheckState::Checked
+                    } else {
+                        ::timeline::UniformScaleCheckState::Unchecked
+                    };
+                    let ev_checked =
+                        row_enabled && ab_snap.enhance_voice && !ab_snap.enhance_voice_mixed;
+                    let ev_h = if ev_checked { 64.0 } else { 40.0 };
+
+                    let sel_ids_for_prog = state.selected_timeline_clip_ids_effective();
+                    let ev_pct = if row_enabled {
+                        sel_ids_for_prog
+                            .iter()
+                            .find_map(|cid| ui_state.enhance_voice_progress.get(cid).copied())
+                    } else {
+                        None
+                    };
+                    let norm_pct = if row_enabled {
+                        sel_ids_for_prog
+                            .iter()
+                            .find_map(|cid| ui_state.normalize_loudness_progress.get(cid).copied())
+                            .filter(|&p| p < 100)
+                    } else {
+                        None
+                    };
+                    if ev_pct.is_some() || norm_pct.is_some() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+
+                    // Header `"Enhance audio"` (`commonTitleHeight: 36`, `leftPadding: 12`)
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(hdr.min.x + 12.0, hdr.center().y.round()),
+                        Pos2::new(rect.min.x + 12.0, (rect.min.y + 18.0).round()),
                         "Enhance audio",
                         11.5,
                         CtWeight::SemiBold,
                         fg_primary,
                         bg,
                     );
+
+                    let row_fg = if row_enabled { fg_primary } else { disabled_fg };
+                    let vip_tint = if row_enabled {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76)
+                    };
+
+                    // --- Section 1: Reduce noise (`y_sec1 = rect.min.y + 36`, `h = 40`) ---
+                    let y_sec1 = (rect.min.y + 36.0).round();
                     ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, y_sec1),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
                         CornerRadius::ZERO,
-                        divider_col,
+                        spliter_col,
                     );
-                    let rows: [(&str, &str, bool, bool); 3] = [
-                        ("pop_aud_rn", "Reduce noise", qt.reduce_noise, false),
-                        ("pop_aud_ev", "Enhance voice", qt.enhance_voice, true),
-                        ("pop_aud_nl", "Normalize loudness", qt.normalize_loudness, false),
-                    ];
-                    for (idx, (rid, label, checked, is_pro)) in rows.into_iter().enumerate() {
-                        let rrect = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 4.0, hdr.max.y + 4.0 + (idx as f32) * 36.0),
-                            Vec2::new(rect.width() - 8.0, 36.0),
-                        );
-                        let resp = ui.interact(rrect, egui::Id::NULL.with(rid), Sense::click());
-                        let rbg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(rrect, CornerRadius::same(4), row_hover);
-                            row_hover
+                    let rn_cy = (y_sec1 + 20.0).round();
+                    let rn_cb = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, (rn_cy - 6.0).round()),
+                        Vec2::splat(12.0),
+                    );
+                    let rn_hit = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 8.0, (y_sec1 + 7.0).round()),
+                        Vec2::new(rect.width() - 16.0, 26.0),
+                    );
+                    let rn_resp = ui.interact(
+                        rn_hit,
+                        egui::Id::NULL.with("pop_aud_rn"),
+                        if row_enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    if rn_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if row_enabled {
+                            CursorIcon::PointingHand
                         } else {
-                            bg
-                        };
-                        let cb = Rect::from_min_size(
-                            Pos2::new(rrect.min.x + 8.0, (rrect.center().y - 6.0).round()),
-                            Vec2::splat(12.0),
-                        );
-                        paint_popup_checkbox(ui.painter(), cb, checked, editor_icons);
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(cb.max.x + 8.0, rrect.center().y.round()),
-                            label,
-                            11.5,
-                            CtWeight::Regular,
-                            fg_primary,
-                            rbg,
-                        );
-                        if is_pro {
-                            let lw = cleartype_text.measure_width(ui, label, 11.5, CtWeight::Regular, fg_primary, rbg);
-                            ui.painter().image(
-                                editor_icons.proj_vip_diamond.id(),
-                                Rect::from_min_size(
-                                    Pos2::new((cb.max.x + 12.0 + lw).round(), (rrect.center().y - 7.0).round()),
-                                    Vec2::splat(14.0),
-                                ),
-                                uv,
-                                Color32::WHITE,
+                            CursorIcon::NotAllowed
+                        });
+                        if ab_snap.reduce_noise_mixed {
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(rn_hit.center().x, rn_hit.max.y),
+                                win,
+                                "Not turned on for all clips",
+                                cleartype_text,
                             );
                         }
-                        if resp.clicked() {
-                            match idx {
-                                0 => {
-                                    let next = !state.selected_clip_audio_basic_snapshot().reduce_noise;
-                                    if state.set_selected_clip_reduce_noise(next) {
-                                        if state.is_playing && ui_state.timeline_playback.is_some() {
-                                            super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
-                                        }
-                                    }
-                                }
-                                1 => {
-                                    let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
-                                    if state.set_selected_clip_enhance_voice(next) {
-                                        if state.is_playing && ui_state.timeline_playback.is_some() {
-                                            super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
-                                        }
-                                    }
-                                }
-                                2 => {
-                                    let next = !state.selected_clip_audio_basic_snapshot().normalize_loudness;
-                                    if state.set_selected_clip_normalize_loudness(next) {
-                                        sync_track_live_audio(state, ui_state);
-                                    }
-                                }
-                                _ => {}
+                    }
+                    paint_popup_group_checkbox(
+                        ui.painter(),
+                        rn_cb,
+                        rn_state,
+                        rn_resp.hovered() && row_enabled,
+                        !row_enabled,
+                        editor_icons,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rn_cb.max.x + 8.0, rn_cy),
+                        "Reduce noise",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    let rn_lw = cleartype_text.measure_width(
+                        ui,
+                        "Reduce noise",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(
+                            Pos2::new((rn_cb.max.x + 12.0 + rn_lw).round(), (rn_cy - 7.0).round()),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        vip_tint,
+                    );
+                    if row_enabled && rn_resp.clicked() {
+                        let next = !(ab_snap.reduce_noise && !ab_snap.reduce_noise_mixed);
+                        if state.set_selected_clip_reduce_noise(next)
+                            && state.is_playing
+                            && ui_state.timeline_playback.is_some()
+                        {
+                            super::playback::start_timeline_playback_engine(
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                            );
+                        }
+                    }
+
+                    // --- Section 2: Enhance voice (`y_sec2 = y_sec1 + 40`, `h = 40` or `64`) ---
+                    let y_sec2 = (y_sec1 + 40.0).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, y_sec2),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
+                        CornerRadius::ZERO,
+                        spliter_col,
+                    );
+                    let ev_cy = (y_sec2 + 18.0).round();
+                    let ev_cb = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, (ev_cy - 6.0).round()),
+                        Vec2::splat(12.0),
+                    );
+                    let ev_hit = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 8.0, (y_sec2 + 5.0).round()),
+                        Vec2::new(rect.width() - 40.0, 26.0),
+                    );
+                    let ev_resp = ui.interact(
+                        ev_hit,
+                        egui::Id::NULL.with("pop_aud_ev"),
+                        if row_enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    if ev_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if row_enabled {
+                            CursorIcon::PointingHand
+                        } else {
+                            CursorIcon::NotAllowed
+                        });
+                        if ab_snap.enhance_voice_mixed {
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(ev_hit.center().x, ev_hit.max.y),
+                                win,
+                                "Not turned on for all clips",
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    paint_popup_group_checkbox(
+                        ui.painter(),
+                        ev_cb,
+                        ev_state,
+                        ev_resp.hovered() && row_enabled,
+                        !row_enabled,
+                        editor_icons,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(ev_cb.max.x + 8.0, ev_cy),
+                        "Enhance voice",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    let ev_lw = cleartype_text.measure_width(
+                        ui,
+                        "Enhance voice",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(
+                            Pos2::new((ev_cb.max.x + 12.0 + ev_lw).round(), (ev_cy - 7.0).round()),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        vip_tint,
+                    );
+                    if let Some(pct) = ev_pct {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (ev_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (pct / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_aud_ev_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = format!("Enhancing voice... {:.1}%", pct.clamp(0.0, 99.9));
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                win,
+                                &tip,
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    if row_enabled && ev_resp.clicked() {
+                        let next = !ev_checked;
+                        if state.set_selected_clip_enhance_voice(next)
+                            && state.is_playing
+                            && ui_state.timeline_playback.is_some()
+                        {
+                            super::playback::start_timeline_playback_engine(
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                            );
+                        }
+                    }
+                    if ev_checked {
+                        let int_row = Rect::from_min_size(
+                            Pos2::new(rect.min.x, (y_sec2 + 34.0).round()),
+                            Vec2::new(rect.width(), 22.0),
+                        );
+                        let sres = paint_popup_degree_spinbox_slider_row(
+                            ui,
+                            "pop_aud_ev_int",
+                            int_row,
+                            "Intensity",
+                            ab_snap.enhance_voice_intensity,
+                            ::timeline::ENHANCE_VOICE_DEFAULT_INTENSITY,
+                            ab_snap.enhance_voice_intensity_mixed,
+                            true,
+                            cleartype_text,
+                        );
+                        keep_open_for_edit |= sres.editing_active;
+                        consumed_escape |= sres.consumed_escape;
+                        if let Some(new_val) = sres.new_value {
+                            let snapped = ::timeline::snap_enhance_voice_intensity(new_val as f32);
+                            if state.set_selected_clip_enhance_voice_intensity(
+                                snapped,
+                                sres.record_undo,
+                            ) && state.is_playing
+                                && ui_state.timeline_playback.is_some()
+                            {
+                                super::playback::start_timeline_playback_engine(
+                                    state,
+                                    ui_state,
+                                    ui.ctx(),
+                                );
                             }
                         }
+                    }
+
+                    // --- Section 3: Normalize loudness (`y_sec3 = y_sec2 + ev_h`, `h = 72`) ---
+                    let y_sec3 = (y_sec2 + ev_h).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, y_sec3),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
+                        CornerRadius::ZERO,
+                        spliter_col,
+                    );
+                    let nl_cy = (y_sec3 + 18.0).round();
+                    let nl_cb = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, (nl_cy - 6.0).round()),
+                        Vec2::splat(12.0),
+                    );
+                    let nl_hit = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 8.0, (y_sec3 + 5.0).round()),
+                        Vec2::new(rect.width() - 40.0, 26.0),
+                    );
+                    let nl_resp = ui.interact(
+                        nl_hit,
+                        egui::Id::NULL.with("pop_aud_nl"),
+                        if row_enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    if nl_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if row_enabled {
+                            CursorIcon::PointingHand
+                        } else {
+                            CursorIcon::NotAllowed
+                        });
+                        if ab_snap.normalize_loudness_mixed {
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(nl_hit.center().x, nl_hit.max.y),
+                                win,
+                                "Not turned on for all clips",
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    paint_popup_group_checkbox(
+                        ui.painter(),
+                        nl_cb,
+                        nl_state,
+                        nl_resp.hovered() && row_enabled,
+                        !row_enabled,
+                        editor_icons,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(nl_cb.max.x + 8.0, nl_cy),
+                        "Normalize loudness",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    let nl_lw = cleartype_text.measure_width(
+                        ui,
+                        "Normalize loudness",
+                        11.5,
+                        CtWeight::SemiBold,
+                        row_fg,
+                        bg,
+                    );
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(
+                            Pos2::new((nl_cb.max.x + 12.0 + nl_lw).round(), (nl_cy - 7.0).round()),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        vip_tint,
+                    );
+                    if let Some(pct) = norm_pct {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (nl_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (f32::from(pct) / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_aud_nl_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = format!("Processing {pct}%");
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                win,
+                                &tip,
+                                cleartype_text,
+                            );
+                        }
+                    }
+                    if row_enabled && nl_resp.clicked() {
+                        let next =
+                            !(ab_snap.normalize_loudness && !ab_snap.normalize_loudness_mixed);
+                        if state.set_selected_clip_normalize_loudness(next) {
+                            sync_track_live_audio(state, ui_state);
+                            if state.is_playing && ui_state.timeline_playback.is_some() {
+                                super::playback::start_timeline_playback_engine(
+                                    state,
+                                    ui_state,
+                                    ui.ctx(),
+                                );
+                            }
+                        }
+                    }
+                    let nl_desc_fg = if row_enabled { summary_fg } else { disabled_fg };
+                    if ab_snap.normalize_loudness
+                        && !ab_snap.normalize_loudness_mixed
+                        && norm_pct.is_none()
+                    {
+                        let target_int = ab_snap.target_loudness_lufs.round() as i32;
+                        let done_txt = format!("Normalized loudness to {target_int} LUFS");
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(rect.min.x + 12.0, (y_sec3 + 42.0).round()),
+                            &done_txt,
+                            11.0,
+                            CtWeight::Regular,
+                            nl_desc_fg,
+                            bg,
+                        );
+                    } else {
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(rect.min.x + 12.0, (y_sec3 + 40.0).round()),
+                            "Normalize the loudness of the selected",
+                            11.0,
+                            CtWeight::Regular,
+                            nl_desc_fg,
+                            bg,
+                        );
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(rect.min.x + 12.0, (y_sec3 + 55.0).round()),
+                            "clip or clips to a target level.",
+                            11.0,
+                            CtWeight::Regular,
+                            nl_desc_fg,
+                            bg,
+                        );
                     }
                 }
                 TimelineLeftItem::Transcript => {
@@ -2550,11 +3347,10 @@ pub(super) fn show_left_toolbar_hover_popup(
                     // `enhanceVoicePopup` (`240×78`, `useGroupCheck: false`):
                     // Header `"Enhance voice"` + Pro diamond + right `TaskProgress` circle,
                     // `ToolSpliter` at `y = 40`, and `ParamSettingSliderView` (`"Intensity"`,
-                    // 5-stop degree slider `[0, 25, 50, 75, 100]` + numeric readout).
+                    // 5-stop `VEDegreeSlider` `[0, 25, 50, 75, 100]` + `VESpinBox` `75 ^v`).
                     let spliter_col = Color32::from_rgb(0x40, 0x40, 0x40);
-                    let disabled_fg = Color32::from_rgb(0x68, 0x68, 0x6A);
                     let ab_snap = state.selected_clip_audio_basic_snapshot();
-                    let ev_enabled = ab_snap.enhance_voice;
+                    let ev_enabled = ab_snap.enhance_voice && !ab_snap.enhance_voice_mixed;
                     let sel_ids_for_prog = state.selected_timeline_clip_ids_effective();
                     let ev_pct = sel_ids_for_prog
                         .iter()
@@ -2629,141 +3425,38 @@ pub(super) fn show_left_toolbar_hover_popup(
                         spliter_col,
                     );
 
-                    // Row 2: `"Intensity"` + 5-stop degree slider (`0, 25, 50, 75, 100`) + value box.
-                    let row_y = (rect.min.y + 48.0).round();
-                    let row_cy = (row_y + 11.0).round();
-                    let lbl_col = if ev_enabled {
-                        Color32::from_rgb(0xE0, 0xE0, 0xE4)
-                    } else {
-                        disabled_fg
-                    };
-                    cleartype_text.paint_left_center_w(
+                    let int_row = Rect::from_min_size(
+                        Pos2::new(rect.min.x, (rect.min.y + 48.0).round()),
+                        Vec2::new(rect.width(), 22.0),
+                    );
+                    let sres = paint_popup_degree_spinbox_slider_row(
                         ui,
-                        Pos2::new(rect.min.x + 12.0, row_cy),
+                        "pop_ev_voice_int",
+                        int_row,
                         "Intensity",
-                        11.0,
-                        CtWeight::Regular,
-                        lbl_col,
-                        bg,
+                        ab_snap.enhance_voice_intensity,
+                        ::timeline::ENHANCE_VOICE_DEFAULT_INTENSITY,
+                        ab_snap.enhance_voice_intensity_mixed,
+                        ev_enabled,
+                        cleartype_text,
                     );
-                    let val_box = Rect::from_min_size(
-                        Pos2::new((rect.max.x - 12.0 - 34.0).round(), row_y),
-                        Vec2::new(34.0, 22.0),
-                    );
-                    let slider_rect = Rect::from_min_max(
-                        Pos2::new((rect.min.x + 68.0).round(), row_y),
-                        Pos2::new((val_box.min.x - 10.0).round(), row_y + 22.0),
-                    );
-                    let slider_resp = ui.interact(
-                        slider_rect.expand2(Vec2::new(4.0, 0.0)),
-                        egui::Id::NULL.with("pop_ev_voice_intensity"),
-                        if ev_enabled {
-                            Sense::click_and_drag()
-                        } else {
-                            Sense::hover()
-                        },
-                    );
-                    if slider_resp.hovered() {
-                        ui.ctx().set_cursor_icon(if ev_enabled {
-                            CursorIcon::PointingHand
-                        } else {
-                            CursorIcon::NotAllowed
-                        });
-                    }
-                    let mut cur_val = ab_snap.enhance_voice_intensity;
-                    if ev_enabled {
-                        if slider_resp.double_clicked() {
-                            if state.reset_selected_clip_enhance_voice() {
-                                cur_val = ::timeline::ENHANCE_VOICE_DEFAULT_INTENSITY;
-                                if state.is_playing && ui_state.timeline_playback.is_some() {
-                                    super::playback::start_timeline_playback_engine(
-                                        state,
-                                        ui_state,
-                                        ui.ctx(),
-                                    );
-                                }
-                            }
-                        } else if (slider_resp.dragged() || slider_resp.clicked())
-                            && let Some(pos) = slider_resp.interact_pointer_pos()
+                    keep_open_for_edit |= sres.editing_active;
+                    consumed_escape |= sres.consumed_escape;
+                    if let Some(new_val) = sres.new_value {
+                        let snapped = ::timeline::snap_enhance_voice_intensity(new_val as f32);
+                        if state.set_selected_clip_enhance_voice_intensity(
+                            snapped,
+                            sres.record_undo,
+                        ) && state.is_playing
+                            && ui_state.timeline_playback.is_some()
                         {
-                            let t = ((pos.x - slider_rect.min.x) / slider_rect.width().max(1.0))
-                                .clamp(0.0, 1.0);
-                            let snapped = ::timeline::snap_enhance_voice_intensity(t * 100.0);
-                            let record_undo = slider_resp.clicked() || slider_resp.drag_started();
-                            if snapped != cur_val
-                                && state.set_selected_clip_enhance_voice_intensity(snapped, record_undo)
-                            {
-                                cur_val = snapped;
-                                if state.is_playing && ui_state.timeline_playback.is_some() {
-                                    super::playback::start_timeline_playback_engine(
-                                        state,
-                                        ui_state,
-                                        ui.ctx(),
-                                    );
-                                }
-                            }
+                            super::playback::start_timeline_playback_engine(
+                                state,
+                                ui_state,
+                                ui.ctx(),
+                            );
                         }
-                        keep_open_for_edit |= slider_resp.dragged();
                     }
-                    let track_y = row_cy;
-                    let track_bg = if ev_enabled {
-                        Color32::from_rgb(0x4E, 0x4E, 0x52)
-                    } else {
-                        Color32::from_rgb(0x3C, 0x3C, 0x3E)
-                    };
-                    let fill_col = if ev_enabled {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    } else {
-                        Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 80)
-                    };
-                    let frac = (f32::from(cur_val) / 100.0).clamp(0.0, 1.0);
-                    let knob_x = (slider_rect.min.x + slider_rect.width() * frac).round();
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(slider_rect.min.x, track_y),
-                            Pos2::new(slider_rect.max.x, track_y),
-                        ],
-                        Stroke::new(2.0, track_bg),
-                    );
-                    if frac > 0.0 {
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(slider_rect.min.x, track_y),
-                                Pos2::new(knob_x, track_y),
-                            ],
-                            Stroke::new(2.0, fill_col),
-                        );
-                    }
-                    for stop in [0u8, 25, 50, 75, 100] {
-                        let sx = (slider_rect.min.x
-                            + slider_rect.width() * (f32::from(stop) / 100.0))
-                            .round();
-                        let dot_col = if stop <= cur_val { fill_col } else { track_bg };
-                        ui.painter().circle_filled(Pos2::new(sx, track_y), 2.0, dot_col);
-                    }
-                    let thumb_col = if ev_enabled {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgb(0x78, 0x78, 0x7C)
-                    };
-                    ui.painter()
-                        .circle_filled(Pos2::new(knob_x, track_y), 4.5, thumb_col);
-                    let box_bg = if ev_enabled {
-                        Color32::from_rgb(0x3B, 0x3B, 0x3B)
-                    } else {
-                        Color32::from_rgb(0x34, 0x34, 0x36)
-                    };
-                    ui.painter().rect_filled(val_box, CornerRadius::same(4), box_bg);
-                    let val_str = format!("{cur_val}");
-                    cleartype_text.paint_center_w(
-                        ui,
-                        val_box.center().round(),
-                        &val_str,
-                        11.0,
-                        CtWeight::Regular,
-                        if ev_enabled { fg_primary } else { disabled_fg },
-                        box_bg,
-                    );
                 }
                 TimelineLeftItem::ReduceNoise => {
                     // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:913-973`
@@ -3066,6 +3759,8 @@ pub(super) fn show_left_toolbar_hover_popup(
             d.insert_temp(egui::Id::NULL.with(("pop_ev_enh_lvl", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_ea_iso_mode", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_vi_iso_mode", "open")), false);
+            d.insert_temp(egui::Id::NULL.with(("pop_aud_ev_int", "spin_editing")), false);
+            d.insert_temp(egui::Id::NULL.with(("pop_ev_voice_int", "spin_editing")), false);
         });
     };
     if close_now

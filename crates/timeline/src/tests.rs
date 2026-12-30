@@ -5590,3 +5590,87 @@ fn timeline_tool_state_zoom_clamps_floors_zero_duration_and_extreme_viewports() 
     let extreme_fit = TimelineToolState::compute_zoom_fit_level(10_000_000.0, 1000.0, 120.0);
     assert_eq!(extreme_fit, TimelineToolState::MIN_LONG_ZOOM_LEVEL);
 }
+
+#[test]
+fn toggle_enhance_audio_group_and_multi_clip_mixed_snapshot_match_capcut_sound_quality() {
+    let mut ws = EditorWorkspaceState::new_project("SoundQualityGroup", "C:/Drafts");
+    let m1 = ws.add_imported_media(
+        "C:/Media/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "11:00:00".to_owned(),
+    );
+    let m2 = ws.add_imported_media(
+        "C:/Media/b.mp4".to_owned(),
+        "b.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "11:00:01".to_owned(),
+    );
+    let c1 = ws
+        .add_media_to_timeline(m1, 0.0, 1.0, "11:00:02".to_owned())
+        .expect("clip 1");
+    let c2 = ws
+        .add_media_to_timeline(m2, 12.0, 1.0, "11:00:03".to_owned())
+        .expect("clip 2");
+    ws.select_single_timeline_clip(c1);
+
+    // Enable only Reduce noise on c1, then invoke `toggle_enhance_audio_group`:
+    // must enable only the remaining two (Enhance voice + Normalize loudness).
+    assert!(ws.set_selected_clip_reduce_noise(true));
+    assert_eq!(ws.toggle_enhance_audio_group(), (None, Some(true), Some(true)));
+    let q1 = ws.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools;
+    assert!(q1.reduce_noise && q1.enhance_voice && q1.normalize_loudness);
+
+    // When all 3 are ON, a second group click disables all 3 in one undoable step.
+    assert_eq!(ws.toggle_enhance_audio_group(), (Some(false), Some(false), Some(false)));
+    let q1_off = ws.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools;
+    assert!(!q1_off.enhance_audio_active());
+
+    // Multi-clip mixed state detection: c1 has Enhance voice ON (intensity 100) + Normalize loudness ON;
+    // c2 has Enhance voice OFF + Normalize loudness OFF.
+    assert!(ws.set_selected_clip_enhance_voice(true));
+    assert!(ws.set_selected_clip_enhance_voice_intensity(100, true));
+    assert!(ws.set_selected_clip_normalize_loudness(true));
+    ws.selected_timeline_clip_ids = vec![c1, c2];
+    let mixed_snap = ws.selected_clip_audio_basic_snapshot();
+    assert!(mixed_snap.enhance_voice_mixed);
+    assert!(!mixed_snap.enhance_voice);
+    assert!(mixed_snap.normalize_loudness_mixed);
+    assert!(!mixed_snap.normalize_loudness);
+
+    // Enable Enhance voice on c2 at default intensity 75 -> both ON, intensity becomes mixed!
+    ws.select_single_timeline_clip(c2);
+    assert!(ws.set_selected_clip_enhance_voice(true));
+    ws.selected_timeline_clip_id = Some(c1);
+    ws.selected_timeline_clip_ids = vec![c1, c2];
+    let int_mixed_snap = ws.selected_clip_audio_basic_snapshot();
+    assert!(int_mixed_snap.enhance_voice);
+    assert!(!int_mixed_snap.enhance_voice_mixed);
+    assert!(int_mixed_snap.enhance_voice_intensity_mixed);
+
+    // Group toggle across multi-clip selection enables Reduce noise + Normalize loudness on both,
+    // keeping Enhance voice ON because it was already ON on both clips.
+    assert_eq!(ws.toggle_enhance_audio_group(), (Some(true), None, Some(true)));
+    for cid in [c1, c2] {
+        let q = ws.timeline_clips.iter().find(|c| c.id == cid).unwrap().quick_tools;
+        assert!(q.reduce_noise && q.enhance_voice && q.normalize_loudness);
+    }
+
+    // Audio-extracted video clip is excluded from group toggle.
+    ws.select_single_timeline_clip(c1);
+    ws.timeline_clips
+        .iter_mut()
+        .find(|c| c.id == c1)
+        .unwrap()
+        .quick_tools
+        .audio_extracted = true;
+    assert_eq!(ws.toggle_enhance_audio_group(), (None, None, None));
+}

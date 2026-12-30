@@ -596,6 +596,7 @@ enum TaskCenterCancelTarget {
     AutoRemoval(u64),
     CustomRemoval(u64),
     EnhanceVoice(u64),
+    NormalizeLoudness(u64),
     IsolateVoice(u64),
     AudioTranslator(u64),
 }
@@ -1092,6 +1093,9 @@ fn show_player_task_center_header(
                                 TaskCenterCancelTarget::EnhanceVoice(cid) => {
                                     egui::Id::NULL.with(("ed_tc_cancel_enhance_voice", cid))
                                 }
+                                TaskCenterCancelTarget::NormalizeLoudness(cid) => {
+                                    egui::Id::NULL.with(("ed_tc_cancel_normalize_loudness", cid))
+                                }
                                 TaskCenterCancelTarget::IsolateVoice(cid) => {
                                     egui::Id::NULL.with(("ed_tc_cancel_isolate_voice", cid))
                                 }
@@ -1273,6 +1277,11 @@ fn show_player_task_center_header(
             TaskCenterCancelTarget::EnhanceVoice(cid) => {
                 super::enhance_voice_worker::cancel_enhance_voice_for_clip(cid, state, ui_state);
             }
+            TaskCenterCancelTarget::NormalizeLoudness(cid) => {
+                super::loudness_normalize_worker::cancel_normalize_loudness_for_clip(
+                    cid, state, ui_state,
+                );
+            }
             TaskCenterCancelTarget::IsolateVoice(cid) => {
                 super::isolate_voice_worker::cancel_isolate_voice_for_clip(cid, state, ui_state);
             }
@@ -1286,6 +1295,7 @@ fn show_player_task_center_header(
             && ui_state.custom_removal_progress.is_empty()
             && ui_state.video_fx_progress.is_empty()
             && ui_state.enhance_voice_progress.is_empty()
+            && !ui_state.normalize_loudness_progress.values().any(|&p| p < 100)
             && ui_state.isolate_voice_progress.is_empty()
             && ui_state.audio_translator_progress.is_empty()
         {
@@ -1427,6 +1437,23 @@ pub(super) fn show_player_panel(
                 pct: p,
                 waiting: false,
                 desc: format!("{p:.1}%"),
+            });
+        }
+    }
+    let mut norm_ids: Vec<u64> = ui_state.normalize_loudness_progress.keys().copied().collect();
+    norm_ids.sort_unstable();
+    for cid in norm_ids {
+        if let Some(&pct) = ui_state.normalize_loudness_progress.get(&cid)
+            && pct < 100
+        {
+            tc_tasks.push(TaskCenterRunningEntry {
+                clip_id: cid,
+                clip_name: task_center_clip_display_name(state, cid),
+                cancel: Some(TaskCenterCancelTarget::NormalizeLoudness(cid)),
+                name: "Normalize loudness".to_owned(),
+                pct: f32::from(pct),
+                waiting: false,
+                desc: format!("{pct}%"),
             });
         }
     }

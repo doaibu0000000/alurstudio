@@ -36782,10 +36782,11 @@ fn capcut_10_1_audio_toolbar_all_6_tools_order_and_popups_parity() {
     );
     assert_eq!(st.selected_timeline_clip().unwrap().quick_tools.ai_beat_mode, None);
 
-    // 3. `Enhance voice` (`enhanceVoicePopup`, 240×78): Intensity slider disabled when OFF,
+    // 3. `Enhance voice` (`enhanceVoicePopup`, 240×78): Intensity `VEDegreeSlider` (`dx = 67..137`)
+    //    + `VESpinBox` (`54×22` + `16×22` `^/v` stepper at `dx = 156..228`) disabled when OFF,
     //    snaps to 25-step degrees (`[0, 25, 50, 75, 100]`) when ON.
-    //    Slider spans x = popup_min.x + 68 .. popup_min.x + 240 - 12 - 34 - 10 = popup_min.x + 184, y = popup_min.y + 59.
-    let slider_mid = Pos2::new(popup_min.x + 126.0, popup_min.y + 59.0);
+    let slider_mid = Pos2::new(popup_min.x + 102.0, popup_min.y + 59.0);
+    let stepper_up = Pos2::new(popup_min.x + 220.0, popup_min.y + 53.0);
     let default_intensity = st.selected_clip_audio_basic_snapshot().enhance_voice_intensity;
     click_at(&ctx, I::EnhanceVoice, &mut st, &mut ui_st, &mut ct, 0.3, slider_mid);
     assert_eq!(
@@ -36799,6 +36800,12 @@ fn capcut_10_1_audio_toolbar_all_6_tools_order_and_popups_parity() {
         st.selected_clip_audio_basic_snapshot().enhance_voice_intensity,
         50,
         "Clicking midpoint of Enhance voice Intensity degree slider must snap to 50"
+    );
+    click_at(&ctx, I::EnhanceVoice, &mut st, &mut ui_st, &mut ct, 0.45, stepper_up);
+    assert_eq!(
+        st.selected_clip_audio_basic_snapshot().enhance_voice_intensity,
+        75,
+        "Clicking ^ stepper on Enhance voice Intensity VESpinBox must step +25 (50 -> 75)"
     );
 
     // 4. `Isolate voice` standalone (`vocalIsolationPopup`, 240×84): `VEComboBox` disabled when OFF,
@@ -36827,6 +36834,222 @@ fn capcut_10_1_audio_toolbar_all_6_tools_order_and_popups_parity() {
     assert!(st.set_selected_clip_normalize_loudness(true));
     step(&ctx, I::NormalizeLoudness, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
     step(&ctx, I::ReduceNoise, &mut st, &mut ui_st, &mut ct, 0.9, vec![]);
+}
+
+#[test]
+fn capcut_10_1_enhance_audio_popup_click_intensity_progress_and_badge_e2e_rea() {
+    // Full headless E2E reproducing CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml`
+    // `soundQualityPopup` (`L1186-1231`) + `VECreator.dll @ 0x182b91a50` (`clickSoundQuality`) +
+    // `MainTimeLineSegmentVideo.qml:880-883` (`Applying 2 features...` left of clip filename).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EnhanceAudioParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let (mid, _) = st.upsert_imported_media(
+        "C:/Media/ClipDown.App_sample.mp4".to_owned(),
+        "ClipDown.App_sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        24.0,
+        1920,
+        1080,
+        30.0,
+        "10:45:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "10:45:01".to_owned())
+        .expect("video clip added");
+    st.select_single_timeline_clip(cid);
+
+    // 1. Initial state: `EnhanceAudio` present, inactive, unchecked popup height = `188px` (`36+40+40+72`).
+    assert!(build_timeline_left_items_for_state(&st).contains(&TimelineLeftItem::EnhanceAudio));
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.enhance_audio_active());
+    assert_eq!(timeline_toolbar::enhance_audio_popup_height(&st), 188.0);
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tb_rect = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+    let anchor = Rect::from_min_size(Pos2::new(400.0, 384.0), Vec2::splat(24.0));
+    let popup_min = Pos2::new(400.0, tb_rect.max.y + 2.0);
+    ui_st.left_tb_popup_item = Some(TimelineLeftItem::EnhanceAudio);
+    ui_st.left_tb_popup_anchor = Some(anchor);
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            timeline_toolbar::show_left_toolbar_hover_popup(
+                ui,
+                TimelineLeftItem::EnhanceAudio,
+                anchor,
+                tb_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+                t,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+
+    // 2. Check Section 1 (`Reduce noise`, y_sec1 = +36, center +56).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.1,
+        Pos2::new(popup_min.x + 48.0, popup_min.y + 56.0),
+    );
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.reduce_noise);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.enhance_audio_active());
+    assert_eq!(timeline_toolbar::enhance_audio_popup_height(&st), 188.0);
+
+    // 3. Check Section 2 (`Enhance voice`, y_sec2 = +76, center +94):
+    //    popup expands to `212px` (`+24px`) revealing `Intensity` degree slider (`dx = 67..137`) + `VESpinBox` (`75 ^v`).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(popup_min.x + 48.0, popup_min.y + 94.0),
+    );
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.enhance_voice);
+    assert_eq!(timeline_toolbar::enhance_audio_popup_height(&st), 212.0);
+    assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 75);
+
+    // Intensity row sits at `y_sec2 + 34 = +110..+132` (center `+121`), stepper `^`/`v` at `dx = 212..228`.
+    let step_up = Pos2::new(popup_min.x + 220.0, popup_min.y + 115.0);
+    let step_dn = Pos2::new(popup_min.x + 220.0, popup_min.y + 127.0);
+    let slider_mid = Pos2::new(popup_min.x + 102.0, popup_min.y + 121.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, step_up);
+    assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 100);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, step_dn);
+    assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 75);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, slider_mid);
+    assert_eq!(st.selected_clip_audio_basic_snapshot().enhance_voice_intensity, 50);
+
+    // 4. Check Section 3 (`Normalize loudness`, shifted to y_sec3 = +140 when Enhance voice expanded, center +158).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(popup_min.x + 48.0, popup_min.y + 158.0),
+    );
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.normalize_loudness);
+
+    // 5. Simulate concurrent `Enhance voice` + `Normalize loudness` background progress:
+    //    both `TaskProgress` circles render in `soundQualityPopup`, Player Task Center shows
+    //    active tasks, and Video clip header renders `"Applying 2 features..."` left of filename.
+    ui_st.enhance_voice_progress.insert(cid, 24.5);
+    ui_st.normalize_loudness_progress.insert(cid, 38);
+    let mut raw = egui::RawInput {
+        screen_rect: Some(screen),
+        time: Some(0.7),
+        focused: true,
+        ..Default::default()
+    };
+    raw.events = vec![egui::Event::PointerMoved(Pos2::new(
+        popup_min.x + 220.0,
+        popup_min.y + 94.0,
+    ))];
+    let mut out = ctx.run_ui(raw, |ui| {
+        let player_rect = Rect::from_min_size(Pos2::new(860.0, 44.0), Vec2::new(400.0, 320.0));
+        let tl_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+        player::show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        timeline_toolbar::show_left_toolbar_hover_popup(
+            ui,
+            TimelineLeftItem::EnhanceAudio,
+            anchor,
+            tb_rect,
+            &mut st,
+            &mut ui_st,
+            &icons,
+            &mut ct,
+            0.7,
+        );
+    });
+    out.textures_delta.clear();
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_aud_ev_progress")).is_some(),
+        "Enhance voice row inside Enhance audio popup must render circular TaskProgress"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_aud_nl_progress")).is_some(),
+        "Normalize loudness row inside Enhance audio popup must render circular TaskProgress"
+    );
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("ed_player_task_center_combo")).is_some(),
+        "Player Task Center must remain active while Enhance voice + Normalize loudness run"
+    );
+
+    // 6. Direct `EnhanceAudio` toolbar icon click (`VECreator.dll @ 0x182b91a50` `clickSoundQuality`):
+    //    all 3 ON -> turns all 3 OFF in one atomic undo step; then clicking again turns all 3 ON.
+    let (rn0, ev0, nl0) = st.toggle_enhance_audio_group();
+    assert_eq!((rn0, ev0, nl0), (Some(false), Some(false), Some(false)));
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.enhance_audio_active());
+    assert_eq!(timeline_toolbar::enhance_audio_popup_height(&st), 188.0);
+
+    // Single Undo restores all 3 ON atomically.
+    assert!(st.undo_timeline());
+    let q_restored = st.selected_timeline_clip().unwrap().quick_tools;
+    assert!(q_restored.reduce_noise && q_restored.enhance_voice && q_restored.normalize_loudness);
+    assert_eq!(timeline_toolbar::enhance_audio_popup_height(&st), 212.0);
 }
 
 #[test]
