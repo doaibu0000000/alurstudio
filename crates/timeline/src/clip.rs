@@ -1970,7 +1970,10 @@ impl TimelineClip {
         }
     }
 
-    /// Stable FNV-1a cache key for EBU R128 loudness analysis of `(asset_path, trim_in, trim_out)`.
+    /// Stable FNV-1a cache key for EBU R128 loudness analysis matching CapCut 10.1
+    /// (`draft_content.json` `loudnesses.file_id`), keyed by `(asset_path, trim_in, trim_out,
+    /// enhance_voice_stack, reduce_noise_stack)` so loudness re-measures the processed WAV
+    /// whenever `Enhance voice` or `Reduce noise` is toggled or adjusted.
     #[must_use]
     pub fn loudness_analysis_signature(&self, asset_path: &str) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1980,11 +1983,19 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
+        mix(&mut h, b"loudness_v2");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
         mix(&mut h, &trim_in_ms.to_le_bytes());
         mix(&mut h, &trim_out_ms.to_le_bytes());
+        let enh_active = self.quick_tools.enhance_voice && self.active_enhance_voice_filter().is_some();
+        let enh_int = if enh_active {
+            snap_enhance_voice_intensity(f32::from(self.meta.audio_basic.enhance_voice_intensity))
+        } else {
+            0
+        };
+        mix(&mut h, &[u8::from(enh_active), enh_int, u8::from(self.quick_tools.reduce_noise)]);
         h
     }
 
@@ -2000,7 +2011,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"enhv_stem_v2");
+        mix(&mut h, b"enhv_stem_v3");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
@@ -2020,7 +2031,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"enhv_v2");
+        mix(&mut h, b"enhv_v3");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
@@ -2053,7 +2064,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"rnoise_v1");
+        mix(&mut h, b"rnoise_v2");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;

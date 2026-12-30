@@ -2185,10 +2185,10 @@ pub fn show_editor_workspace(
     ui.ctx().set_cursor_image(None);
     poll_media_imports_and_playback(ui, state, ui_state);
     poll_media_context_async(ui, state, ui_state);
-    loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
     let now_secs = ui.input(|i| i.time);
     enhance_voice_worker::sync_and_poll_enhance_voice(ui.ctx(), state, ui_state, now_secs);
     reduce_noise_worker::sync_and_poll_reduce_noise(ui.ctx(), state, ui_state);
+    loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
     isolate_voice_worker::sync_and_poll_isolate_voice(ui.ctx(), state, ui_state, now_secs);
     audio_translator_worker::poll_audio_translator(ui.ctx(), state, ui_state, now_secs);
     let full = ui.max_rect();

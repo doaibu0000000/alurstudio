@@ -14,9 +14,14 @@ use std::sync::{Arc, OnceLock};
 
 use media::hidden_command;
 
-/// Official Microsoft ONNX Runtime Windows x64 `v1.19.2` release archive.
+/// Official Microsoft ONNX Runtime Windows x64 `v1.19.2` CPU release archive.
 pub const ORT_WIN_X64_ZIP_URL: &str =
     "https://github.com/microsoft/onnxruntime/releases/download/v1.19.2/onnxruntime-win-x64-1.19.2.zip";
+
+/// Official Microsoft ONNX Runtime DirectML Windows x64 `v1.19.2` NuGet package (exact superset
+/// of CPU `onnxruntime.dll` adding GPU DirectML execution provider on DirectX 12 GPUs).
+pub const ORT_DML_NUGET_URL: &str =
+    "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.19.2";
 
 /// Official PeterL1n Robust Video Matting MobileNetV3 FP32 ONNX release (`14.3 MB`).
 pub const RVM_MOBILENETV3_ONNX_URL: &str =
@@ -33,8 +38,119 @@ pub fn rvm_runtime_dir() -> PathBuf {
 }
 
 #[must_use]
+pub fn ort_dml_dll_path() -> PathBuf {
+    rvm_runtime_dir().join("dml_1.19.2").join("onnxruntime.dll")
+}
+
+#[must_use]
 pub fn rvm_onnx_dll_path() -> PathBuf {
+    let dml = ort_dml_dll_path();
+    if std::fs::metadata(&dml).is_ok_and(|m| m.len() > 1_000_000) {
+        return dml;
+    }
     rvm_runtime_dir().join("onnxruntime.dll")
+}
+
+#[cfg(windows)]
+fn has_system_directml_dll() -> bool {
+    Path::new(r"C:\Windows\System32\DirectML.dll").is_file()
+}
+
+#[cfg(not(windows))]
+fn has_system_directml_dll() -> bool {
+    false
+}
+
+static DML_DOWNLOAD_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
+fn extract_zip_archive(zip_path: &Path, extract_dir: &Path) -> bool {
+    let _ = std::fs::create_dir_all(extract_dir);
+    // Windows 10/11 ships native BSD `tar.exe` (libarchive), which extracts `.zip` in ~50 ms
+    // without spawning PowerShell. Fall back to PowerShell `Expand-Archive` if unavailable.
+    if hidden_command("tar.exe")
+        .arg("-xf")
+        .arg(zip_path)
+        .arg("-C")
+        .arg(extract_dir)
+        .status()
+        .is_ok_and(|st| st.success())
+    {
+        return true;
+    }
+    let ps_script = format!(
+        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+        zip_path.to_string_lossy().replace('\'', "''"),
+        extract_dir.to_string_lossy().replace('\'', "''"),
+    );
+    hidden_command("powershell")
+        .args(["-NoProfile", "-Command", &ps_script])
+        .status()
+        .is_ok_and(|st| st.success())
+}
+
+/// Ensures the DirectML-enabled `onnxruntime.dll` (`v1.19.2`, superset of CPU ORT) is installed
+/// on DirectX 12 Windows machines, falling back cleanly to the CPU `onnxruntime.dll` if offline.
+pub fn ensure_ort_dml_dll_ready<F>(cancel: &AtomicBool, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(f32),
+{
+    let dml_path = ort_dml_dll_path();
+    if std::fs::metadata(&dml_path).is_ok_and(|m| m.len() > 1_000_000) {
+        on_progress(100.0);
+        return Ok(dml_path);
+    }
+    if has_system_directml_dll()
+        && !cancel.load(Ordering::Relaxed)
+        && !DML_DOWNLOAD_ATTEMPTED.swap(true, Ordering::Relaxed)
+    {
+        let dml_dir = rvm_runtime_dir().join("dml_1.19.2");
+        if std::fs::create_dir_all(&dml_dir).is_ok() {
+            // Note: `.zip` suffix is mandatory for PowerShell `Expand-Archive` compatibility.
+            let tmp_zip = dml_dir.join("ort_dml_1.19.2.tmp.zip");
+            let extract_dir = dml_dir.join("extract_tmp");
+            let _ = std::fs::remove_file(&tmp_zip);
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            on_progress(15.0);
+            let dl = hidden_command("curl.exe")
+                .args([
+                    "-fsSL",
+                    "-L",
+                    "--connect-timeout",
+                    "12",
+                    "--max-time",
+                    "180",
+                    ORT_DML_NUGET_URL,
+                    "-o",
+                ])
+                .arg(&tmp_zip)
+                .status();
+            if dl.is_ok_and(|st| st.success())
+                && tmp_zip.is_file()
+                && !cancel.load(Ordering::Relaxed)
+            {
+                on_progress(60.0);
+                let ex_ok = extract_zip_archive(&tmp_zip, &extract_dir);
+                let extracted_dll = extract_dir
+                    .join("runtimes")
+                    .join("win-x64")
+                    .join("native")
+                    .join("onnxruntime.dll");
+                if ex_ok && extracted_dll.is_file() {
+                    let tmp_dll = dml_dir.join("onnxruntime.dll.tmp");
+                    if std::fs::copy(&extracted_dll, &tmp_dll).is_ok() {
+                        let _ = std::fs::rename(&tmp_dll, &dml_path);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            let _ = std::fs::remove_file(&tmp_zip);
+            if std::fs::metadata(&dml_path).is_ok_and(|m| m.len() > 1_000_000) {
+                on_progress(100.0);
+                return Ok(dml_path);
+            }
+        }
+    }
+    ensure_ort_dll_ready(cancel, on_progress)
 }
 
 #[must_use]
@@ -68,7 +184,7 @@ where
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("create matting dir: {e}"))?;
     on_progress(10.0);
-    let tmp_zip = dir.join("onnxruntime-win-x64-1.19.2.zip.tmp");
+    let tmp_zip = dir.join("onnxruntime-win-x64-1.19.2.tmp.zip");
     let extract_dir = dir.join("ort_extract_tmp");
     let _ = std::fs::remove_file(&tmp_zip);
     let _ = std::fs::remove_dir_all(&extract_dir);
@@ -97,20 +213,12 @@ where
     }
     on_progress(55.0);
 
-    let ps_script = format!(
-        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-        tmp_zip.to_string_lossy().replace('\'', "''"),
-        extract_dir.to_string_lossy().replace('\'', "''"),
-    );
-    let ex = hidden_command("powershell")
-        .args(["-NoProfile", "-Command", &ps_script])
-        .status()
-        .map_err(|e| format!("Expand-Archive onnxruntime: {e}"))?;
+    let ex_ok = extract_zip_archive(&tmp_zip, &extract_dir);
     let extracted_dll = extract_dir
         .join("onnxruntime-win-x64-1.19.2")
         .join("lib")
         .join("onnxruntime.dll");
-    if ex.success() && extracted_dll.is_file() {
+    if ex_ok && extracted_dll.is_file() {
         let tmp_dll = dir.join("onnxruntime.dll.tmp");
         std::fs::copy(&extracted_dll, &tmp_dll)
             .map_err(|e| format!("copy onnxruntime.dll: {e}"))?;
@@ -212,6 +320,8 @@ mod win_ort {
     const SLOT_CREATE_SESSION: usize = 7;
     const SLOT_RUN: usize = 9;
     const SLOT_CREATE_SESSION_OPTIONS: usize = 10;
+    const SLOT_SET_SESSION_EXECUTION_MODE: usize = 13;
+    const SLOT_DISABLE_MEM_PATTERN: usize = 17;
     const SLOT_SET_SESSION_GRAPH_OPT_LEVEL: usize = 23;
     const SLOT_SET_INTRA_OP_NUM_THREADS: usize = 24;
     const SLOT_SET_INTER_OP_NUM_THREADS: usize = 25;
@@ -263,6 +373,9 @@ mod win_ort {
     ) -> *mut OrtStatus;
     type FnCreateSessionOptions =
         unsafe extern "system" fn(*mut *mut OrtSessionOptions) -> *mut OrtStatus;
+    type FnSetExecMode = unsafe extern "system" fn(*mut OrtSessionOptions, c_int) -> *mut OrtStatus;
+    type FnDisableMemPattern = unsafe extern "system" fn(*mut OrtSessionOptions) -> *mut OrtStatus;
+    type FnAppendDml = unsafe extern "system" fn(*mut OrtSessionOptions, c_int) -> *mut OrtStatus;
     type FnSetGraphOpt = unsafe extern "system" fn(*mut OrtSessionOptions, c_int) -> *mut OrtStatus;
     type FnSetThreads = unsafe extern "system" fn(*mut OrtSessionOptions, c_int) -> *mut OrtStatus;
     type FnCreateTensorWithData = unsafe extern "system" fn(
@@ -299,6 +412,9 @@ mod win_ort {
         create_session: FnCreateSession,
         run: FnRun,
         create_session_options: FnCreateSessionOptions,
+        set_exec_mode: FnSetExecMode,
+        disable_mem_pattern: FnDisableMemPattern,
+        append_dml: Option<FnAppendDml>,
         set_graph_opt: FnSetGraphOpt,
         set_intra_threads: FnSetThreads,
         set_inter_threads: FnSetThreads,
@@ -354,7 +470,15 @@ mod win_ort {
                 if vtable.is_null() {
                     return Err("OrtApi v19 unsupported by loaded onnxruntime.dll".to_owned());
                 }
-                // SAFETY: All 22 slot indices are exact verified entries in `struct OrtApi` (`v1.19.2`).
+                let dml_sym = unsafe {
+                    GetProcAddress(hmod, c"OrtSessionOptionsAppendExecutionProvider_DML".as_ptr())
+                };
+                let append_dml: Option<FnAppendDml> = if dml_sym.is_null() {
+                    None
+                } else {
+                    Some(unsafe { std::mem::transmute::<*const c_void, FnAppendDml>(dml_sym) })
+                };
+                // SAFETY: All vtable slot indices are exact verified entries in `struct OrtApi` (`v1.19.2`).
                 let api = unsafe {
                     OrtApiTable {
                         get_error_message: std::mem::transmute(slot_ptr(vtable, SLOT_GET_ERROR_MESSAGE)),
@@ -365,6 +489,15 @@ mod win_ort {
                             vtable,
                             SLOT_CREATE_SESSION_OPTIONS,
                         )),
+                        set_exec_mode: std::mem::transmute(slot_ptr(
+                            vtable,
+                            SLOT_SET_SESSION_EXECUTION_MODE,
+                        )),
+                        disable_mem_pattern: std::mem::transmute(slot_ptr(
+                            vtable,
+                            SLOT_DISABLE_MEM_PATTERN,
+                        )),
+                        append_dml,
                         set_graph_opt: std::mem::transmute(slot_ptr(
                             vtable,
                             SLOT_SET_SESSION_GRAPH_OPT_LEVEL,
@@ -974,68 +1107,103 @@ mod win_ort {
         }
     }
 
-    /// General-purpose zero-dependency ONNX Runtime CPU inference session (`OrtApi` v19),
-    /// shared by neural audio models (`Kim_Vocal_2.onnx`, `gtcrn_simple.onnx`) without
-    /// duplicating Win32 dynamic FFI bindings.
+    /// General-purpose zero-dependency ONNX Runtime inference session (`OrtApi` v19),
+    /// shared across threads by neural audio & vision models (`Kim_Vocal_2.onnx`,
+    /// `gtcrn_simple.onnx`, `transnetv2.onnx`). Supports both AVX-512/AVX2 CPU and DirectML GPU.
     pub struct OrtGenericSession {
-        api: Arc<OrtApiTable>,
-        env: *mut OrtEnv,
+        shared_env: Arc<OrtSharedEnv>,
         options: *mut OrtSessionOptions,
         session: *mut OrtSession,
         mem_info: *mut OrtMemoryInfo,
     }
 
+    // SAFETY: `OrtSession::Run` and `OrtMemoryInfo` are officially thread-safe for concurrent
+    // calls on the same `OrtSession` per Microsoft ONNX Runtime C API documentation.
     unsafe impl Send for OrtGenericSession {}
+    unsafe impl Sync for OrtGenericSession {}
 
     impl OrtGenericSession {
+        pub fn has_dml_support(dll_path: &Path) -> bool {
+            load_ort_api(dll_path).is_ok_and(|api| api.append_dml.is_some())
+        }
+
         pub fn open(dll_path: &Path, model_path: &Path, intra_threads: i32) -> Result<Self, String> {
-            let api = load_ort_api(dll_path)?;
-            let mut env: *mut OrtEnv = std::ptr::null_mut();
+            Self::open_internal(dll_path, model_path, intra_threads, false)
+        }
+
+        /// Opens an ONNX model backed by Windows DirectML GPU execution provider (`device_id = 0`).
+        pub fn open_dml(dll_path: &Path, model_path: &Path) -> Result<Self, String> {
+            Self::open_internal(dll_path, model_path, 1, true)
+        }
+
+        fn open_internal(
+            dll_path: &Path,
+            model_path: &Path,
+            intra_threads: i32,
+            use_dml: bool,
+        ) -> Result<Self, String> {
+            let shared_env = load_shared_env(dll_path)?;
+            let api = &shared_env.api;
             let mut options: *mut OrtSessionOptions = std::ptr::null_mut();
             let mut session: *mut OrtSession = std::ptr::null_mut();
             let mut mem_info: *mut OrtMemoryInfo = std::ptr::null_mut();
 
             let res: Result<(), String> = (|| {
                 api.check(
-                    unsafe {
-                        (api.create_env)(
-                            ORT_LOGGING_LEVEL_ERROR,
-                            c"AlurStudioAudio".as_ptr(),
-                            &mut env,
-                        )
-                    },
-                    "CreateEnv",
-                )?;
-                api.check(
                     unsafe { (api.create_session_options)(&mut options) },
                     "CreateSessionOptions",
-                )?;
-                let threads = if intra_threads > 0 {
-                    intra_threads as c_int
-                } else {
-                    std::thread::available_parallelism()
-                        .map(|n| (n.get() as c_int).clamp(2, 8))
-                        .unwrap_or(4)
-                };
-                api.check(
-                    unsafe { (api.set_intra_threads)(options, threads) },
-                    "SetIntraOpNumThreads",
-                )?;
-                api.check(
-                    unsafe { (api.set_inter_threads)(options, 1) },
-                    "SetInterOpNumThreads",
                 )?;
                 api.check(
                     unsafe { (api.set_graph_opt)(options, ORT_ENABLE_ALL) },
                     "SetSessionGraphOptimizationLevel",
                 )?;
+                if use_dml {
+                    let Some(append_dml) = api.append_dml else {
+                        return Err("DirectML execution provider unavailable in loaded onnxruntime.dll".to_owned());
+                    };
+                    api.check(
+                        unsafe { (api.disable_mem_pattern)(options) },
+                        "DisableMemPattern",
+                    )?;
+                    api.check(
+                        unsafe { (api.set_exec_mode)(options, 0) }, // ORT_SEQUENTIAL
+                        "SetSessionExecutionMode",
+                    )?;
+                    api.check(
+                        unsafe { append_dml(options, 0) },
+                        "AppendExecutionProvider_DML",
+                    )?;
+                } else {
+                    let threads = if intra_threads > 0 {
+                        intra_threads as c_int
+                    } else {
+                        std::thread::available_parallelism()
+                            .map(|n| (n.get() as c_int).clamp(2, 8))
+                            .unwrap_or(4)
+                    };
+                    api.check(
+                        unsafe { (api.set_intra_threads)(options, threads) },
+                        "SetIntraOpNumThreads",
+                    )?;
+                    api.check(
+                        unsafe { (api.set_inter_threads)(options, 1) },
+                        "SetInterOpNumThreads",
+                    )?;
+                }
                 let model_wide: Vec<u16> = model_path
                     .as_os_str()
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
                 api.check(
-                    unsafe { (api.create_session)(env, model_wide.as_ptr(), options, &mut session) },
+                    unsafe {
+                        (api.create_session)(
+                            shared_env.env,
+                            model_wide.as_ptr(),
+                            options,
+                            &mut session,
+                        )
+                    },
                     "CreateSession",
                 )?;
                 api.check(
@@ -1062,15 +1230,11 @@ mod win_ort {
                     if !options.is_null() {
                         (api.release_session_options)(options);
                     }
-                    if !env.is_null() {
-                        (api.release_env)(env);
-                    }
                 }
                 return Err(e);
             }
             Ok(Self {
-                api,
-                env,
+                shared_env,
                 options,
                 session,
                 mem_info,
@@ -1078,10 +1242,11 @@ mod win_ort {
         }
 
         pub fn run_f32(
-            &mut self,
+            &self,
             inputs: &[(&CStr, &[i64], &[f32])],
             output_names: &[&CStr],
         ) -> Result<Vec<(Vec<i64>, Vec<f32>)>, String> {
+            let api = &self.shared_env.api;
             let mut in_names: Vec<*const c_char> = Vec::with_capacity(inputs.len());
             let mut in_vals: Vec<*mut OrtValue> = Vec::with_capacity(inputs.len());
             let mut out_names: Vec<*const c_char> = Vec::with_capacity(output_names.len());
@@ -1093,9 +1258,9 @@ mod win_ort {
             let run_result: Result<Vec<(Vec<i64>, Vec<f32>)>, String> = (|| {
                 for &(name, shape, data) in inputs {
                     let mut val: *mut OrtValue = std::ptr::null_mut();
-                    self.api.check(
+                    api.check(
                         unsafe {
-                            (self.api.create_tensor_with_data)(
+                            (api.create_tensor_with_data)(
                                 self.mem_info,
                                 data.as_ptr().cast_mut().cast::<c_void>(),
                                 std::mem::size_of_val(data),
@@ -1111,10 +1276,11 @@ mod win_ort {
                     in_vals.push(val);
                 }
 
-                let in_ptrs: Vec<*const OrtValue> = in_vals.iter().map(|&p| p as *const OrtValue).collect();
-                self.api.check(
+                let in_ptrs: Vec<*const OrtValue> =
+                    in_vals.iter().map(|&p| p as *const OrtValue).collect();
+                api.check(
                     unsafe {
-                        (self.api.run)(
+                        (api.run)(
                             self.session,
                             std::ptr::null(),
                             in_names.as_ptr(),
@@ -1130,7 +1296,7 @@ mod win_ort {
 
                 let mut outputs = Vec::with_capacity(out_vals.len());
                 for &ov in &out_vals {
-                    let tb = RvmOnnxSession::read_f32_tensor(&self.api, ov)?;
+                    let tb = RvmOnnxSession::read_f32_tensor(api, ov)?;
                     outputs.push((tb.shape, tb.data));
                 }
                 Ok(outputs)
@@ -1139,33 +1305,292 @@ mod win_ort {
             unsafe {
                 for v in in_vals {
                     if !v.is_null() {
-                        (self.api.release_value)(v);
+                        (api.release_value)(v);
                     }
                 }
                 for v in out_vals {
                     if !v.is_null() {
-                        (self.api.release_value)(v);
+                        (api.release_value)(v);
                     }
                 }
             }
             run_result
         }
+
+        /// Zero-allocation single-output inference (used by `Kim_Vocal_2`): copies output tensor
+        /// directly into `dst` without allocating a fresh heap buffer on every chunk.
+        pub fn run_f32_single_into(
+            &self,
+            input_name: &CStr,
+            input_shape: &[i64],
+            input_data: &[f32],
+            output_name: &CStr,
+            dst: &mut Vec<f32>,
+        ) -> Result<(), String> {
+            let api = &self.shared_env.api;
+            let mut in_val: *mut OrtValue = std::ptr::null_mut();
+            let mut out_val: *mut OrtValue = std::ptr::null_mut();
+            let run_result: Result<(), String> = (|| {
+                api.check(
+                    unsafe {
+                        (api.create_tensor_with_data)(
+                            self.mem_info,
+                            input_data.as_ptr().cast_mut().cast::<c_void>(),
+                            std::mem::size_of_val(input_data),
+                            input_shape.as_ptr(),
+                            input_shape.len(),
+                            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                            &mut in_val,
+                        )
+                    },
+                    "CreateTensorWithDataAsOrtValue",
+                )?;
+                let in_names = [input_name.as_ptr()];
+                let in_ptrs = [in_val as *const OrtValue];
+                let out_names = [output_name.as_ptr()];
+                api.check(
+                    unsafe {
+                        (api.run)(
+                            self.session,
+                            std::ptr::null(),
+                            in_names.as_ptr(),
+                            in_ptrs.as_ptr(),
+                            1,
+                            out_names.as_ptr(),
+                            1,
+                            &mut out_val,
+                        )
+                    },
+                    "Run(single)",
+                )?;
+                let mut info: *mut OrtTensorTypeAndShapeInfo = std::ptr::null_mut();
+                api.check(
+                    unsafe { (api.get_type_and_shape)(out_val, &mut info) },
+                    "GetTensorTypeAndShape",
+                )?;
+                let mut count: usize = 0;
+                let ec_res = api.check(
+                    unsafe { (api.get_element_count)(info, &mut count) },
+                    "GetTensorShapeElementCount",
+                );
+                unsafe {
+                    if !info.is_null() {
+                        (api.release_type_and_shape_info)(info);
+                    }
+                }
+                ec_res?;
+                let mut data_ptr: *mut c_void = std::ptr::null_mut();
+                api.check(
+                    unsafe { (api.get_tensor_mutable_data)(out_val, &mut data_ptr) },
+                    "GetTensorMutableData",
+                )?;
+                if data_ptr.is_null() && count > 0 {
+                    return Err("ORT output tensor pointer is null".to_owned());
+                }
+                dst.resize(count, 0.0);
+                if count > 0 {
+                    let src = unsafe { std::slice::from_raw_parts(data_ptr.cast::<f32>(), count) };
+                    dst.copy_from_slice(src);
+                }
+                Ok(())
+            })();
+            unsafe {
+                if !in_val.is_null() {
+                    (api.release_value)(in_val);
+                }
+                if !out_val.is_null() {
+                    (api.release_value)(out_val);
+                }
+            }
+            run_result
+        }
+
+        /// Creates a per-thread zero-copy streaming runner for `gtcrn_simple.onnx` sharing this
+        /// `OrtGenericSession`: keeps `(conv_cache, tra_cache, inter_cache)` as live `OrtValue`
+        /// handles across consecutive frames with ZERO `Vec::clone()` or shape-query overhead.
+        pub fn new_gtcrn_stream(&self) -> Result<GtcrnZeroCopyStream<'_>, String> {
+            GtcrnZeroCopyStream::new(self)
+        }
+    }
+
+    /// Zero-copy per-thread streaming state for `gtcrn_simple.onnx` (`16 kHz` speech enhancer).
+    pub struct GtcrnZeroCopyStream<'a> {
+        owner: &'a OrtGenericSession,
+        conv_init: Vec<f32>,
+        tra_init: Vec<f32>,
+        inter_init: Vec<f32>,
+        state_vals: [*mut OrtValue; 3],
+    }
+
+    impl<'a> GtcrnZeroCopyStream<'a> {
+        fn new(owner: &'a OrtGenericSession) -> Result<Self, String> {
+            let api = &owner.shared_env.api;
+            let mut conv_init = vec![0.0_f32; 2 * 16 * 16 * 33];
+            let mut tra_init = vec![0.0_f32; 2 * 3 * 16];
+            let mut inter_init = vec![0.0_f32; 2 * 33 * 16];
+            let conv_shape = [2i64, 1, 16, 16, 33];
+            let tra_shape = [2i64, 3, 1, 1, 16];
+            let inter_shape = [2i64, 1, 33, 16];
+            let mut state_vals = [std::ptr::null_mut(); 3];
+            let res: Result<(), String> = (|| {
+                state_vals[0] = RvmOnnxSession::create_f32_tensor(
+                    api,
+                    owner.mem_info,
+                    &mut conv_init,
+                    &conv_shape,
+                )?;
+                state_vals[1] = RvmOnnxSession::create_f32_tensor(
+                    api,
+                    owner.mem_info,
+                    &mut tra_init,
+                    &tra_shape,
+                )?;
+                state_vals[2] = RvmOnnxSession::create_f32_tensor(
+                    api,
+                    owner.mem_info,
+                    &mut inter_init,
+                    &inter_shape,
+                )?;
+                Ok(())
+            })();
+            if let Err(e) = res {
+                unsafe {
+                    for v in state_vals {
+                        if !v.is_null() {
+                            (api.release_value)(v);
+                        }
+                    }
+                }
+                return Err(e);
+            }
+            Ok(Self {
+                owner,
+                conv_init,
+                tra_init,
+                inter_init,
+                state_vals,
+            })
+        }
+
+        /// Runs one GTCRN STFT frame (`mix: [257 * 2]`) directly into `out_enh: [257 * 2]` and
+        /// swaps the 3 recurrent `OrtValue` states zero-copy.
+        pub fn step(&mut self, mix: &[f32; 514], out_enh: &mut [f32; 514]) -> Result<(), String> {
+            let api = &self.owner.shared_env.api;
+            let mix_shape = [1i64, 257, 1, 2];
+            let mut mix_val: *mut OrtValue = std::ptr::null_mut();
+            let mut out_vals: [*mut OrtValue; 4] = [std::ptr::null_mut(); 4];
+            let _ = (&self.conv_init, &self.tra_init, &self.inter_init);
+
+            let res: Result<(), String> = (|| {
+                api.check(
+                    unsafe {
+                        (api.create_tensor_with_data)(
+                            self.owner.mem_info,
+                            mix.as_ptr().cast_mut().cast::<c_void>(),
+                            std::mem::size_of_val(mix),
+                            mix_shape.as_ptr(),
+                            mix_shape.len(),
+                            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                            &mut mix_val,
+                        )
+                    },
+                    "CreateTensor(mix)",
+                )?;
+                let in_names: [*const c_char; 4] = [
+                    c"mix".as_ptr(),
+                    c"conv_cache".as_ptr(),
+                    c"tra_cache".as_ptr(),
+                    c"inter_cache".as_ptr(),
+                ];
+                let out_names: [*const c_char; 4] = [
+                    c"enh".as_ptr(),
+                    c"conv_cache_out".as_ptr(),
+                    c"tra_cache_out".as_ptr(),
+                    c"inter_cache_out".as_ptr(),
+                ];
+                let in_ptrs: [*const OrtValue; 4] = [
+                    mix_val,
+                    self.state_vals[0],
+                    self.state_vals[1],
+                    self.state_vals[2],
+                ];
+                api.check(
+                    unsafe {
+                        (api.run)(
+                            self.owner.session,
+                            std::ptr::null(),
+                            in_names.as_ptr(),
+                            in_ptrs.as_ptr(),
+                            4,
+                            out_names.as_ptr(),
+                            4,
+                            out_vals.as_mut_ptr(),
+                        )
+                    },
+                    "Run(gtcrn)",
+                )?;
+                let mut data_ptr: *mut c_void = std::ptr::null_mut();
+                api.check(
+                    unsafe { (api.get_tensor_mutable_data)(out_vals[0], &mut data_ptr) },
+                    "GetTensorMutableData(enh)",
+                )?;
+                if data_ptr.is_null() {
+                    return Err("ORT gtcrn enh pointer is null".to_owned());
+                }
+                let enh_slice = unsafe { std::slice::from_raw_parts(data_ptr.cast::<f32>(), 514) };
+                out_enh.copy_from_slice(enh_slice);
+
+                for k in 0..3 {
+                    let old = self.state_vals[k];
+                    self.state_vals[k] = out_vals[1 + k];
+                    out_vals[1 + k] = std::ptr::null_mut();
+                    if !old.is_null() {
+                        unsafe { (api.release_value)(old) };
+                    }
+                }
+                Ok(())
+            })();
+
+            unsafe {
+                if !mix_val.is_null() {
+                    (api.release_value)(mix_val);
+                }
+                for v in out_vals {
+                    if !v.is_null() {
+                        (api.release_value)(v);
+                    }
+                }
+            }
+            res
+        }
+    }
+
+    impl Drop for GtcrnZeroCopyStream<'_> {
+        fn drop(&mut self) {
+            let api = &self.owner.shared_env.api;
+            unsafe {
+                for slot in &mut self.state_vals {
+                    if !slot.is_null() {
+                        (api.release_value)(*slot);
+                        *slot = std::ptr::null_mut();
+                    }
+                }
+            }
+        }
     }
 
     impl Drop for OrtGenericSession {
         fn drop(&mut self) {
+            let api = &self.shared_env.api;
             unsafe {
                 if !self.mem_info.is_null() {
-                    (self.api.release_mem_info)(self.mem_info);
+                    (api.release_mem_info)(self.mem_info);
                 }
                 if !self.session.is_null() {
-                    (self.api.release_session)(self.session);
+                    (api.release_session)(self.session);
                 }
                 if !self.options.is_null() {
-                    (self.api.release_session_options)(self.options);
-                }
-                if !self.env.is_null() {
-                    (self.api.release_env)(self.env);
+                    (api.release_session_options)(self.options);
                 }
             }
         }
@@ -1179,15 +1604,44 @@ pub use win_ort::{OrtGenericSession, RvmOnnxSession};
 pub struct OrtGenericSession;
 
 #[cfg(not(windows))]
+pub struct GtcrnZeroCopyStream<'a>(std::marker::PhantomData<&'a ()>);
+
+#[cfg(not(windows))]
+impl GtcrnZeroCopyStream<'_> {
+    pub fn step(&mut self, _mix: &[f32; 514], _out_enh: &mut [f32; 514]) -> Result<(), String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
+}
+
+#[cfg(not(windows))]
 impl OrtGenericSession {
+    pub fn has_dml_support(_dll_path: &Path) -> bool {
+        false
+    }
     pub fn open(_dll_path: &Path, _model_path: &Path, _intra_threads: i32) -> Result<Self, String> {
         Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
     }
+    pub fn open_dml(_dll_path: &Path, _model_path: &Path) -> Result<Self, String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
     pub fn run_f32(
-        &mut self,
+        &self,
         _inputs: &[(&CStr, &[i64], &[f32])],
         _output_names: &[&CStr],
     ) -> Result<Vec<(Vec<i64>, Vec<f32>)>, String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
+    pub fn run_f32_single_into(
+        &self,
+        _input_name: &CStr,
+        _input_shape: &[i64],
+        _input_data: &[f32],
+        _output_name: &CStr,
+        _dst: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
+    }
+    pub fn new_gtcrn_stream(&self) -> Result<GtcrnZeroCopyStream<'_>, String> {
         Err("Dynamic ONNX Runtime loader is Windows-only".to_owned())
     }
 }
