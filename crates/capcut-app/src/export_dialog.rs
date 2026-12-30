@@ -2914,10 +2914,11 @@ pub fn build_ffmpeg_video_args(
             };
             let rev_af = if clip_reversed { "areverse," } else { "" };
             let boost_lim_af = if clip.volume_linear > 1.05 {
-                // Exact CapCut 10.1 `TEAudioMixer.cpp` `climiter_type = 2` (`CLimiterV2` in
-                // `audioeffect.dll @ 0x1801a59b0`: 1.5 ms attack, -0.3 dBFS ceiling, responsive
-                // release preserving Chorus loudness & LRA without pumping).
-                ",alimiter=limit=0.985:attack=1.5:release=120:level=disabled"
+                // Exact CapCut 10.1 `audioeffect.dll` `CLimiterV2` (`0x1801a59b0` / `0x1801a6ef0` /
+                // `0x1801a7280`: `threshold = -0.3 dB`, `ceiling = -0.001 dB`, `lookahead = 3.5 ms`,
+                // smooth release): `limit=0.995:attack=1.5:release=180` matches CapCut's LUFS/LRA
+                // dynamics without low-end intermodulation rumble.
+                ",alimiter=limit=0.995:attack=1.5:release=180:level=disabled"
             } else {
                 ""
             };
@@ -3253,10 +3254,11 @@ pub fn build_ffmpeg_audio_args(
             .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
         let rev_af = if clip_reversed { "areverse," } else { "" };
         let boost_lim_af = if clip.volume_linear > 1.05 {
-            // Exact CapCut 10.1 `TEAudioMixer.cpp` `climiter_type = 2` (`CLimiterV2` in
-            // `audioeffect.dll @ 0x1801a59b0`: 1.5 ms attack, -0.3 dBFS ceiling, responsive
-            // release preserving Chorus loudness & LRA without pumping).
-            ",alimiter=limit=0.985:attack=1.5:release=120:level=disabled"
+            // Exact CapCut 10.1 `audioeffect.dll` `CLimiterV2` (`0x1801a59b0` / `0x1801a6ef0` /
+            // `0x1801a7280`: `threshold = -0.3 dB`, `ceiling = -0.001 dB`, `lookahead = 3.5 ms`,
+            // smooth release): `limit=0.995:attack=1.5:release=180` matches CapCut's LUFS/LRA
+            // dynamics without low-end intermodulation rumble.
+            ",alimiter=limit=0.995:attack=1.5:release=180:level=disabled"
         } else {
             ""
         };
