@@ -565,3 +565,82 @@ fn mix_stereo_frames_handles_offsets_bounds_additive_fade_in_and_gain_slew_edges
     assert_eq!(mute_r[0], 0.0);
 }
 
+#[test]
+fn waveform_peak_folder_handles_empty_subframe_byte_streaming_partial_bucket_and_i16_min() {
+    // Empty input returns empty regardless of `max_peaks` (including `0`).
+    assert!(WaveformPeakFolder::new().finish(MAX_WAVEFORM_PEAKS).is_empty());
+    assert!(WaveformPeakFolder::new().finish(0).is_empty());
+
+    // Fewer than 4 total bytes across calls never emits a frame.
+    let mut sub = WaveformPeakFolder::new();
+    sub.push_bytes(&[]);
+    sub.push_bytes(&[0xFF]);
+    sub.push_bytes(&[0x7F, 0x00]);
+    assert!(sub.finish(MAX_WAVEFORM_PEAKS).is_empty());
+
+    // Partial silent bucket (3 frames < `WAVEFORM_FRAMES_PER_PEAK`) flushes to `[0.0]`.
+    let mut silent_partial = WaveformPeakFolder::new();
+    silent_partial.push_bytes(&[0_u8; 12]);
+    assert_eq!(silent_partial.finish(MAX_WAVEFORM_PEAKS), vec![0.0]);
+
+    // 21 frames (`0.25`) + 1 partial-bucket frame (`i16::MIN` -> exact `1.0`) + 2 dangling bytes,
+    // streamed 1 byte at a time to exercise tail reassembly on every byte boundary.
+    let mut raw = Vec::with_capacity((WAVEFORM_FRAMES_PER_PEAK + 1) * 4 + 2);
+    for _ in 0..WAVEFORM_FRAMES_PER_PEAK {
+        raw.extend_from_slice(&8_192_i16.to_le_bytes());
+        raw.extend_from_slice(&0_i16.to_le_bytes());
+    }
+    raw.extend_from_slice(&i16::MIN.to_le_bytes());
+    raw.extend_from_slice(&0_i16.to_le_bytes());
+    raw.extend_from_slice(&[0xFF, 0x7F]); // incomplete trailing frame ignored
+
+    let mut folder = WaveformPeakFolder::new();
+    for b in &raw {
+        folder.push_bytes(std::slice::from_ref(b));
+    }
+    let peaks = folder.finish(MAX_WAVEFORM_PEAKS);
+    assert_eq!(peaks.len(), 2);
+    assert!((peaks[0] - 0.25).abs() < 1e-6);
+    assert!((peaks[1] - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn waveform_peak_folder_downsampling_handles_zero_cap_odd_buckets_and_multi_pass_folding() {
+    let make_buckets = |samples: &[i16]| -> Vec<u8> {
+        let mut pcm = Vec::with_capacity(samples.len() * WAVEFORM_FRAMES_PER_PEAK * 4);
+        for &s in samples {
+            for _ in 0..WAVEFORM_FRAMES_PER_PEAK {
+                pcm.extend_from_slice(&s.to_le_bytes());
+                pcm.extend_from_slice(&0_i16.to_le_bytes());
+            }
+        }
+        pcm
+    };
+
+    // Odd bucket count (5 -> 3) preserves the unpaired trailing bucket's peak cleanly.
+    let odd_pcm = make_buckets(&[3_277, 13_107, 6_554, 9_830, 29_491]);
+    let mut f_odd = WaveformPeakFolder::new();
+    f_odd.push_bytes(&odd_pcm);
+    let folded_3 = f_odd.finish(3);
+    assert_eq!(folded_3.len(), 3);
+    assert!((folded_3[0] - 13_107.0 / 32_768.0).abs() < 1e-5);
+    assert!((folded_3[1] - 9_830.0 / 32_768.0).abs() < 1e-5);
+    assert!((folded_3[2] - 29_491.0 / 32_768.0).abs() < 1e-5);
+
+    // `max_peaks == 0` clamps to `1`, collapsing all buckets to the global maximum.
+    let mut f_zero = WaveformPeakFolder::new();
+    f_zero.push_bytes(&odd_pcm);
+    let folded_1 = f_zero.finish(0);
+    assert_eq!(folded_1.len(), 1);
+    assert!((folded_1[0] - 29_491.0 / 32_768.0).abs() < 1e-5);
+
+    // Multi-pass folding (7 -> 4 -> 2) preserves per-half maxima cleanly.
+    let seven_pcm = make_buckets(&[4_096, 16_384, 4_096, 4_096, 4_096, 24_576, 4_096]);
+    let mut f_multi = WaveformPeakFolder::new();
+    f_multi.push_bytes(&seven_pcm);
+    let folded_2 = f_multi.finish(2);
+    assert_eq!(folded_2.len(), 2);
+    assert!((folded_2[0] - 0.50).abs() < 1e-5);
+    assert!((folded_2[1] - 0.75).abs() < 1e-5);
+}
+
