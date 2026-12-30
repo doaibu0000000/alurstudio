@@ -5465,3 +5465,128 @@ fn linkage_item_kinds_tri_state_select_all_and_per_category_toggle_edges() {
         assert!(cfg.none_selected());
     }
 }
+
+#[test]
+fn track_index_helpers_height_modes_and_waveform_layout_cover_boundaries() {
+    // 1. Main / Overlay / Audio track index classification and exact boundary around `AUDIO_TRACK_INDEX_BASE`.
+    assert!(!is_overlay_track_index(0));
+    assert!(!is_audio_track_index(0));
+    assert_eq!(audio_track_slot(0), None);
+
+    assert!(is_overlay_track_index(1));
+    assert!(is_overlay_track_index(AUDIO_TRACK_INDEX_BASE - 1));
+    assert!(!is_audio_track_index(AUDIO_TRACK_INDEX_BASE - 1));
+    assert_eq!(audio_track_slot(AUDIO_TRACK_INDEX_BASE - 1), None);
+
+    assert!(!is_overlay_track_index(AUDIO_TRACK_INDEX_BASE));
+    assert!(is_audio_track_index(AUDIO_TRACK_INDEX_BASE));
+    assert_eq!(audio_track_slot(AUDIO_TRACK_INDEX_BASE), Some(0));
+    for slot in [0_usize, 1, 5, 42] {
+        let idx = audio_track_index(slot);
+        assert!(is_audio_track_index(idx));
+        assert!(!is_overlay_track_index(idx));
+        assert_eq!(audio_track_slot(idx), Some(slot));
+    }
+
+    // 2. `TrackHeightMode` labels, clip/track px math (`clip = track - 2`), and minimalMode threshold.
+    assert_eq!(TrackHeightMode::ALL.len(), 3);
+    assert_eq!(TrackHeightMode::Short.label(), "Short");
+    assert_eq!(TrackHeightMode::Default.label(), "Default");
+    assert_eq!(TrackHeightMode::Tall.label(), "Tall");
+    for mode in TrackHeightMode::ALL {
+        assert_eq!(mode.clip_height_px(), mode.track_height_px() - 2.0);
+        assert_eq!(mode.overlay_clip_height_px(), mode.overlay_track_height_px() - 2.0);
+        assert_eq!(mode.audio_clip_height_px(), mode.audio_track_height_px() - 2.0);
+        assert_eq!(mode.is_minimal_mode(), mode == TrackHeightMode::Short);
+    }
+    assert!(TrackHeightMode::is_minimal_clip_height(0.0));
+    assert!(TrackHeightMode::is_minimal_clip_height(TrackHeightMode::MINIMAL_MODE_MAX_CLIP_H));
+    assert!(!TrackHeightMode::is_minimal_clip_height(TrackHeightMode::MINIMAL_MODE_MAX_CLIP_H + 0.1));
+
+    // 3. `AudioWaveformSize` layout boundaries (minimalMode, zero body, main vs overlay tracks).
+    assert_eq!(AudioWaveformSize::ALL.len(), 3);
+    assert_eq!(AudioWaveformSize::Pct30.label(), "30%");
+    assert_eq!(AudioWaveformSize::Pct60.label(), "60%");
+    assert_eq!(AudioWaveformSize::Pct100.label(), "100%");
+
+    for size in AudioWaveformSize::ALL {
+        assert_eq!(size.waveform_height_px(22.0, 18.0), 0.0);
+        assert_eq!(size.waveform_height_px(32.0, 18.0), 0.0);
+        assert_eq!(size.waveform_height_px(40.0, 40.0), 0.0);
+        assert_eq!(size.waveform_height_px(40.0, 60.0), 0.0);
+    }
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 18.0), 16.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, 18.0), 37.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 18.0), 56.0);
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(111.0, 18.0), 27.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(111.0, 18.0), 62.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(111.0, 18.0), 93.0);
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_for_track_px(50.0, 10.0, false), 16.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_for_track_px(50.0, 10.0, false), 26.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_for_track_px(50.0, 10.0, false), 40.0);
+
+    // 4. `TimelineSelectTool` labels & shortcuts.
+    assert_eq!(TimelineSelectTool::ALL.len(), 4);
+    let shortcuts: Vec<&str> = TimelineSelectTool::ALL.iter().map(|t| t.shortcut()).collect();
+    assert_eq!(shortcuts, vec!["A", "B", "[", "]"]);
+    for tool in TimelineSelectTool::ALL {
+        assert!(!tool.label().is_empty());
+    }
+}
+
+#[test]
+fn timeline_tool_state_zoom_clamps_floors_zero_duration_and_extreme_viewports() {
+    let mut tool = TimelineToolState::default();
+    assert!((tool.zoom_level - 0.35).abs() < 1e-6);
+
+    // Standard `zoom_in` / `zoom_out` clamp cleanly to `0.0..=1.0`, `zoom_fit` resets to `0.35`.
+    for _ in 0..20 {
+        tool.zoom_in();
+    }
+    assert_eq!(tool.zoom_level, 1.0);
+    for _ in 0..20 {
+        tool.zoom_out();
+    }
+    assert_eq!(tool.zoom_level, 0.0);
+    tool.zoom_fit();
+    assert!((tool.zoom_level - 0.35).abs() < 1e-6);
+
+    // `zoom_out_with_floor` / `zoom_in_with_floor` clamp extreme negative & positive floors.
+    for _ in 0..30 {
+        tool.zoom_out_with_floor(-5.0);
+    }
+    assert_eq!(tool.zoom_level, TimelineToolState::MIN_LONG_ZOOM_LEVEL);
+    for _ in 0..30 {
+        tool.zoom_in_with_floor(-5.0);
+    }
+    assert_eq!(tool.zoom_level, 1.0);
+
+    // Positive floor clamps to `0.0` so zoom-out still reaches `0.0`.
+    for _ in 0..20 {
+        tool.zoom_out_with_floor(0.5);
+    }
+    assert_eq!(tool.zoom_level, 0.0);
+
+    // Zero/negative durations return exact defaults without NaN or panic.
+    for dur in [0.0, -10.0, 1e-5] {
+        assert_eq!(TimelineToolState::min_zoom_for_duration(dur, 1000.0, 120.0), 0.0);
+        assert_eq!(TimelineToolState::compute_zoom_fit_level(dur, 1000.0, 120.0), 0.35);
+        assert_eq!(TimelineToolState::compute_empty_project_zoom_level(dur, 1000.0, 120.0), 0.35);
+    }
+
+    // Extreme tiny viewport / large margin / huge duration stay finite and within `[MIN_LONG_ZOOM_LEVEL, 1.0]`.
+    let tiny_vp = TimelineToolState::compute_zoom_fit_level(60.0, 10.0, 500.0);
+    assert!(tiny_vp.is_finite() && (TimelineToolState::MIN_LONG_ZOOM_LEVEL..=1.0).contains(&tiny_vp));
+
+    let neg_margin = TimelineToolState::compute_empty_project_zoom_level(10.0, 800.0, -50.0);
+    assert!(neg_margin.is_finite() && (TimelineToolState::MIN_LONG_ZOOM_LEVEL..=1.0).contains(&neg_margin));
+
+    let short_floor = TimelineToolState::min_zoom_for_duration(5.0, 1000.0, 120.0);
+    assert_eq!(short_floor, 0.0);
+
+    let multi_hour_floor = TimelineToolState::min_zoom_for_duration(27_608.0, 1000.0, 120.0);
+    assert!(multi_hour_floor < 0.0 && multi_hour_floor >= TimelineToolState::MIN_LONG_ZOOM_LEVEL);
+
+    let extreme_fit = TimelineToolState::compute_zoom_fit_level(10_000_000.0, 1000.0, 120.0);
+    assert_eq!(extreme_fit, TimelineToolState::MIN_LONG_ZOOM_LEVEL);
+}
