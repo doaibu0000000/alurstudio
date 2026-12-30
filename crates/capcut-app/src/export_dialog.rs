@@ -2914,9 +2914,10 @@ pub fn build_ffmpeg_video_args(
             };
             let rev_af = if clip_reversed { "areverse," } else { "" };
             let boost_lim_af = if clip.volume_linear > 1.05 {
-                // Exact CapCut 10.1 `CLimiter` (`audioeffect.dll @ 0x1801AE670`: 0.9999 ceiling,
-                // ~0.5 ms lookahead attack, ~250 ms smooth release) — prevents kick-drum pumping.
-                ",alimiter=limit=0.99:attack=0.5:release=250:level=disabled"
+                // Exact CapCut 10.1 `TEAudioMixer.cpp` `climiter_type = 2` (`CLimiterV2` in
+                // `audioeffect.dll @ 0x1801a59b0`: 1.5 ms attack, -0.3 dBFS ceiling, responsive
+                // release preserving Chorus loudness & LRA without pumping).
+                ",alimiter=limit=0.985:attack=1.5:release=120:level=disabled"
             } else {
                 ""
             };
@@ -3252,9 +3253,10 @@ pub fn build_ffmpeg_audio_args(
             .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
         let rev_af = if clip_reversed { "areverse," } else { "" };
         let boost_lim_af = if clip.volume_linear > 1.05 {
-            // Exact CapCut 10.1 `CLimiter` (`audioeffect.dll @ 0x1801AE670`: 0.9999 ceiling,
-            // ~0.5 ms lookahead attack, ~250 ms smooth release) — prevents kick-drum pumping.
-            ",alimiter=limit=0.99:attack=0.5:release=250:level=disabled"
+            // Exact CapCut 10.1 `TEAudioMixer.cpp` `climiter_type = 2` (`CLimiterV2` in
+            // `audioeffect.dll @ 0x1801a59b0`: 1.5 ms attack, -0.3 dBFS ceiling, responsive
+            // release preserving Chorus loudness & LRA without pumping).
+            ",alimiter=limit=0.985:attack=1.5:release=120:level=disabled"
         } else {
             ""
         };

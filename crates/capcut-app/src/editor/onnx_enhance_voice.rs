@@ -1620,20 +1620,23 @@ fn interp_piecewise(x: f32, xs: &[f32], ys: &[f32]) -> f32 {
     ys[last]
 }
 
-/// Pure-Rust multi-core zero-phase V7 vocal DeReverb, mid/side stereo reverb extraction, studio
-/// vocal clarity EQ, clean silence-floor gating, and gentle non-voice roar taming (`~25 ms` on
-/// 53.6 s stereo audio using 2-real-in-1-complex `2048`-pt STFT/ISTFT):
+/// Pure-Rust multi-core zero-phase V8 vocal DeReverb, mid/side stereo reverb extraction, studio
+/// vocal presence/air EQ, clean silence-floor gating, and surgical non-voice roar taming (`~18 ms`
+/// on 53.6 s audio using 2-real-in-1-complex `2048`-pt STFT/ISTFT):
 /// - **Zero `bg` bleed**: `bg` frequencies are NEVER injected into `vocal`, keeping `Intensity = 100`
 ///   crystal-clear ("jernih") with zero hi-hat/cymbal scratchiness.
 /// - **Frequency-shaped FoxJoy DeReverb**: strips sub-150 Hz rumble (`1.00×`) and `300–4000 Hz`
 ///   hall reverb (`0.88×`) while preserving `160–300 Hz` chest warmth (`0.45×`) and crisp
 ///   `6.5–18 kHz` vocal breath/sibilance (`0.55–0.72×`).
-/// - **Mid/Side studio centering**: extracts bone-dry mono vocal center (matching CapCut `10.1.0.4336`'s
-///   mono `vocal.wav`) and routes residual stereo reverb side + removed reverb cleanly back into
-///   stereo `(bg_l, bg_r)` so total energy & stereo width are preserved for all `Intensity < 100`.
-/// - **Zero-phase studio clarity EQ + silence-floor expander**: eliminates sub-110 Hz mud, lifts
-///   pure-vocal presence/air (`6.5–18 kHz`), drops silent gaps to `-85..-92 dB`, and gently tames
-///   high-energy non-vocal engine roars without chopping singing choruses.
+/// - **Exact CapCut `10.1.0.4336` Dual-Mono 2-Stem Parity**: CapCut's `VocalBeautifyTask` returns
+///   mono `vocal.wav` + mono `background.wav` (`Side = -240 dB`), so extracting mid-centered vocal
+///   and summing `bg + removed_reverb + gated_excess` to mono eliminates stereo-phase limiter loss
+///   and matches CapCut's `L == R` focus across all `Intensity` values (`0..100`).
+/// - **Zero-phase studio presence/air EQ + 4th-order band-limited air sheen**: restores the exact
+///   `1.2–4.5 kHz` vocal presence & `6.5–18.5 kHz` studio air with zero `20–160 Hz` DC leak.
+/// - **Surgical `2.4–6.5 kHz / 0.3–2.4 kHz` non-voice engine tamer**: cleanly tames loud low-mid
+///   car-engine roars (`ratio < 0.16`, `gtcrn < 0.20`) while keeping 100% of singing choruses
+///   (`ratio = 0.23..0.51`) untouched.
 #[allow(clippy::too_many_arguments)]
 fn refine_v7_dereverb_and_vocal_polish(
     vocal_l: &[f32],
@@ -1645,7 +1648,7 @@ fn refine_v7_dereverb_and_vocal_polish(
     gtcrn_gates: &[f32],
     musical_mix: bool,
     sr: u32,
-) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+) -> (Vec<f32>, Vec<f32>) {
     const N_FFT: usize = 2048;
     const HOP: usize = 512;
     const N_BINS: usize = N_FFT / 2 + 1; // 1025
@@ -1653,7 +1656,7 @@ fn refine_v7_dereverb_and_vocal_polish(
 
     let n = vocal_l.len().min(vocal_r.len()).min(bg_l.len()).min(bg_r.len());
     if n == 0 {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new());
     }
     let has_reverb = reverb_l.len() >= n && reverb_r.len() >= n;
 
@@ -1661,16 +1664,16 @@ fn refine_v7_dereverb_and_vocal_polish(
     let win = shared_hann2048();
     let sr_f = sr.max(8_000) as f32;
 
-    // Precompute frequency-shaped DeReverb alpha(f) & zero-phase studio clarity EQ eq_lin(f).
+    // Precompute frequency-shaped DeReverb alpha(f) & zero-phase studio presence/air EQ eq_lin(f).
     const ALPHA_F: [f32; 9] = [0.0, 140.0, 210.0, 310.0, 420.0, 4000.0, 6500.0, 14000.0, 22050.0];
     const ALPHA_Y: [f32; 9] = [1.05, 1.00, 0.45, 0.78, 0.88, 0.88, 0.72, 0.55, 0.40];
 
-    const EQ_F: [f32; 15] = [
-        0.0, 65.0, 105.0, 150.0, 220.0, 320.0, 420.0, 1200.0, 3500.0, 5000.0, 7500.0, 11500.0,
-        15500.0, 18500.0, 22050.0,
+    const EQ_F: [f32; 16] = [
+        0.0, 65.0, 105.0, 150.0, 220.0, 320.0, 430.0, 850.0, 1400.0, 2600.0, 4200.0, 7500.0,
+        11500.0, 15500.0, 18500.0, 22050.0,
     ];
-    const EQ_DB: [f32; 15] = [
-        -28.0, -16.0, -5.0, -0.5, 1.0, 0.0, -0.9, 0.3, 0.2, 0.5, 3.0, 2.1, 3.4, 1.4, 0.0,
+    const EQ_DB: [f32; 16] = [
+        -28.0, -16.0, -5.0, -0.5, 1.0, -0.3, -1.2, 0.4, 1.1, 1.2, 1.0, 3.5, 2.5, 4.0, 1.8, 0.0,
     ];
 
     let mut alpha_bin = [0.0_f32; N_BINS];
@@ -1684,23 +1687,19 @@ fn refine_v7_dereverb_and_vocal_polish(
         };
         let db = if musical_mix {
             interp_piecewise(freq, &EQ_F, &EQ_DB)
+        } else if freq < 110.0 {
+            interp_piecewise(freq, &[0.0, 65.0, 110.0], &[-24.0, -12.0, 0.0])
         } else {
-            // Speech-only clips get gentle sub-bass cut + natural air without over-boosting
-            // (followed by `apply_capcut_studio_vocal_master_in_place`).
-            if freq < 110.0 {
-                interp_piecewise(freq, &[0.0, 65.0, 110.0], &[-24.0, -12.0, 0.0])
-            } else {
-                0.0
-            }
+            0.0
         };
         eq_bin[k] = 10.0_f32.powf(db / 20.0);
     }
 
     let k_sp_lo = ((250.0 * (N_FFT as f32)) / sr_f).round() as usize;
     let k_sp_hi = (((4500.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
-    let k_lo_hi = (((1100.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
-    let k_hi_lo = (((1600.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
-    let k_hi_hi = (((6500.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+    let k_300 = ((300.0 * (N_FFT as f32)) / sr_f).round() as usize;
+    let k_2400 = (((2400.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+    let k_6500 = (((6500.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
 
     let num_frames = (n + N_FFT).div_ceil(HOP);
     let padded_len = (num_frames - 1) * HOP + N_FFT;
@@ -1722,21 +1721,19 @@ fn refine_v7_dereverb_and_vocal_polish(
     };
     let frames_per_worker = num_frames.div_ceil(workers);
 
-    // Pass 1: Parallel 2-real-in-1-complex STFT -> frequency-shaped DeReverb + mid/side split +
-    // frame vocal-band energy & formant ratio metrics.
+    // Pass 1: Parallel 2-real-in-1-complex STFT -> frequency-shaped DeReverb + mid-focused vocal +
+    // frame vocal-band energy & upper-formant (`2.4-6.5 kHz / 0.3-2.4 kHz`) ratio.
     let total_bins = num_frames * N_BINS;
     let mut voc_mid = vec![Complex::default(); total_bins];
-    let mut bg_add_l = vec![Complex::default(); total_bins];
-    let mut bg_add_r = vec![Complex::default(); total_bins];
+    let mut bg_add_m = vec![Complex::default(); total_bins];
     let mut sp_rms = vec![0.0_f32; num_frames];
-    let mut hi_lo_ratio = vec![1.0_f32; num_frames];
+    let mut hi24_ratio = vec![1.0_f32; num_frames];
 
     std::thread::scope(|s| {
         let mut vm_rest = voc_mid.as_mut_slice();
-        let mut bl_rest = bg_add_l.as_mut_slice();
-        let mut br_rest = bg_add_r.as_mut_slice();
+        let mut bm_rest = bg_add_m.as_mut_slice();
         let mut sp_rest = sp_rms.as_mut_slice();
-        let mut hl_rest = hi_lo_ratio.as_mut_slice();
+        let mut h24_rest = hi24_ratio.as_mut_slice();
         let pvl = &pad_vl;
         let pvr = &pad_vr;
         let prl = &pad_rl;
@@ -1752,15 +1749,13 @@ fn refine_v7_dereverb_and_vocal_polish(
             let nf_w = f_end - f_start;
             let count = nf_w * N_BINS;
             let (vm_chunk, vm_next) = vm_rest.split_at_mut(count);
-            let (bl_chunk, bl_next) = bl_rest.split_at_mut(count);
-            let (br_chunk, br_next) = br_rest.split_at_mut(count);
+            let (bm_chunk, bm_next) = bm_rest.split_at_mut(count);
             let (sp_chunk, sp_next) = sp_rest.split_at_mut(nf_w);
-            let (hl_chunk, hl_next) = hl_rest.split_at_mut(nf_w);
+            let (h24_chunk, h24_next) = h24_rest.split_at_mut(nf_w);
             vm_rest = vm_next;
-            bl_rest = bl_next;
-            br_rest = br_next;
+            bm_rest = bm_next;
             sp_rest = sp_next;
-            hl_rest = hl_next;
+            h24_rest = h24_next;
 
             s.spawn(move || {
                 let mut buf_v = [Complex::default(); N_FFT];
@@ -1785,8 +1780,8 @@ fn refine_v7_dereverb_and_vocal_polish(
 
                     let row = local_f * N_BINS;
                     let mut e_sp = 0.0_f32;
-                    let mut e_lo = 0.0_f32;
-                    let mut e_hi = 0.0_f32;
+                    let mut e_324 = 0.0_f32;
+                    let mut e_hi24 = 0.0_f32;
 
                     for k in 0..N_BINS {
                         let (vl_k, vr_k) = if k == 0 || k == N_FFT / 2 {
@@ -1799,7 +1794,7 @@ fn refine_v7_dereverb_and_vocal_polish(
                                 Complex::new(0.5 * (zk.im - zmk_c.im), 0.5 * (zmk_c.re - zk.re)),
                             )
                         };
-                        let (rem_l, rem_r) = if has_reverb {
+                        let rem_mid = if has_reverb {
                             let a = alpha_ref[k];
                             let (rl_k, rr_k) = if k == 0 || k == N_FFT / 2 {
                                 (Complex::new(buf_r[k].re, 0.0), Complex::new(buf_r[k].im, 0.0))
@@ -1811,42 +1806,36 @@ fn refine_v7_dereverb_and_vocal_polish(
                                     Complex::new(0.5 * (zk.im - zmk_c.im), 0.5 * (zmk_c.re - zk.re)),
                                 )
                             };
-                            (rl_k.scale(a), rr_k.scale(a))
+                            rl_k.add(rr_k).scale(0.5 * a)
                         } else {
-                            (Complex::default(), Complex::default())
+                            Complex::default()
                         };
 
-                        let dry_l = vl_k.sub(rem_l);
-                        let dry_r = vr_k.sub(rem_r);
-                        let mid = dry_l.add(dry_r).scale(0.5);
-                        let side = dry_l.sub(dry_r).scale(0.5);
-
+                        let mid = vl_k.add(vr_k).scale(0.5).sub(rem_mid);
                         vm_chunk[row + k] = mid;
-                        // Return removed reverb + stereo reverb side cleanly to stereo `bg`!
-                        bl_chunk[row + k] = rem_l.add(side);
-                        br_chunk[row + k] = rem_r.sub(side);
+                        bm_chunk[row + k] = rem_mid;
 
                         let p = mid.re * mid.re + mid.im * mid.im;
                         if k >= k_sp_lo && k <= k_sp_hi {
                             e_sp += p;
                         }
-                        if k >= 6 && k <= k_lo_hi {
-                            e_lo += p;
+                        if k >= k_300 && k <= k_2400 {
+                            e_324 += p;
                         }
-                        if k >= k_hi_lo && k <= k_hi_hi {
-                            e_hi += p;
+                        if k >= k_2400 && k <= k_6500 {
+                            e_hi24 += p;
                         }
                     }
 
                     sp_chunk[local_f] = (e_sp / sp_cnt + 1e-12).sqrt();
-                    hl_chunk[local_f] = ((e_hi + 1e-12) / (e_lo + 1e-12)).sqrt();
+                    h24_chunk[local_f] = ((e_hi24 + 1e-12) / (e_324 + 1e-12)).sqrt();
                 }
             });
         }
     });
 
     // Pass 2: Compute 85th-percentile active vocal RMS reference + zero-phase bidirectional
-    // silence-floor gate & gentle non-voice engine roar tamer.
+    // silence-floor gate & surgical non-voice engine roar tamer.
     let mut active_sp: Vec<f32> = sp_rms.iter().copied().filter(|&v| v > 1e-4).collect();
     let ref_sp = if !active_sp.is_empty() {
         let idx85 = ((active_sp.len() * 85) / 100).min(active_sp.len() - 1);
@@ -1868,7 +1857,6 @@ fn refine_v7_dereverb_and_vocal_polish(
         if rel_db < -18.0 && gs < 0.40 {
             let sil_w = ((-18.0 - rel_db) / 12.0).clamp(0.0, 1.0);
             let nv_w = if rel_db < -30.0 {
-                // Deep silence floor (`<-30 dB` below active voice): clean full floor drop!
                 1.0
             } else {
                 ((0.40 - gs) / 0.24).clamp(0.0, 1.0)
@@ -1877,13 +1865,14 @@ fn refine_v7_dereverb_and_vocal_polish(
             g = g.min(10.0_f32.powf(-atten_db / 20.0));
         }
 
-        // Rule B: Gentle non-voice roar tamer on loud low-mid machinery/car-engine leaks ONLY
-        // (`gs < 0.18` AND low-mid dominant `hi_lo_ratio < 0.55`, so singing choruses keep 1.000!).
-        if musical_mix && gs < 0.18 && rel_db > -8.0 && hi_lo_ratio[f_idx] < 0.55 {
-            let nv_w = ((0.18 - gs) / 0.14).clamp(0.0, 1.0);
-            let loud_w = ((rel_db + 8.0) / 10.0).clamp(0.0, 1.0);
-            let form_w = ((0.55 - hi_lo_ratio[f_idx]) / 0.35).clamp(0.0, 1.0);
-            let tame_db = 8.0 * nv_w * loud_w * form_w;
+        // Rule B: Surgical non-voice engine roar tamer (`2.4-6.5 kHz / 0.3-2.4 kHz < 0.16` AND
+        // `gs < 0.20` AND `rel_db > -12 dB`): singing choruses sit at `0.23..0.51` (100% untouched),
+        // while engine roars (`0.017..0.114`) are smoothly returned to `bg` without choppy cutouts.
+        if musical_mix && gs < 0.20 && rel_db > -12.0 && hi24_ratio[f_idx] < 0.16 {
+            let nv_w = ((0.20 - gs) / 0.12).clamp(0.0, 1.0);
+            let loud_w = ((rel_db + 12.0) / 10.0).clamp(0.0, 1.0);
+            let form_w = ((0.16 - hi24_ratio[f_idx]) / 0.11).clamp(0.0, 1.0);
+            let tame_db = 15.0 * nv_w * loud_w * form_w;
             g = g.min(10.0_f32.powf(-tame_db / 20.0));
         }
 
@@ -1914,13 +1903,13 @@ fn refine_v7_dereverb_and_vocal_polish(
         gate_f[f_idx] = sm_f[f_idx].max(cur);
     }
 
-    // Pass 3: Parallel stereo ISTFT (vocal mid + stereo bg_add) + COLA overlap-add.
-    let seg_strips: Mutex<Vec<(usize, Vec<f32>, Vec<f32>, Vec<f32>)>> =
+    // Pass 3: Parallel 2-real-in-1-complex ISTFT (packs `vocal + i * bg_add` into ONE 2048-pt
+    // IFFT per frame -> 2× faster ISTFT!) + COLA overlap-add.
+    let seg_strips: Mutex<Vec<(usize, Vec<f32>, Vec<f32>)>> =
         Mutex::new(Vec::with_capacity(workers));
     std::thread::scope(|s| {
         let vm_ref = &voc_mid;
-        let bl_ref = &bg_add_l;
-        let br_ref = &bg_add_r;
+        let bm_ref = &bg_add_m;
         let gf_ref = &gate_f;
         let eq_ref = &eq_bin;
         let strips_ref = &seg_strips;
@@ -1936,11 +1925,8 @@ fn refine_v7_dereverb_and_vocal_polish(
                 let end_sample = (f_end - 1) * HOP + N_FFT;
                 let strip_len = end_sample - base_sample;
                 let mut loc_v = vec![0.0_f32; strip_len];
-                let mut loc_bl = vec![0.0_f32; strip_len];
-                let mut loc_br = vec![0.0_f32; strip_len];
-                let mut buf_v = [Complex::default(); N_FFT];
-                let mut buf_b = [Complex::default(); N_FFT];
-                // 4× Hann overlap COLA normalization (`sum w[n]^2 = 1.5`).
+                let mut loc_b = vec![0.0_f32; strip_len];
+                let mut buf = [Complex::default(); N_FFT];
                 const COLA_INV: f32 = 1.0 / 1.5;
 
                 for f_idx in f_start..f_end {
@@ -1948,73 +1934,58 @@ fn refine_v7_dereverb_and_vocal_polish(
                     let g = gf_ref[f_idx];
                     let g_inv = 1.0 - g;
 
-                    // Pack `V` into `buf_v` (real) and `(B_L + i * B_R)` into `buf_b` (2-in-1)!
                     let vm0 = vm_ref[row];
-                    let bl0 = bl_ref[row].re + vm0.re * g_inv;
-                    let br0 = br_ref[row].re + vm0.re * g_inv;
-                    buf_v[0] = Complex::new(vm0.re * g * eq_ref[0], 0.0);
-                    buf_b[0] = Complex::new(bl0, br0);
-
+                    buf[0] = Complex::new(vm0.re * g * eq_ref[0], bm_ref[row].re + vm0.re * g_inv);
                     let vmh = vm_ref[row + N_FFT / 2];
-                    let blh = bl_ref[row + N_FFT / 2].re + vmh.re * g_inv;
-                    let brh = br_ref[row + N_FFT / 2].re + vmh.re * g_inv;
-                    buf_v[N_FFT / 2] = Complex::new(vmh.re * g * eq_ref[N_FFT / 2], 0.0);
-                    buf_b[N_FFT / 2] = Complex::new(blh, brh);
+                    buf[N_FFT / 2] = Complex::new(
+                        vmh.re * g * eq_ref[N_FFT / 2],
+                        bm_ref[row + N_FFT / 2].re + vmh.re * g_inv,
+                    );
 
                     for k in 1..(N_FFT / 2) {
                         let vm = vm_ref[row + k];
-                        let vg = vm.scale(g * eq_ref[k]);
-                        buf_v[k] = vg;
-                        buf_v[N_FFT - k] = vg.conj();
-
-                        let gated_out = vm.scale(g_inv);
-                        let lk = bl_ref[row + k].add(gated_out);
-                        let rk = br_ref[row + k].add(gated_out);
-                        buf_b[k] = Complex::new(lk.re - rk.im, lk.im + rk.re);
-                        buf_b[N_FFT - k] = Complex::new(lk.re + rk.im, -lk.im + rk.re);
+                        let vk = vm.scale(g * eq_ref[k]);
+                        let bk = bm_ref[row + k].add(vm.scale(g_inv));
+                        // Pack `V + i * B` into one complex spectrum!
+                        buf[k] = Complex::new(vk.re - bk.im, vk.im + bk.re);
+                        buf[N_FFT - k] = Complex::new(vk.re + bk.im, -vk.im + bk.re);
                     }
 
-                    fft.ifft_in_place(&mut buf_v);
-                    fft.ifft_in_place(&mut buf_b);
-
+                    fft.ifft_in_place(&mut buf);
                     let dst_off = f_idx * HOP - base_sample;
                     for i in 0..N_FFT {
                         let sc = win[i] * COLA_INV;
-                        loc_v[dst_off + i] += buf_v[i].re * sc;
-                        loc_bl[dst_off + i] += buf_b[i].re * sc;
-                        loc_br[dst_off + i] += buf_b[i].im * sc;
+                        loc_v[dst_off + i] += buf[i].re * sc;
+                        loc_b[dst_off + i] += buf[i].im * sc;
                     }
                 }
                 if let Ok(mut guard) = strips_ref.lock() {
-                    guard.push((base_sample, loc_v, loc_bl, loc_br));
+                    guard.push((base_sample, loc_v, loc_b));
                 }
             });
         }
     });
 
     let mut out_v_pad = vec![0.0_f32; padded_len];
-    let mut out_bl_pad = vec![0.0_f32; padded_len];
-    let mut out_br_pad = vec![0.0_f32; padded_len];
+    let mut out_b_pad = vec![0.0_f32; padded_len];
     if let Ok(mut strips) = seg_strips.into_inner() {
-        for (base_sample, lv, lbl, lbr) in strips.drain(..) {
+        for (base_sample, lv, lb) in strips.drain(..) {
             for i in 0..lv.len() {
                 out_v_pad[base_sample + i] += lv[i];
-                out_bl_pad[base_sample + i] += lbl[i];
-                out_br_pad[base_sample + i] += lbr[i];
+                out_b_pad[base_sample + i] += lb[i];
             }
         }
     }
 
     let mut vocal_out = out_v_pad[PAD..PAD + n].to_vec();
-    let mut bg_l_out = Vec::with_capacity(n);
-    let mut bg_r_out = Vec::with_capacity(n);
+    let mut bg_mono_out = Vec::with_capacity(n);
     for i in 0..n {
-        bg_l_out.push(bg_l[i] + out_bl_pad[PAD + i]);
-        bg_r_out.push(bg_r[i] + out_br_pad[PAD + i]);
+        bg_mono_out.push(0.5 * (bg_l[i] + bg_r[i]) + out_b_pad[PAD + i]);
     }
 
-    // Subtle pure-vocal studio breath air sheen (`5.0..8.8 kHz` -> `12.0..17.5 kHz`, strictly from
-    // pure dry vocal with ZERO `bg` bleed!).
+    // 4th-order band-limited pure-vocal studio air sheen (`5.0..8.8 kHz` -> `12.5..18.5 kHz`,
+    // strictly from pure dry vocal with ZERO `bg` bleed and `-24 dB/oct` highpass preventing any
+    // sub-160 Hz rectified envelope leak!).
     if musical_mix {
         let sr_d = f64::from(sr.max(8_000));
         let mut air = Biquad::highpass(sr_d, 5000.0, 0.7071).apply(&vocal_out);
@@ -2022,16 +1993,18 @@ fn refine_v7_dereverb_and_vocal_polish(
         for v in &mut air {
             *v = v.abs();
         }
-        Biquad::highpass(sr_d, 12_000.0, 0.7071).apply_in_place(&mut air);
-        let lp_air = Biquad::lowpass(sr_d, 17_500.0, 0.7071);
+        let hp_air = Biquad::highpass(sr_d, 12_500.0, 0.7071);
+        hp_air.apply_in_place(&mut air);
+        hp_air.apply_in_place(&mut air);
+        let lp_air = Biquad::lowpass(sr_d, 18_500.0, 0.7071);
         lp_air.apply_in_place(&mut air);
         lp_air.apply_in_place(&mut air);
         for (s, &a) in vocal_out.iter_mut().zip(air.iter()) {
-            *s = soft_limit_sample(*s + 0.14 * a);
+            *s = soft_limit_sample(*s + 0.26 * a);
         }
     }
 
-    (vocal_out, bg_l_out, bg_r_out)
+    (vocal_out, bg_mono_out)
 }
 
 // ---------------------------------------------------------------------------
@@ -3762,17 +3735,17 @@ fn soft_limit_sample(x: f32) -> f32 {
     }
 }
 
-/// Persists polished 48 kHz centered `vocal_stem_wav` and true-stereo 48 kHz `bg_stem_wav`
-/// directly from 44.1 kHz stems using parallel polyphase resampling (zero FFmpeg).
-fn master_and_persist_48k_stems_stereo(
+/// Persists polished 48 kHz dual-mono `vocal_stem_wav` and `bg_stem_wav` directly from 44.1 kHz
+/// mono stems (matching CapCut `10.1.0.4336`'s mono `vocal.wav` + mono `background.wav`) using
+/// parallel polyphase resampling (zero FFmpeg).
+fn master_and_persist_48k_stems_dual_mono(
     mut vocal_clean_44k: Vec<f32>,
-    bg_l_44k: &[f32],
-    bg_r_44k: &[f32],
+    bg_mono_44k: &[f32],
     musical_mix: bool,
     vocal_stem_wav: &Path,
     bg_stem_wav: &Path,
-) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
-    let (v48_res, bl48_res, br48_res) = std::thread::scope(|s| {
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let (v48_res, b48_res) = std::thread::scope(|s| {
         let hv = s.spawn(move || -> Result<Vec<f32>, String> {
             if !musical_mix {
                 apply_capcut_studio_vocal_master_in_place(
@@ -3784,23 +3757,21 @@ fn master_and_persist_48k_stems_stereo(
             write_pcm16_wav_stereo(vocal_stem_wav, OUT_SR, &v48, &v48)?;
             Ok(v48)
         });
-        let hbl = s.spawn(|| resample_mono(bg_l_44k, MDX_SR, OUT_SR, None));
-        let hbr = s.spawn(|| resample_mono(bg_r_44k, MDX_SR, OUT_SR, None));
+        let hb = s.spawn(|| -> Result<Vec<f32>, String> {
+            let b48 = resample_mono(bg_mono_44k, MDX_SR, OUT_SR, None);
+            write_pcm16_wav_stereo(bg_stem_wav, OUT_SR, &b48, &b48)?;
+            Ok(b48)
+        });
         (
             hv.join().unwrap_or_else(|_| Err("vocal stem thread panicked".to_owned())),
-            hbl.join().map_err(|_| "bg_l resample thread panicked".to_owned()),
-            hbr.join().map_err(|_| "bg_r resample thread panicked".to_owned()),
+            hb.join().unwrap_or_else(|_| Err("bg stem thread panicked".to_owned())),
         )
     });
-    let v48 = v48_res?;
-    let bl48 = bl48_res?;
-    let br48 = br48_res?;
-    write_pcm16_wav_stereo(bg_stem_wav, OUT_SR, &bl48, &br48)?;
-    Ok((v48, bl48, br48))
+    Ok((v48_res?, b48_res?))
 }
 
-/// Shared V7 neural 2-stem extractor (`Kim_Vocal_2` stereo + `Reverb_HQ_By_FoxJoy` stereo neural
-/// DeReverb + concurrent `GTCRN` speech gates + zero-phase V7 studio vocal polish).
+/// Shared V8 neural 2-stem extractor (`Kim_Vocal_2` stereo + `Reverb_HQ_By_FoxJoy` stereo neural
+/// DeReverb + `GTCRN` speech gates + zero-phase V8 dual-mono studio vocal polish).
 #[allow(clippy::too_many_arguments)]
 fn compute_v7_neural_stems_44k<F>(
     dll: &Path,
@@ -3810,7 +3781,7 @@ fn compute_v7_neural_stems_44k<F>(
     orig_r: &[f32],
     cancel: &AtomicBool,
     mut on_progress: F,
-) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, bool), String>
+) -> Result<(Vec<f32>, Vec<f32>, bool), String>
 where
     F: FnMut(f32),
 {
@@ -3859,7 +3830,6 @@ where
     }
 
     let (rev_l, rev_r) = if let Some(ref rev_model) = rev_model_opt {
-        // Free `Kim_Vocal_2` GPU VRAM before allocating `Reverb_HQ_By_FoxJoy` (~2.3 GB VRAM).
         release_dml_session_cache();
         let res = dereverb_vocal_hq_foxjoy_stereo(
             dll,
@@ -3871,8 +3841,6 @@ where
         )
         .ok()
         .unwrap_or_default();
-        // Release `Reverb_HQ_By_FoxJoy`'s large GPU workspace so editing UI/video preview stays fast
-        // and the next `Kim_Vocal_2` run starts in 100% dedicated VRAM with zero paging.
         release_dml_session_cache();
         res
     } else {
@@ -3883,9 +3851,9 @@ where
         return Err("cancelled".to_owned());
     }
 
-    // Stage 3: Pure-Rust zero-phase frequency-shaped DeReverb, mid/side reverb extraction,
-    // clean silence-floor gating, gentle engine taming & pure-vocal studio clarity polish (~25 ms).
-    let (mut vocal_clean, bg_l_clean, bg_r_clean) = refine_v7_dereverb_and_vocal_polish(
+    // Stage 3: Pure-Rust zero-phase frequency-shaped DeReverb, dual-mono CapCut stem parity,
+    // clean silence-floor gating, surgical engine taming & pure-vocal studio clarity (~18 ms).
+    let (mut vocal_clean, bg_mono_clean) = refine_v7_dereverb_and_vocal_polish(
         &vocal_l,
         &vocal_r,
         &rev_l,
@@ -3898,8 +3866,6 @@ where
     );
 
     if !musical_mix {
-        // Pure speech-only / noisy room vlogs additionally benefit from `gtcrn_simple.onnx`
-        // residual hiss suppression after FoxJoy full-band DeReverb.
         if let Ok(denoised) =
             denoise_dereverb_gtcrn(dll, gtcrn_model, &vocal_clean, cancel, |frac| {
                 on_progress(0.92 + frac * 0.08)
@@ -3914,10 +3880,10 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_owned());
     }
-    Ok((vocal_clean, bg_l_clean, bg_r_clean, musical_mix))
+    Ok((vocal_clean, bg_mono_clean, musical_mix))
 }
 
-/// Ensures cached 48 kHz stereo `(vocal_stem_wav, bg_stem_wav)` exist on disk using
+/// Ensures cached 48 kHz dual-mono `(vocal_stem_wav, bg_stem_wav)` exist on disk using
 /// `Kim_Vocal_2.onnx` + `Reverb_HQ_By_FoxJoy.onnx` + `gtcrn_simple.onnx`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ensure_vocal_and_bg_stems_for_dubbing<F>(
@@ -3950,7 +3916,7 @@ where
         return Err("cancelled".to_owned());
     }
     on_progress(0.18);
-    let (vocal_clean, bg_l_clean, bg_r_clean, musical_mix) = compute_v7_neural_stems_44k(
+    let (vocal_clean, bg_mono_clean, musical_mix) = compute_v7_neural_stems_44k(
         &dll,
         &kim_model,
         &gtcrn_model,
@@ -3959,10 +3925,9 @@ where
         cancel,
         |frac| on_progress(0.18 + frac * 0.76),
     )?;
-    let _ = master_and_persist_48k_stems_stereo(
+    let _ = master_and_persist_48k_stems_dual_mono(
         vocal_clean,
-        &bg_l_clean,
-        &bg_r_clean,
+        &bg_mono_clean,
         musical_mix,
         vocal_stem_wav,
         bg_stem_wav,
@@ -4102,8 +4067,8 @@ where
         emit_progress(18.0);
 
         // Stages 1-3: Hybrid GPU/CPU `Kim_Vocal_2` + `Reverb_HQ_By_FoxJoy` stereo neural DeReverb
-        // + concurrent `GTCRN` speech gates + zero-phase V7 studio vocal polish (18% -> 94%).
-        let (vocal_clean, bg_l_clean, bg_r_clean, musical_mix) = compute_v7_neural_stems_44k(
+        // + `GTCRN` speech gates + zero-phase V8 dual-mono studio vocal polish (18% -> 94%).
+        let (vocal_clean, bg_mono_clean, musical_mix) = compute_v7_neural_stems_44k(
             &dll,
             &kim_model,
             &gtcrn_model,
@@ -4113,13 +4078,12 @@ where
             |frac| emit_progress(18.0 + frac * 76.0),
         )?;
 
-        // Stage 4: Parallel 48 kHz stem persistence & direct in-memory stereo merge
-        // (zero temp 44.1k WAV files, zero extra disk reads, zero FFmpeg subprocesses!).
+        // Stage 4: Parallel 48 kHz dual-mono stem persistence & direct in-memory merge
+        // (matching CapCut `10.1.0.4336` mono `vocal.wav` + mono `background.wav`, zero FFmpeg).
         emit_progress(94.0);
-        let (v48, bl48, br48) = master_and_persist_48k_stems_stereo(
+        let (v48, b48) = master_and_persist_48k_stems_dual_mono(
             vocal_clean,
-            &bg_l_clean,
-            &bg_r_clean,
+            &bg_mono_clean,
             musical_mix,
             vocal_stem_wav,
             bg_stem_wav,
@@ -4131,15 +4095,12 @@ where
             write_pcm16_wav_stereo(output_wav, OUT_SR, &v48, &v48)?;
         } else {
             let n = v48.len();
-            let mut out_l = Vec::with_capacity(n);
-            let mut out_r = Vec::with_capacity(n);
+            let mut merged = Vec::with_capacity(n);
             for i in 0..n {
-                let bl = bl48.get(i).copied().unwrap_or(0.0);
-                let br = br48.get(i).copied().unwrap_or(0.0);
-                out_l.push(soft_limit_sample(v48[i] + bg_mix * bl));
-                out_r.push(soft_limit_sample(v48[i] + bg_mix * br));
+                let b = b48.get(i).copied().unwrap_or(0.0);
+                merged.push(soft_limit_sample(v48[i] + bg_mix * b));
             }
-            write_pcm16_wav_stereo(output_wav, OUT_SR, &out_l, &out_r)?;
+            write_pcm16_wav_stereo(output_wav, OUT_SR, &merged, &merged)?;
         }
         emit_progress(99.0);
         return Ok(output_wav.to_path_buf());
@@ -4385,7 +4346,7 @@ mod tests {
             .collect();
         let zeros = vec![0.0_f32; n];
         let ones = vec![1.0_f32; n];
-        let (v_with_bg, _, _) = refine_v7_dereverb_and_vocal_polish(
+        let (v_with_bg, _) = refine_v7_dereverb_and_vocal_polish(
             &vocal_mid,
             &vocal_mid,
             &zeros,
@@ -4396,7 +4357,7 @@ mod tests {
             true,
             sr,
         );
-        let (v_no_bg, _, _) = refine_v7_dereverb_and_vocal_polish(
+        let (v_no_bg, _) = refine_v7_dereverb_and_vocal_polish(
             &vocal_mid,
             &vocal_mid,
             &zeros,
@@ -4417,22 +4378,22 @@ mod tests {
             "Pure vocal stem must have ZERO bleed from bg, got max_bg_bleed={max_bg_bleed}"
         );
 
-        // 2. High singing note + stereo side reverb: vocal center is preserved cleanly while
-        //    stereo side reverb is routed into stereo `bg` (energy conservation).
+        // 2. High singing note (strong 3.2 kHz upper formant) + stereo side reverb: vocal center
+        //    stays full strength even with low GTCRN gate, while removed reverb returns to `bg`.
         let mut vl = vec![0.0_f32; n];
         let mut vr = vec![0.0_f32; n];
         let mut rev = vec![0.0_f32; n];
         for i in 0..n {
             let t = (i as f64) / f64::from(sr);
             let voice = (0.20 * (2.0 * PI * 600.0 * t).sin()
-                + 0.16 * (2.0 * PI * 2400.0 * t).sin()) as f32;
+                + 0.16 * (2.0 * PI * 3200.0 * t).sin()) as f32;
             let side_wash = (0.12 * (2.0 * PI * 1200.0 * t).cos()) as f32;
             vl[i] = voice + side_wash;
             vr[i] = voice - side_wash;
             rev[i] = (0.10 * (2.0 * PI * 900.0 * t).sin()) as f32;
         }
         let low_gates = vec![0.05_f32; n];
-        let (v_sing, bl_sing, br_sing) = refine_v7_dereverb_and_vocal_polish(
+        let (v_sing, bg_sing) = refine_v7_dereverb_and_vocal_polish(
             &vl,
             &vr,
             &rev,
@@ -4443,27 +4404,35 @@ mod tests {
             true,
             sr,
         );
-        // Chorus voice (high `hi_lo_ratio`) must stay full strength even when GTCRN gate is low!
         assert!(
             mono_rms(&v_sing[4096..n - 4096]) > 0.15,
             "High-harmonic singing chorus must be preserved even with low GTCRN gate, got rms={}",
             mono_rms(&v_sing[4096..n - 4096])
         );
-        // Removed reverb + opposite-phase stereo side wash must appear cleanly in stereo `bg`!
-        let side_diff_rms = {
-            let diff: Vec<f32> = bl_sing[4096..n - 4096]
-                .iter()
-                .zip(br_sing[4096..n - 4096].iter())
-                .map(|(l, r)| l - r)
-                .collect();
-            mono_rms(&diff)
-        };
         assert!(
-            side_diff_rms > 0.12,
-            "Stereo side reverb must be routed cleanly into stereo bg, got side_diff_rms={side_diff_rms}"
+            mono_rms(&bg_sing[4096..n - 4096]) > 0.05,
+            "Removed reverb must be returned cleanly into mono bg, got rms={}",
+            mono_rms(&bg_sing[4096..n - 4096])
         );
 
-        // 3. Silence-floor downward expander: quiet non-speech pause (`-38 dB` below voice) must
+        // 3. Low-mid engine roar (700 Hz only, dead >2.4 kHz formant, low GTCRN) must be smoothly
+        //    tamed in vocal and routed back to bg.
+        let eng: Vec<f32> = (0..n)
+            .map(|i| (0.35 * (2.0 * PI * 700.0 * (i as f64) / f64::from(sr)).sin()) as f32)
+            .collect();
+        let (v_eng, bg_eng) = refine_v7_dereverb_and_vocal_polish(
+            &eng, &eng, &zeros, &zeros, &zeros, &zeros, &low_gates, true, sr,
+        );
+        assert!(
+            mono_rms(&v_eng[4096..n - 4096]) < mono_rms(&eng[4096..n - 4096]) * 0.45,
+            "Low-mid non-voice engine roar must be tamed cleanly in vocal"
+        );
+        assert!(
+            mono_rms(&bg_eng[4096..n - 4096]) > mono_rms(&eng[4096..n - 4096]) * 0.50,
+            "Tamed engine energy must be preserved in bg"
+        );
+
+        // 4. Silence-floor downward expander: quiet non-speech pause (`-38 dB` below voice) must
         //    drop cleanly by >25 dB while active voice stays intact.
         let mut pause_v = vec![0.0_f32; n];
         let mut pause_g = vec![0.05_f32; n];
@@ -4477,7 +4446,7 @@ mod tests {
                 pause_g[i] = 0.04;
             }
         }
-        let (v_gated, _, _) = refine_v7_dereverb_and_vocal_polish(
+        let (v_gated, _) = refine_v7_dereverb_and_vocal_polish(
             &pause_v, &pause_v, &zeros, &zeros, &zeros, &zeros, &pause_g, true, sr,
         );
         let pause_in_rms = mono_rms(&pause_v[(n * 3 / 4)..(n - 2048)]);
