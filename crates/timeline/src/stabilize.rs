@@ -493,4 +493,60 @@ Frame 4 (List 4 [(LM 6 -3 200 200 16 0.60 0.01),(LM 6 -3 800 200 16 0.55 0.02),(
         assert_eq!(format_task_center_header(0, None), "");
         assert_eq!(STABILIZE_SWITCHED_TOAST, "The stabilized effect switched");
     }
+
+    #[test]
+    fn vidstab_parser_robust_delta_and_formatters_handle_empty_corrupt_and_non_finite_edges() {
+        // Empty & comment-only `.trf` produce empty trajectories with safe default sampling & clamping.
+        assert!(parse_vidstab_ascii_trf("", 1920, 1080).is_empty());
+        assert!(parse_vidstab_ascii_trf("VID.STAB 1\n# only comments\n", 1920, 1080).is_empty());
+
+        let empty_traj = StabilizeTrajectory::from_vidstab_ascii_trf("", 0, 0, 0.0);
+        assert_eq!((empty_traj.frame_w, empty_traj.frame_h), (16, 16));
+        assert_eq!(empty_traj.fps, 30.0);
+        let empty_sample = empty_traj.sample_offset(2.0, VideoStabilizeLevel::Recommended);
+        assert_eq!(empty_sample.scale_mul, stabilize_level_params(VideoStabilizeLevel::Recommended).min_zoom);
+        assert_eq!((empty_sample.dx_norm, empty_sample.dy_norm, empty_sample.rotate_deg), (0.0, 0.0, 0.0));
+
+        // Corrupt / unclosed / non-numeric `(LM ...)` entries are skipped cleanly without panicking.
+        let corrupt_trf = "\
+VID.STAB 1
+Frame 1 (List 2 [(LM unclosed 1 2 3
+Frame 2 (List 2 [(LM foo bar 10 20 16 0.5 0.1),(LM 1 2 3)])
+Frame 3 (List 2 [(LM bad),(LM 4 -2 200 200 16 0.5 0.05)])
+";
+        let parsed = parse_vidstab_ascii_trf(corrupt_trf, 1920, 1080);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0], StabilizeFrameDelta::default());
+        assert_eq!(parsed[1], StabilizeFrameDelta::default());
+        assert!((parsed[2].dx - 4.0).abs() < 1e-4 && (parsed[2].dy + 2.0).abs() < 1e-4);
+
+        // `robust_frame_delta`: empty, all-non-finite, and low-contrast fallback to finite blocks.
+        assert_eq!(robust_frame_delta(&[], 1920, 1080), StabilizeFrameDelta::default());
+        let non_finite = [VidstabLocalMotion {
+            vx: f32::NAN,
+            vy: f32::INFINITY,
+            x: 100.0,
+            y: 100.0,
+            contrast: 0.9,
+            match_err: 0.01,
+        }];
+        assert_eq!(robust_frame_delta(&non_finite, 1920, 1080), StabilizeFrameDelta::default());
+        let low_contrast = [VidstabLocalMotion {
+            vx: 3.0,
+            vy: -1.5,
+            x: 200.0,
+            y: 200.0,
+            contrast: 0.01,
+            match_err: 5.0,
+        }];
+        let fallback_d = robust_frame_delta(&low_contrast, 1920, 1080);
+        assert!((fallback_d.dx - 3.0).abs() < 1e-4 && (fallback_d.dy + 1.5).abs() < 1e-4);
+
+        // Non-finite progress formatters & empty finished label.
+        assert_eq!(format_stabilize_processing_summary(f32::NAN), "Processing 0.0%");
+        assert_eq!(format_stabilize_processing_summary(f32::INFINITY), "Processing 0.0%");
+        assert_eq!(format_stabilize_timeline_pill(f32::NAN, false), "Applying Stabilize... 0.0%");
+        assert_eq!(format_stabilize_timeline_pill(150.0, false), "Applying Stabilize... 100.0%");
+        assert_eq!(format_task_center_header(0, Some("")), "");
+    }
 }
