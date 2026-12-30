@@ -4120,4 +4120,102 @@ mod tests {
         assert_eq!(format_project_duration(54.0), "00:54");
         assert_eq!(format_project_duration(3725.0), "1:02:05");
     }
+
+    #[test]
+    fn sanitize_folder_name_badges_and_trash_retention_handle_extreme_edges() {
+        // 1. Folder-name sanitization: empty, dot-only, forbidden/control chars, trailing dots, 80-char Unicode cap.
+        assert_eq!(sanitize_folder_name(""), "Project");
+        assert_eq!(sanitize_folder_name("   "), "Project");
+        assert_eq!(sanitize_folder_name("."), "Project");
+        assert_eq!(sanitize_folder_name(".."), "Project");
+        assert_eq!(sanitize_folder_name("..."), "Project");
+        assert_eq!(sanitize_folder_name("Vlog:Bali/2026..."), "Vlog_Bali_2026");
+        assert_eq!(sanitize_folder_name("A<B>C\"D\\E|F?G*H\tI"), "A_B_C_D_E_F_G_H_I");
+        let long_unicode = "🎬".repeat(100);
+        assert_eq!(sanitize_folder_name(&long_unicode).chars().count(), 80);
+
+        // 2. Empty base name allocates default `"0101"` without colliding on nonexistent root.
+        let missing_root = temp_projects_root("empty_base_name");
+        let root_str = missing_root.to_string_lossy().replace('\\', "/");
+        assert_eq!(allocate_unique_draft_name(&root_str, "   "), "0101");
+        let _ = fs::remove_dir_all(&missing_root);
+
+        // 3. Extreme size & duration badge formatting (exact unit boundaries, non-finite, multi-hour).
+        assert_eq!(format_project_size_bytes(1023), "1023B");
+        assert_eq!(format_project_size_bytes(1024), "1.0K");
+        assert_eq!(format_project_size_bytes(1024 * 1024), "1.0M");
+        assert_eq!(format_project_size_bytes(1024 * 1024 * 1024), "1.0G");
+        assert_eq!(format_project_size_bytes(2_684_354_560), "2.5G");
+        assert_eq!(format_project_duration(-5.0), "00:00");
+        assert_eq!(format_project_duration(f64::NAN), "00:00");
+        assert_eq!(format_project_duration(f64::INFINITY), "00:00");
+        assert_eq!(format_project_duration(f64::NEG_INFINITY), "00:00");
+        assert_eq!(format_project_duration(59.6), "01:00");
+        assert_eq!(format_project_duration(27_608.0), "7:40:08");
+
+        // 4. `SavedProjectSummary` card subtitle, `trash_days_remaining`, and `generate_draft_id` format.
+        let mut summary = SavedProjectSummary {
+            draft_id: generate_draft_id(),
+            draft_name: "MultiHour".to_owned(),
+            folder_name: "MultiHour".to_owned(),
+            folder_path: "/tmp/MultiHour".to_owned(),
+            cover_path: None,
+            created_at_us: 1_000,
+            modified_at_us: 2_000,
+            duration_secs: 27_608.0,
+            materials_bytes: 1024 * 1024 * 1024,
+            deleted_at_us: None,
+        };
+        let other_id = generate_draft_id();
+        assert_eq!(summary.draft_id.len(), 36);
+        assert_ne!(summary.draft_id, other_id);
+        assert_eq!(summary.card_subtitle(), "1.0G | 7:40:08");
+        assert_eq!(summary.trash_days_remaining(10_000), TRASH_RETENTION_DAYS);
+
+        let deleted_at = 1_000_000_000_u64;
+        summary.deleted_at_us = Some(deleted_at);
+        assert_eq!(summary.trash_days_remaining(deleted_at - 500), TRASH_RETENTION_DAYS);
+        assert_eq!(summary.trash_days_remaining(deleted_at + TRASH_RETENTION_US - 1), 1);
+        assert_eq!(summary.trash_days_remaining(deleted_at + TRASH_RETENTION_US), 0);
+        assert_eq!(summary.trash_days_remaining(deleted_at + TRASH_RETENTION_US + 99_999), 0);
+    }
+
+    #[test]
+    fn invalid_corrupt_json_missing_paths_and_minimal_workspace_fallback_cleanly() {
+        // 1. `parse_json` rejects malformed inputs cleanly without panicking.
+        for bad in ["", "   ", "{", "{\"a\":", "\"unterminated", "\"\\q\"", "12.34.56", "[1,2"] {
+            assert!(parse_json(bad).is_err(), "expected error for invalid JSON: {bad:?}");
+        }
+
+        // 2. Nonexistent root / missing draft ID fail gracefully.
+        let missing = std::env::temp_dir().join("alurstudio_proj_store_definitely_missing_dir");
+        let _ = fs::remove_dir_all(&missing);
+        let missing_str = missing.to_string_lossy().replace('\\', "/");
+        assert!(list_saved_projects(&missing_str).is_empty());
+        assert!(list_trashed_projects(&missing_str).is_empty());
+        assert!(load_project_workspace(&missing_str, "NO-SUCH-ID").is_err());
+
+        // 3. Corrupt `root_meta_info.json` and corrupt draft with corrupt `.bak` fail cleanly.
+        let root = temp_projects_root("corrupt_fallback");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        fs::write(root.join(ROOT_META_FILE), "{corrupt_root").expect("write corrupt root");
+        let broken_dir = root.join("BrokenDraft");
+        fs::create_dir_all(&broken_dir).expect("create broken draft dir");
+        fs::write(broken_dir.join(DRAFT_CONTENT_FILE), "{corrupt_primary")
+            .expect("write corrupt content");
+        fs::write(backup_path_for(&broken_dir.join(DRAFT_CONTENT_FILE)), "{corrupt_bak")
+            .expect("write corrupt bak");
+        assert!(list_saved_projects(&root_str).is_empty());
+        assert!(load_project_workspace(&root_str, "BrokenDraft").is_err());
+
+        // 4. Minimal `{}` JSON deserializes with safe clamped defaults & fallback `projects_root`.
+        let empty_obj = parse_json("{}").expect("parse empty object");
+        let ws = deserialize_workspace_json(&empty_obj, &root_str).expect("fallback defaults");
+        assert_eq!(ws.details.name, "Untitled");
+        assert_eq!(ws.details.projects_root, root_str);
+        assert!(ws.imported_media.is_empty());
+        assert!(ws.timeline_clips.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
