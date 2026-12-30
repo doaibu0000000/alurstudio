@@ -339,5 +339,219 @@ fn reverse_playback_windows_cover_source_backwards_cleanly_at_any_speed() {
     assert!((fast_wins.last().unwrap().src_start - 1.0).abs() < 1e-6);
 }
 
+fn with_temp_file<F: FnOnce(&std::path::Path)>(name: &str, bytes: &[u8], f: F) {
+    let path = std::env::temp_dir().join(format!("alurstudio_media_edge_{name}"));
+    std::fs::write(&path, bytes).expect("write temp media fixture");
+    f(&path);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn mp4_header_and_audio_track_parsers_handle_empty_truncated_corrupt_64bit_and_soun_boxes() {
+    let missing = std::env::temp_dir().join("alurstudio_media_edge_missing_file.mp4");
+    let _ = std::fs::remove_file(&missing);
+    assert_eq!(parse_mp4_header(&missing), None);
+    assert_eq!(mp4_has_audio_track(&missing), None);
+
+    // Empty and <16-byte files fail cleanly.
+    with_temp_file("empty.mp4", &[], |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+    with_temp_file("tiny.mp4", b"0123456789abcde", |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+
+    // Corrupt box size (<8), oversized box (> file len), and truncated 64-bit extended box.
+    with_temp_file("bad_small_box.mp4", &[0, 0, 0, 4, b'f', b't', b'y', b'p', 0, 0, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+    with_temp_file("oversized_box.mp4", &[0, 0, 0x10, 0, b'm', b'o', b'o', b'v', 0, 0, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+    let mut trunc_ext = box_bytes(b"ftyp", b"isom");
+    trunc_ext.extend_from_slice(&1_u32.to_be_bytes());
+    trunc_ext.extend_from_slice(b"moov");
+    trunc_ext.extend_from_slice(&[0u8; 4]); // missing lower 4 bytes of 64-bit size
+    with_temp_file("trunc_ext.mp4", &trunc_ext, |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+
+    // Valid container without `moov` returns None.
+    let mut no_moov = box_bytes(b"ftyp", b"isom\0\0\x02\0");
+    no_moov.extend_from_slice(&box_bytes(b"mdat", &[0u8; 16]));
+    with_temp_file("no_moov.mp4", &no_moov, |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), None);
+    });
+
+    // 64-bit extended `moov` box + `mvhd` v1 (64-bit duration = 25.0s) + `soun` audio track.
+    let mut mvhd_v1 = vec![0u8; 32];
+    mvhd_v1[0] = 1; // version 1
+    mvhd_v1[20..24].copy_from_slice(&1_000_u32.to_be_bytes());
+    mvhd_v1[24..32].copy_from_slice(&25_000_u64.to_be_bytes());
+    let mut hdlr_soun = vec![0u8; 16];
+    hdlr_soun[8..12].copy_from_slice(b"soun");
+    let audio_trak = box_bytes(b"trak", &box_bytes(b"mdia", &box_bytes(b"hdlr", &hdlr_soun)));
+    let mut moov_payload = box_bytes(b"mvhd", &mvhd_v1);
+    moov_payload.extend_from_slice(&audio_trak);
+
+    let mut mp4_soun = box_bytes(b"ftyp", b"isom\0\0\x02\0");
+    mp4_soun.extend_from_slice(&1_u32.to_be_bytes());
+    mp4_soun.extend_from_slice(b"moov");
+    mp4_soun.extend_from_slice(&((16 + moov_payload.len()) as u64).to_be_bytes());
+    mp4_soun.extend_from_slice(&moov_payload);
+    with_temp_file("v1_soun.mp4", &mp4_soun, |p| {
+        let meta = parse_mp4_header(p).expect("parse v1 64-bit moov");
+        assert!((meta.0 - 25.0).abs() < 1e-4);
+        assert_eq!(mp4_has_audio_track(p), Some(true));
+    });
+
+    // Empty `moov` (no duration/dims/audio) -> `parse_mp4_header` is None, `mp4_has_audio_track` is Some(false).
+    let mut empty_moov = box_bytes(b"ftyp", b"isom\0\0\x02\0");
+    empty_moov.extend_from_slice(&box_bytes(b"moov", &[]));
+    with_temp_file("empty_moov.mp4", &empty_moov, |p| {
+        assert_eq!(parse_mp4_header(p), None);
+        assert_eq!(mp4_has_audio_track(p), Some(false));
+    });
+}
+
+#[test]
+fn wav_header_parser_handles_empty_truncated_invalid_zero_bitrate_and_odd_padded_chunks() {
+    let missing = std::env::temp_dir().join("alurstudio_media_edge_missing_file.wav");
+    let _ = std::fs::remove_file(&missing);
+    assert_eq!(parse_wav_header(&missing), None);
+
+    with_temp_file("empty.wav", &[], |p| assert_eq!(parse_wav_header(p), None));
+    with_temp_file("short.wav", &[0u8; 43], |p| assert_eq!(parse_wav_header(p), None));
+    with_temp_file("not_wave.wav", &[b'R', b'I', b'F', b'F', 40, 0, 0, 0, b'A', b'V', b'I', b' ', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_wav_header(p), None);
+    });
+
+    let make_wav = |byte_rate: u32, declared_data: u32, actual_data: usize, odd_junk: bool| -> Vec<u8> {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0_u32.to_le_bytes()); // size placeholder
+        wav.extend_from_slice(b"WAVE");
+        if odd_junk {
+            // 5-byte odd chunk must be padded by 1 alignment byte before `fmt `.
+            wav.extend_from_slice(b"JUNK");
+            wav.extend_from_slice(&5_u32.to_le_bytes());
+            wav.extend_from_slice(&[0u8; 6]);
+        }
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&44_100_u32.to_le_bytes());
+        wav.extend_from_slice(&byte_rate.to_le_bytes());
+        wav.extend_from_slice(&4_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&declared_data.to_le_bytes());
+        wav.resize(wav.len() + actual_data, 0);
+        let riff_len = (wav.len() - 8) as u32;
+        wav[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        wav
+    };
+
+    // Zero byte_rate or zero data_size must never divide by zero.
+    with_temp_file("zero_br.wav", &make_wav(0, 1000, 1000, false), |p| {
+        assert_eq!(parse_wav_header(p), None);
+    });
+    with_temp_file("zero_data.wav", &make_wav(176_400, 0, 0, false), |p| {
+        assert_eq!(parse_wav_header(p), None);
+    });
+
+    // Truncated `data` payload clamps to actual bytes on disk (`88_200 / 176_400 == 0.5s`)
+    // even after an odd-length 5-byte `JUNK` chunk requiring 2-byte RIFF padding.
+    with_temp_file("trunc_junk.wav", &make_wav(176_400, 176_400, 88_200, true), |p| {
+        let dur = parse_wav_header(p).expect("parse padded truncated wav");
+        assert!((dur - 0.5).abs() < 1e-4, "expected 0.5s, got {dur}");
+    });
+}
+
+#[test]
+fn image_dimension_parser_handles_empty_truncated_corrupt_bmp_and_webp_variants() {
+    let missing = std::env::temp_dir().join("alurstudio_media_edge_missing_file.png");
+    let _ = std::fs::remove_file(&missing);
+    assert_eq!(parse_image_dimensions(&missing), None);
+
+    // Empty, short (<12 bytes), and unknown signature.
+    with_temp_file("empty.img", &[], |p| assert_eq!(parse_image_dimensions(p), None));
+    with_temp_file("short.img", &[0x89, b'P', b'N', b'G'], |p| assert_eq!(parse_image_dimensions(p), None));
+    with_temp_file("garbage.img", &[0x42; 32], |p| assert_eq!(parse_image_dimensions(p), None));
+
+    // Truncated PNG and zero-dimension PNG.
+    with_temp_file("trunc.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00", |p| {
+        assert_eq!(parse_image_dimensions(p), None);
+    });
+    let mut zero_png = vec![0u8; 24];
+    zero_png[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    zero_png[12..16].copy_from_slice(b"IHDR");
+    with_temp_file("zero.png", &zero_png, |p| assert_eq!(parse_image_dimensions(p), None));
+
+    // Truncated JPEG (SOI only, bad segment length < 2, EOI without SOF).
+    with_temp_file("trunc_soi.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_image_dimensions(p), None);
+    });
+    with_temp_file("bad_seg.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_image_dimensions(p), None);
+    });
+    with_temp_file("no_sof.jpg", &[0xFF, 0xD8, 0xFF, 0xD9, 0, 0, 0, 0, 0, 0, 0, 0], |p| {
+        assert_eq!(parse_image_dimensions(p), None);
+    });
+
+    // BMP with top-down negative height (`640 x -360 -> 640x360`) and invalid small DIB header.
+    let mut bmp = vec![0u8; 26];
+    bmp[0..2].copy_from_slice(b"BM");
+    bmp[14..18].copy_from_slice(&40_u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&640_i32.to_le_bytes());
+    bmp[22..26].copy_from_slice(&(-360_i32).to_le_bytes());
+    with_temp_file("topdown.bmp", &bmp, |p| {
+        assert_eq!(parse_image_dimensions(p), Some((640, 360)));
+    });
+    bmp[14..18].copy_from_slice(&12_u32.to_le_bytes()); // BITMAPCOREHEADER (< 40)
+    with_temp_file("small_dib.bmp", &bmp, |p| assert_eq!(parse_image_dimensions(p), None));
+
+    // WebP VP8X (`1280x720`), VP8L (`800x600`), VP8 lossy (`640x480`), and truncated WebP.
+    let mut vp8x = vec![0u8; 30];
+    vp8x[0..4].copy_from_slice(b"RIFF");
+    vp8x[8..12].copy_from_slice(b"WEBP");
+    vp8x[12..16].copy_from_slice(b"VP8X");
+    vp8x[24..27].copy_from_slice(&[0xFF, 0x04, 0x00]); // 1279 + 1 = 1280
+    vp8x[27..30].copy_from_slice(&[0xCF, 0x02, 0x00]); // 719 + 1 = 720
+    with_temp_file("vp8x.webp", &vp8x, |p| {
+        assert_eq!(parse_image_dimensions(p), Some((1280, 720)));
+    });
+    with_temp_file("trunc.webp", &vp8x[..20], |p| assert_eq!(parse_image_dimensions(p), None));
+
+    let mut vp8l = vec![0u8; 30];
+    vp8l[0..4].copy_from_slice(b"RIFF");
+    vp8l[8..12].copy_from_slice(b"WEBP");
+    vp8l[12..16].copy_from_slice(b"VP8L");
+    vp8l[20] = 0x2F;
+    let bits: u32 = (800 - 1) | ((600 - 1) << 14);
+    vp8l[21..25].copy_from_slice(&bits.to_le_bytes());
+    with_temp_file("vp8l.webp", &vp8l, |p| {
+        assert_eq!(parse_image_dimensions(p), Some((800, 600)));
+    });
+
+    let mut vp8 = vec![0u8; 30];
+    vp8[0..4].copy_from_slice(b"RIFF");
+    vp8[8..12].copy_from_slice(b"WEBP");
+    vp8[12..16].copy_from_slice(b"VP8 ");
+    vp8[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+    vp8[26..28].copy_from_slice(&640_u16.to_le_bytes());
+    vp8[28..30].copy_from_slice(&480_u16.to_le_bytes());
+    with_temp_file("vp8.webp", &vp8, |p| {
+        assert_eq!(parse_image_dimensions(p), Some((640, 480)));
+    });
+}
+
 
 
