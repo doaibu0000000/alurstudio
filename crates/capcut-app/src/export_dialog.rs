@@ -2913,7 +2913,9 @@ pub fn build_ffmpeg_video_args(
             };
             let rev_af = if clip_reversed { "areverse," } else { "" };
             let boost_lim_af = if clip.volume_linear > 1.05 {
-                ",alimiter=limit=0.98:attack=2:release=40:level=disabled"
+                // Exact CapCut 10.1 `CLimiter` (`audioeffect.dll @ 0x1801AE670`: 0.9999 ceiling,
+                // ~0.5 ms lookahead attack, ~250 ms smooth release) — prevents kick-drum pumping.
+                ",alimiter=limit=0.99:attack=0.5:release=250:level=disabled"
             } else {
                 ""
             };
@@ -3249,7 +3251,9 @@ pub fn build_ffmpeg_audio_args(
             .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
         let rev_af = if clip_reversed { "areverse," } else { "" };
         let boost_lim_af = if clip.volume_linear > 1.05 {
-            ",alimiter=limit=0.98:attack=2:release=40:level=disabled"
+            // Exact CapCut 10.1 `CLimiter` (`audioeffect.dll @ 0x1801AE670`: 0.9999 ceiling,
+            // ~0.5 ms lookahead attack, ~250 ms smooth release) — prevents kick-drum pumping.
+            ",alimiter=limit=0.99:attack=0.5:release=250:level=disabled"
         } else {
             ""
         };

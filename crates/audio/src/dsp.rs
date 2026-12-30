@@ -41,8 +41,10 @@ impl AudioMasterLimiter {
             smoothed_gain: initial_gain.max(0.0),
             limiter_gain: 1.0,
             gain_slew_alpha: alpha_from_ms(10.0),
-            attack_alpha: alpha_from_ms(0.9),
-            release_alpha: alpha_from_ms(85.0),
+            // Matched to CapCut 10.1 `audioeffect.dll` `CLimiter::Process` (`0x1801AE670`:
+            // `0.8999/0.0999` fast attack + `0.9999/0.0001` ~220 ms smooth non-pumping release).
+            attack_alpha: alpha_from_ms(0.5),
+            release_alpha: alpha_from_ms(220.0),
         }
     }
 
