@@ -887,7 +887,6 @@ pub struct HomeWorkspaceState {
     pub sticky_create_banner: StickyCreateBannerState,
     pub create_banner_textures: CreateBannerTextureCache,
     pub promo_carousel: PromoCarouselState,
-    pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub projects_root: String,
     pub saved_projects: Vec<timeline::SavedProjectSummary>,
     pub trashed_projects: Vec<timeline::SavedProjectSummary>,
@@ -914,7 +913,6 @@ pub struct HomeWorkspaceState {
     pub trash_list_mode: bool,
     pub trash_mode_menu_open: bool,
     pub trash_dwm_hwnd: isize,
-    pub project_sync_active: bool,
     pub invite_modal_open: bool,
     pub invite_copied_until: Option<f64>,
 }
@@ -1002,7 +1000,6 @@ pub fn show_workspace(
     account: &mut AccountSummary,
     active_nav: &mut SidebarNavItem,
     more_tools_expanded: &mut bool,
-    spaces_expanded: &mut bool,
     promo_slide: &mut usize,
     home_state: &mut HomeWorkspaceState,
     suite_textures: &SuiteTextures,
@@ -1033,23 +1030,12 @@ pub fn show_workspace(
         footer_top,
         active_nav,
         more_tools_expanded,
-        spaces_expanded,
         &mut home_state.sidebar_scroll,
         sidebar_icons,
         cleartype_text,
         main_dragging,
     );
-    let action = if *active_nav == SidebarNavItem::PersonalSpace {
-        crate::cloud_space::show_cloud_space_page(
-            ui,
-            area,
-            &mut home_state.cloud_space_textures,
-            cleartype_text,
-        );
-        HomeAction::None
-    } else {
-        show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text)
-    };
+    let action = show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text);
     if home_state.invite_modal_open {
         show_invite_pro_modal(ui, home_state, suite_textures, cleartype_text);
     }
@@ -1071,7 +1057,6 @@ fn show_sidebar_nav(
     footer_top: f32,
     active_nav: &mut SidebarNavItem,
     more_tools_expanded: &mut bool,
-    spaces_expanded: &mut bool,
     scroll: &mut CapCutScrollState,
     sidebar_icons: &mut SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1090,8 +1075,6 @@ fn show_sidebar_nav(
     let item_gap = 12.0;
     let row_stride = item_h + item_gap; // 44.0 px exact CapCut row slot
 
-    let space_sub_stride = 42.0; // CapCut `HomePageCCTabViewX`: 40px header + 2*42px subitems = 124px
-    // Precompute total scrollable content height matching CapCut's `HomePageTabControlX` (612px default).
     let mut content_h = (SidebarNavItem::ALL.len() as f32) * row_stride
         + 12.0 // divider 1 top offset (y = 100)
         + 48.0 // divider 1 -> Video Studio (header center at +31, items at +48)
@@ -1103,11 +1086,7 @@ fn show_sidebar_nav(
     content_h += 12.0 // divider 2 top offset
         + 48.0 // divider 2 -> Library (header center at +31, items at +48)
         + (SidebarNavItem::MANAGEMENT.len() as f32) * row_stride
-        + 40.0; // "Spaces" row height (40px in CapCut)
-    if *spaces_expanded {
-        content_h += (SidebarNavItem::SPACES.len() as f32) * space_sub_stride;
-    }
-    content_h += 16.0; // CapCut bottom breathing room (total = 612px -> thumb = 119.1px)
+        + 16.0; // bottom breathing room
 
     let max_scroll = (content_h - viewport_h).max(0.0);
     let sb_track_rect = Rect::from_min_max(
@@ -1293,50 +1272,6 @@ fn show_sidebar_nav(
                 cleartype_text,
             );
             top += row_stride;
-        }
-
-        let spaces_rect = Rect::from_min_size(
-            Pos2::new(content_left, top),
-            Vec2::new(content_width, 40.0),
-        );
-        paint_expandable_row(
-            ui,
-            area,
-            spaces_rect,
-            nav_viewport,
-            allow_item_interact,
-            "sidebar_nav_spaces",
-            "Spaces",
-            spaces_expanded,
-            &sidebar_icons.spaces,
-            &sidebar_icons.arrow_down,
-            cleartype_text,
-            255,
-            11.0,
-        );
-        top += 40.0;
-
-        if *spaces_expanded {
-            // CapCut `HomePageCCTabViewX`: no vertical guide line, full-width 40px rows,
-            // blue 14×14 rounded square (`#5b8fff`, r=2) with white "M" at x+16, text at x+42.
-            for item in SidebarNavItem::SPACES {
-                let sub_rect = Rect::from_min_size(
-                    Pos2::new(content_left, top),
-                    Vec2::new(content_width, 40.0),
-                );
-                paint_sidebar_nav_item(
-                    ui,
-                    area,
-                    sub_rect,
-                    nav_viewport,
-                    allow_item_interact,
-                    item,
-                    active_nav,
-                    sidebar_icons,
-                    cleartype_text,
-                );
-                top += space_sub_stride;
-            }
         }
     });
 
@@ -1944,15 +1879,9 @@ fn paint_sidebar_nav_item(
 
     let is_active = *active_nav == item;
     if is_active || hovered {
-        // Exact CapCut `selectedColor` & `hoverColor`: `#0fffffff` (`radius: 4` for My Space, `6` for nav).
-        let pill_radius = if item == SidebarNavItem::PersonalSpace {
-            4
-        } else {
-            6
-        };
         ui.painter().rect_filled(
             item_rect,
-            CornerRadius::same(pill_radius),
+            CornerRadius::same(6),
             Color32::from_rgba_unmultiplied(255, 255, 255, 15),
         );
     }
@@ -1964,103 +1893,75 @@ fn paint_sidebar_nav_item(
     };
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
-    let text_left = match item {
-        SidebarNavItem::PersonalSpace => {
-            // Exact CapCut REA `My Space`: `rect(14x14 @16,13): col=#5b8fff r=2` + white "M"
-            let badge_rect = Rect::from_min_size(
-                Pos2::new((item_rect.min.x + 16.0).round(), (item_rect.center().y - 7.0).round()),
-                Vec2::splat(14.0),
-            );
-            let badge_bg = Color32::from_rgb(91, 143, 255); // exact CapCut REA `#5b8fff`
-            ui.painter()
-                .rect_filled(badge_rect, CornerRadius::same(2), badge_bg);
-            cleartype_text.paint_center(
-                ui,
-                badge_rect.center(),
-                "M",
-                10.0,
-                Color32::WHITE,
-                badge_bg,
-            );
-            (item_rect.min.x + 42.0).round()
-        }
-        _ => {
-            let icon_rect = Rect::from_min_size(
-                Pos2::new((item_rect.min.x + 8.0).round(), (item_rect.center().y - 8.0).round()),
-                Vec2::splat(16.0),
-            );
-            // Exact CapCut live framebuffer brightness:
-            // - `<g opacity="0.7">` SVGs (`Home`, `Templates`, `Video Studio`, `Design Studio`, `Library`) -> 226
-            // - `<g opacity="0.6">` SVGs (`Create with AI`, `Marketing tools`) -> 214 (hover 0.8 -> 236)
-            // - `*_clicked.svg` / `*_hover.svg` -> 255 (Library hover SVG retains 0.7 -> 226)
-            let (tex, alpha) = match item {
-                SidebarNavItem::Home => (
-                    if is_active {
-                        &sidebar_icons.home_selected
-                    } else {
-                        &sidebar_icons.home_normal
-                    },
-                    if is_active || hovered { 255 } else { 226 },
-                ),
-                SidebarNavItem::Templates => (
-                    if is_active {
-                        &sidebar_icons.templates_selected
-                    } else {
-                        &sidebar_icons.templates_normal
-                    },
-                    if is_active || hovered { 255 } else { 226 },
-                ),
-                SidebarNavItem::VideoStudio => (
-                    if is_active {
-                        &sidebar_icons.video_studio_selected
-                    } else {
-                        &sidebar_icons.video_studio_normal
-                    },
-                    if is_active || hovered { 255 } else { 226 },
-                ),
-                SidebarNavItem::DesignStudio => (
-                    if is_active {
-                        &sidebar_icons.design_studio_selected
-                    } else {
-                        &sidebar_icons.design_studio_normal
-                    },
-                    if is_active || hovered { 255 } else { 226 },
-                ),
-                SidebarNavItem::CreateWithAi => (
-                    &sidebar_icons.create_with_ai,
-                    if is_active {
-                        255
-                    } else if hovered {
-                        236
-                    } else {
-                        214
-                    },
-                ),
-                SidebarNavItem::MarketingTools => (
-                    &sidebar_icons.marketing_tools,
-                    if is_active {
-                        255
-                    } else if hovered {
-                        236
-                    } else {
-                        214
-                    },
-                ),
-                SidebarNavItem::Library => (
-                    if is_active {
-                        &sidebar_icons.library_selected
-                    } else {
-                        &sidebar_icons.library_normal
-                    },
-                    if is_active { 255 } else { 226 },
-                ),
-                SidebarNavItem::PersonalSpace => unreachable!(),
-            };
-            let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
-            ui.painter().image(tex.id(), icon_rect, uv, tint);
-            (item_rect.min.x + 34.0).round()
-        }
+    let icon_rect = Rect::from_min_size(
+        Pos2::new((item_rect.min.x + 8.0).round(), (item_rect.center().y - 8.0).round()),
+        Vec2::splat(16.0),
+    );
+    let (tex, alpha) = match item {
+        SidebarNavItem::Home => (
+            if is_active {
+                &sidebar_icons.home_selected
+            } else {
+                &sidebar_icons.home_normal
+            },
+            if is_active || hovered { 255 } else { 226 },
+        ),
+        SidebarNavItem::Templates => (
+            if is_active {
+                &sidebar_icons.templates_selected
+            } else {
+                &sidebar_icons.templates_normal
+            },
+            if is_active || hovered { 255 } else { 226 },
+        ),
+        SidebarNavItem::VideoStudio => (
+            if is_active {
+                &sidebar_icons.video_studio_selected
+            } else {
+                &sidebar_icons.video_studio_normal
+            },
+            if is_active || hovered { 255 } else { 226 },
+        ),
+        SidebarNavItem::DesignStudio => (
+            if is_active {
+                &sidebar_icons.design_studio_selected
+            } else {
+                &sidebar_icons.design_studio_normal
+            },
+            if is_active || hovered { 255 } else { 226 },
+        ),
+        SidebarNavItem::CreateWithAi => (
+            &sidebar_icons.create_with_ai,
+            if is_active {
+                255
+            } else if hovered {
+                236
+            } else {
+                214
+            },
+        ),
+        SidebarNavItem::MarketingTools => (
+            &sidebar_icons.marketing_tools,
+            if is_active {
+                255
+            } else if hovered {
+                236
+            } else {
+                214
+            },
+        ),
+        SidebarNavItem::Library => (
+            if is_active {
+                &sidebar_icons.library_selected
+            } else {
+                &sidebar_icons.library_normal
+            },
+            if is_active { 255 } else { 226 },
+        ),
     };
+    let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    ui.painter().image(tex.id(), icon_rect, uv, tint);
+    let text_left = (item_rect.min.x + 34.0).round();
 
     let base_bg = sample_sidebar_bg_color(area, item_rect.center().y);
     let text_bg = if is_active || hovered {
@@ -2591,7 +2492,7 @@ fn show_main_home_content(
         }
     });
 
-    // CapCut `10.1.0.4336` floating bottom white `multiOpertaionBar` (`2 selected | Upload | Delete | Cancel`).
+    // Floating bottom light `multiOpertaionBar` (`N selected | Delete | Cancel`).
     if !state.selected_project_ids.is_empty() {
         show_multi_operation_bar(
             ui,
@@ -2685,49 +2586,15 @@ fn show_projects_section(
         page_bg,
     );
 
-    // Exact CapCut REA right-aligned toolbar (`h=24, r=4, bg=#29292d, gap=8`, total w=254):
-    // [Search 24×24] [Grid/List+Chevron 40×24] [Trash 65×24] [Project sync 101×24]
+    // Right-aligned toolbar (`h=24, r=4, bg=#29292d, gap=8`):
+    // [Search 24×24] [Grid/List+Chevron 40×24] [Trash 65×24]
     let btn_h = 24.0;
     let btn_top = section_rect.min.y.round();
     let gap = 8.0;
 
-    let sync_w = 101.0;
-    let sync_rect = Rect::from_min_size(
-        Pos2::new((section_rect.max.x - sync_w).round(), btn_top),
-        Vec2::new(sync_w, btn_h),
-    );
-    let (sync_resp, sync_bg) = paint_projects_toolbar_btn(ui, sync_rect, "projects_btn_sync", false);
-    if sync_resp.clicked() {
-        state.project_sync_active = !state.project_sync_active;
-    }
-    // CapCut defaults to sync-on (`auto_upload_on.svg` cloud+checkmark); clicking toggles to slash icon.
-    let sync_tex = if state.project_sync_active {
-        &sidebar_icons.projects_sync_off
-    } else {
-        &sidebar_icons.projects_sync_on
-    };
-    ui.painter().image(
-        sync_tex.id(),
-        Rect::from_min_size(
-            Pos2::new((sync_rect.min.x + 8.0).round(), (sync_rect.min.y + 4.0).round()),
-            Vec2::splat(16.0),
-        ),
-        uv,
-        Color32::WHITE,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((sync_rect.min.x + 28.0).round(), sync_rect.center().y.round()),
-        "Project sync",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
-        sync_bg,
-    );
-
     let trash_w = 65.0;
     let trash_rect = Rect::from_min_size(
-        Pos2::new((sync_rect.min.x - gap - trash_w).round(), btn_top),
+        Pos2::new((section_rect.max.x - trash_w).round(), btn_top),
         Vec2::new(trash_w, btn_h),
     );
     let (trash_resp, trash_bg) =
@@ -3330,14 +3197,12 @@ fn show_projects_section(
             page_bg,
         );
     } else if state.project_list_mode {
-        // Exact CapCut `HomePageDraftListItem.qml` List View rows (`height: 46`, `36×36` `r=4` cover
-        // with `12×12` `draft_cloud.svg` at `rightMargin: 2, topMargin: 2`, `White0A` hover).
+        // List View rows (`height: 46`, `36×36` `r=4` cover, `White0A` hover).
         let list_top = (section_rect.min.y + 68.0).round();
         let row_h = 46.0;
         let modify_left = section_rect.max.x - 116.0;
         let duration_cx = (modify_left - 55.0 - 25.0).round();
         let size_cx = (modify_left - 55.0 - 50.0 - 80.0 - 26.0).round();
-        let show_cloud_badge = !state.project_sync_active;
         for (idx, proj) in visible_projects.iter().enumerate() {
             let row_y = list_top + (idx as f32) * row_h;
             let row_rect = Rect::from_min_size(
@@ -3416,24 +3281,6 @@ fn show_projects_section(
                 proj,
                 &mut state.project_cover_textures,
             );
-            if show_cloud_badge && (proj.duration_secs > 0.0 || proj.cover_path.is_some()) {
-                let cloud_rect = Rect::from_min_size(
-                    Pos2::new((thumb_rect.max.x - 2.0 - 12.0).round(), (thumb_rect.min.y + 2.0).round()),
-                    Vec2::splat(12.0),
-                );
-                ui.painter().image(
-                    sidebar_icons.draft_cloud_sm.id(),
-                    cloud_rect.translate(Vec2::new(0.0, 0.5)),
-                    uv,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 56),
-                );
-                ui.painter().image(
-                    sidebar_icons.draft_cloud_sm.id(),
-                    cloud_rect,
-                    uv,
-                    Color32::WHITE,
-                );
-            }
 
             let name_x = (thumb_rect.max.x + 16.0).round();
             let name_max_w = (size_cx - 40.0 - name_x).max(80.0);
@@ -3536,11 +3383,10 @@ fn show_projects_section(
             }
         }
     } else {
-        // Exact CapCut `10.1.0.4336` `HomePageDraftBoxItem.qml` Grid View:
+        // Grid View:
         // - `124×124` square `r=6` cover card (`cellWidth: 134` -> 10px gap, `cellHeight: 174`)
-        // - Top-right `18×18` `draft_cloud.svg` (`rightMargin: 8, topMargin: 8`) when Project sync is on
-        // - NO cyan hover outline; hovering the cover reveals the bottom-right `18×18` `r=9`
-        //   `LVColor.Alpha50B` circle (`moreBtnBox`, `bottomMargin: 4, rightMargin: 4`) with `more_btn.svg`
+        // - Hovering the cover reveals the bottom-right `18×18` `r=9` `LVColor.Alpha50B` circle
+        //   (`moreBtnBox`, `bottomMargin: 4, rightMargin: 4`) with `more_btn.svg`
         // - Title `topMargin: 4` below cover (`12px` SemiBold `#E0E0E0`, `ElideMiddle`),
         //   metadata directly below (`11px` Regular `#8E8E94`, `"10.8M | 00:54"`).
         const CARD_W: f32 = 124.0;
@@ -3549,7 +3395,6 @@ fn show_projects_section(
         let grid_top = (section_rect.min.y + 42.0).round();
         let cols = (((section_rect.width() + CARD_GAP_X) / (CARD_W + CARD_GAP_X)).floor() as usize)
             .max(1);
-        let show_cloud_badge = !state.project_sync_active;
 
         for (idx, proj) in visible_projects.iter().enumerate() {
             let col = idx % cols;
@@ -3618,28 +3463,6 @@ fn show_projects_section(
                 proj,
                 &mut state.project_cover_textures,
             );
-
-            if show_cloud_badge && (proj.duration_secs > 0.0 || proj.cover_path.is_some()) {
-                let cloud_rect = Rect::from_min_size(
-                    Pos2::new(
-                        (thumb_rect.max.x - 8.0 - 18.0).round(),
-                        (thumb_rect.min.y + 8.0).round(),
-                    ),
-                    Vec2::splat(18.0),
-                );
-                ui.painter().image(
-                    sidebar_icons.draft_cloud.id(),
-                    cloud_rect.translate(Vec2::new(0.0, 0.5)),
-                    uv,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 56),
-                );
-                ui.painter().image(
-                    sidebar_icons.draft_cloud.id(),
-                    cloud_rect,
-                    uv,
-                    Color32::WHITE,
-                );
-            }
 
             if multi_select_mode {
                 // Exact CapCut `HomePageDraftAbstractItem` `selectBox` (`18×18` at bottom-right of cover):
@@ -3809,12 +3632,11 @@ fn show_projects_section(
         state.project_view_menu_open = false;
     }
 
-    // Exact CapCut `10.1.0.4336` multi-select right-click menu (`contextMenuCom` in
-    // `HomePageOpenProjectNewUI.qml`: `w=137`, `h=72`, `#303030`, `Upload` + `Delete` with `D.svg`).
+    // Multi-select right-click menu (`w=137`, `h=40`, `#303030`, `Delete` with `D.svg`).
     if let Some(menu_origin) = state.multi_ctx_menu {
         let screen = ui.ctx().content_rect();
         let menu_w = 137.0;
-        let menu_h = 72.0; // `4 + 32 + 32 + 4`
+        let menu_h = 40.0; // `4 + 32 + 4`
         let pop_pos = Pos2::new(
             menu_origin
                 .x
@@ -3870,52 +3692,44 @@ fn show_projects_section(
                     egui::StrokeKind::Inside,
                 );
 
-                let mut y = rect.min.y + 4.0;
-                for &(key, label, act, has_d) in &[
-                    ("multi_upload", "Upload", HomeDraftMenuAction::Upload, false),
-                    ("multi_delete", "Delete", HomeDraftMenuAction::Delete, true),
-                ] {
-                    let row = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 6.0, y),
-                        Vec2::new(rect.width() - 12.0, 32.0),
-                    );
-                    let resp = ui.interact(
-                        row,
-                        egui::Id::NULL.with(("home_proj_multi_ctx", key)),
-                        Sense::click(),
-                    );
-                    let rbg = if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        let hb = Color32::from_rgb(0x42, 0x42, 0x46);
-                        painter.rect_filled(row.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(4), hb);
-                        hb
-                    } else {
-                        menu_bg
-                    };
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new((rect.min.x + 14.0).round(), row.center().y.round()),
-                        label,
-                        11.5,
-                        CtWeight::SemiBold,
-                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
-                        rbg,
-                    );
-                    if has_d {
-                        let d_rect = Rect::from_min_size(
-                            Pos2::new(
-                                (rect.max.x - 14.0 - 22.0).round(),
-                                (row.center().y - 13.0).round(),
-                            ),
-                            Vec2::new(22.0, 26.0),
-                        );
-                        painter.image(sidebar_icons.shortcut_key_d.id(), d_rect, uv, Color32::WHITE);
-                    }
-                    if resp.clicked() {
-                        chosen_multi = Some(act);
-                        close_multi = true;
-                    }
-                    y += 32.0;
+                let y = rect.min.y + 4.0;
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 6.0, y),
+                    Vec2::new(rect.width() - 12.0, 32.0),
+                );
+                let resp = ui.interact(
+                    row,
+                    egui::Id::NULL.with(("home_proj_multi_ctx", "multi_delete")),
+                    Sense::click(),
+                );
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let hb = Color32::from_rgb(0x42, 0x42, 0x46);
+                    painter.rect_filled(row.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(4), hb);
+                    hb
+                } else {
+                    menu_bg
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((rect.min.x + 14.0).round(), row.center().y.round()),
+                    "Delete",
+                    11.5,
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                    rbg,
+                );
+                let d_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (rect.max.x - 14.0 - 22.0).round(),
+                        (row.center().y - 13.0).round(),
+                    ),
+                    Vec2::new(22.0, 26.0),
+                );
+                painter.image(sidebar_icons.shortcut_key_d.id(), d_rect, uv, Color32::WHITE);
+                if resp.clicked() {
+                    chosen_multi = Some(HomeDraftMenuAction::Delete);
+                    close_multi = true;
                 }
             });
 
@@ -3925,36 +3739,20 @@ fn show_projects_section(
                     .interact_pos()
                     .is_some_and(|p| !pop_rect.contains(p))
         });
-        if let Some(act) = chosen_multi {
-            let now = ui.input(|i| i.time);
-            match act {
-                HomeDraftMenuAction::Upload => {
-                    let count = state.selected_project_ids.len();
-                    state.clear_project_selection();
-                    let msg = if count == 1 {
-                        "Project saved locally".to_owned()
-                    } else {
-                        format!("{count} projects saved locally")
-                    };
-                    state.show_toast(msg, now);
-                }
-                HomeDraftMenuAction::Delete => {
-                    state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
-                }
-                _ => {}
-            }
+        if chosen_multi == Some(HomeDraftMenuAction::Delete) {
+            state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
         }
         if close_multi || (!opened_multi_ctx_this_frame && clicked_out) {
             state.multi_ctx_menu = None;
         }
     }
 
-    // Exact CapCut `10.1.0.4336` `HomePageDraftMenu.qml` (`LVMenu` `#303030`, `r=8`, `w=137`, `h=141`):
-    // `Upload`, `Rename`, `1px #404040` divider, `Duplicate`, `Delete` + right-aligned `D.svg` shortcut.
+    // Project context menu (`LVMenu` `#303030`, `r=8`, `w=137`, `h=109`):
+    // `Rename`, `1px #404040` divider, `Duplicate`, `Delete` + right-aligned `D.svg` shortcut.
     if let Some(ctx_menu) = state.project_ctx_menu.clone() {
         let screen = ui.ctx().content_rect();
         let menu_w = 137.0;
-        let menu_h = 141.0;
+        let menu_h = 109.0;
         let pop_pos = Pos2::new(
             ctx_menu
                 .pos
@@ -4086,9 +3884,6 @@ fn show_projects_section(
             let root = state.projects_root.clone();
             let now = ui.input(|i| i.time);
             match act {
-                HomeDraftMenuAction::Upload => {
-                    state.show_toast("Project saved locally", now);
-                }
                 HomeDraftMenuAction::Rename => {
                     if let Some(p) = state
                         .saved_projects
@@ -4291,18 +4086,17 @@ fn compute_multi_operation_bar_rect(
     let text_w = cleartype_text
         .measure_width(ui, &label, 11.5, CtWeight::SemiBold, label_fg, pill_bg)
         .ceil();
-    // Exact `HomePageOpenProjectNewUI.qml` `operationBarLayout`:
-    // leftMargin 10 + (12 checkbox + 6 gap + text_w) + 16 + 1 divider + 16 + 24 upload + 16 + 24 delete + 16 + 24 cancel + 10 rightMargin.
-    let bar_w = (10.0 + 12.0 + 6.0 + text_w + 16.0 + 1.0 + 16.0 + 24.0 + 16.0 + 24.0 + 16.0 + 24.0 + 10.0).round();
+    // Compact `operationBarLayout`:
+    // leftMargin 10 + (12 checkbox + 6 gap + text_w) + 16 + 1 divider + 16 + 24 delete + 16 + 24 cancel + 10 rightMargin.
+    let bar_w = (10.0 + 12.0 + 6.0 + text_w + 16.0 + 1.0 + 16.0 + 24.0 + 16.0 + 24.0 + 10.0).round();
     let bar_h = 32.0;
     let x = (content_clip.center().x - bar_w * 0.5).round();
     let y = (content_clip.max.y - 32.0 - bar_h).round();
     Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(bar_w, bar_h)))
 }
 
-/// Renders CapCut `10.1.0.4336`'s exact floating bottom light multi-operation action pill bar
-/// (`multiOpertaionBar` in `HomePageOpenProjectNewUI.qml`: `h=32, r=8, bg=#E7E7E7`, soft drop
-/// shadow, `[✓ 2 selected | Upload | Delete | Cancel]`).
+/// Renders the floating bottom light multi-operation action pill bar
+/// (`h=32, r=8, bg=#E7E7E7`, soft drop shadow, `[✓ 2 selected | Delete | Cancel]`).
 fn show_multi_operation_bar(
     ui: &egui::Ui,
     content_clip: Rect,
@@ -4332,7 +4126,6 @@ fn show_multi_operation_bar(
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
     let mut toggle_all = false;
-    let mut upload_clicked = false;
     let mut delete_clicked = false;
     let mut cancel_clicked = false;
 
@@ -4401,9 +4194,8 @@ fn show_multi_operation_bar(
             x += 1.0 + 16.0;
 
             // 3. Action buttons (`24×24`, `radius: 4`, `#FFFFFF` hover mask, `spacing: 16`):
-            //    Upload (`upload_icon.svg`), Delete (`delete.svg`), Cancel (`cancel.svg`).
-            let btns: [(&str, &egui::TextureHandle, &str); 3] = [
-                ("multi_bar_upload_btn", &sidebar_icons.multi_bar_upload, "Upload"),
+            //    Delete (`delete.svg`), Cancel (`cancel.svg`).
+            let btns: [(&str, &egui::TextureHandle, &str); 2] = [
                 ("multi_bar_delete_btn", &sidebar_icons.multi_bar_delete, "Delete"),
                 ("multi_bar_cancel_btn", &sidebar_icons.multi_bar_cancel, "Cancel"),
             ];
@@ -4419,10 +4211,10 @@ fn show_multi_operation_bar(
                 }
                 painter.image(tex.id(), btn_rect, uv, Color32::WHITE);
                 if resp.clicked() {
-                    match idx {
-                        0 => upload_clicked = true,
-                        1 => delete_clicked = true,
-                        _ => cancel_clicked = true,
+                    if idx == 0 {
+                        delete_clicked = true;
+                    } else {
+                        cancel_clicked = true;
                     }
                 }
                 let _ = resp.on_hover_text(tip);
@@ -4430,7 +4222,6 @@ fn show_multi_operation_bar(
             }
         });
 
-    let now = ui.input(|i| i.time);
     if toggle_all {
         if all_selected {
             state.clear_project_selection();
@@ -4439,15 +4230,6 @@ fn show_multi_operation_bar(
                 state.selected_project_ids.insert(p.draft_id.clone());
             }
         }
-    } else if upload_clicked {
-        let count = state.selected_project_ids.len();
-        state.clear_project_selection();
-        let msg = if count == 1 {
-            "Project saved locally".to_owned()
-        } else {
-            format!("{count} projects saved locally")
-        };
-        state.show_toast(msg, now);
     } else if delete_clicked {
         state.pending_move_to_trash = Some(PendingMoveToTrash::Selected);
     } else if cancel_clicked {
@@ -4663,7 +4445,6 @@ fn show_move_to_trash_confirm_modal(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HomeDraftMenuAction {
-    Upload,
     Rename,
     Duplicate,
     Delete,
@@ -4678,15 +4459,8 @@ struct HomeDraftMenuItemSpec {
     divider_before: bool,
 }
 
-/// Exact CapCut `10.1.0.4336` `HomePageDraftMenu.qml` item list (4 rows + 1 divider between `Rename` & `Duplicate`).
-const HOME_DRAFT_MENU_ITEMS: [HomeDraftMenuItemSpec; 4] = [
-    HomeDraftMenuItemSpec {
-        key: "upload",
-        label: "Upload",
-        action: HomeDraftMenuAction::Upload,
-        has_shortcut_d: false,
-        divider_before: false,
-    },
+/// Home project context menu item list (3 local actions + 1 divider between `Rename` & `Duplicate`).
+const HOME_DRAFT_MENU_ITEMS: [HomeDraftMenuItemSpec; 3] = [
     HomeDraftMenuItemSpec {
         key: "rename",
         label: "Rename",
@@ -6333,81 +6107,6 @@ mod tests {
     }
 
     #[test]
-    fn clicking_my_space_switches_to_cloud_space_view_and_loads_textures() {
-        let ctx = egui::Context::default();
-        let mut account = AccountSummary::default();
-        let mut active_nav = SidebarNavItem::Home;
-        let mut more_tools_expanded = true;
-        let mut spaces_expanded = true;
-        let mut promo_slide = 0usize;
-        let mut home_state = HomeWorkspaceState::default();
-        // Scroll sidebar to bottom so "My Space" is inside the visible nav viewport.
-        home_state.sidebar_scroll.scroll_y = 320.0;
-        let suite_textures = SuiteTextures::default();
-        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
-        let mut cleartype_text = ClearTypeTextCache::default();
-
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
-        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
-
-        let mut run_frame = |events: Vec<egui::Event>, time: f64| {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
-                    show_workspace(
-                        ui,
-                        &mut account,
-                        &mut active_nav,
-                        &mut more_tools_expanded,
-                        &mut spaces_expanded,
-                        &mut promo_slide,
-                        &mut home_state,
-                        &suite_textures,
-                        &mut sidebar_icons,
-                        &mut cleartype_text,
-                        None,
-                    );
-                });
-            });
-            out.textures_delta.clear();
-        };
-
-        // Prime layout, then move + press + release over "My Space" (x=90, y=442).
-        let pt = Pos2::new(90.0, 442.0);
-        run_frame(vec![], 0.0);
-        run_frame(vec![egui::Event::PointerMoved(pt)], 0.016);
-        run_frame(
-            vec![egui::Event::PointerButton {
-                pos: pt,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            0.032,
-        );
-        run_frame(
-            vec![egui::Event::PointerButton {
-                pos: pt,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            0.048,
-        );
-        // Next frame renders `show_cloud_space_page` cleanly and caches the animation textures.
-        run_frame(vec![], 0.064);
-        drop(run_frame);
-        assert_eq!(active_nav, SidebarNavItem::PersonalSpace);
-        assert!(format!("{:?}", home_state.cloud_space_textures).contains("loaded: true"));
-    }
-
-    #[test]
     fn sticky_create_banner_matches_capcut_threshold_and_300ms_fade_in() {
         let mut s = StickyCreateBannerState::default();
         // Images 1..3: scroll_y = 0, 72, 125, 144, 172 -> hidden (`scroll_y + 88 <= 260`)
@@ -6434,7 +6133,6 @@ mod tests {
         let mut account = AccountSummary::default();
         let mut active_nav = SidebarNavItem::Home;
         let mut more_tools_expanded = true;
-        let mut spaces_expanded = true;
         let mut promo_slide = 0usize;
         let mut home_state = HomeWorkspaceState::default();
         // Projects toolbar sits directly below the `+ Create project` banner at y = 44 + 180 = 224..248.
@@ -6480,7 +6178,6 @@ mod tests {
                             &mut account,
                             &mut active_nav,
                             &mut more_tools_expanded,
-                            &mut spaces_expanded,
                             &mut promo_slide,
                             &mut home_state,
                             &suite_textures,
@@ -6495,12 +6192,12 @@ mod tests {
             (home_state.project_view_menu_open, home_state.project_list_mode)
         };
 
-        // Click [Grid ▾] at (906, 236) -> opens dropdown menu
-        let (menu_open, list_mode) = click_at(Pos2::new(906.0, 236.0), 0.1);
+        // Without Project sync, Trash sits flush right (`x=1043..1108`) and [Grid ▾] sits at `x=995..1035`.
+        let (menu_open, list_mode) = click_at(Pos2::new(1015.0, 236.0), 0.1);
         assert!(menu_open && !list_mode);
 
-        // Click "List" row at (910, 294) -> switches to List mode & closes menu
-        let (menu_open2, list_mode2) = click_at(Pos2::new(910.0, 294.0), 0.3);
+        // Click "List" row inside dropdown (`popup_pos.x = 976..1074`, `y = 249..311`) -> switches to List mode & closes menu.
+        let (menu_open2, list_mode2) = click_at(Pos2::new(1015.0, 294.0), 0.3);
         assert!(!menu_open2 && list_mode2);
     }
 
@@ -6579,19 +6276,19 @@ mod tests {
     }
 
     #[test]
-    fn home_draft_context_menu_matches_capcut_10_1_items_and_divider() {
+    fn home_draft_context_menu_lists_local_actions_and_divider() {
         let labels: Vec<&str> = HOME_DRAFT_MENU_ITEMS.iter().map(|i| i.label).collect();
-        assert_eq!(labels, vec!["Upload", "Rename", "Duplicate", "Delete"]);
+        assert_eq!(labels, vec!["Rename", "Duplicate", "Delete"]);
         let dividers: Vec<bool> = HOME_DRAFT_MENU_ITEMS
             .iter()
             .map(|i| i.divider_before)
             .collect();
-        assert_eq!(dividers, vec![false, false, true, false]);
+        assert_eq!(dividers, vec![false, true, false]);
         let shortcuts: Vec<bool> = HOME_DRAFT_MENU_ITEMS
             .iter()
             .map(|i| i.has_shortcut_d)
             .collect();
-        assert_eq!(shortcuts, vec![false, false, false, true]);
+        assert_eq!(shortcuts, vec![false, false, true]);
     }
 
     #[test]
@@ -6617,7 +6314,6 @@ mod tests {
         let mut account = AccountSummary::default();
         let mut active_nav = SidebarNavItem::Home;
         let mut more_tools_expanded = true;
-        let mut spaces_expanded = true;
         let mut promo_slide = 0usize;
         let mut home_state = HomeWorkspaceState::default();
         home_state.refresh_projects(&root);
@@ -6647,7 +6343,6 @@ mod tests {
                             &mut account,
                             &mut active_nav,
                             &mut more_tools_expanded,
-                            &mut spaces_expanded,
                             &mut promo_slide,
                             hs,
                             &suite_textures,
@@ -6751,7 +6446,6 @@ mod tests {
         let mut account = AccountSummary::default();
         let mut active_nav = SidebarNavItem::Home;
         let mut more_tools_expanded = true;
-        let mut spaces_expanded = true;
         let mut promo_slide = 0usize;
         let mut home_state = HomeWorkspaceState::default();
         home_state.refresh_projects(&root);
@@ -6780,7 +6474,6 @@ mod tests {
                             &mut account,
                             &mut active_nav,
                             &mut more_tools_expanded,
-                            &mut spaces_expanded,
                             &mut promo_slide,
                             hs,
                             &suite_textures,
@@ -6895,5 +6588,161 @@ mod tests {
         assert_eq!(home_state.trashed_projects.len(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn projects_toolbar_trash_sits_flush_right_and_multi_bar_omits_upload() {
+        let ctx = egui::Context::default();
+        let mut account = AccountSummary::default();
+        let mut active_nav = SidebarNavItem::Home;
+        let mut more_tools_expanded = true;
+        let mut promo_slide = 0usize;
+        let mut home_state = HomeWorkspaceState::default();
+        home_state.selected_project_ids.insert("draft_a".to_owned());
+        home_state.selected_project_ids.insert("draft_b".to_owned());
+
+        let suite_textures = SuiteTextures::default();
+        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
+        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
+
+        let mut run_frame =
+            |hs: &mut HomeWorkspaceState, events: Vec<egui::Event>, time: f64| -> Option<Rect> {
+                let mut bar_rect_out = None;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
+                        show_workspace(
+                            ui,
+                            &mut account,
+                            &mut active_nav,
+                            &mut more_tools_expanded,
+                            &mut promo_slide,
+                            hs,
+                            &suite_textures,
+                            &mut sidebar_icons,
+                            &mut cleartype_text,
+                            None,
+                        );
+                        let content_clip = Rect::from_min_max(
+                            Pos2::new(
+                                (workspace_rect.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round(),
+                                (workspace_rect.min.y + 2.0).round(),
+                            ),
+                            Pos2::new(
+                                (workspace_rect.max.x - 60.0).round(),
+                                (workspace_rect.max.y - 8.0).round(),
+                            ),
+                        );
+                        if !hs.selected_project_ids.is_empty() {
+                            bar_rect_out = compute_multi_operation_bar_rect(
+                                ui,
+                                &mut cleartype_text,
+                                content_clip,
+                                hs.selected_project_ids.len(),
+                            );
+                        }
+                    });
+                });
+                out.textures_delta.clear();
+                bar_rect_out
+            };
+
+        // Prime layout and verify compact 2-button multi-select bar (Delete + Cancel, no Upload).
+        let bar_rect = run_frame(&mut home_state, vec![], 0.05)
+            .expect("multi-select bar must render for 2 selected items");
+        // Click Delete button (`24×24`, left of Cancel by 16px gap) -> opens Move to Trash confirmation.
+        let delete_pt = Pos2::new(bar_rect.max.x - 10.0 - 24.0 - 16.0 - 12.0, bar_rect.center().y);
+        run_frame(&mut home_state, vec![egui::Event::PointerMoved(delete_pt)], 0.06);
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: delete_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.065,
+        );
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: delete_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.07,
+        );
+        assert_eq!(
+            home_state.pending_move_to_trash,
+            Some(PendingMoveToTrash::Selected),
+            "clicking first action button in 2-button pill must trigger Delete"
+        );
+        home_state.pending_move_to_trash = None;
+        run_frame(&mut home_state, vec![], 0.075);
+
+        // Click Cancel button (`24×24`, 10px from bar right edge) -> clears selection.
+        let cancel_pt = Pos2::new(bar_rect.max.x - 10.0 - 12.0, bar_rect.center().y);
+        run_frame(&mut home_state, vec![egui::Event::PointerMoved(cancel_pt)], 0.08);
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: cancel_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.10,
+        );
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: cancel_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.12,
+        );
+        assert!(
+            home_state.selected_project_ids.is_empty(),
+            "clicking right-most Cancel button in 2-button pill must clear selection"
+        );
+
+        // Click Trash button flush-right (`x=1043..1108`, `y=224..248`) -> opens Trash window.
+        let trash_pt = Pos2::new(1075.0, 236.0);
+        run_frame(&mut home_state, vec![egui::Event::PointerMoved(trash_pt)], 0.16);
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: trash_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.18,
+        );
+        run_frame(
+            &mut home_state,
+            vec![egui::Event::PointerButton {
+                pos: trash_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.20,
+        );
+        assert!(
+            home_state.trash_window_open,
+            "Trash button must sit flush right after Project sync removal"
+        );
     }
 }

@@ -377,19 +377,6 @@ impl ClearTypeTextCache {
         );
     }
 
-    /// Paints a smooth centered label at `center` (Medium weight `500`).
-    pub fn paint_center(
-        &mut self,
-        ui: &egui::Ui,
-        center: Pos2,
-        text: &str,
-        pixel_size: f32,
-        fg: Color32,
-        bg: Color32,
-    ) {
-        self.paint_center_w(ui, center, text, pixel_size, CtWeight::Medium, fg, bg);
-    }
-
     /// Paints a smooth centered label at `center` with explicit `weight`.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_center_w(

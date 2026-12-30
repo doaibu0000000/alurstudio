@@ -11,7 +11,6 @@ pub enum SidebarNavItem {
     CreateWithAi,
     MarketingTools,
     Library,
-    PersonalSpace,
 }
 
 impl SidebarNavItem {
@@ -23,8 +22,6 @@ impl SidebarNavItem {
     pub const MORE_TOOLS: [Self; 2] = [Self::CreateWithAi, Self::MarketingTools];
     /// Management entries shown under the "Management" section.
     pub const MANAGEMENT: [Self; 1] = [Self::Library];
-    /// Collapsible submenu entries revealed when clicking "Spaces".
-    pub const SPACES: [Self; 1] = [Self::PersonalSpace];
 
     /// Display label for the navigation row.
     #[must_use]
@@ -37,7 +34,6 @@ impl SidebarNavItem {
             Self::CreateWithAi => "Create with AI",
             Self::MarketingTools => "Marketing tools",
             Self::Library => "Library",
-            Self::PersonalSpace => "My Space",
         }
     }
 }
@@ -53,7 +49,6 @@ mod tests {
         assert_eq!(SidebarNavItem::AI_TOOLS.len(), 2);
         assert_eq!(SidebarNavItem::MORE_TOOLS.len(), 2);
         assert_eq!(SidebarNavItem::MANAGEMENT.len(), 1);
-        assert_eq!(SidebarNavItem::SPACES.len(), 1);
         assert_eq!(SidebarNavItem::Home.label(), "Home");
         assert_eq!(SidebarNavItem::Templates.label(), "Templates");
         assert_eq!(SidebarNavItem::VideoStudio.label(), "Video Studio");
@@ -61,6 +56,5 @@ mod tests {
         assert_eq!(SidebarNavItem::CreateWithAi.label(), "Create with AI");
         assert_eq!(SidebarNavItem::MarketingTools.label(), "Marketing tools");
         assert_eq!(SidebarNavItem::Library.label(), "Library");
-        assert_eq!(SidebarNavItem::PersonalSpace.label(), "My Space");
     }
 }

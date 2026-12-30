@@ -24,7 +24,6 @@ pub struct SidebarIconTextures {
     pub marketing_tools: TextureHandle,
     pub library_normal: TextureHandle,
     pub library_selected: TextureHandle,
-    pub spaces: TextureHandle,
     pub pro_diamond: TextureHandle,
     pub switch_edition: TextureHandle,
     pub invite_friends: TextureHandle,
@@ -40,8 +39,6 @@ pub struct SidebarIconTextures {
     pub projects_chevron_up: TextureHandle,
     pub projects_menu_check: TextureHandle,
     pub projects_trash: TextureHandle,
-    pub projects_sync_on: TextureHandle,
-    pub projects_sync_off: TextureHandle,
     pub projects_empty: TextureHandle,
     pub trash_clear_all: TextureHandle,
     pub trash_empty: TextureHandle,
@@ -58,15 +55,12 @@ pub struct SidebarIconTextures {
     pub share_empty_cloud: TextureHandle,
     pub banner_left: TextureHandle,
     pub banner_right: TextureHandle,
-    pub draft_cloud: TextureHandle,
-    pub draft_cloud_sm: TextureHandle,
     pub draft_more_btn: TextureHandle,
     pub shortcut_key_d: TextureHandle,
     pub draft_multi_selected: TextureHandle,
     pub draft_multi_unselected: TextureHandle,
     pub multi_cb_checked: TextureHandle,
     pub multi_cb_partial: TextureHandle,
-    pub multi_bar_upload: TextureHandle,
     pub multi_bar_delete: TextureHandle,
     pub multi_bar_cancel: TextureHandle,
 }
@@ -114,7 +108,7 @@ impl PrewarmedSidebarIcons {
             Rect(&'static str, f32, f32, usize, usize, &'static [DrawOp]),
         }
 
-        let specs: [Spec; 59] = [
+        let specs: [Spec; 53] = [
             Spec::Icon("sb_icon_home_normal", 16.0, out_size, HOME_NORMAL_OPS),
             Spec::Icon("sb_icon_home_selected", 16.0, out_size, HOME_SELECTED_OPS),
             Spec::Icon("sb_icon_templates_normal", 16.0, out_size, TEMPLATES_NORMAL_OPS),
@@ -129,7 +123,6 @@ impl PrewarmedSidebarIcons {
             Spec::Icon("sb_icon_marketing_tools", 16.0, out_size, MARKETING_TOOLS_OPS),
             Spec::Icon("sb_icon_library_normal", 16.0, out_size, LIBRARY_NORMAL_OPS),
             Spec::Icon("sb_icon_library_selected", 16.0, out_size, LIBRARY_SELECTED_OPS),
-            Spec::Icon("sb_icon_spaces", 24.0, out_size, SPACES_OPS),
             Spec::Rect("sb_icon_pro_diamond", 14.0, 14.0, sz_18, sz_18, PRO_DIAMOND_OPS),
             Spec::Icon("sb_icon_switch_edition", 24.0, sz_24, SWITCH_EDITION_OPS),
             Spec::Icon("sb_icon_invite_friends", 18.0, sz_18, INVITE_FRIENDS_OPS),
@@ -145,8 +138,6 @@ impl PrewarmedSidebarIcons {
             Spec::Rect("prj_icon_chevron_up", 8.0, 16.0, w_8, out_size, PROJECTS_CHEVRON_UP_OPS),
             Spec::Rect("prj_icon_menu_check", 28.0, 28.0, sz_28, sz_28, PROJECTS_MENU_CHECK_OPS),
             Spec::Rect("prj_icon_trash", 16.0, 16.0, out_size, out_size, PROJECTS_TRASH_OPS),
-            Spec::Rect("prj_icon_sync_on", 16.0, 16.0, out_size, out_size, PROJECTS_SYNC_ON_OPS),
-            Spec::Rect("prj_icon_sync_off", 16.0, 16.0, out_size, out_size, PROJECTS_SYNC_OFF_OPS),
             Spec::Rect("prj_icon_empty", 100.0, 66.0, w_100, h_66, PROJECTS_EMPTY_OPS),
             Spec::Rect("trash_icon_clear_all", 24.0, 24.0, sz_24, sz_24, TRASH_CLEAR_ALL_OPS),
             Spec::Rect("trash_icon_empty", 48.0, 49.0, w_48, h_49, TRASH_EMPTY_OPS),
@@ -163,15 +154,12 @@ impl PrewarmedSidebarIcons {
             Spec::Rect("share_icon_empty_cloud", 96.0, 96.0, out_size * 6, out_size * 6, SHARE_EMPTY_CLOUD_OPS),
             Spec::Rect("banner_arrow_left", 14.0, 24.0, w_14, h_24, BANNER_LEFT_OPS),
             Spec::Rect("banner_arrow_right", 14.0, 24.0, w_14, h_24, BANNER_RIGHT_OPS),
-            Spec::Icon("draft_icon_cloud", 18.0, sz_18, DRAFT_CLOUD_OPS),
-            Spec::Icon("draft_icon_cloud_sm", 18.0, sz_12, DRAFT_CLOUD_OPS),
             Spec::Icon("draft_icon_more", 18.0, sz_18, DRAFT_MORE_BTN_OPS),
             Spec::Rect("menu_shortcut_d", 24.0, 28.0, w_22, h_26, MENU_SHORTCUT_D_OPS),
             Spec::Rect("draft_multi_selected", 18.0, 18.0, sz_18, sz_18, DRAFT_MULTI_SELECTED_OPS),
             Spec::Rect("draft_multi_unselected", 18.0, 18.0, sz_18, sz_18, DRAFT_MULTI_UNSELECTED_OPS),
             Spec::Rect("multi_cb_checked", 12.0, 12.0, sz_12, sz_12, MULTI_CB_CHECKED_OPS),
             Spec::Rect("multi_cb_partial", 12.0, 12.0, sz_12, sz_12, MULTI_CB_PARTIAL_OPS),
-            Spec::Rect("multi_bar_upload", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_UPLOAD_OPS),
             Spec::Rect("multi_bar_delete", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_DELETE_OPS),
             Spec::Rect("multi_bar_cancel", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_CANCEL_OPS),
         ];
@@ -223,7 +211,7 @@ impl SidebarIconTextures {
     /// Uploads pre-rasterized sidebar icon images directly into GPU textures (`< 1 ms`).
     pub fn from_prewarmed(ctx: &egui::Context, pre: PrewarmedSidebarIcons) -> Self {
         let target = desired_raster_size(ctx.pixels_per_point());
-        let pre = if pre.raster_size == target && pre.images.len() == 59 {
+        let pre = if pre.raster_size == target && pre.images.len() == 53 {
             pre
         } else {
             PrewarmedSidebarIcons::rasterize_parallel_at_size(target)
@@ -231,7 +219,7 @@ impl SidebarIconTextures {
         let mut it = pre.images.into_iter().map(|(id, img)| {
             ctx.load_texture(id, img, TextureOptions::NEAREST)
         });
-        let mut next = || it.next().expect("59 prewarmed sidebar icons");
+        let mut next = || it.next().expect("53 prewarmed sidebar icons");
         Self {
             raster_size: pre.raster_size,
             home_normal: next(),
@@ -248,7 +236,6 @@ impl SidebarIconTextures {
             marketing_tools: next(),
             library_normal: next(),
             library_selected: next(),
-            spaces: next(),
             pro_diamond: next(),
             switch_edition: next(),
             invite_friends: next(),
@@ -264,8 +251,6 @@ impl SidebarIconTextures {
             projects_chevron_up: next(),
             projects_menu_check: next(),
             projects_trash: next(),
-            projects_sync_on: next(),
-            projects_sync_off: next(),
             projects_empty: next(),
             trash_clear_all: next(),
             trash_empty: next(),
@@ -282,15 +267,12 @@ impl SidebarIconTextures {
             share_empty_cloud: next(),
             banner_left: next(),
             banner_right: next(),
-            draft_cloud: next(),
-            draft_cloud_sm: next(),
             draft_more_btn: next(),
             shortcut_key_d: next(),
             draft_multi_selected: next(),
             draft_multi_unselected: next(),
             multi_cb_checked: next(),
             multi_cb_partial: next(),
-            multi_bar_upload: next(),
             multi_bar_delete: next(),
             multi_bar_cancel: next(),
         }
@@ -422,11 +404,6 @@ const LIBRARY_NORMAL_OPS: &[DrawOp] = &[
 
 const LIBRARY_SELECTED_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     path: "M7 1.83984C7.5225 1.83984 8.01463 2.08591 8.32812 2.50391L9.22754 3.7041C9.29175 3.78972 9.39298 3.83984 9.5 3.83984H13C13.9168 3.83984 14.6602 4.58321 14.6602 5.5V12.5C14.6602 13.4168 13.9168 14.1602 13 14.1602H3C2.08321 14.1602 1.33984 13.4168 1.33984 12.5V3.5C1.33984 2.58321 2.08321 1.83984 3 1.83984H7ZM3.16016 9.5C2.79565 9.5 2.5 9.79565 2.5 10.1602C2.50008 10.5246 2.7957 10.8203 3.16016 10.8203H7.33984C7.7043 10.8203 7.99992 10.5246 8 10.1602C8 9.79565 7.70435 9.5 7.33984 9.5H3.16016Z",
-    color: WHITE,
-}];
-
-const SPACES_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
-    path: "M12 5C9.23858 5 7 7.23858 7 10C7 10.3256 7.03098 10.6429 7.08988 10.9496L7.26885 11.8816L6.34747 12.1091C4.71186 12.5128 3.5 13.9911 3.5 15.75C3.5 17.8211 5.17893 19.5 7.25 19.5H16.75C18.8211 19.5 20.5 17.8211 20.5 15.75C20.5 13.9911 19.2881 12.5128 17.6525 12.1091L16.7311 11.8816L16.9101 10.9496C16.969 10.6429 17 10.3256 17 10C17 7.23858 14.7614 5 12 5ZM5 10C5 6.13401 8.13401 3 12 3C15.866 3 19 6.13401 19 10C19 10.1515 18.9952 10.3019 18.9857 10.4511C21.0504 11.3234 22.5 13.3664 22.5 15.75C22.5 18.9256 19.9256 21.5 16.75 21.5H7.25C4.07436 21.5 1.5 18.9256 1.5 15.75C1.5 13.3664 2.94957 11.3234 5.01434 10.4511C5.00482 10.3019 5 10.1515 5 10Z",
     color: WHITE,
 }];
 
@@ -654,31 +631,6 @@ const TRASH_EMPTY_OPS: &[DrawOp] = &[
     },
 ];
 
-// Exact CapCut `:/HomeScene/resources/auto_upload_on.svg` (16×16 cloud with checkmark)
-const PROJECTS_SYNC_ON_OPS: &[DrawOp] = &[
-    DrawOp::FillNonZero {
-        path: "M10.1005 8.05893C10.2958 8.25419 10.2958 8.57077 10.1005 8.76603L7.82906 11.0375C7.60126 11.2653 7.23191 11.2653 7.00411 11.0375L5.60766 9.64103C5.4124 9.44577 5.4124 9.12919 5.60766 8.93393L5.72551 8.81607C5.92077 8.62081 6.23736 8.62081 6.43262 8.81607L7.41659 9.80004L9.27555 7.94107C9.47082 7.74581 9.7874 7.74581 9.98266 7.94107L10.1005 8.05893Z",
-        color: WHITE,
-    },
-    DrawOp::FillEvenOdd {
-        path: "M7.99992 2.75C5.74476 2.75 3.91659 4.57817 3.91659 6.83333C3.91659 7.04836 3.93321 7.25951 3.96523 7.46557C2.60976 7.7167 1.58325 8.90514 1.58325 10.3333C1.58325 11.9442 2.88909 13.25 4.49992 13.25H11.4999C13.1107 13.25 14.4166 11.9442 14.4166 10.3333C14.4166 8.90514 13.3901 7.7167 12.0346 7.46557C12.0666 7.25951 12.0833 7.04836 12.0833 6.83333C12.0833 4.57817 10.2551 2.75 7.99992 2.75ZM4.17777 8.61271L5.29213 8.40625L5.11806 7.28638C5.09521 7.1394 5.08325 6.98815 5.08325 6.83333C5.08325 5.2225 6.38909 3.91667 7.99992 3.91667C9.61075 3.91667 10.9166 5.2225 10.9166 6.83333C10.9166 6.98815 10.9046 7.1394 10.8818 7.28638L10.7077 8.40625L11.8221 8.61271C12.6347 8.76326 13.2499 9.47768 13.2499 10.3333C13.2499 11.2998 12.4664 12.0833 11.4999 12.0833H4.49992C3.53342 12.0833 2.74992 11.2998 2.74992 10.3333C2.74992 9.47768 3.36519 8.76326 4.17777 8.61271Z",
-        color: WHITE,
-    },
-];
-
-// Exact CapCut `:/HomeScene/resources/auto_upload_off.svg` (16×16 cloud with slash)
-const PROJECTS_SYNC_OFF_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
-    path: "M1.58325 10.0417C1.58325 8.57897 2.56207 7.34489 3.90043 6.95872L4.84581 7.90409L4.23521 8.07642C3.37709 8.3186 2.74992 9.1084 2.74992 10.0417C2.74992 11.1692 3.664 12.0833 4.79159 12.0833H9.02505L10.1917 13.25H4.79159C3.01967 13.25 1.58325 11.8136 1.58325 10.0417ZM13.2499 10.0417C13.2499 10.4195 13.1473 10.7734 12.9684 11.0769L13.8104 11.9189C14.1918 11.3911 14.4166 10.7426 14.4166 10.0417C14.4166 8.57246 13.429 7.33391 12.0815 6.95361C12.0827 6.91366 12.0833 6.87356 12.0833 6.83333C12.0833 4.57817 10.2551 2.75 7.99992 2.75C7.05708 2.75 6.18888 3.06955 5.4977 3.60625L6.33187 4.44042C6.80457 4.1103 7.37963 3.91667 7.99992 3.91667C9.61075 3.91667 10.9166 5.2225 10.9166 6.83333C10.9166 6.86231 10.9162 6.89116 10.9153 6.91987L10.889 7.8293L11.7646 8.07642C12.6228 8.3186 13.2499 9.1084 13.2499 10.0417ZM12.6376 13.1031C12.8328 12.9079 12.8328 12.5913 12.6376 12.396L4.68262 4.44107C4.48736 4.24581 4.17077 4.24581 3.97551 4.44107L3.85766 4.55893C3.6624 4.75419 3.6624 5.07077 3.85766 5.26603L11.8126 13.221C12.0079 13.4162 12.3245 13.4162 12.5197 13.221L12.6376 13.1031Z",
-    color: WHITE,
-}];
-
-// Exact CapCut `:/HomeScene/resources/draft_cloud.svg` (`18×18`, `stroke="#FAFAFA"`, `stroke-width="1.5"`).
-const DRAFT_CLOUD_OPS: &[DrawOp] = &[DrawOp::Stroke {
-    path: "M13.111 6.71785L13.1292 7.20949L13.5875 7.3886C14.9342 7.91499 15.8861 9.22508 15.8861 10.7557C15.8861 12.7514 14.2683 14.3692 12.2726 14.3692C12.2522 14.3692 12.2319 14.369 12.2116 14.3687L12.2116 14.3686H12.1993H5.80074V14.3685L5.78844 14.3687C5.76817 14.369 5.74782 14.3692 5.72741 14.3692C3.73172 14.3692 2.11389 12.7514 2.11389 10.7557C2.11389 9.15327 3.1574 7.79265 4.60394 7.31999L5.09202 7.16051L5.1199 6.64779C5.23438 4.54195 6.97901 2.86914 9.11384 2.86914C11.2723 2.86914 13.0317 4.57908 13.111 6.71785Z",
-    width: 1.5,
-    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
-}];
-
 // Exact CapCut `:/HomeScene/resources/more_btn.svg` (`18×18`, 3 crisp `1.6×1.6` `#FAFAFA` squares).
 const DRAFT_MORE_BTN_OPS: &[DrawOp] = &[
     DrawOp::FillNonZero {
@@ -770,12 +722,6 @@ const MULTI_CB_PARTIAL_OPS: &[DrawOp] = &[
         color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
     },
 ];
-
-// Exact CapCut `:/HomeScene/resources/upload_icon.svg` (`24×24`, `#070709` cloud + up arrow).
-const MULTI_BAR_UPLOAD_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
-    path: "M15.3605 9.72488L15.3262 10.8448L16.4115 11.1237C17.8625 11.4965 18.9332 12.815 18.9332 14.3801C18.9332 16.2368 17.428 17.7419 15.5713 17.742L14.1714 17.742V17.7426H9.82851V17.742L8.42855 17.742C6.57187 17.7419 5.06675 16.2368 5.06675 14.3801C5.06675 12.8149 6.13767 11.4963 7.58883 11.1236L8.67418 10.8448L8.63993 9.72478C8.63886 9.6898 8.63832 9.65465 8.63832 9.61933C8.63832 7.7626 10.1435 6.25742 12.0002 6.25742C13.857 6.25742 15.3621 7.7626 15.3621 9.61933C15.3621 9.65467 15.3616 9.68986 15.3605 9.72488ZM15.5714 19.1426V19.142C18.2013 19.1419 20.3332 17.01 20.3332 14.3801C20.3332 12.1605 18.8147 10.2957 16.7599 9.7677C16.7614 9.71842 16.7621 9.66896 16.7621 9.61933C16.7621 6.9894 14.6302 4.85742 12.0002 4.85742C9.3703 4.85742 7.23832 6.9894 7.23832 9.61933C7.23832 9.66892 7.23908 9.71834 7.24058 9.76757C5.18552 10.2954 3.66675 12.1603 3.66675 14.3801C3.66675 17.0099 5.79865 19.1419 8.42851 19.142V19.1426H9.82851H14.1714H15.5714ZM12.6995 15.765L12.6995 11.8101L14.0299 13.1405L15.0198 12.1506L12.4945 9.6252H11.5045L8.97914 12.1506L9.96909 13.1405L11.2995 11.8101V15.765H12.6995Z",
-    color: Color32::from_rgb(0x07, 0x07, 0x09),
-}];
 
 // Exact CapCut `:/HomeScene/resources/delete.svg` (`24×24`, `#070709` trash bin).
 const MULTI_BAR_DELETE_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
@@ -1657,7 +1603,6 @@ mod tests {
             for (vb, ops) in [
                 (16.0, CREATE_WITH_AI_OPS),
                 (16.0, MARKETING_TOOLS_OPS),
-                (24.0, SPACES_OPS),
             ] {
                 let img = rasterize_icon(vb, out_size, ops);
                 let min_alpha = if out_size == 16 { 1_500 } else { 5_000 };
@@ -1701,7 +1646,6 @@ mod tests {
         assert!(alpha_sum(&rasterize_linear_rect(8.0, 16.0, 8, 16, PROJECTS_CHEVRON_UP_OPS)) > 1_500);
         assert!(alpha_sum(&rasterize_linear_rect(28.0, 28.0, 28, 28, PROJECTS_MENU_CHECK_OPS)) > 2_000);
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_TRASH_OPS)) > 8_000);
-        assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SYNC_ON_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(100.0, 66.0, 100, 66, PROJECTS_EMPTY_OPS)) > 80_000);
         // Trash window (`RecycleBinView.qml`) clear-all + empty-state SVGs rasterize cleanly
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, TRASH_CLEAR_ALL_OPS)) > 8_000);
@@ -1722,10 +1666,7 @@ mod tests {
         // Sidebar promo carousel hover arrow pills (`btn_banner_left.svg`, `btn_banner_right.svg`)
         assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_LEFT_OPS)) > 60_000);
         assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_RIGHT_OPS)) > 60_000);
-        // Home project card & context menu SVGs (`draft_cloud.svg`, `more_btn.svg`, `D.svg`)
-        let cloud_18 = rasterize_icon(18.0, 18, DRAFT_CLOUD_OPS);
-        assert!(alpha_sum(&cloud_18) > 10_000);
-        assert_eq!(pixel_alpha(&cloud_18, 9, 9), 0, "cloud interior must remain transparent");
+        // Home project card & context menu SVGs (`more_btn.svg`, `D.svg`)
         let more_18 = rasterize_icon(18.0, 18, DRAFT_MORE_BTN_OPS);
         assert!(alpha_sum(&more_18) > 1_200);
         assert!(pixel_alpha(&more_18, 9, 9) > 180, "center dot of more_btn.svg must be opaque");
@@ -1733,14 +1674,13 @@ mod tests {
         assert!(alpha_sum(&key_d) > 6_000);
         assert_eq!(pixel_alpha(&key_d, 11, 13), 0, "inner counter of D.svg must remain transparent");
         // Home multi-select & floating action pill SVGs (`multiselected.svg`, `multiunselected.svg`,
-        // `multi_selected.svg`, `part_selected.svg`, `upload_icon.svg`, `delete.svg`, `cancel.svg`)
+        // `multi_selected.svg`, `part_selected.svg`, `delete.svg`, `cancel.svg`)
         let ms = rasterize_linear_rect(18.0, 18.0, 18, 18, DRAFT_MULTI_SELECTED_OPS);
         assert!(alpha_sum(&ms) > 35_000);
         let mu = rasterize_linear_rect(18.0, 18.0, 18, 18, DRAFT_MULTI_UNSELECTED_OPS);
         assert!(alpha_sum(&mu) > 25_000);
         assert!(alpha_sum(&rasterize_linear_rect(12.0, 12.0, 12, 12, MULTI_CB_CHECKED_OPS)) > 25_000);
         assert!(alpha_sum(&rasterize_linear_rect(12.0, 12.0, 12, 12, MULTI_CB_PARTIAL_OPS)) > 25_000);
-        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_UPLOAD_OPS)) > 15_000);
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_DELETE_OPS)) > 8_000);
         let cancel = rasterize_linear_rect(24.0, 24.0, 24, 24, MULTI_BAR_CANCEL_OPS);
         assert!(alpha_sum(&cancel) > 25_000);
