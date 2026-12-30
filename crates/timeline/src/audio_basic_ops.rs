@@ -37,11 +37,20 @@ pub struct AudioBasicInspectorSnapshot {
     pub max_fade_secs: f32,
     pub kf: AudioVolumeKfStatus,
     pub normalize_loudness: bool,
+    /// `true` when multiple clips are selected and `normalize_loudness` differs across them
+    /// (`MainTimelineToolbarPopup.qml:740` `loudnessViewModel.checkedMix`).
+    pub normalize_loudness_mixed: bool,
     pub target_loudness_lufs: f32,
     pub measured_loudness_lufs: Option<f32>,
     pub normalize_gain_db: f32,
     pub enhance_voice: bool,
+    /// `true` when multiple clips are selected and `enhance_voice` differs across them
+    /// (`MainTimelineToolbarPopup.qml:811` `vocalBeautifyViewModel.checkedMix`).
+    pub enhance_voice_mixed: bool,
     pub enhance_voice_intensity: u8,
+    /// `true` when multiple clips are selected with `Enhance voice` ON and different intensities
+    /// (`MainTimelineToolbarPopup.qml:868` `vocalBeautifyViewModel.isLevelMix`).
+    pub enhance_voice_intensity_mixed: bool,
     pub reduce_noise: bool,
     /// `true` when multiple clips are selected and `reduce_noise` differs across them
     /// (`SoundEditSettingSubView.qml:768` `isMix` -> `"Not turned on for all clips"`).
@@ -81,11 +90,14 @@ impl Default for AudioBasicInspectorSnapshot {
             max_fade_secs: AUDIO_FADE_MAX_SECS,
             kf: AudioVolumeKfStatus::default(),
             normalize_loudness: false,
+            normalize_loudness_mixed: false,
             target_loudness_lufs: DEFAULT_TARGET_LOUDNESS_LUFS,
             measured_loudness_lufs: None,
             normalize_gain_db: 0.0,
             enhance_voice: false,
+            enhance_voice_mixed: false,
             enhance_voice_intensity: ENHANCE_VOICE_DEFAULT_INTENSITY,
+            enhance_voice_intensity_mixed: false,
             reduce_noise: false,
             reduce_noise_mixed: false,
             isolate_voice: false,
@@ -205,6 +217,12 @@ impl EditorWorkspaceState {
         let sel_ids = self.selected_timeline_clip_ids_effective();
         let mut rn_any_on = false;
         let mut rn_any_off = false;
+        let mut ev_any_on = false;
+        let mut ev_any_off = false;
+        let mut ev_first_intensity: Option<u8> = None;
+        let mut ev_intensity_differs = false;
+        let mut nl_any_on = false;
+        let mut nl_any_off = false;
         let mut iso_any_on = false;
         let mut iso_any_off = false;
         let mut iso_any_keep = false;
@@ -223,6 +241,26 @@ impl EditorWorkspaceState {
                     rn_any_on = true;
                 } else {
                     rn_any_off = true;
+                }
+                if c.quick_tools.enhance_voice {
+                    ev_any_on = true;
+                    let snapped = snap_enhance_voice_intensity(f32::from(
+                        c.meta.audio_basic.enhance_voice_intensity,
+                    ));
+                    if let Some(first) = ev_first_intensity {
+                        if first != snapped {
+                            ev_intensity_differs = true;
+                        }
+                    } else {
+                        ev_first_intensity = Some(snapped);
+                    }
+                } else {
+                    ev_any_off = true;
+                }
+                if c.quick_tools.normalize_loudness {
+                    nl_any_on = true;
+                } else {
+                    nl_any_off = true;
                 }
                 if c.quick_tools.vocal_isolation {
                     iso_any_on = true;
@@ -259,6 +297,10 @@ impl EditorWorkspaceState {
             }
         }
         let reduce_noise_mixed = sel_ids.len() > 1 && rn_any_on && rn_any_off;
+        let enhance_voice_mixed = sel_ids.len() > 1 && ev_any_on && ev_any_off;
+        let enhance_voice_intensity_mixed =
+            sel_ids.len() > 1 && !enhance_voice_mixed && ev_intensity_differs;
+        let normalize_loudness_mixed = sel_ids.len() > 1 && nl_any_on && nl_any_off;
         let isolate_voice_mixed = sel_ids.len() > 1 && iso_any_on && iso_any_off;
         let isolate_voice_mode_mixed =
             sel_ids.len() > 1 && !isolate_voice_mixed && iso_any_keep && iso_any_remove;
@@ -274,14 +316,25 @@ impl EditorWorkspaceState {
             fade_out_secs: round_tenth(ab.fade_out_secs.clamp(0.0, max_fade)),
             max_fade_secs: max_fade,
             kf: compute_volume_kf_status(&ab.volume_keyframes, local),
-            normalize_loudness: clip.quick_tools.normalize_loudness,
+            normalize_loudness: if normalize_loudness_mixed {
+                false
+            } else {
+                clip.quick_tools.normalize_loudness
+            },
+            normalize_loudness_mixed,
             target_loudness_lufs: ab.target_loudness_lufs,
             measured_loudness_lufs: ab.measured_loudness_lufs,
             normalize_gain_db: ab.normalize_gain_db,
-            enhance_voice: clip.quick_tools.enhance_voice,
+            enhance_voice: if enhance_voice_mixed {
+                false
+            } else {
+                clip.quick_tools.enhance_voice
+            },
+            enhance_voice_mixed,
             enhance_voice_intensity: snap_enhance_voice_intensity(f32::from(
                 ab.enhance_voice_intensity,
             )),
+            enhance_voice_intensity_mixed,
             reduce_noise: if reduce_noise_mixed {
                 false
             } else {
@@ -679,6 +732,95 @@ impl EditorWorkspaceState {
             }
         }
         true
+    }
+
+    /// Toggles CapCut `10.1.0.4336` `MainTimeLineToolBarPopupViewModel::clickSoundQuality`
+    /// (`VECreator.dll @ 0x182b91a50`) across selected unlocked audio-capable timeline clips in
+    /// one atomic undo step, returning `(reduce_noise_changed_to, enhance_voice_changed_to,
+    /// normalize_loudness_changed_to)`:
+    /// - Enables any disabled member among `{Reduce noise, Enhance voice, Normalize loudness}`.
+    /// - If all three features were already enabled on every target clip, disables all three.
+    pub fn toggle_enhance_audio_group(&mut self) -> (Option<bool>, Option<bool>, Option<bool>) {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let targets: Vec<usize> = sel_ids
+            .iter()
+            .filter_map(|id| {
+                let pos = self.timeline_clips.iter().position(|c| c.id == *id)?;
+                let clip = &self.timeline_clips[pos];
+                if self.is_track_locked(clip.track_index) {
+                    return None;
+                }
+                let kind = self.effective_clip_kind(clip)?;
+                match kind {
+                    MediaAssetKind::Audio => Some(pos),
+                    MediaAssetKind::Video if !clip.quick_tools.audio_extracted => Some(pos),
+                    _ => None,
+                }
+            })
+            .collect();
+        if targets.is_empty() {
+            return (None, None, None);
+        }
+
+        let rn_all_on = targets
+            .iter()
+            .all(|&pos| self.timeline_clips[pos].quick_tools.reduce_noise);
+        let ev_all_on = targets
+            .iter()
+            .all(|&pos| self.timeline_clips[pos].quick_tools.enhance_voice);
+        let nl_all_on = targets
+            .iter()
+            .all(|&pos| self.timeline_clips[pos].quick_tools.normalize_loudness);
+
+        let prev = self.timeline_clips.clone();
+        let mut rn_next: Option<bool> = None;
+        let mut ev_next: Option<bool> = None;
+        let mut nl_next: Option<bool> = None;
+        let mut did_enable_any = false;
+
+        if !rn_all_on {
+            for &pos in &targets {
+                self.timeline_clips[pos].quick_tools.reduce_noise = true;
+            }
+            rn_next = Some(true);
+            did_enable_any = true;
+        }
+        if !ev_all_on {
+            for &pos in &targets {
+                self.timeline_clips[pos].quick_tools.enhance_voice = true;
+            }
+            ev_next = Some(true);
+            did_enable_any = true;
+        }
+        if !nl_all_on {
+            for &pos in &targets {
+                let c = &mut self.timeline_clips[pos];
+                c.quick_tools.normalize_loudness = true;
+                if let Some(measured) = c.meta.audio_basic.measured_loudness_lufs {
+                    let target = c.meta.audio_basic.target_loudness_lufs;
+                    c.meta.audio_basic.normalize_gain_db =
+                        (target - measured).clamp(LOUDNESS_GAIN_MIN_DB, LOUDNESS_GAIN_MAX_DB);
+                }
+            }
+            nl_next = Some(true);
+            did_enable_any = true;
+        }
+        if !did_enable_any {
+            for &pos in &targets {
+                let q = &mut self.timeline_clips[pos].quick_tools;
+                q.reduce_noise = false;
+                q.enhance_voice = false;
+                q.normalize_loudness = false;
+            }
+            rn_next = Some(false);
+            ev_next = Some(false);
+            nl_next = Some(false);
+        }
+
+        if self.timeline_clips != prev {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        (rn_next, ev_next, nl_next)
     }
 
     /// Toggles `Audio > Basic > Isolate voice` (`SoundEditSettingSubView.qml:827`:

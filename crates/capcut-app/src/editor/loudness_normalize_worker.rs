@@ -327,6 +327,23 @@ pub(super) fn sync_and_poll_loudness_normalize(
     }
 }
 
+/// Cancels any active `Normalize loudness` background worker for `clip_id`, clears progress,
+/// and turns `quick_tools.normalize_loudness` OFF cleanly (matching CapCut Task Center cancel).
+pub(crate) fn cancel_normalize_loudness_for_clip(
+    clip_id: u64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
+    if let Some((_, flag)) = ui_state.normalize_loudness_in_flight.remove(&clip_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui_state.normalize_loudness_progress.remove(&clip_id);
+    if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
+        c.quick_tools.normalize_loudness = false;
+    }
+    sync_track_live_audio(state, ui_state);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
