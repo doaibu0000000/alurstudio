@@ -266,6 +266,12 @@ pub struct EditorWorkspaceState {
     pub marker_undo_stack: Vec<(usize, Vec<crate::markers::TimelineMarker>)>,
     /// Synchronized marker redo snapshots paired by `timeline_redo_stack` index (`Ctrl+Shift+Z`).
     pub marker_redo_stack: Vec<(usize, Vec<crate::markers::TimelineMarker>)>,
+    /// Active CapCut `10.1.0.4336` Transcript-based editing document (`TranscriptEditView`).
+    pub transcript_doc: Option<crate::transcript_edit::TranscriptDocument>,
+    /// Synchronized transcript undo snapshots paired by `timeline_undo_stack` index (`Ctrl+Z`).
+    pub transcript_undo_stack: Vec<(usize, Option<crate::transcript_edit::TranscriptDocument>)>,
+    /// Synchronized transcript redo snapshots paired by `timeline_redo_stack` index (`Ctrl+Shift+Z`).
+    pub transcript_redo_stack: Vec<(usize, Option<crate::transcript_edit::TranscriptDocument>)>,
     /// Sorted Timeline Ruler (`clip_id: None`) & Clip (`clip_id: Some(id)`) markers (`M` / `Alt+M`).
     pub timeline_markers: Vec<crate::markers::TimelineMarker>,
     /// Monotonic ID allocator for `TimelineMarker`.
@@ -500,6 +506,9 @@ impl EditorWorkspaceState {
             caption_redo_stack: Vec::new(),
             marker_undo_stack: Vec::new(),
             marker_redo_stack: Vec::new(),
+            transcript_doc: None,
+            transcript_undo_stack: Vec::new(),
+            transcript_redo_stack: Vec::new(),
             timeline_markers: Vec::new(),
             next_marker_id: 1,
             next_marker_number: 1,

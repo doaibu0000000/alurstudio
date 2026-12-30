@@ -348,7 +348,7 @@ pub(super) fn show_timeline_panel(
                     "Enhance quality",
                 ),
                 TimelineLeftItem::Transcript => {
-                    let on = ui_state.auto_caption_job.is_some();
+                    let on = ui_state.transcript_ui.open || ui_state.transcript_ui.job.is_some();
                     (
                         if on {
                             &editor_icons.tl_transcript_on
@@ -702,13 +702,26 @@ pub(super) fn show_timeline_panel(
             }
             TimelineLeftItem::Transcript => {
                 let targets = state.selected_timeline_clip_ids_effective();
-                let _ = super::timeline_context_workers::launch_transcript_for_selected_clips(
-                    state,
-                    ui_state,
-                    &targets,
-                    ui.ctx().clone(),
-                    now,
-                );
+                // Exact CapCut 10.1 toggle: clicking Transcript again on the already-open clip closes
+                // Transcript mode; clicking with a different clip or while closed opens/transcribes it.
+                let same_open = ui_state.transcript_ui.open
+                    && ui_state.transcript_ui.job.is_none()
+                    && state.transcript_doc.as_ref().is_some_and(|d| {
+                        !targets.is_empty()
+                            && targets.iter().all(|id| d.managed_clip_ids.contains(id))
+                    });
+                if same_open {
+                    ui_state.transcript_ui.open = false;
+                    ui_state.transcript_ui.clear_selection_and_popups();
+                } else {
+                    let _ = super::timeline_context_workers::launch_transcript_for_selected_clips(
+                        state,
+                        ui_state,
+                        &targets,
+                        ui.ctx().clone(),
+                        now,
+                    );
+                }
                 ui_state.left_tb_popup_item = None;
                 ui_state.left_tb_popup_anchor = None;
             }

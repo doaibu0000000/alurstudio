@@ -3225,6 +3225,7 @@ impl EditorWorkspaceState {
         let redo_idx = self.timeline_redo_stack.len();
         self.caption_redo_stack.retain(|(i, _)| *i < redo_idx);
         self.marker_redo_stack.retain(|(i, _)| *i < redo_idx);
+        self.transcript_redo_stack.retain(|(i, _)| *i < redo_idx);
         let clips_changed = self.timeline_clips != prev;
         self.timeline_redo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = prev;
@@ -3280,6 +3281,25 @@ impl EditorWorkspaceState {
             }
         }
 
+        while self
+            .transcript_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > undo_idx)
+        {
+            self.transcript_undo_stack.pop();
+        }
+        if self
+            .transcript_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == undo_idx)
+        {
+            if let Some((_, prev_doc)) = self.transcript_undo_stack.pop() {
+                self.transcript_redo_stack
+                    .push((redo_idx, self.transcript_doc.clone()));
+                self.transcript_doc = prev_doc;
+            }
+        }
+
         self.sync_overlay_tracks();
         if !clips_changed && markers_changed && !captions_changed {
             // Preserve current clip selection when undoing a marker-only action.
@@ -3312,6 +3332,7 @@ impl EditorWorkspaceState {
         let undo_idx = self.timeline_undo_stack.len();
         self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
         self.marker_undo_stack.retain(|(i, _)| *i < undo_idx);
+        self.transcript_undo_stack.retain(|(i, _)| *i < undo_idx);
         let clips_changed = self.timeline_clips != next;
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = next;
@@ -3355,6 +3376,25 @@ impl EditorWorkspaceState {
                 self.marker_undo_stack
                     .push((undo_idx, self.timeline_markers.clone()));
                 self.timeline_markers = next_marks;
+            }
+        }
+
+        while self
+            .transcript_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > redo_idx)
+        {
+            self.transcript_redo_stack.pop();
+        }
+        if self
+            .transcript_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == redo_idx)
+        {
+            if let Some((_, next_doc)) = self.transcript_redo_stack.pop() {
+                self.transcript_undo_stack
+                    .push((undo_idx, self.transcript_doc.clone()));
+                self.transcript_doc = next_doc;
             }
         }
 
