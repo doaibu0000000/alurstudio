@@ -98,17 +98,20 @@ pub trait FrameCache {
 
 /// Creates a subprocess `Command` with `CREATE_NO_WINDOW` on Windows.
 pub fn hidden_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    {
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
 }
 
 pub fn hidden_ffmpeg() -> Command {
-    let mut cmd = Command::new("ffmpeg");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    hidden_command("ffmpeg")
 }
 
 /// Thread-safe handle to a running `ffmpeg` child process enabling instantaneous `< 0.1ms`

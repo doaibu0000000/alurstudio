@@ -1,19 +1,35 @@
-use std::collections::{HashMap, VecDeque};
-use std::io::Read;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use capcut_core::editor::{AudioFillChannelMode, audio_speed_ffmpeg_filter};
-use media::{ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, TIMELINE_PREWARM_SECS, hidden_ffmpeg};
+use capcut_core::editor::audio_speed_ffmpeg_filter;
+use media::ChildHandle;
 
+use crate::mixer::TimelineAudioClipSpec;
+
+#[cfg(target_os = "windows")]
+use std::collections::VecDeque;
+#[cfg(target_os = "windows")]
+use std::io::Read;
+#[cfg(target_os = "windows")]
+use std::process::Stdio;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::Ordering;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
+
+#[cfg(target_os = "windows")]
+use capcut_core::editor::AudioFillChannelMode;
+#[cfg(target_os = "windows")]
+use media::{PLAYBACK_BRIDGE_MAX_SECS, TIMELINE_PREWARM_SECS, hidden_ffmpeg};
+
+#[cfg(target_os = "windows")]
 use crate::dsp::{
     AudioMasterLimiter, pcm16_stereo_levels, shape_audio_scrub_grain, stereo_f32_peak_levels,
 };
-use crate::mixer::{
-    TimelineAudioClipSpec, compute_chunk_overlap, mix_stereo_frames_into_bus_with_fill,
-};
+#[cfg(target_os = "windows")]
+use crate::mixer::{compute_chunk_overlap, mix_stereo_frames_into_bus_with_fill};
 
 #[cfg(target_os = "windows")]
 mod winmm_waveout {
@@ -961,6 +977,7 @@ pub fn run_timeline_audio_mixer_loop(
 // 5. Coalesced Hover-Audio Scrub Grain Player (Preview Axis `video and audio`)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 struct AudioScrubReq {
     path: String,
     src_secs: f64,
