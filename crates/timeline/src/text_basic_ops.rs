@@ -358,4 +358,44 @@ mod tests {
         assert_eq!(vertical_column_top_offset(CaptionTextAlignment::VerticalCenter, 100.0, 40.0), 30.0);
         assert_eq!(vertical_column_top_offset(CaptionTextAlignment::VerticalRight, 100.0, 40.0), 60.0);
     }
+
+    #[test]
+    fn text_basic_ops_handle_empty_symbols_non_finite_spacing_and_vertical_overflow_edges() {
+        // Title case on empty, whitespace-only, multi-whitespace, and punctuation/symbol strings.
+        assert_eq!(transform_text_title_case(""), "");
+        assert_eq!(transform_text_title_case("   \t\n  "), "   \t\n  ");
+        assert_eq!(transform_text_title_case("--- !!! 123 #tag"), "--- !!! 123 #tag");
+        assert_eq!(transform_text_title_case("a  \t  b\n\nc"), "A  \t  B\n\nC");
+        assert_eq!(transform_text_title_case("hello! WORLD"), "Hello! World");
+
+        // Non-finite & sub-epsilon spacing plus caption-mode clamps (`is_text_overlay = false`).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-5, -1e-5] {
+            assert_eq!(text_char_spacing_px(bad, 40.0, 1.0, true), 0.0);
+            assert_eq!(text_char_spacing_px(bad, 40.0, 1.0, false), 0.0);
+        }
+        assert!(text_char_spacing_px(100.0, 40.0, 10.0, false) <= 48.0);
+        assert!(text_char_spacing_px(-10.0, 40.0, 10.0, false) >= -18.0);
+
+        let base_pitch = text_line_pitch_px(0.0, 40.0, 1.0, true);
+        assert_eq!(text_line_pitch_px(f32::NAN, 40.0, 1.0, true), base_pitch);
+        assert_eq!(text_line_pitch_px(f32::INFINITY, 40.0, 1.0, true), base_pitch);
+        assert!(text_line_pitch_px(-100.0, 0.0, 0.0, true) >= 6.0);
+        assert!(text_line_pitch_px(-100.0, 0.0, 0.0, false) >= 6.0);
+
+        // Vertical column split on empty & Unicode emoji + overflow/horizontal alignment fallback.
+        assert_eq!(split_vertical_text_columns(""), vec![Vec::<String>::new()]);
+        assert_eq!(
+            split_vertical_text_columns("A🎬\nB"),
+            vec![vec!["A".to_owned(), "🎬".to_owned()], vec!["B".to_owned()]]
+        );
+        assert_eq!(vertical_column_top_offset(CaptionTextAlignment::VerticalRight, 40.0, 90.0), 0.0);
+        assert_eq!(vertical_column_top_offset(CaptionTextAlignment::Center, 100.0, 40.0), 0.0);
+
+        // Negative keyframe time clamps to `0.0`.
+        let mut style = CaptionStyle::default();
+        upsert_color_keyframe_at(&mut style.color_keyframes, -2.5, [10, 20, 30, 255]);
+        assert_eq!(style.color_keyframes.len(), 1);
+        assert_eq!(style.color_keyframes[0].time_secs, 0.0);
+        assert_eq!(evaluate_text_color_at(&style, -1.0), [10, 20, 30, 255]);
+    }
 }
