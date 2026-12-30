@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use capcut_core::editor::normalize_media_path_key;
+use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind, normalize_media_path_key};
 
 use crate::cache::{
-    MAX_SCRUB_CACHE_BYTES_PER_VIDEO, MAX_SCRUB_FRAMES_PER_VIDEO,
+    MAX_SCRUB_CACHE_BYTES_PER_VIDEO, MAX_SCRUB_FRAMES_PER_VIDEO, MIN_SCRUB_FRAMES_PER_VIDEO,
 };
 use crate::*;
 
@@ -551,6 +551,168 @@ fn image_dimension_parser_handles_empty_truncated_corrupt_bmp_and_webp_variants(
     with_temp_file("vp8.webp", &vp8, |p| {
         assert_eq!(parse_image_dimensions(p), Some((640, 480)));
     });
+}
+
+#[test]
+fn scrub_cache_handles_plan_boundaries_empty_single_midpoint_trait_and_invalid_assets() {
+    // Plan edge cases: zero/negative duration, exact 120s keyframe boundary, 10h floor, tiny viewport.
+    let zero_dur = compute_scrub_cache_plan(0.0, 1920, 1080, (640, 360));
+    assert!(!zero_dur.keyframe_only);
+    assert!((zero_dur.sample_fps - 15.0).abs() < 1e-6);
+
+    let neg_dur = compute_scrub_cache_plan(-5.0, 1920, 1080, (0, 0));
+    assert_eq!((neg_dur.width, neg_dur.height), compute_playback_dimensions(1920, 1080, 960));
+    assert!(!neg_dur.keyframe_only);
+
+    let at_120 = compute_scrub_cache_plan(120.0, 1920, 1080, (640, 360));
+    let over_120 = compute_scrub_cache_plan(120.01, 1920, 1080, (640, 360));
+    assert!(!at_120.keyframe_only);
+    assert!(over_120.keyframe_only);
+
+    let ten_hours = compute_scrub_cache_plan(36_000.0, 1920, 1080, (640, 360));
+    assert!(ten_hours.keyframe_only);
+    assert!((ten_hours.sample_fps - 0.15).abs() < 1e-6);
+
+    let hi_res = compute_scrub_cache_plan(30.0, 2000, 2000, (1440, 1440));
+    assert!(hi_res.max_frames >= MIN_SCRUB_FRAMES_PER_VIDEO);
+    assert!(hi_res.max_frames <= MAX_SCRUB_FRAMES_PER_VIDEO);
+
+    // Lookup edge cases: unknown asset, empty frame vec, single frame, exact midpoint tie-break.
+    let mut mgr = ScrubCacheManager::default();
+    assert_eq!(mgr.lookup_nearest_key(999, 0.0, 1.0), None);
+    assert!(mgr.frame_image(999, 1, 0).is_none());
+
+    mgr.insert_test_frames(1, &[]);
+    assert_eq!(mgr.lookup_nearest_key(1, 0.0, 1.0), None);
+
+    mgr.insert_test_frames(2, &[2.0]);
+    assert_eq!(mgr.lookup_nearest_key(2, 1.9, 0.2).map(|(_, i)| i), Some(0));
+    assert_eq!(mgr.lookup_nearest_key(2, 2.1, 0.2).map(|(_, i)| i), Some(0));
+    assert_eq!(mgr.lookup_nearest_key(2, 2.5, 0.2), None);
+
+    mgr.insert_test_frames(3, &[1.0, 2.0]);
+    let (gen_id, mid_idx) = mgr.lookup_nearest_key(3, 1.5, 0.6).expect("midpoint hit");
+    assert_eq!(mid_idx, 0, "exact midpoint tie-breaker should select left frame");
+    assert!(mgr.frame_image(3, gen_id + 1, 0).is_none(), "stale generation must return None");
+    assert!(mgr.frame_image(3, gen_id, 99).is_none(), "out-of-bounds index must return None");
+    let frame = mgr.frame_image(3, gen_id, 0).expect("valid cached frame");
+    assert_eq!(frame.dimensions(), [2, 2]);
+    assert_eq!(frame.rgba.len(), 16);
+    assert_eq!(frame.rgba[3], 255);
+
+    // Negative query time within tolerance hits frame 0; `FrameCache` trait dispatch works identically.
+    mgr.insert_test_frames(4, &[0.0, 0.5]);
+    assert_eq!(mgr.lookup_nearest_key(4, -0.05, 0.1).map(|(_, i)| i), Some(0));
+    let cache_trait: &mut dyn FrameCache = &mut mgr;
+    let trait_frame = cache_trait.lookup_nearest(4, 0.48, 0.1).expect("trait lookup hit");
+    assert_eq!(trait_frame.dimensions(), [2, 2]);
+
+    // `ensure_cached` ignores non-video, ultra-short, and zero-dimension assets without inserting slots.
+    let make_asset = |id: u64, kind: MediaAssetKind, dur: f64, w: u32, h: u32| ImportedMediaAsset {
+        id,
+        path: "unused.bin".to_owned(),
+        file_name: "unused.bin".to_owned(),
+        kind,
+        duration_secs: dur,
+        width: w,
+        height: h,
+        fps: 30.0,
+        created_at_unix_ms: 0,
+    };
+    mgr.ensure_cached(&make_asset(100, MediaAssetKind::Photo, 5.0, 1920, 1080), (640, 360), noop_notifier());
+    mgr.ensure_cached(&make_asset(101, MediaAssetKind::Audio, 10.0, 0, 0), (640, 360), noop_notifier());
+    mgr.ensure_cached(&make_asset(102, MediaAssetKind::Video, 0.05, 1920, 1080), (640, 360), noop_notifier());
+    mgr.ensure_cached(&make_asset(103, MediaAssetKind::Video, 10.0, 0, 1080), (640, 360), noop_notifier());
+    for id in [100, 101, 102, 103] {
+        assert_eq!(mgr.lookup_nearest_key(id, 0.0, 10.0), None);
+    }
+}
+
+#[test]
+fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_flushes() {
+    let mut worker = SeekFrameWorker::default();
+
+    // `retain_slots` always preserves slot 0 (Media bin preview) while dropping inactive timeline slots.
+    worker.enqueue_slot_without_spawn_for_test(0, 1, 1.0, SeekMode::FastScrub);
+    worker.enqueue_slot_without_spawn_for_test(10, 2, 2.0, SeekMode::FastScrub);
+    worker.enqueue_slot_without_spawn_for_test(11, 3, 3.0, SeekMode::Exact);
+    worker.retain_slots(&[11]);
+    {
+        let g = worker.state.0.lock().unwrap();
+        let keys: Vec<u64> = g.pending.iter().map(|r| r.slot_key).collect();
+        assert_eq!(keys, vec![0, 11]);
+    }
+    worker.retain_slots(&[]);
+    {
+        let g = worker.state.0.lock().unwrap();
+        let keys: Vec<u64> = g.pending.iter().map(|r| r.slot_key).collect();
+        assert_eq!(keys, vec![0]);
+    }
+
+    // `poll_result` skips stale-generation entries and returns only current-generation frames.
+    let cur_gen = worker.generation.load(Ordering::Acquire);
+    {
+        let mut out = worker.latest_results.lock().unwrap();
+        out.push((
+            cur_gen,
+            SeekResult {
+                slot_key: 10,
+                asset_id: 2,
+                mode: SeekMode::Exact,
+                image: RgbaFrame::from_rgba(2, 2, vec![1; 16]),
+            },
+        ));
+        out.push((
+            cur_gen.saturating_sub(1),
+            SeekResult {
+                slot_key: 99,
+                asset_id: 9,
+                mode: SeekMode::FastScrub,
+                image: RgbaFrame::from_rgba(2, 2, vec![2; 16]),
+            },
+        ));
+    }
+    let got = worker.poll_result().expect("current-gen result returned after skipping stale");
+    assert_eq!(got.slot_key, 10);
+    assert!(worker.poll_result().is_none());
+
+    // `poll_results` filters stale generations while draining all fresh sibling slots.
+    {
+        let mut out = worker.latest_results.lock().unwrap();
+        out.push((
+            cur_gen.saturating_sub(1),
+            SeekResult {
+                slot_key: 50,
+                asset_id: 5,
+                mode: SeekMode::FastScrub,
+                image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
+            },
+        ));
+        out.push((
+            cur_gen,
+            SeekResult {
+                slot_key: 20,
+                asset_id: 4,
+                mode: SeekMode::Exact,
+                image: RgbaFrame::from_rgba(2, 2, vec![3; 16]),
+            },
+        ));
+    }
+    let fresh = worker.poll_results();
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].slot_key, 20);
+    assert!(worker.poll_results().is_empty());
+
+    // Repeated flushes bump generation monotonically; empty `ChildHandle` ops are safe no-ops.
+    worker.flush_and_cancel();
+    let gen_after_1 = worker.generation.load(Ordering::Acquire);
+    worker.flush_and_cancel();
+    let gen_after_2 = worker.generation.load(Ordering::Acquire);
+    assert!(gen_after_1 > cur_gen && gen_after_2 > gen_after_1);
+
+    let handle = ChildHandle::default();
+    handle.kill_now();
+    handle.take_and_reap();
 }
 
 
