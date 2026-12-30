@@ -465,3 +465,103 @@ fn meter_helpers_handle_non_finite_empty_subframe_and_negative_full_scale_edges(
     assert!(mm_r > 0.60 && mm_r < 0.70, "expected -6 dBFS ratio on R, got {mm_r}");
 }
 
+#[test]
+fn compute_chunk_overlap_handles_zero_inverted_boundary_contained_spanning_and_negative_ranges() {
+    // Zero-length chunk or zero/inverted clip range never overlaps.
+    assert_eq!(compute_chunk_overlap(1_000, 0, 500, 2_000), None);
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 1_200, 1_200), None);
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 1_500, 1_200), None);
+
+    // Exact half-open boundary touches produce None; 1-sample overlaps produce exact indices.
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 0, 1_000), None);
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 2_024, 3_000), None);
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 500, 1_001), Some((0, 1)));
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 2_023, 3_000), Some((1_023, 1_024)));
+
+    // Strictly contained, fully spanning, and negative sample offsets.
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 1_200, 1_500), Some((200, 500)));
+    assert_eq!(compute_chunk_overlap(1_000, 1_024, 0, 5_000), Some((0, 1_024)));
+    assert_eq!(compute_chunk_overlap(-100, 200, -50, 50), Some((50, 150)));
+}
+
+#[test]
+fn mix_stereo_frames_handles_offsets_bounds_additive_fade_in_and_gain_slew_edges() {
+    use capcut_core::editor::AudioFillChannelMode;
+
+    // 1. Out-of-bounds `from` and empty `frames` are safe no-ops without mutating state.
+    let frames = vec![(16_384_i16, -16_384_i16); 6];
+    let mut mix_l = vec![0.25_f32; 4];
+    let mut mix_r = vec![-0.25_f32; 4];
+    let mut gain = 1.0_f32;
+    let mut fade = 4_usize;
+    mix_stereo_frames_into_bus(&frames, 4, &mut mix_l, &mut mix_r, &mut gain, 0.5, 0.5, &mut fade, 4);
+    mix_stereo_frames_into_bus(&[], 0, &mut mix_l, &mut mix_r, &mut gain, 0.5, 0.5, &mut fade, 4);
+    assert_eq!(mix_l, vec![0.25; 4]);
+    assert_eq!(mix_r, vec![-0.25; 4]);
+    assert_eq!(gain, 1.0);
+    assert_eq!(fade, 4);
+
+    // 2. Non-zero `from` + mismatched bus lengths mix additively only into the valid range.
+    let mut l_long = vec![0.1_f32; 6];
+    let mut r_short = vec![0.2_f32; 4];
+    let mut g = 1.0_f32;
+    let mut f_zero = 0_usize;
+    mix_stereo_frames_into_bus(&frames, 2, &mut l_long, &mut r_short, &mut g, 1.0, 1.0, &mut f_zero, 0);
+    assert!((l_long[0] - 0.1).abs() < 1e-6 && (l_long[1] - 0.1).abs() < 1e-6);
+    assert!((l_long[2] - 0.6).abs() < 1e-5 && (l_long[3] - 0.6).abs() < 1e-5);
+    assert!((l_long[4] - 0.1).abs() < 1e-6 && (l_long[5] - 0.1).abs() < 1e-6);
+    assert!((r_short[2] - (-0.3)).abs() < 1e-5 && (r_short[3] - (-0.3)).abs() < 1e-5);
+
+    // 3. Exact 4-sample click-free linear fade-in ramp (`0.0, 0.25, 0.50, 0.75, 1.0`).
+    let mut fl = vec![0.0_f32; 5];
+    let mut fr = vec![0.0_f32; 5];
+    let mut fg = 1.0_f32;
+    let mut f_rem = 4_usize;
+    mix_stereo_frames_into_bus(&frames[..5], 0, &mut fl, &mut fr, &mut fg, 1.0, 1.0, &mut f_rem, 4);
+    assert_eq!(f_rem, 0);
+    for (i, expected) in [0.0_f32, 0.125, 0.25, 0.375, 0.5].into_iter().enumerate() {
+        assert!((fl[i] - expected).abs() < 1e-5, "frame {i} L mismatch: {}", fl[i]);
+        assert!((fr[i] + expected).abs() < 1e-5, "frame {i} R mismatch: {}", fr[i]);
+    }
+
+    // 4. `fade_in_total == 0` bypasses fade safely even if `fade_in_rem > 0`.
+    let mut no_fade_l = vec![0.0_f32; 2];
+    let mut no_fade_r = vec![0.0_f32; 2];
+    let mut nf_gain = 1.0_f32;
+    let mut nf_rem = 8_usize;
+    mix_stereo_frames_into_bus(&frames[..2], 0, &mut no_fade_l, &mut no_fade_r, &mut nf_gain, 1.0, 1.0, &mut nf_rem, 0);
+    assert!((no_fade_l[0] - 0.5).abs() < 1e-5);
+    assert_eq!(nf_rem, 8);
+
+    // 5. Geometric per-sample gain slew (`alpha = 0.5`) and sub-1e-6 negative-target mute snap.
+    let mut sl = vec![0.0_f32; 3];
+    let mut sr = vec![0.0_f32; 3];
+    let mut slew_g = 0.0_f32;
+    let mut no_rem = 0_usize;
+    mix_stereo_frames_into_bus_with_fill(
+        &frames[..3],
+        0,
+        &mut sl,
+        &mut sr,
+        &mut slew_g,
+        1.0,
+        0.5,
+        &mut no_rem,
+        0,
+        AudioFillChannelMode::FillRightWithLeft,
+    );
+    for (i, expected_g) in [0.5_f32, 0.75, 0.875].into_iter().enumerate() {
+        let expected_v = 0.5 * expected_g;
+        assert!((sl[i] - expected_v).abs() < 1e-5);
+        assert!((sr[i] - expected_v).abs() < 1e-5);
+    }
+
+    let mut mute_l = vec![0.0_f32; 1];
+    let mut mute_r = vec![0.0_f32; 1];
+    let mut tiny_g = 5e-7_f32;
+    mix_stereo_frames_into_bus(&frames[..1], 0, &mut mute_l, &mut mute_r, &mut tiny_g, -3.0, 0.1, &mut no_rem, 0);
+    assert_eq!(tiny_g, 0.0);
+    assert_eq!(mute_l[0], 0.0);
+    assert_eq!(mute_r[0], 0.0);
+}
+
