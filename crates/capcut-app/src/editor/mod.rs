@@ -1075,8 +1075,24 @@ pub struct EditorUiState {
     /// timecode during active edge drag (`f_028`: `00:00:09:25 / 00:00:05:00`, `f_032`:
     /// `00:00:12:20 / 00:00:03:00`) and refreshed immediately upon release (`f_029`, `f_034`).
     pub trimming_pre_total_secs: Option<f64>,
+    /// Pre-drag `clip.start_secs` captured on trim start (`VECreator.dll` `0x3f8` `orig_x / pps`).
+    pub trimming_orig_start_secs: Option<f64>,
+    /// Pre-drag `clip.trim_in_secs` captured on trim start (`VECreator.dll` `0x410` / `0x460`).
+    pub trimming_orig_trim_in_secs: Option<f64>,
+    /// Horizontal pointer grab offset (`press_x - cur_edge_x`) inside the trim handle so clicking
+    /// inside the `6px` inner hotzone never jumps the clip edge (`MainTimeLineSegment.qml:1488`).
+    pub trimming_grab_offset_x: f32,
+    /// True while a Main Track left-edge trim defers magnetic compaction until mouse release
+    /// (`VECreator.dll` `cutLeftPositionChanged` -> `cutLeftFinished`).
+    pub trimming_defer_magnet: bool,
+    /// Pre-drag snapshot of Main Track clips `(clip_id, start_secs, end_secs)` for linked overlay
+    /// ripple shifts when `finish_main_track_trim_magnet` commits on release.
+    pub trimming_pre_drag_main_clips: Vec<(u64, f64, f64)>,
     /// Active cyan vertical snap guide X during a Timeline clip edge trim (`Auto snapping`).
     pub trim_snap_line_x: Option<f32>,
+    /// True while an active clip or caption edge trim is snapped onto `state.timeline_playhead_secs`,
+    /// lighting up BOTH the playhead U-cap (`header_adsorb.svg`) and full `#00C1CD` stem.
+    pub trim_snapped_to_playhead: bool,
     /// Active cyan vertical snap guide X during a Timeline caption edge trim (`Auto snapping`).
     pub caption_trim_snap_line_x: Option<f32>,
     /// Live CapCut 10.0 `MainTimeLineAxis` hover timestamp when `Preview axis (S)` is ON

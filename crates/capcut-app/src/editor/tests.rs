@@ -36828,3 +36828,290 @@ fn capcut_10_1_audio_toolbar_all_6_tools_order_and_popups_parity() {
     step(&ctx, I::NormalizeLoudness, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
     step(&ctx, I::ReduceNoise, &mut st, &mut ui_st, &mut ct, 0.9, vec![]);
 }
+
+#[test]
+fn capcut_10_1_left_trim_deferred_magnet_playhead_adsorb_and_filmstrip_e2e_rea() {
+    // Full headless E2E reproducing CapCut 10.1.0.4336 (`media_1798594673432_b6f12ecc.mp4` +
+    // `VECreator.dll` `cutLeftStarted` / `cutLeftPositionChanged` / `cutLeftFinished`):
+    // 3 consecutive left-edge trims of a `00:53:16` (`53.5333s` @ 30fps) Main Track video clip
+    // with Main Track Magnet ON and Auto Snapping ON:
+    // - Drag 1 (`00:00 -> 00:09:08`): right edge pinned at `53:16`, temporary gap on left,
+    //   source-anchored filmstrip tiles stationary, Player live timecode `00:09:08 / 00:53:16`,
+    //   and magnetic compaction to `[00:00 .. 44:08]` only on mouse release.
+    // - Drag 2 (playhead at `00:12:21`): left edge snaps onto playhead, `trim_snapped_to_playhead`
+    //   lights up cyan U-cap + stem (`trim_snap_line_x == None`), Player live timecode shows
+    //   cumulative `00:21:29 / 00:44:08`, right edge pinned at `44:08`, release compacts to
+    //   `[00:00 .. 31:17]` while playhead stays at `00:12:21`.
+    // - Drag 3 (playhead still at `00:12:21`): snaps again, Player shows `00:34:20 / 00:31:17`,
+    //   release compacts to `[00:00 .. 18:26]`, and 3× Undo cleanly restores `53.5333s`.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1230", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.timeline.main_track_magnet = true;
+    st.timeline.auto_snapping = true;
+
+    let (v_mid, _) = st.upsert_imported_media(
+        "C:/Media/lamborghini.mp4".into(),
+        "lamborghini.mp4".into(),
+        MediaAssetKind::Video,
+        53.533333,
+        1080,
+        1920,
+        30.0,
+        "08:00:00".into(),
+    );
+    let v_cid = st.add_media_to_timeline(v_mid, 0.0, 1.0, "08:00:01".into()).unwrap();
+    st.select_single_timeline_clip(v_cid);
+    st.timeline.zoom_level = 0.25; // ~8 px/s so full 53.53s clip fits comfortably inside timeline
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            win.max,
+        ),
+        &st,
+    );
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    let clip_metrics = |st: &EditorWorkspaceState, ui_st: &EditorUiState, clip_id: u64| -> (f32, f32, Rect) {
+        let clip = st.timeline_clips.iter().find(|c| c.id == clip_id).unwrap();
+        let tb_rect = Rect::from_min_size(
+            rects.timeline.min,
+            Vec2::new(rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+        );
+        let canvas = compute_timeline_canvas_layout_ex(
+            rects.timeline,
+            tb_rect,
+            0.0,
+            ui_st.timeline_header_folded,
+            !st.timeline_clips.is_empty(),
+        );
+        let pps = timeline_px_per_sec(st.timeline.zoom_level);
+        let origin_x = (canvas.playhead_min_x - ui_st.timeline_scroll_x).round();
+        let ov_h: Vec<TrackHeightMode> = (1..=st.overlay_track_count())
+            .map(|ti| st.track_height_mode(ti))
+            .collect();
+        let au_h: Vec<TrackHeightMode> = (0..st.audio_track_count())
+            .map(|slot| st.track_height_mode(audio_track_index(slot)))
+            .collect();
+        let stack = compute_timeline_track_stack_with_heights(
+            rects.timeline,
+            &canvas,
+            st.track_height_mode(0).clip_height_px(),
+            &ov_h,
+            &au_h,
+            ui_st.timeline_scroll_x,
+            ui_st.timeline_scroll_y,
+        );
+        let (band_min_y, band_h) = stack.clip_vertical_band(clip.track_index);
+        let clip_rect = compute_timeline_clip_rect(
+            origin_x,
+            clip.start_secs,
+            clip.duration_secs(),
+            pps,
+            band_min_y,
+            band_h,
+        );
+        (origin_x, pps, clip_rect)
+    };
+
+    let drag_left_edge =
+        |step: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>),
+         st: &mut EditorWorkspaceState,
+         ui_st: &mut EditorUiState,
+         start: Pos2,
+         target: Pos2,
+         check_mid: &mut dyn FnMut(&EditorWorkspaceState, &EditorUiState)| {
+            step(st, ui_st, vec![egui::Event::PointerMoved(start)]);
+            step(
+                st,
+                ui_st,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            step(
+                st,
+                ui_st,
+                vec![egui::Event::PointerMoved(Pos2::new(start.x + 8.0, start.y))],
+            );
+            step(st, ui_st, vec![egui::Event::PointerMoved(target)]);
+            step(st, ui_st, vec![egui::Event::PointerMoved(target)]);
+            check_mid(st, ui_st);
+            step(
+                st,
+                ui_st,
+                vec![
+                    egui::Event::PointerMoved(target),
+                    egui::Event::PointerButton {
+                        pos: target,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            step(st, ui_st, vec![egui::Event::PointerMoved(target)]);
+        };
+
+    // Warmup frame before Drag 1.
+    step(&mut st, &mut ui_st, vec![]);
+    let (origin_x, pps, rect0) = clip_metrics(&st, &ui_st, v_cid);
+    let filmstrip_origin_before = compute_source_anchored_filmstrip_origin_x(
+        rect0.min.x + TIMELINE_CLIP_FRAME_SIDE_MARGIN,
+        &st.timeline_clips[0],
+        pps,
+    );
+
+    // Drag 1: trim left edge right by `9.2667s` (`00:09:08`), grabbing `+3px` inside the `6px` inner handle.
+    let d1_secs = 9.266667_f64;
+    let d1_grab = Pos2::new(rect0.min.x + 3.0, rect0.center().y.round());
+    let d1_target = Pos2::new(d1_grab.x + (d1_secs as f32) * pps, d1_grab.y);
+    drag_left_edge(&mut step, &mut st, &mut ui_st, d1_grab, d1_target, &mut |st, ui_st| {
+        let clip = &st.timeline_clips[0];
+        assert_eq!(ui_st.trimming_clip, Some((v_cid, true)));
+        assert!(ui_st.trimming_defer_magnet);
+        assert!((clip.start_secs - d1_secs).abs() < 0.05, "Left edge must move freely (got {:.3})", clip.start_secs);
+        assert!(
+            (clip.end_secs() - 53.533333).abs() < 1e-3,
+            "Right edge must remain pinned at 53.533s during live drag (got {:.3})",
+            clip.end_secs()
+        );
+        assert!((ui_st.trimming_pre_total_secs.unwrap() - 53.533333).abs() < 1e-3);
+        let (tc, sample) = resolve_trim_preview_timestamps_with_origin(
+            st,
+            ui_st.trimming_clip,
+            ui_st.trimming_orig_start_secs,
+            ui_st.trimming_orig_trim_in_secs,
+        )
+        .unwrap();
+        assert!((tc - clip.start_secs).abs() < 1e-3);
+        assert!((sample - clip.start_secs).abs() < 1e-3);
+        assert_eq!(st.active_visible_video_clip_at(sample).map(|(c, _)| c.id), Some(v_cid));
+
+        // Source-anchored filmstrip tiles must remain completely stationary in screen X during left drag.
+        let clip_x_mid = origin_x + (clip.start_secs as f32) * pps;
+        let filmstrip_origin_mid = compute_source_anchored_filmstrip_origin_x(
+            clip_x_mid + TIMELINE_CLIP_FRAME_SIDE_MARGIN,
+            clip,
+            pps,
+        );
+        assert!(
+            (filmstrip_origin_mid - filmstrip_origin_before).abs() < 0.15,
+            "Filmstrip source origin must stay invariant during left-edge drag ({filmstrip_origin_before:.2} vs {filmstrip_origin_mid:.2})"
+        );
+    });
+    assert!(ui_st.trimming_clip.is_none());
+    assert!(!ui_st.trim_snapped_to_playhead);
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-4, "Release must compact Main Track clip back to 00:00");
+    let dur_after_d1 = st.timeline_clips[0].duration_secs();
+    let in_after_d1 = st.timeline_clips[0].trim_in_secs;
+    assert!((dur_after_d1 - (53.533333 - d1_secs)).abs() < 0.08);
+    assert!((in_after_d1 - d1_secs).abs() < 0.08);
+
+    // Drag 2: park Playhead at `00:12:21` (`12.700s`) and drag left edge within `3px` of playhead.
+    let playhead_t = 12.700_f64;
+    st.timeline_playhead_secs = playhead_t;
+    step(&mut st, &mut ui_st, vec![]);
+    let (_, pps2, rect1) = clip_metrics(&st, &ui_st, v_cid);
+    let d2_grab = Pos2::new(rect1.min.x + 2.0, rect1.center().y.round());
+    // Aim `3px` short of playhead (inside CapCut's `6px` adsorb radius) to verify magnetic snap!
+    let d2_target = Pos2::new(d2_grab.x + (playhead_t as f32) * pps2 - 3.0, d2_grab.y);
+    drag_left_edge(&mut step, &mut st, &mut ui_st, d2_grab, d2_target, &mut |st, ui_st| {
+        let clip = &st.timeline_clips[0];
+        assert!(
+            (clip.start_secs - playhead_t).abs() < 1e-3,
+            "Left edge must snap cleanly onto playhead 12.700s (got {:.4})",
+            clip.start_secs
+        );
+        assert!(
+            (clip.end_secs() - dur_after_d1).abs() < 1e-3,
+            "Right edge must stay pinned at post-Drag-1 duration"
+        );
+        assert!(
+            ui_st.trim_snapped_to_playhead,
+            "Snapping onto playhead must turn playhead U-cap & stem cyan"
+        );
+        assert!(
+            ui_st.trim_snap_line_x.is_none(),
+            "Playhead adsorption must suppress duplicate cyan snap line"
+        );
+        let (tc, sample) = resolve_trim_preview_timestamps_with_origin(
+            st,
+            ui_st.trimming_clip,
+            ui_st.trimming_orig_start_secs,
+            ui_st.trimming_orig_trim_in_secs,
+        )
+        .unwrap();
+        let expected_tc = playhead_t + in_after_d1; // ~21.967s (`00:21:29`)
+        assert!(
+            (tc - expected_tc).abs() < 1e-3,
+            "Player live cyan timecode must match CapCut cumulative in-point {expected_tc:.3} (got {tc:.3})"
+        );
+        assert!((sample - playhead_t).abs() < 1e-3);
+    });
+    assert!(!ui_st.trim_snapped_to_playhead, "Playhead cyan adsorption clears on mouse release");
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((st.timeline_playhead_secs - playhead_t).abs() < 1e-4, "Playhead stays parked at 00:12:21");
+    let dur_after_d2 = st.timeline_clips[0].duration_secs();
+    let in_after_d2 = st.timeline_clips[0].trim_in_secs;
+    assert!((dur_after_d2 - (dur_after_d1 - playhead_t)).abs() < 1e-3);
+    assert!((in_after_d2 - (in_after_d1 + playhead_t)).abs() < 1e-3);
+
+    // Drag 3: snap left edge onto the same `00:12:21` playhead a third time (`~00:34:20 / 00:31:17`).
+    let (_, pps3, rect2) = clip_metrics(&st, &ui_st, v_cid);
+    let d3_grab = Pos2::new(rect2.min.x + 2.0, rect2.center().y.round());
+    let d3_target = Pos2::new(d3_grab.x + (playhead_t as f32) * pps3 + 2.0, d3_grab.y);
+    drag_left_edge(&mut step, &mut st, &mut ui_st, d3_grab, d3_target, &mut |st, ui_st| {
+        let clip = &st.timeline_clips[0];
+        assert!((clip.start_secs - playhead_t).abs() < 1e-3);
+        assert!((clip.end_secs() - dur_after_d2).abs() < 1e-3);
+        assert!(ui_st.trim_snapped_to_playhead);
+        let (tc, _) = resolve_trim_preview_timestamps_with_origin(
+            st,
+            ui_st.trimming_clip,
+            ui_st.trimming_orig_start_secs,
+            ui_st.trimming_orig_trim_in_secs,
+        )
+        .unwrap();
+        let expected_tc = playhead_t + in_after_d2; // ~34.667s (`00:34:20`)
+        assert!((tc - expected_tc).abs() < 1e-3);
+    });
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((st.timeline_clips[0].duration_secs() - (dur_after_d2 - playhead_t)).abs() < 1e-3);
+    assert!((st.timeline_playhead_secs - playhead_t).abs() < 1e-4);
+    assert!(!ui_st.trim_snapped_to_playhead);
+
+    // 3× Undo cleanly restores Drag 2 -> Drag 1 -> original `53.5333s` clip.
+    assert!(st.undo_timeline());
+    assert!((st.timeline_clips[0].duration_secs() - dur_after_d2).abs() < 1e-3);
+    assert!(st.undo_timeline());
+    assert!((st.timeline_clips[0].duration_secs() - dur_after_d1).abs() < 1e-3);
+    assert!(st.undo_timeline());
+    assert!((st.timeline_clips[0].duration_secs() - 53.533333).abs() < 1e-3);
+}

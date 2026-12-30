@@ -512,26 +512,55 @@ pub(super) fn paint_player_audio_cover(painter: &egui::Painter, canvas_rect: Rec
 
 /// Resolves CapCut 10.0's live Player preview timestamps `(timecode_secs, frame_sample_secs)`
 /// while dragging a Timeline clip's left (`true`) or right (`false`) trim edge
-/// (`VECreator.dll` `MainTimeLineSegmentViewModel::cutLeftPosition` / `cutRightPosition`):
-/// - Left edge: both cyan timecode and sampled frame sit at `clip.start_secs`.
+/// (`VECreator.dll` `MainTimeLineSegmentViewModel::cutLeftPositionChanged` `0x18285eb21..0x18285ebe5`
+/// and `cutRightPositionChanged`):
+/// - Left edge: visual frame samples `clip.start_secs` (the exact live in-point). When trimming a
+///   Main Track clip with `main_track_magnet` enabled, CapCut's cyan Player timecode displays
+///   `max(orig_start, cur_start + orig_trim_in / speed)` (adjusted downward if un-trimming left
+///   past `00:00`), matching Drags 1-3 (`00:09:08`, `00:21:29`, `00:34:20`) verbatim.
 /// - Right edge: cyan timecode displays `clip.end_secs()` (`f_006`: `00:00:53:16`, `f_020`:
 ///   `00:00:53:18`, `f_032`: `00:00:12:20`), while visual frame evaluation samples
 ///   `(clip.end_secs() - 1e-3).max(clip.start_secs)` so the trimmed clip's exact last visible
 ///   frame stays active even when another clip starts at `clip.end_secs()` or on an overlay track.
-pub(super) fn resolve_trim_preview_timestamps(
+pub(super) fn resolve_trim_preview_timestamps_with_origin(
     state: &EditorWorkspaceState,
     trimming_clip: Option<(u64, bool)>,
+    orig_start_secs: Option<f64>,
+    orig_trim_in_secs: Option<f64>,
 ) -> Option<(f64, f64)> {
     let (clip_id, is_left) = trimming_clip?;
     let clip = state.timeline_clips.iter().find(|c| c.id == clip_id)?;
     if is_left {
-        let t = clip.start_secs.max(0.0);
-        Some((t, t))
+        let sample = clip.start_secs.max(0.0);
+        let tc = if clip.track_index == 0 && state.timeline.main_track_magnet {
+            let speed = f64::from(clip.meta.speed_rate.clamp(
+                capcut_core::editor::AUDIO_SPEED_MIN,
+                capcut_core::editor::AUDIO_SPEED_MAX,
+            ));
+            let orig_start = orig_start_secs.unwrap_or(clip.start_secs);
+            let orig_in = orig_trim_in_secs.unwrap_or(0.0).max(0.0);
+            let orig_in_tl = orig_in / speed;
+            let untrim_delta_tl = (clip.trim_in_secs - orig_in).min(0.0) / speed;
+            (clip.start_secs + orig_in_tl + untrim_delta_tl)
+                .max(orig_start)
+                .max(0.0)
+        } else {
+            sample
+        };
+        Some((tc, sample))
     } else {
         let end = clip.end_secs().max(clip.start_secs);
         let sample = (end - 1e-3).max(clip.start_secs);
         Some((end, sample))
     }
+}
+
+#[cfg(test)]
+pub(super) fn resolve_trim_preview_timestamps(
+    state: &EditorWorkspaceState,
+    trimming_clip: Option<(u64, bool)>,
+) -> Option<(f64, f64)> {
+    resolve_trim_preview_timestamps_with_origin(state, trimming_clip, None, None)
 }
 
 /// Paints a smooth circular arc stroke used by CapCut 10.0 `TaskCenterComboBox.qml`
@@ -1544,7 +1573,14 @@ pub(super) fn show_player_panel(
         .map_or(state.preview_time_secs, |(_, secs, _)| *secs);
     let trim_preview = selected_asset
         .is_none()
-        .then(|| resolve_trim_preview_timestamps(state, ui_state.trimming_clip))
+        .then(|| {
+            resolve_trim_preview_timestamps_with_origin(
+                state,
+                ui_state.trimming_clip,
+                ui_state.trimming_orig_start_secs,
+                ui_state.trimming_orig_trim_in_secs,
+            )
+        })
         .flatten();
     let trim_previewing = trim_preview.is_some();
     let preview_hovering =
