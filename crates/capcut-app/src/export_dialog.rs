@@ -475,13 +475,14 @@ impl ExportAudioFormat {
         16
     }
 
-    /// Exact CapCut 10.0 target bitrate in kbps for lossy audio formats (`None` for PCM/FLAC):
-    /// - `MP3`: `128 kbps` CBR (`VECreator.dll` `0x180cb9630` `0x1f400` + `TMEncodeMP3Lame` `0x18409e48b`).
+    /// Exact CapCut 10.1 target bitrate in kbps for lossy audio formats (`None` for PCM/FLAC):
+    /// - `MP3`: `192 kbps` CBR (verified directly on CapCut `10.1.0.4336` MP3 exports: `192000 bps`,
+    ///   `44100 Hz` stereo — preserves full `14–20 kHz` studio air without `128k` LAME lowpass).
     /// - `AAC`: `192 kbps` (`cccreator.dll` `TEOnlyAudioWriter` `0x18102f84a` & `TEMediaWriter` `0x181012689` clamp `max(br, 0x2ee00)`).
     #[must_use]
     pub const fn target_bitrate_kbps(self) -> Option<u32> {
         match self {
-            Self::Mp3 => Some(128),
+            Self::Mp3 => Some(192),
             Self::Aac => Some(192),
             Self::Wav | Self::Flac => None,
         }
@@ -503,8 +504,8 @@ impl ExportAudioFormat {
         }
     }
 
-    /// Exact CapCut 10.0 FFmpeg encoder + container muxer arguments per format:
-    /// - `MP3`: `libmp3lame` `128k` CBR, `cutoff 21000`, `mp3` muxer (`TMEncodeMP3Lame` + `TEMCCFMediaWriter`).
+    /// Exact CapCut 10.1 FFmpeg encoder + container muxer arguments per format:
+    /// - `MP3`: `libmp3lame` `192k` CBR, `cutoff 21000`, `mp3` muxer (`TMEncodeMP3Lame` + `TEMCCFMediaWriter`).
     /// - `WAV`: `pcm_s16le` `s16` (`16`-bit), `wav` muxer (`TEOnlyAudioWriter` + `TMMuxWAV`).
     /// - `AAC`: `aac` `192k`, `cutoff 21000`, `aac_coder twoloop`, raw ADTS `adts` muxer (`TEOnlyAudioWriter` `0x18102f84a..0x18102f8a4` & `TEMediaWriter` `0x181006329`).
     /// - `FLAC`: `flac` `s16` (`16`-bit), `flac` muxer (`TEOnlyAudioWriter` `0x18102fcf7`).
@@ -513,7 +514,7 @@ impl ExportAudioFormat {
         let cutoff = CAPCUT_AUDIO_CUTOFF_HZ.to_string();
         match self {
             Self::Mp3 => {
-                let kbps = self.target_bitrate_kbps().unwrap_or(128);
+                let kbps = self.target_bitrate_kbps().unwrap_or(192);
                 vec![
                     "-c:a".to_owned(),
                     "libmp3lame".to_owned(),
@@ -3145,7 +3146,7 @@ pub fn timeline_has_audible_audio(state: &EditorWorkspaceState) -> bool {
 
 /// Builds the complete `ffmpeg` argument list for standalone Audio export (`MP3`, `WAV`, `AAC`, `FLAC`)
 /// matching CapCut 10.0 (`VECreator.dll` `0x180cb9630`, `cccreator.dll` `TMEncodeMP3Lame` & `TEOnlyAudioWriter`):
-/// `44100 Hz`, `2ch` stereo, `16`-bit PCM / `128k` MP3 (`cutoff 21000`) / `192k` ADTS AAC (`twoloop`, `cutoff 21000`) / `s16` FLAC.
+/// `44100 Hz`, `2ch` stereo, `16`-bit PCM / `192k` MP3 (`cutoff 21000`) / `192k` ADTS AAC (`twoloop`, `cutoff 21000`) / `s16` FLAC.
 #[must_use]
 pub fn build_ffmpeg_audio_args(
     snapshot: &ExportTimelineSnapshot,
@@ -8723,7 +8724,7 @@ mod tests {
             Option<u32>,
             f64,
         )] = &[
-            (ExportAudioFormat::Mp3, "MP3", "mp3", Some(128), 131_072.0),
+            (ExportAudioFormat::Mp3, "MP3", "mp3", Some(192), 131_072.0),
             (
                 ExportAudioFormat::Wav,
                 "WAV",
@@ -9032,7 +9033,7 @@ mod tests {
             assert!(joined.contains("-ac 2"), "{fmt:?} must output stereo: {joined}");
             match fmt {
                 ExportAudioFormat::Mp3 => {
-                    assert!(joined.contains("-c:a libmp3lame -b:a 128k -cutoff 21000 -f mp3"));
+                    assert!(joined.contains("-c:a libmp3lame -b:a 192k -cutoff 21000 -f mp3"));
                 }
                 ExportAudioFormat::Wav => {
                     assert!(joined.contains("-c:a pcm_s16le -sample_fmt s16 -f wav"));
@@ -9090,7 +9091,7 @@ mod tests {
                 ExportAudioFormat::Mp3 => {
                     assert_eq!(get_kv("codec_name"), "mp3");
                     assert_eq!(get_kv("format_name"), "mp3");
-                    assert_eq!(get_kv("bit_rate"), "128000");
+                    assert_eq!(get_kv("bit_rate"), "192000");
                 }
                 ExportAudioFormat::Wav => {
                     assert_eq!(get_kv("codec_name"), "pcm_s16le");
