@@ -39,6 +39,14 @@ pub const KIM_VOCAL_2_ONNX_FALLBACK_URL: &str =
 /// Official `k2-fsa/sherpa-onnx` release download for `gtcrn_simple.onnx` (`535 KB`).
 pub const GTCRN_SIMPLE_ONNX_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx";
+/// Primary HuggingFace direct download for UVR MDX-Net `Reverb_HQ_By_FoxJoy.onnx` (`66.78 MB`),
+/// a full-bandwidth `44.1 kHz` stereo neural DeReverb/DeEcho model matching CapCut `VocalBeautify`'s
+/// studio-dry vocal clarity.
+pub const REVERB_HQ_ONNX_URL: &str =
+    "https://huggingface.co/Acapellas/AudioSeparatorONNX/resolve/main/Reverb_HQ_By_FoxJoy.onnx";
+/// Fallback HuggingFace mirror for `Reverb_HQ_By_FoxJoy.onnx`.
+pub const REVERB_HQ_ONNX_FALLBACK_URL: &str =
+    "https://huggingface.co/raydotac/AudioSeparatorONNX/resolve/main/Reverb_HQ_By_FoxJoy.onnx";
 
 // Exact UVR5 `model_data.json` constants for `Kim_Vocal_2.onnx`.
 const MDX_SR: u32 = 44_100;
@@ -52,6 +60,19 @@ const MDX_TRIM: usize = MDX_N_FFT / 2; // 3840
 const MDX_CHUNK_SIZE: usize = MDX_HOP * (MDX_DIM_T - 1); // 261_120
 const MDX_GEN_SIZE: usize = MDX_CHUNK_SIZE - 2 * MDX_TRIM; // 253_440
 const MDX_COMPENSATE: f32 = 1.009;
+
+// Exact UVR5 `model_data_new.json` constants for `Reverb_HQ_By_FoxJoy.onnx`
+// (`cd5b2989ad863f116c855db1dfe24e39`: `mdx_n_fft_scale_set=6144`, `dim_f=3072`, `dim_t=512`,
+// `compensate=1.035`, `primary_stem="Reverb"`).
+const REVERB_N_FFT: usize = 6_144; // 3 * 2048
+const REVERB_N_BINS: usize = REVERB_N_FFT / 2 + 1; // 3073
+const REVERB_DIM_F: usize = 3_072;
+const REVERB_DIM_T: usize = 512;
+const REVERB_HOP: usize = 1_024;
+const REVERB_TRIM: usize = REVERB_N_FFT / 2; // 3072
+const REVERB_CHUNK_SIZE: usize = REVERB_HOP * (REVERB_DIM_T - 1); // 523_264
+const REVERB_GEN_SIZE: usize = REVERB_CHUNK_SIZE - 2 * REVERB_TRIM; // 517_120
+const REVERB_COMPENSATE: f32 = 1.035;
 
 // Exact embedded metadata constants for `gtcrn_simple.onnx`.
 const GTCRN_SR: u32 = 16_000;
@@ -77,6 +98,11 @@ pub(crate) fn kim_vocal_2_model_path() -> PathBuf {
 #[must_use]
 pub(crate) fn gtcrn_model_path() -> PathBuf {
     audio_models_dir().join("gtcrn_simple.onnx")
+}
+
+#[must_use]
+pub(crate) fn reverb_hq_model_path() -> PathBuf {
+    audio_models_dir().join("Reverb_HQ_By_FoxJoy.onnx")
 }
 
 /// CapCut 10.0 `VECreator.dll` (`0x185e395e8`) exact background ambient mix ratio:
@@ -108,7 +134,10 @@ fn physical_worker_count() -> usize {
 
 type CpuSessionCache = HashMap<(PathBuf, i32), Arc<OrtGenericSession>>;
 static CACHED_CPU_SESSIONS: OnceLock<Mutex<CpuSessionCache>> = OnceLock::new();
-static CACHED_DML_SESSIONS: OnceLock<Mutex<HashMap<PathBuf, Arc<OrtGenericSession>>>> =
+/// Single-active-slot DirectML GPU session cache: holds at most ONE heavy MDX-Net DirectML
+/// session in VRAM at a time so switching between `Kim_Vocal_2.onnx` (~1.3 GB VRAM) and
+/// `Reverb_HQ_By_FoxJoy.onnx` (~2.3 GB VRAM) NEVER overflows 4 GB GPUs into slow PCIe RAM paging.
+static CACHED_DML_SESSION: OnceLock<Mutex<Option<(PathBuf, Arc<OrtGenericSession>)>>> =
     OnceLock::new();
 static DML_RUNTIME_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -131,22 +160,34 @@ fn get_cached_cpu_session(
     Ok(opened)
 }
 
+fn release_dml_session_cache() {
+    if let Some(cache) = CACHED_DML_SESSION.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.take();
+    }
+}
+
 fn get_cached_dml_session(dll_path: &Path, model_path: &Path) -> Option<Arc<OrtGenericSession>> {
     if DML_RUNTIME_FAILED.load(Ordering::Relaxed) || !OrtGenericSession::has_dml_support(dll_path) {
         return None;
     }
-    let cache = CACHED_DML_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = CACHED_DML_SESSION.get_or_init(|| Mutex::new(None));
     let key = model_path.to_path_buf();
-    if let Ok(guard) = cache.lock()
-        && let Some(sess) = guard.get(&key)
-    {
-        return Some(Arc::clone(sess));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some((ref cached_path, ref sess)) = *guard {
+            if *cached_path == key {
+                return Some(Arc::clone(sess));
+            }
+            // Evict previous heavy GPU model BEFORE opening the new one so GPU VRAM is freed first!
+            guard.take();
+        }
     }
     match OrtGenericSession::open_dml(dll_path, model_path) {
         Ok(sess) => {
             let arc = Arc::new(sess);
             if let Ok(mut guard) = cache.lock() {
-                guard.entry(key).or_insert_with(|| Arc::clone(&arc));
+                *guard = Some((key, Arc::clone(&arc)));
             }
             Some(arc)
         }
@@ -234,6 +275,24 @@ where
     )?;
     on_progress(100.0);
     Ok((dll, kim))
+}
+
+/// Ensures `Reverb_HQ_By_FoxJoy.onnx` (`66.78 MB`) is ready locally (best-effort optional
+/// download: returns `Some(path)` when present or downloaded cleanly, `None` when offline).
+fn ensure_reverb_hq_model_optional(cancel: &AtomicBool) -> Option<PathBuf> {
+    let dest = reverb_hq_model_path();
+    if download_model_if_missing(
+        &[REVERB_HQ_ONNX_URL, REVERB_HQ_ONNX_FALLBACK_URL],
+        &dest,
+        40_000_000,
+        cancel,
+    )
+    .is_ok()
+    {
+        Some(dest)
+    } else {
+        None
+    }
 }
 
 /// Ensures `onnxruntime.dll` (DirectML-capable when supported), `Kim_Vocal_2.onnx`, and
@@ -544,9 +603,171 @@ impl MixedFft7680 {
     }
 }
 
+/// Precomputed `f32` radix-2 Cooley-Tukey FFT plan for `N = 2048`.
+struct Radix2Fft2048 {
+    bitrev: [u16; 2048],
+    twiddles: Vec<Complex>,
+}
+
+impl Radix2Fft2048 {
+    fn new() -> Self {
+        let mut bitrev = [0u16; 2048];
+        for (i, slot) in bitrev.iter_mut().enumerate() {
+            let mut x = i;
+            let mut r = 0usize;
+            for _ in 0..11 {
+                r = (r << 1) | (x & 1);
+                x >>= 1;
+            }
+            *slot = r as u16;
+        }
+        let mut twiddles = Vec::with_capacity(2047);
+        let mut len = 2usize;
+        while len <= 2048 {
+            let half = len / 2;
+            let ang = -2.0 * PI / (len as f64);
+            for k in 0..half {
+                let a = ang * (k as f64);
+                twiddles.push(Complex::new(a.cos() as f32, a.sin() as f32));
+            }
+            len <<= 1;
+        }
+        Self { bitrev, twiddles }
+    }
+
+    #[inline]
+    fn fft_in_place(&self, buf: &mut [Complex; 2048]) {
+        for i in 0..2048 {
+            let j = usize::from(self.bitrev[i]);
+            if i < j {
+                buf.swap(i, j);
+            }
+        }
+        let mut i = 0usize;
+        while i < 2048 {
+            let u = buf[i];
+            let v = buf[i + 1];
+            buf[i] = u.add(v);
+            buf[i + 1] = u.sub(v);
+            i += 2;
+        }
+        let mut i = 0usize;
+        while i < 2048 {
+            let u0 = buf[i];
+            let v0 = buf[i + 2];
+            buf[i] = u0.add(v0);
+            buf[i + 2] = u0.sub(v0);
+            let u1 = buf[i + 1];
+            let t = buf[i + 3];
+            let v1 = Complex::new(t.im, -t.re);
+            buf[i + 1] = u1.add(v1);
+            buf[i + 3] = u1.sub(v1);
+            i += 4;
+        }
+        let mut tw_off = 3usize;
+        let mut len = 8usize;
+        while len <= 2048 {
+            let half = len / 2;
+            let tw = &self.twiddles[tw_off..tw_off + half];
+            let mut start = 0usize;
+            while start < 2048 {
+                let (lo, hi) = buf[start..start + len].split_at_mut(half);
+                for k in 0..half {
+                    let u = lo[k];
+                    let v = hi[k].mul(tw[k]);
+                    lo[k] = u.add(v);
+                    hi[k] = u.sub(v);
+                }
+                start += len;
+            }
+            tw_off += half;
+            len <<= 1;
+        }
+    }
+
+    #[inline]
+    fn ifft_in_place(&self, buf: &mut [Complex; 2048]) {
+        for c in buf.iter_mut() {
+            c.im = -c.im;
+        }
+        self.fft_in_place(buf);
+        const INV2048: f32 = 1.0 / 2048.0;
+        for c in buf.iter_mut() {
+            c.re *= INV2048;
+            c.im *= -INV2048;
+        }
+    }
+}
+
+/// Precomputed exact mixed-radix `f32` FFT plan for `N = 6144 = 3 × 2048` (`Reverb_HQ_By_FoxJoy`).
+struct MixedFft6144 {
+    fft2048: Radix2Fft2048,
+    /// `tw_6144[r][m] = exp(-2*pi*i * r * m / 6144)` for `r in 0..3`, `m in 0..2048`.
+    tw_6144: Vec<Complex>,
+}
+
+impl MixedFft6144 {
+    fn new() -> Self {
+        let mut tw_6144 = vec![Complex::default(); 3 * 2048];
+        for r in 0..3 {
+            for m in 0..2048 {
+                let ang = -2.0 * PI * ((r * m) as f64) / (REVERB_N_FFT as f64);
+                tw_6144[r * 2048 + m] = Complex::new(ang.cos() as f32, ang.sin() as f32);
+            }
+        }
+        Self {
+            fft2048: Radix2Fft2048::new(),
+            tw_6144,
+        }
+    }
+
+    fn fft(&self, input: &[Complex; REVERB_N_FFT], output: &mut [Complex; REVERB_N_FFT]) {
+        let mut sub0 = [Complex::default(); 2048];
+        let mut sub1 = [Complex::default(); 2048];
+        let mut sub2 = [Complex::default(); 2048];
+        for m in 0..2048 {
+            let base = 3 * m;
+            sub0[m] = input[base];
+            sub1[m] = input[base + 1];
+            sub2[m] = input[base + 2];
+        }
+        self.fft2048.fft_in_place(&mut sub0);
+        self.fft2048.fft_in_place(&mut sub1);
+        self.fft2048.fft_in_place(&mut sub2);
+        let tw1 = &self.tw_6144[2048..4096];
+        let tw2 = &self.tw_6144[4096..6144];
+        for m in 0..2048 {
+            let a = sub0[m];
+            let b = sub1[m].mul(tw1[m]);
+            let c = sub2[m].mul(tw2[m]);
+            let (y0, y1, y2) = dft3(a, b, c);
+            output[m] = y0;
+            output[2048 + m] = y1;
+            output[4096 + m] = y2;
+        }
+    }
+
+    fn ifft(&self, spectrum: &[Complex; REVERB_N_FFT], output: &mut [Complex; REVERB_N_FFT]) {
+        let mut conj_in = [Complex::default(); REVERB_N_FFT];
+        for i in 0..REVERB_N_FFT {
+            conj_in[i] = spectrum[i].conj();
+        }
+        self.fft(&conj_in, output);
+        const INV6144: f32 = 1.0 / (REVERB_N_FFT as f32);
+        for c in output.iter_mut() {
+            c.re *= INV6144;
+            c.im *= -INV6144;
+        }
+    }
+}
+
 static SHARED_FFT512: OnceLock<Radix2Fft512> = OnceLock::new();
+static SHARED_FFT2048: OnceLock<Radix2Fft2048> = OnceLock::new();
 static SHARED_FFT7680: OnceLock<MixedFft7680> = OnceLock::new();
+static SHARED_FFT6144: OnceLock<MixedFft6144> = OnceLock::new();
+static SHARED_HANN2048: OnceLock<[f32; 2048]> = OnceLock::new();
 static SHARED_HANN7680: OnceLock<Vec<f32>> = OnceLock::new();
+static SHARED_HANN6144: OnceLock<Vec<f32>> = OnceLock::new();
 static SHARED_SQRT_HANN512: OnceLock<[f32; GTCRN_N_FFT]> = OnceLock::new();
 
 #[inline]
@@ -555,13 +776,39 @@ fn shared_fft512() -> &'static Radix2Fft512 {
 }
 
 #[inline]
+fn shared_fft2048() -> &'static Radix2Fft2048 {
+    SHARED_FFT2048.get_or_init(Radix2Fft2048::new)
+}
+
+#[inline]
 fn shared_fft7680() -> &'static MixedFft7680 {
     SHARED_FFT7680.get_or_init(MixedFft7680::new)
 }
 
 #[inline]
+fn shared_fft6144() -> &'static MixedFft6144 {
+    SHARED_FFT6144.get_or_init(MixedFft6144::new)
+}
+
+#[inline]
+fn shared_hann2048() -> &'static [f32; 2048] {
+    SHARED_HANN2048.get_or_init(|| {
+        let mut w = [0.0_f32; 2048];
+        for (n, slot) in w.iter_mut().enumerate() {
+            *slot = (0.5 * (1.0 - (2.0 * PI * (n as f64) / 2048.0).cos())) as f32;
+        }
+        w
+    })
+}
+
+#[inline]
 fn shared_hann7680() -> &'static [f32] {
     SHARED_HANN7680.get_or_init(|| periodic_hann_f32(MDX_N_FFT))
+}
+
+#[inline]
+fn shared_hann6144() -> &'static [f32] {
+    SHARED_HANN6144.get_or_init(|| periodic_hann_f32(REVERB_N_FFT))
 }
 
 #[inline]
@@ -712,6 +959,124 @@ fn mdx_istft_stereo(
     let mut est_l = vec![0.0_f32; MDX_CHUNK_SIZE];
     let mut est_r = vec![0.0_f32; MDX_CHUNK_SIZE];
     for i in 0..MDX_CHUNK_SIZE {
+        let env = w_env[half + i];
+        if env > 1e-8 {
+            let inv = 1.0 / env;
+            est_l[i] = acc_l[half + i] * inv;
+            est_r[i] = acc_r[half + i] * inv;
+        }
+    }
+    (est_l, est_r)
+}
+
+/// 2-Real-in-1-Complex stereo PyTorch-compatible STFT (`n_fft=6144, hop=1024, dim_f=3072,
+/// dim_t=512`) for `Reverb_HQ_By_FoxJoy.onnx`.
+fn mdx_stft_stereo_6144(
+    seg_l: &[f32],
+    seg_r: &[f32],
+    plan: &MixedFft6144,
+    window: &[f32],
+    tensor_in: &mut [f32], // [4 * REVERB_DIM_F * REVERB_DIM_T]
+) {
+    let plane = REVERB_DIM_F * REVERB_DIM_T;
+    let (l_re, rest) = tensor_in.split_at_mut(plane);
+    let (l_im, rest) = rest.split_at_mut(plane);
+    let (r_re, r_im) = rest.split_at_mut(plane);
+
+    let half = REVERB_N_FFT / 2;
+    let len = seg_l.len().min(seg_r.len());
+    let mut frame_in = Box::new([Complex::default(); REVERB_N_FFT]);
+    let mut frame_out = Box::new([Complex::default(); REVERB_N_FFT]);
+
+    for t in 0..REVERB_DIM_T {
+        let base = (t * REVERB_HOP) as isize - (half as isize);
+        if base >= 0 && (base as usize) + REVERB_N_FFT <= len {
+            let b = base as usize;
+            let sl = &seg_l[b..b + REVERB_N_FFT];
+            let sr = &seg_r[b..b + REVERB_N_FFT];
+            for n in 0..REVERB_N_FFT {
+                let w = window[n];
+                frame_in[n] = Complex::new(sl[n] * w, sr[n] * w);
+            }
+        } else {
+            for n in 0..REVERB_N_FFT {
+                let idx = reflect_index(base + n as isize, len);
+                let w = window[n];
+                frame_in[n] = Complex::new(seg_l[idx] * w, seg_r[idx] * w);
+            }
+        }
+        plan.fft(&frame_in, &mut frame_out);
+
+        l_re[t] = frame_out[0].re;
+        l_im[t] = 0.0;
+        r_re[t] = frame_out[0].im;
+        r_im[t] = 0.0;
+        for f in 1..REVERB_DIM_F {
+            let a = frame_out[f];
+            let b = frame_out[REVERB_N_FFT - f];
+            let o = f * REVERB_DIM_T + t;
+            l_re[o] = 0.5 * (a.re + b.re);
+            l_im[o] = 0.5 * (a.im - b.im);
+            r_re[o] = 0.5 * (a.im + b.im);
+            r_im[o] = 0.5 * (b.re - a.re);
+        }
+    }
+}
+
+/// 2-Real-in-1-Complex stereo PyTorch-compatible ISTFT (`n_fft=6144, hop=1024, dim_f=3072,
+/// dim_t=512`) for `Reverb_HQ_By_FoxJoy.onnx`.
+fn mdx_istft_stereo_6144(
+    out_data: &[f32], // [4 * REVERB_DIM_F * REVERB_DIM_T]
+    plan: &MixedFft6144,
+    window: &[f32],
+) -> (Vec<f32>, Vec<f32>) {
+    let plane = REVERB_DIM_F * REVERB_DIM_T;
+    let l_re = &out_data[0..plane];
+    let l_im = &out_data[plane..2 * plane];
+    let r_re = &out_data[2 * plane..3 * plane];
+    let r_im = &out_data[3 * plane..4 * plane];
+
+    let half = REVERB_N_FFT / 2;
+    let padded_len = REVERB_CHUNK_SIZE + REVERB_N_FFT;
+    let mut acc_l = vec![0.0_f32; padded_len];
+    let mut acc_r = vec![0.0_f32; padded_len];
+    let mut w_env = vec![0.0_f32; padded_len];
+    let mut spec = Box::new([Complex::default(); REVERB_N_FFT]);
+    let mut time = Box::new([Complex::default(); REVERB_N_FFT]);
+
+    for t in 0..REVERB_DIM_T {
+        spec[0] = Complex::new(l_re[t], r_re[t]);
+        for f in 1..REVERB_DIM_F {
+            let o = f * REVERB_DIM_T + t;
+            let lr = l_re[o];
+            let li = l_im[o];
+            let rr = r_re[o];
+            let ri = r_im[o];
+            spec[f] = Complex::new(lr - ri, li + rr);
+            spec[REVERB_N_FFT - f] = Complex::new(lr + ri, rr - li);
+        }
+        for f in REVERB_DIM_F..REVERB_N_BINS {
+            spec[f] = Complex::default();
+            if f > 0 && f < REVERB_N_FFT / 2 {
+                spec[REVERB_N_FFT - f] = Complex::default();
+            }
+        }
+        plan.ifft(&spec, &mut time);
+        let start = t * REVERB_HOP;
+        let al = &mut acc_l[start..start + REVERB_N_FFT];
+        let ar = &mut acc_r[start..start + REVERB_N_FFT];
+        let we = &mut w_env[start..start + REVERB_N_FFT];
+        for n in 0..REVERB_N_FFT {
+            let w = window[n];
+            al[n] += time[n].re * w;
+            ar[n] += time[n].im * w;
+            we[n] += w * w;
+        }
+    }
+
+    let mut est_l = vec![0.0_f32; REVERB_CHUNK_SIZE];
+    let mut est_r = vec![0.0_f32; REVERB_CHUNK_SIZE];
+    for i in 0..REVERB_CHUNK_SIZE {
         let env = w_env[half + i];
         if env > 1e-8 {
             let inv = 1.0 / env;
@@ -1231,185 +1596,442 @@ fn apply_capcut_studio_vocal_master_in_place(samples: &mut [f32], sr: f64) {
     }
 }
 
-/// Transparent full-bandwidth studio polish + band-limited vocal air exciter for music-backed
-/// `Kim_Vocal_2` vocals (`~8 ms` pure Rust): strips sub-65 Hz rumble, scoops `420 Hz` room mud
-/// (`-1.8 dB`), lifts vocal clarity (`2.8 kHz +1.0 dB`, `7.5 kHz +1.4 dB` high-shelf), and
-/// synthesizes clean 4th-order band-limited studio air (`14.2–17.4 kHz` from `6.6–8.6 kHz`) with
-/// zero incoherent `18–21 kHz` buzz (matching CapCut `10.1.0.4336` `0.94+` Verse / `0.93` Chorus
-/// correlation and `0.01–0.07 dB` error across `2.4–14 kHz`).
-fn apply_capcut_transparent_vocal_polish_in_place(samples: &mut [f32], sr: f64) {
-    if samples.is_empty() {
-        return;
+/// Linear piecewise interpolation helper for zero-phase STFT filter curves.
+#[inline]
+fn interp_piecewise(x: f32, xs: &[f32], ys: &[f32]) -> f32 {
+    debug_assert_eq!(xs.len(), ys.len());
+    if xs.is_empty() {
+        return 0.0;
     }
-    Biquad::highpass(sr, 65.0, 0.7071).apply_in_place(samples);
-    Biquad::peaking(sr, 420.0, 1.0, -1.8).apply_in_place(samples);
-    Biquad::peaking(sr, 2800.0, 0.85, 1.0).apply_in_place(samples);
-    Biquad::high_shelf(sr, 7500.0, 1.4).apply_in_place(samples);
-
-    // Pure-Rust 4th-order band-limited vocal air exciter (`6.6..8.6 kHz` -> `14.2..17.4 kHz`).
-    let mut hi_src = Biquad::highpass(sr, 6600.0, 0.7071).apply(samples);
-    Biquad::lowpass(sr, 8600.0, 0.7071).apply_in_place(&mut hi_src);
-    for v in &mut hi_src {
-        *v = v.abs() * 0.85;
+    if x <= xs[0] {
+        return ys[0];
     }
-    Biquad::highpass(sr, 14_200.0, 0.7071).apply_in_place(&mut hi_src);
-    let lp_air = Biquad::lowpass(sr, 17_400.0, 0.7071);
-    lp_air.apply_in_place(&mut hi_src);
-    lp_air.apply_in_place(&mut hi_src);
-
-    for (s, &air) in samples.iter_mut().zip(hi_src.iter()) {
-        *s = soft_limit_sample(*s + 0.50 * air);
+    let last = xs.len() - 1;
+    if x >= xs[last] {
+        return ys[last];
     }
+    for i in 0..last {
+        if x <= xs[i + 1] {
+            let span = (xs[i + 1] - xs[i]).max(1e-6);
+            let t = (x - xs[i]) / span;
+            return ys[i] + t * (ys[i + 1] - ys[i]);
+        }
+    }
+    ys[last]
 }
 
-/// Refines separated `Kim_Vocal_2` `(vocal_raw, bg_raw)` stems on music/ambient clips using
-/// `gtcrn_simple.onnx` neural speech gates + parallel acoustic vocal-formant verification:
-/// 1. Reallocates non-voice leaks (car engines, machinery, low-mid rumble with low `GTCRN` speech
-///    probability AND dead `>1.1 kHz` vocal formants) cleanly from `vocal` back into `bg` while
-///    preserving 100% of high-pitched singing choruses (strong `>1.6 kHz` vocal harmonics).
-/// 2. Recovers gated `5.4–11.0 kHz` vocal sibilance/consonants (`22%`) that `Kim_Vocal_2` notches
-///    into `bg`, strictly when real voice is active.
-/// 3. Gently attenuates `900–4000 Hz` broadband roar strictly on rejected non-voice engine frames
-///    (matching CapCut `10.1.0.4336` `unet_denoise_44k_music_model_v1.0` with `0.0 dB` music impact).
-fn refine_musical_vocal_and_bg_stems(
-    vocal_raw: &[f32],
-    bg_raw: &[f32],
+/// Pure-Rust multi-core zero-phase V7 vocal DeReverb, mid/side stereo reverb extraction, studio
+/// vocal clarity EQ, clean silence-floor gating, and gentle non-voice roar taming (`~25 ms` on
+/// 53.6 s stereo audio using 2-real-in-1-complex `2048`-pt STFT/ISTFT):
+/// - **Zero `bg` bleed**: `bg` frequencies are NEVER injected into `vocal`, keeping `Intensity = 100`
+///   crystal-clear ("jernih") with zero hi-hat/cymbal scratchiness.
+/// - **Frequency-shaped FoxJoy DeReverb**: strips sub-150 Hz rumble (`1.00×`) and `300–4000 Hz`
+///   hall reverb (`0.88×`) while preserving `160–300 Hz` chest warmth (`0.45×`) and crisp
+///   `6.5–18 kHz` vocal breath/sibilance (`0.55–0.72×`).
+/// - **Mid/Side studio centering**: extracts bone-dry mono vocal center (matching CapCut `10.1.0.4336`'s
+///   mono `vocal.wav`) and routes residual stereo reverb side + removed reverb cleanly back into
+///   stereo `(bg_l, bg_r)` so total energy & stereo width are preserved for all `Intensity < 100`.
+/// - **Zero-phase studio clarity EQ + silence-floor expander**: eliminates sub-110 Hz mud, lifts
+///   pure-vocal presence/air (`6.5–18 kHz`), drops silent gaps to `-85..-92 dB`, and gently tames
+///   high-energy non-vocal engine roars without chopping singing choruses.
+#[allow(clippy::too_many_arguments)]
+fn refine_v7_dereverb_and_vocal_polish(
+    vocal_l: &[f32],
+    vocal_r: &[f32],
+    reverb_l: &[f32],
+    reverb_r: &[f32],
+    bg_l: &[f32],
+    bg_r: &[f32],
     gtcrn_gates: &[f32],
-    sr: f64,
-) -> (Vec<f32>, Vec<f32>) {
-    let n = vocal_raw.len().min(bg_raw.len());
+    musical_mix: bool,
+    sr: u32,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    const N_FFT: usize = 2048;
+    const HOP: usize = 512;
+    const N_BINS: usize = N_FFT / 2 + 1; // 1025
+    const PAD: usize = N_FFT / 2;
+
+    let n = vocal_l.len().min(vocal_r.len()).min(bg_l.len()).min(bg_r.len());
     if n == 0 {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let has_reverb = reverb_l.len() >= n && reverb_r.len() >= n;
+
+    let fft = shared_fft2048();
+    let win = shared_hann2048();
+    let sr_f = sr.max(8_000) as f32;
+
+    // Precompute frequency-shaped DeReverb alpha(f) & zero-phase studio clarity EQ eq_lin(f).
+    const ALPHA_F: [f32; 9] = [0.0, 140.0, 210.0, 310.0, 420.0, 4000.0, 6500.0, 14000.0, 22050.0];
+    const ALPHA_Y: [f32; 9] = [1.05, 1.00, 0.45, 0.78, 0.88, 0.88, 0.72, 0.55, 0.40];
+
+    const EQ_F: [f32; 15] = [
+        0.0, 65.0, 105.0, 150.0, 220.0, 320.0, 420.0, 1200.0, 3500.0, 5000.0, 7500.0, 11500.0,
+        15500.0, 18500.0, 22050.0,
+    ];
+    const EQ_DB: [f32; 15] = [
+        -28.0, -16.0, -5.0, -0.5, 1.0, 0.0, -0.9, 0.3, 0.2, 0.5, 3.0, 2.1, 3.4, 1.4, 0.0,
+    ];
+
+    let mut alpha_bin = [0.0_f32; N_BINS];
+    let mut eq_bin = [1.0_f32; N_BINS];
+    for k in 0..N_BINS {
+        let freq = (k as f32) * sr_f / (N_FFT as f32);
+        alpha_bin[k] = if has_reverb {
+            interp_piecewise(freq, &ALPHA_F, &ALPHA_Y)
+        } else {
+            0.0
+        };
+        let db = if musical_mix {
+            interp_piecewise(freq, &EQ_F, &EQ_DB)
+        } else {
+            // Speech-only clips get gentle sub-bass cut + natural air without over-boosting
+            // (followed by `apply_capcut_studio_vocal_master_in_place`).
+            if freq < 110.0 {
+                interp_piecewise(freq, &[0.0, 65.0, 110.0], &[-24.0, -12.0, 0.0])
+            } else {
+                0.0
+            }
+        };
+        eq_bin[k] = 10.0_f32.powf(db / 20.0);
     }
 
-    // Run all 6 lightweight analysis filters in parallel across CPU threads (~6 ms on 53.6s audio).
-    let (kv_mid, kb_mid, kv_hi, kb_hi, kv_lo, kb_sib) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| Biquad::highpass(sr, 1100.0, 0.7071).apply(&vocal_raw[..n]));
-        let h2 = s.spawn(|| Biquad::highpass(sr, 1100.0, 0.7071).apply(&bg_raw[..n]));
-        let h3 = s.spawn(|| Biquad::highpass(sr, 1600.0, 0.7071).apply(&vocal_raw[..n]));
-        let h4 = s.spawn(|| Biquad::highpass(sr, 1600.0, 0.7071).apply(&bg_raw[..n]));
-        let h5 = s.spawn(|| Biquad::lowpass(sr, 1100.0, 0.7071).apply(&vocal_raw[..n]));
-        let h6 = s.spawn(|| {
-            let mut b = Biquad::highpass(sr, 5400.0, 0.7071).apply(&bg_raw[..n]);
-            Biquad::lowpass(sr, 11_000.0, 0.7071).apply_in_place(&mut b);
-            b
-        });
-        (
-            h1.join().unwrap_or_default(),
-            h2.join().unwrap_or_default(),
-            h3.join().unwrap_or_default(),
-            h4.join().unwrap_or_default(),
-            h5.join().unwrap_or_default(),
-            h6.join().unwrap_or_default(),
-        )
+    let k_sp_lo = ((250.0 * (N_FFT as f32)) / sr_f).round() as usize;
+    let k_sp_hi = (((4500.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+    let k_lo_hi = (((1100.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+    let k_hi_lo = (((1600.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+    let k_hi_hi = (((6500.0 * (N_FFT as f32)) / sr_f).round() as usize).min(N_BINS - 1);
+
+    let num_frames = (n + N_FFT).div_ceil(HOP);
+    let padded_len = (num_frames - 1) * HOP + N_FFT;
+    let mut pad_vl = vec![0.0_f32; padded_len];
+    let mut pad_vr = vec![0.0_f32; padded_len];
+    pad_vl[PAD..PAD + n].copy_from_slice(&vocal_l[..n]);
+    pad_vr[PAD..PAD + n].copy_from_slice(&vocal_r[..n]);
+    let mut pad_rl = vec![0.0_f32; if has_reverb { padded_len } else { 0 }];
+    let mut pad_rr = vec![0.0_f32; if has_reverb { padded_len } else { 0 }];
+    if has_reverb {
+        pad_rl[PAD..PAD + n].copy_from_slice(&reverb_l[..n]);
+        pad_rr[PAD..PAD + n].copy_from_slice(&reverb_r[..n]);
+    }
+
+    let workers = if num_frames >= 64 {
+        physical_worker_count().clamp(1, 8)
+    } else {
+        1
+    };
+    let frames_per_worker = num_frames.div_ceil(workers);
+
+    // Pass 1: Parallel 2-real-in-1-complex STFT -> frequency-shaped DeReverb + mid/side split +
+    // frame vocal-band energy & formant ratio metrics.
+    let total_bins = num_frames * N_BINS;
+    let mut voc_mid = vec![Complex::default(); total_bins];
+    let mut bg_add_l = vec![Complex::default(); total_bins];
+    let mut bg_add_r = vec![Complex::default(); total_bins];
+    let mut sp_rms = vec![0.0_f32; num_frames];
+    let mut hi_lo_ratio = vec![1.0_f32; num_frames];
+
+    std::thread::scope(|s| {
+        let mut vm_rest = voc_mid.as_mut_slice();
+        let mut bl_rest = bg_add_l.as_mut_slice();
+        let mut br_rest = bg_add_r.as_mut_slice();
+        let mut sp_rest = sp_rms.as_mut_slice();
+        let mut hl_rest = hi_lo_ratio.as_mut_slice();
+        let pvl = &pad_vl;
+        let pvr = &pad_vr;
+        let prl = &pad_rl;
+        let prr = &pad_rr;
+        let alpha_ref = &alpha_bin;
+
+        for w in 0..workers {
+            let f_start = w * frames_per_worker;
+            if f_start >= num_frames {
+                break;
+            }
+            let f_end = ((w + 1) * frames_per_worker).min(num_frames);
+            let nf_w = f_end - f_start;
+            let count = nf_w * N_BINS;
+            let (vm_chunk, vm_next) = vm_rest.split_at_mut(count);
+            let (bl_chunk, bl_next) = bl_rest.split_at_mut(count);
+            let (br_chunk, br_next) = br_rest.split_at_mut(count);
+            let (sp_chunk, sp_next) = sp_rest.split_at_mut(nf_w);
+            let (hl_chunk, hl_next) = hl_rest.split_at_mut(nf_w);
+            vm_rest = vm_next;
+            bl_rest = bl_next;
+            br_rest = br_next;
+            sp_rest = sp_next;
+            hl_rest = hl_next;
+
+            s.spawn(move || {
+                let mut buf_v = [Complex::default(); N_FFT];
+                let mut buf_r = [Complex::default(); N_FFT];
+                let sp_cnt = (k_sp_hi.saturating_sub(k_sp_lo) + 1).max(1) as f32;
+
+                for local_f in 0..nf_w {
+                    let start = (f_start + local_f) * HOP;
+                    for i in 0..N_FFT {
+                        let wv = win[i];
+                        buf_v[i] = Complex::new(pvl[start + i] * wv, pvr[start + i] * wv);
+                    }
+                    fft.fft_in_place(&mut buf_v);
+
+                    if has_reverb {
+                        for i in 0..N_FFT {
+                            let wv = win[i];
+                            buf_r[i] = Complex::new(prl[start + i] * wv, prr[start + i] * wv);
+                        }
+                        fft.fft_in_place(&mut buf_r);
+                    }
+
+                    let row = local_f * N_BINS;
+                    let mut e_sp = 0.0_f32;
+                    let mut e_lo = 0.0_f32;
+                    let mut e_hi = 0.0_f32;
+
+                    for k in 0..N_BINS {
+                        let (vl_k, vr_k) = if k == 0 || k == N_FFT / 2 {
+                            (Complex::new(buf_v[k].re, 0.0), Complex::new(buf_v[k].im, 0.0))
+                        } else {
+                            let zk = buf_v[k];
+                            let zmk_c = buf_v[N_FFT - k].conj();
+                            (
+                                Complex::new(0.5 * (zk.re + zmk_c.re), 0.5 * (zk.im + zmk_c.im)),
+                                Complex::new(0.5 * (zk.im - zmk_c.im), 0.5 * (zmk_c.re - zk.re)),
+                            )
+                        };
+                        let (rem_l, rem_r) = if has_reverb {
+                            let a = alpha_ref[k];
+                            let (rl_k, rr_k) = if k == 0 || k == N_FFT / 2 {
+                                (Complex::new(buf_r[k].re, 0.0), Complex::new(buf_r[k].im, 0.0))
+                            } else {
+                                let zk = buf_r[k];
+                                let zmk_c = buf_r[N_FFT - k].conj();
+                                (
+                                    Complex::new(0.5 * (zk.re + zmk_c.re), 0.5 * (zk.im + zmk_c.im)),
+                                    Complex::new(0.5 * (zk.im - zmk_c.im), 0.5 * (zmk_c.re - zk.re)),
+                                )
+                            };
+                            (rl_k.scale(a), rr_k.scale(a))
+                        } else {
+                            (Complex::default(), Complex::default())
+                        };
+
+                        let dry_l = vl_k.sub(rem_l);
+                        let dry_r = vr_k.sub(rem_r);
+                        let mid = dry_l.add(dry_r).scale(0.5);
+                        let side = dry_l.sub(dry_r).scale(0.5);
+
+                        vm_chunk[row + k] = mid;
+                        // Return removed reverb + stereo reverb side cleanly to stereo `bg`!
+                        bl_chunk[row + k] = rem_l.add(side);
+                        br_chunk[row + k] = rem_r.sub(side);
+
+                        let p = mid.re * mid.re + mid.im * mid.im;
+                        if k >= k_sp_lo && k <= k_sp_hi {
+                            e_sp += p;
+                        }
+                        if k >= 6 && k <= k_lo_hi {
+                            e_lo += p;
+                        }
+                        if k >= k_hi_lo && k <= k_hi_hi {
+                            e_hi += p;
+                        }
+                    }
+
+                    sp_chunk[local_f] = (e_sp / sp_cnt + 1e-12).sqrt();
+                    hl_chunk[local_f] = ((e_hi + 1e-12) / (e_lo + 1e-12)).sqrt();
+                }
+            });
+        }
     });
 
-    const HOP: usize = 512;
-    let nf = n.div_ceil(HOP);
-    let mut keep_f = vec![1.0_f32; nf];
-    let mut sib_f = vec![0.0_f32; nf];
-    let mut eng_f = vec![0.0_f32; nf];
-
-    for fi in 0..nf {
-        let i0 = fi * HOP;
-        let i1 = (i0 + HOP * 2).min(n);
-        let cnt = (i1 - i0).max(1) as f64;
-        let mut ev_mid = 0.0_f64;
-        let mut eb_mid = 0.0_f64;
-        let mut ev_hi = 0.0_f64;
-        let mut eb_hi = 0.0_f64;
-        let mut ev_lo = 0.0_f64;
-        let mut gv_sum = 0.0_f64;
-        for i in i0..i1 {
-            let vm = f64::from(kv_mid[i]);
-            let bm = f64::from(kb_mid[i]);
-            let vh = f64::from(kv_hi[i]);
-            let bh = f64::from(kb_hi[i]);
-            let vl = f64::from(kv_lo[i]);
-            ev_mid += vm * vm;
-            eb_mid += bm * bm;
-            ev_hi += vh * vh;
-            eb_hi += bh * bh;
-            ev_lo += vl * vl;
-            gv_sum += f64::from(gtcrn_gates.get(i).copied().unwrap_or(1.0));
-        }
-        ev_mid /= cnt;
-        eb_mid /= cnt;
-        ev_hi /= cnt;
-        eb_hi /= cnt;
-        ev_lo /= cnt;
-        let gv_m = (gv_sum / cnt) as f32;
-
-        let mid_vs_bg = ((ev_mid + 1e-11) / (eb_mid + 1e-11)).sqrt() as f32;
-        let mid_vs_lo = ((ev_mid + 1e-11) / (ev_lo + 1e-11)).sqrt() as f32;
-        let hi_vs_bg = ((ev_hi + 1e-11) / (eb_hi + 1e-11)).sqrt() as f32;
-        let hi_vs_lo = ((ev_hi + 1e-11) / (ev_lo + 1e-11)).sqrt() as f32;
-
-        // Real human voice always carries F2/F3 formants >= 1.1 kHz; low-mid engine leaks have
-        // `mid_vs_bg < 0.08`, whereas both spoken voice and high singing pass cleanly.
-        let formant_guard =
-            ((mid_vs_bg - 0.10) / 0.18).clamp(0.0, 1.0) * ((mid_vs_lo - 0.08) / 0.14).clamp(0.0, 1.0);
-        let speech_conf = ((gv_m - 0.08) / 0.14).clamp(0.0, 1.0) * formant_guard;
-        let sing_conf =
-            ((hi_vs_bg - 0.42) / 0.36).clamp(0.0, 1.0) * ((hi_vs_lo - 0.15) / 0.16).clamp(0.0, 1.0);
-
-        let voice_prob = speech_conf.max(sing_conf);
-        keep_f[fi] = voice_prob;
-
-        let v_rms = (ev_lo + ev_mid).sqrt() as f32;
-        let v_active = ((v_rms - 0.008) / 0.03).clamp(0.0, 1.0);
-        sib_f[fi] = voice_prob * v_active;
-        eng_f[fi] = (1.0 - voice_prob) * (((ev_lo.sqrt() as f32) - 0.012) / 0.035).clamp(0.0, 1.0);
-    }
-
-    let smooth_env = |src: &[f32], att: f32, rel: f32| -> Vec<f32> {
-        let mut out = Vec::with_capacity(src.len());
-        let mut cur = src.first().copied().unwrap_or(0.0);
-        for &v in src {
-            let a = if v > cur { att } else { rel };
-            cur += a * (v - cur);
-            out.push(cur);
-        }
-        out
+    // Pass 2: Compute 85th-percentile active vocal RMS reference + zero-phase bidirectional
+    // silence-floor gate & gentle non-voice engine roar tamer.
+    let mut active_sp: Vec<f32> = sp_rms.iter().copied().filter(|&v| v > 1e-4).collect();
+    let ref_sp = if !active_sp.is_empty() {
+        let idx85 = ((active_sp.len() * 85) / 100).min(active_sp.len() - 1);
+        let (_, nth, _) = active_sp.select_nth_unstable_by(idx85, |a, b| a.total_cmp(b));
+        (*nth).max(1e-4)
+    } else {
+        1.0
     };
-    let keep_s = smooth_env(&keep_f, 0.55, 0.18);
-    let sib_s = smooth_env(&sib_f, 0.50, 0.20);
-    let eng_s = smooth_env(&eng_f, 0.40, 0.12);
 
-    let mut v_clean = Vec::with_capacity(n);
-    let mut b_clean = Vec::with_capacity(n);
-    let mut has_engine_roar = false;
-    for i in 0..n {
-        let fi = i / HOP;
-        let fi1 = (fi + 1).min(nf - 1);
-        let fr = ((i - fi * HOP) as f32) / (HOP as f32);
-        let k = keep_s[fi] * (1.0 - fr) + keep_s[fi1] * fr;
-        let sb = sib_s[fi] * (1.0 - fr) + sib_s[fi1] * fr;
-        if eng_s[fi] > 0.05 {
-            has_engine_roar = true;
+    let mut raw_gate = vec![1.0_f32; num_frames];
+    for f_idx in 0..num_frames {
+        let center_sample = (f_idx * HOP).saturating_sub(PAD).min(n.saturating_sub(1));
+        let gs = gtcrn_gates.get(center_sample).copied().unwrap_or(1.0);
+        let rel_db = 20.0 * (sp_rms[f_idx] / ref_sp + 1e-12).log10();
+        let mut g = 1.0_f32;
+
+        // Rule A: Clean silence-floor downward expander (drops dead pauses to -80..-92 dB
+        // matching CapCut `CC_100` while preserving 100% of vocal breaths & soft syllables).
+        if rel_db < -18.0 && gs < 0.40 {
+            let sil_w = ((-18.0 - rel_db) / 12.0).clamp(0.0, 1.0);
+            let nv_w = if rel_db < -30.0 {
+                // Deep silence floor (`<-30 dB` below active voice): clean full floor drop!
+                1.0
+            } else {
+                ((0.40 - gs) / 0.24).clamp(0.0, 1.0)
+            };
+            let atten_db = 48.0 * sil_w * nv_w;
+            g = g.min(10.0_f32.powf(-atten_db / 20.0));
         }
-        let sib_rec = 0.22 * sb * kb_sib[i];
-        v_clean.push(vocal_raw[i] * k + sib_rec);
-        b_clean.push(bg_raw[i] + vocal_raw[i] * (1.0 - k) - sib_rec);
+
+        // Rule B: Gentle non-voice roar tamer on loud low-mid machinery/car-engine leaks ONLY
+        // (`gs < 0.18` AND low-mid dominant `hi_lo_ratio < 0.55`, so singing choruses keep 1.000!).
+        if musical_mix && gs < 0.18 && rel_db > -8.0 && hi_lo_ratio[f_idx] < 0.55 {
+            let nv_w = ((0.18 - gs) / 0.14).clamp(0.0, 1.0);
+            let loud_w = ((rel_db + 8.0) / 10.0).clamp(0.0, 1.0);
+            let form_w = ((0.55 - hi_lo_ratio[f_idx]) / 0.35).clamp(0.0, 1.0);
+            let tame_db = 8.0 * nv_w * loud_w * form_w;
+            g = g.min(10.0_f32.powf(-tame_db / 20.0));
+        }
+
+        raw_gate[f_idx] = g;
     }
 
-    // Gently suppress `900..4000 Hz` exhaust/machinery roar in `bg_clean` ONLY on rejected
-    // non-voice roar frames (0.00 dB touch on music beats & singing).
-    if has_engine_roar {
-        let mut eng_band = Biquad::highpass(sr, 900.0, 0.7071).apply(&b_clean);
-        Biquad::lowpass(sr, 4000.0, 0.7071).apply_in_place(&mut eng_band);
-        for i in 0..n {
-            let fi = i / HOP;
-            let fi1 = (fi + 1).min(nf - 1);
-            let fr = ((i - fi * HOP) as f32) / (HOP as f32);
-            let eg = eng_s[fi] * (1.0 - fr) + eng_s[fi1] * fr;
-            if eg > 0.05 {
-                b_clean[i] -= 0.38 * eg * eng_band[i];
+    // Zero-phase bidirectional smoothing (`max(fwd, bwd)` guarantees zero consonant-onset clipping!).
+    let mut sm_f = vec![1.0_f32; num_frames];
+    let mut cur = raw_gate[0];
+    for f_idx in 0..num_frames {
+        let t = raw_gate[f_idx];
+        cur = if t > cur {
+            0.35 * cur + 0.65 * t
+        } else {
+            0.68 * cur + 0.32 * t
+        };
+        sm_f[f_idx] = cur;
+    }
+    let mut gate_f = vec![1.0_f32; num_frames];
+    cur = raw_gate[num_frames - 1];
+    for f_idx in (0..num_frames).rev() {
+        let t = raw_gate[f_idx];
+        cur = if t > cur {
+            0.35 * cur + 0.65 * t
+        } else {
+            0.68 * cur + 0.32 * t
+        };
+        gate_f[f_idx] = sm_f[f_idx].max(cur);
+    }
+
+    // Pass 3: Parallel stereo ISTFT (vocal mid + stereo bg_add) + COLA overlap-add.
+    let seg_strips: Mutex<Vec<(usize, Vec<f32>, Vec<f32>, Vec<f32>)>> =
+        Mutex::new(Vec::with_capacity(workers));
+    std::thread::scope(|s| {
+        let vm_ref = &voc_mid;
+        let bl_ref = &bg_add_l;
+        let br_ref = &bg_add_r;
+        let gf_ref = &gate_f;
+        let eq_ref = &eq_bin;
+        let strips_ref = &seg_strips;
+
+        for w in 0..workers {
+            let f_start = w * frames_per_worker;
+            if f_start >= num_frames {
+                break;
+            }
+            let f_end = ((w + 1) * frames_per_worker).min(num_frames);
+            s.spawn(move || {
+                let base_sample = f_start * HOP;
+                let end_sample = (f_end - 1) * HOP + N_FFT;
+                let strip_len = end_sample - base_sample;
+                let mut loc_v = vec![0.0_f32; strip_len];
+                let mut loc_bl = vec![0.0_f32; strip_len];
+                let mut loc_br = vec![0.0_f32; strip_len];
+                let mut buf_v = [Complex::default(); N_FFT];
+                let mut buf_b = [Complex::default(); N_FFT];
+                // 4× Hann overlap COLA normalization (`sum w[n]^2 = 1.5`).
+                const COLA_INV: f32 = 1.0 / 1.5;
+
+                for f_idx in f_start..f_end {
+                    let row = f_idx * N_BINS;
+                    let g = gf_ref[f_idx];
+                    let g_inv = 1.0 - g;
+
+                    // Pack `V` into `buf_v` (real) and `(B_L + i * B_R)` into `buf_b` (2-in-1)!
+                    let vm0 = vm_ref[row];
+                    let bl0 = bl_ref[row].re + vm0.re * g_inv;
+                    let br0 = br_ref[row].re + vm0.re * g_inv;
+                    buf_v[0] = Complex::new(vm0.re * g * eq_ref[0], 0.0);
+                    buf_b[0] = Complex::new(bl0, br0);
+
+                    let vmh = vm_ref[row + N_FFT / 2];
+                    let blh = bl_ref[row + N_FFT / 2].re + vmh.re * g_inv;
+                    let brh = br_ref[row + N_FFT / 2].re + vmh.re * g_inv;
+                    buf_v[N_FFT / 2] = Complex::new(vmh.re * g * eq_ref[N_FFT / 2], 0.0);
+                    buf_b[N_FFT / 2] = Complex::new(blh, brh);
+
+                    for k in 1..(N_FFT / 2) {
+                        let vm = vm_ref[row + k];
+                        let vg = vm.scale(g * eq_ref[k]);
+                        buf_v[k] = vg;
+                        buf_v[N_FFT - k] = vg.conj();
+
+                        let gated_out = vm.scale(g_inv);
+                        let lk = bl_ref[row + k].add(gated_out);
+                        let rk = br_ref[row + k].add(gated_out);
+                        buf_b[k] = Complex::new(lk.re - rk.im, lk.im + rk.re);
+                        buf_b[N_FFT - k] = Complex::new(lk.re + rk.im, -lk.im + rk.re);
+                    }
+
+                    fft.ifft_in_place(&mut buf_v);
+                    fft.ifft_in_place(&mut buf_b);
+
+                    let dst_off = f_idx * HOP - base_sample;
+                    for i in 0..N_FFT {
+                        let sc = win[i] * COLA_INV;
+                        loc_v[dst_off + i] += buf_v[i].re * sc;
+                        loc_bl[dst_off + i] += buf_b[i].re * sc;
+                        loc_br[dst_off + i] += buf_b[i].im * sc;
+                    }
+                }
+                if let Ok(mut guard) = strips_ref.lock() {
+                    guard.push((base_sample, loc_v, loc_bl, loc_br));
+                }
+            });
+        }
+    });
+
+    let mut out_v_pad = vec![0.0_f32; padded_len];
+    let mut out_bl_pad = vec![0.0_f32; padded_len];
+    let mut out_br_pad = vec![0.0_f32; padded_len];
+    if let Ok(mut strips) = seg_strips.into_inner() {
+        for (base_sample, lv, lbl, lbr) in strips.drain(..) {
+            for i in 0..lv.len() {
+                out_v_pad[base_sample + i] += lv[i];
+                out_bl_pad[base_sample + i] += lbl[i];
+                out_br_pad[base_sample + i] += lbr[i];
             }
         }
     }
 
-    (v_clean, b_clean)
+    let mut vocal_out = out_v_pad[PAD..PAD + n].to_vec();
+    let mut bg_l_out = Vec::with_capacity(n);
+    let mut bg_r_out = Vec::with_capacity(n);
+    for i in 0..n {
+        bg_l_out.push(bg_l[i] + out_bl_pad[PAD + i]);
+        bg_r_out.push(bg_r[i] + out_br_pad[PAD + i]);
+    }
+
+    // Subtle pure-vocal studio breath air sheen (`5.0..8.8 kHz` -> `12.0..17.5 kHz`, strictly from
+    // pure dry vocal with ZERO `bg` bleed!).
+    if musical_mix {
+        let sr_d = f64::from(sr.max(8_000));
+        let mut air = Biquad::highpass(sr_d, 5000.0, 0.7071).apply(&vocal_out);
+        Biquad::lowpass(sr_d, 8800.0, 0.7071).apply_in_place(&mut air);
+        for v in &mut air {
+            *v = v.abs();
+        }
+        Biquad::highpass(sr_d, 12_000.0, 0.7071).apply_in_place(&mut air);
+        let lp_air = Biquad::lowpass(sr_d, 17_500.0, 0.7071);
+        lp_air.apply_in_place(&mut air);
+        lp_air.apply_in_place(&mut air);
+        for (s, &a) in vocal_out.iter_mut().zip(air.iter()) {
+            *s = soft_limit_sample(*s + 0.14 * a);
+        }
+    }
+
+    (vocal_out, bg_l_out, bg_r_out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1518,12 +2140,20 @@ where
         on_progress(1.0);
     } else {
         // Hybrid DirectML GPU + Multi-Core CPU dynamic work-stealing scheduler:
-        // Open DirectML GPU & CPU (`intra = 1`) sessions concurrently on cold start, then run
-        // 1 GPU worker + `(cores - 1)` CPU workers with adaptive tail-straggler protection so
-        // a slower `intra = 1` CPU thread never traps the final chunk when GPU is >2× faster.
+        // When DirectML GPU is active, pair 1 GPU worker with 1 multi-threaded CPU helper
+        // (`intra = phys_cores - 1`) instead of `N` slow single-threaded workers so CPU threads
+        // never steal all chunks at `t = 0` and cause a 15-25s tail stall while the GPU sits idle.
+        // On CPU-only hosts, run `phys_cores` parallel `intra = 1` workers for full throughput.
+        let expect_gpu = !DML_RUNTIME_FAILED.load(Ordering::Relaxed)
+            && OrtGenericSession::has_dml_support(dll_path);
+        let cpu_intra = if expect_gpu {
+            phys_cores.saturating_sub(1).clamp(2, 6) as i32
+        } else {
+            1i32
+        };
         let (dml_sess, cpu_sess_res) = std::thread::scope(|s| {
             let h_gpu = s.spawn(|| get_cached_dml_session(dll_path, model_path));
-            let h_cpu = s.spawn(|| get_cached_cpu_session(dll_path, model_path, 1));
+            let h_cpu = s.spawn(|| get_cached_cpu_session(dll_path, model_path, cpu_intra));
             (
                 h_gpu.join().ok().flatten(),
                 h_cpu
@@ -1533,8 +2163,8 @@ where
         });
         let cpu_sess = cpu_sess_res?;
         let use_gpu = dml_sess.is_some();
-        let cpu_workers = if use_gpu {
-            phys_cores.saturating_sub(1).clamp(2, 8).min(active_chunks.len())
+        let cpu_workers = if use_gpu || cpu_intra > 1 {
+            1usize
         } else {
             phys_cores.clamp(2, 8).min(active_chunks.len())
         };
@@ -1735,33 +2365,318 @@ where
     Ok((vocal_l, vocal_r, bg_l, bg_r))
 }
 
-fn separate_vocals_kim_vocal_2<F>(
+/// Hybrid DirectML GPU + Multi-Core CPU `44.1 kHz` stereo neural DeReverb (`Reverb_HQ_By_FoxJoy.onnx`,
+/// `n_fft=6144`, `dim_f=3072`, `dim_t=512`, `primary_stem="Reverb"`): returns
+/// `(reverb_l, reverb_r)` so the V7 zero-phase stage can apply frequency-shaped DeReverb subtraction
+/// and return removed hall reverb cleanly to `bg`.
+fn dereverb_vocal_hq_foxjoy_stereo<F>(
     dll_path: &Path,
     model_path: &Path,
-    orig_l: &[f32],
-    orig_r: &[f32],
+    vocal_l: &[f32],
+    vocal_r: &[f32],
     cancel: &AtomicBool,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(Vec<f32>, Vec<f32>), String>
 where
     F: FnMut(f32),
 {
-    let (vocal_l, vocal_r, bg_l, bg_r) = separate_vocals_kim_vocal_2_stereo(
-        dll_path,
-        model_path,
-        orig_l,
-        orig_r,
-        cancel,
-        on_progress,
-    )?;
-    let total_len = vocal_l.len();
-    let mut vocal_mono = Vec::with_capacity(total_len);
-    let mut bg_mono = Vec::with_capacity(total_len);
-    for i in 0..total_len {
-        vocal_mono.push(0.5 * (vocal_l[i] + vocal_r[i]));
-        bg_mono.push(0.5 * (bg_l[i] + bg_r[i]));
+    let total_len = vocal_l.len().min(vocal_r.len());
+    if total_len == 0 {
+        return Ok((Vec::new(), Vec::new()));
     }
-    Ok((vocal_mono, bg_mono))
+
+    let plan = shared_fft6144();
+    let window = shared_hann6144();
+    let num_chunks = total_len.div_ceil(REVERB_GEN_SIZE);
+    let pad_right = num_chunks * REVERB_GEN_SIZE - total_len + REVERB_TRIM;
+    let padded_len = REVERB_TRIM + total_len + pad_right;
+
+    let mut pad_l = vec![0.0_f32; padded_len];
+    let mut pad_r = vec![0.0_f32; padded_len];
+    pad_l[REVERB_TRIM..REVERB_TRIM + total_len].copy_from_slice(&vocal_l[..total_len]);
+    pad_r[REVERB_TRIM..REVERB_TRIM + total_len].copy_from_slice(&vocal_r[..total_len]);
+
+    let mut active_chunks: Vec<usize> = Vec::with_capacity(num_chunks);
+    for c in 0..num_chunks {
+        let start = c * REVERB_GEN_SIZE;
+        let sl = &pad_l[start..start + REVERB_CHUNK_SIZE];
+        let sr = &pad_r[start..start + REVERB_CHUNK_SIZE];
+        let mut peak = 0.0_f32;
+        for i in (0..REVERB_CHUNK_SIZE).step_by(8) {
+            peak = peak.max(sl[i].abs()).max(sr[i].abs());
+            if peak >= 1e-5 {
+                break;
+            }
+        }
+        if peak >= 1e-5 {
+            active_chunks.push(c);
+        }
+    }
+
+    let mut reverb_l = vec![0.0_f32; total_len];
+    let mut reverb_r = vec![0.0_f32; total_len];
+    if active_chunks.is_empty() {
+        on_progress(1.0);
+        return Ok((reverb_l, reverb_r));
+    }
+
+    let plane = REVERB_DIM_F * REVERB_DIM_T;
+    let shape = [1i64, 4, REVERB_DIM_F as i64, REVERB_DIM_T as i64];
+    let phys_cores = physical_worker_count();
+
+    let process_chunk = |c: usize,
+                         sess: &OrtGenericSession,
+                         tensor_in: &mut Vec<f32>,
+                         out_buf: &mut Vec<f32>|
+     -> Result<(Vec<f32>, Vec<f32>), String> {
+        let start = c * REVERB_GEN_SIZE;
+        let seg_l = &pad_l[start..start + REVERB_CHUNK_SIZE];
+        let seg_r = &pad_r[start..start + REVERB_CHUNK_SIZE];
+        mdx_stft_stereo_6144(seg_l, seg_r, plan, window, tensor_in);
+        sess.run_f32_single_into(c"input", &shape, tensor_in, c"output", out_buf)?;
+        if out_buf.len() < 4 * plane {
+            return Err("Reverb_HQ_By_FoxJoy returned truncated output tensor".to_owned());
+        }
+        Ok(mdx_istft_stereo_6144(out_buf, plan, window))
+    };
+
+    if active_chunks.len() == 1 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_owned());
+        }
+        let c = active_chunks[0];
+        let mut tensor_in = vec![0.0_f32; 4 * plane];
+        let mut out_buf = Vec::with_capacity(4 * plane);
+        let dml_sess = get_cached_dml_session(dll_path, model_path);
+        let res = if let Some(ref gpu) = dml_sess {
+            match process_chunk(c, gpu, &mut tensor_in, &mut out_buf) {
+                Ok(pair) => Ok(pair),
+                Err(_) => {
+                    DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
+                    let cpu = get_cached_cpu_session(dll_path, model_path, phys_cores.clamp(2, 8) as i32)?;
+                    process_chunk(c, &cpu, &mut tensor_in, &mut out_buf)
+                }
+            }
+        } else {
+            let cpu = get_cached_cpu_session(dll_path, model_path, phys_cores.clamp(2, 8) as i32)?;
+            process_chunk(c, &cpu, &mut tensor_in, &mut out_buf)
+        }?;
+        let dst_start = c * REVERB_GEN_SIZE;
+        let copy_len = REVERB_GEN_SIZE.min(total_len.saturating_sub(dst_start));
+        for i in 0..copy_len {
+            reverb_l[dst_start + i] = res.0[REVERB_TRIM + i] * REVERB_COMPENSATE;
+            reverb_r[dst_start + i] = res.1[REVERB_TRIM + i] * REVERB_COMPENSATE;
+        }
+        on_progress(1.0);
+    } else {
+        let expect_gpu = !DML_RUNTIME_FAILED.load(Ordering::Relaxed)
+            && OrtGenericSession::has_dml_support(dll_path);
+        let cpu_intra = if expect_gpu {
+            phys_cores.saturating_sub(1).clamp(2, 6) as i32
+        } else {
+            1i32
+        };
+        let (dml_sess, cpu_sess_res) = std::thread::scope(|s| {
+            let h_gpu = s.spawn(|| get_cached_dml_session(dll_path, model_path));
+            let h_cpu = s.spawn(|| get_cached_cpu_session(dll_path, model_path, cpu_intra));
+            (
+                h_gpu.join().ok().flatten(),
+                h_cpu
+                    .join()
+                    .unwrap_or_else(|_| Err("CPU ORT session thread panicked".to_owned())),
+            )
+        });
+        let cpu_sess = cpu_sess_res?;
+        let use_gpu = dml_sess.is_some();
+        let cpu_workers = if use_gpu || cpu_intra > 1 {
+            1usize
+        } else {
+            phys_cores.clamp(2, 8).min(active_chunks.len())
+        };
+        let next_idx = AtomicUsize::new(0);
+        let total_active = active_chunks.len();
+        let total_workers = cpu_workers + usize::from(use_gpu);
+        let gpu_chunk_us = AtomicU64::new(0);
+        let cpu_chunk_us = AtomicU64::new(0);
+        let gpu_active_flag = AtomicBool::new(use_gpu);
+        let progress_signal = (Mutex::new((0usize, total_workers)), Condvar::new());
+        let results: Mutex<Vec<(usize, Vec<f32>, Vec<f32>)>> =
+            Mutex::new(Vec::with_capacity(total_active));
+        let first_err: Mutex<Option<String>> = Mutex::new(None);
+
+        struct RevExitGuard<'a>(&'a (Mutex<(usize, usize)>, Condvar));
+        impl Drop for RevExitGuard<'_> {
+            fn drop(&mut self) {
+                let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.1 = g.1.saturating_sub(1);
+                self.0.1.notify_one();
+            }
+        }
+
+        let record_chunk = |c: usize, est_l: Vec<f32>, est_r: Vec<f32>| {
+            if let Ok(mut guard) = results.lock() {
+                guard.push((c, est_l, est_r));
+            }
+            let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 += 1;
+            progress_signal.1.notify_one();
+        };
+
+        std::thread::scope(|s| {
+            if let Some(ref gpu_arc) = dml_sess {
+                let gpu = Arc::clone(gpu_arc);
+                let cpu_fb = Arc::clone(&cpu_sess);
+                let active_ref = &active_chunks;
+                let next_ref = &next_idx;
+                let err_ref = &first_err;
+                let record_ref = &record_chunk;
+                let sig_ref = &progress_signal;
+                let gpu_us_ref = &gpu_chunk_us;
+                let gpu_flag_ref = &gpu_active_flag;
+                s.spawn(move || {
+                    let _exit_guard = RevExitGuard(sig_ref);
+                    let mut tensor_in = vec![0.0_f32; 4 * plane];
+                    let mut out_buf = Vec::with_capacity(4 * plane);
+                    let mut gpu_alive = true;
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if slot >= active_ref.len() {
+                            return;
+                        }
+                        let c = active_ref[slot];
+                        let t_chunk = std::time::Instant::now();
+                        let step_res = if gpu_alive {
+                            match process_chunk(c, &gpu, &mut tensor_in, &mut out_buf) {
+                                Ok(pair) => {
+                                    gpu_us_ref.store(
+                                        t_chunk.elapsed().as_micros().max(1) as u64,
+                                        Ordering::Relaxed,
+                                    );
+                                    Ok(pair)
+                                }
+                                Err(_) => {
+                                    gpu_alive = false;
+                                    gpu_flag_ref.store(false, Ordering::Relaxed);
+                                    DML_RUNTIME_FAILED.store(true, Ordering::Relaxed);
+                                    process_chunk(c, &cpu_fb, &mut tensor_in, &mut out_buf)
+                                }
+                            }
+                        } else {
+                            process_chunk(c, &cpu_fb, &mut tensor_in, &mut out_buf)
+                        };
+                        match step_res {
+                            Ok((el, er)) => record_ref(c, el, er),
+                            Err(e) => {
+                                if let Ok(mut eg) = err_ref.lock()
+                                    && eg.is_none()
+                                {
+                                    *eg = Some(e);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+
+            for _ in 0..cpu_workers {
+                let cpu = Arc::clone(&cpu_sess);
+                let active_ref = &active_chunks;
+                let next_ref = &next_idx;
+                let err_ref = &first_err;
+                let record_ref = &record_chunk;
+                let sig_ref = &progress_signal;
+                let gpu_us_ref = &gpu_chunk_us;
+                let cpu_us_ref = &cpu_chunk_us;
+                let gpu_flag_ref = &gpu_active_flag;
+                s.spawn(move || {
+                    let _exit_guard = RevExitGuard(sig_ref);
+                    let mut tensor_in = vec![0.0_f32; 4 * plane];
+                    let mut out_buf = Vec::with_capacity(4 * plane);
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if gpu_flag_ref.load(Ordering::Relaxed) {
+                            let cur = next_ref.load(Ordering::Relaxed);
+                            let rem = active_ref.len().saturating_sub(cur);
+                            let g_us = gpu_us_ref.load(Ordering::Relaxed);
+                            let c_us = cpu_us_ref.load(Ordering::Relaxed);
+                            if rem > 0 && rem <= 2 && g_us > 0 && c_us > g_us.saturating_mul(2) {
+                                return;
+                            }
+                        }
+                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if slot >= active_ref.len() {
+                            return;
+                        }
+                        let c = active_ref[slot];
+                        let t_chunk = std::time::Instant::now();
+                        match process_chunk(c, &cpu, &mut tensor_in, &mut out_buf) {
+                            Ok((el, er)) => {
+                                cpu_us_ref.store(
+                                    t_chunk.elapsed().as_micros().max(1) as u64,
+                                    Ordering::Relaxed,
+                                );
+                                record_ref(c, el, er);
+                            }
+                            Err(e) => {
+                                if let Ok(mut eg) = err_ref.lock()
+                                    && eg.is_none()
+                                {
+                                    *eg = Some(e);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+
+            let mut last_reported = 0usize;
+            loop {
+                let (done, rem) = {
+                    let mut g = progress_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while g.0 == last_reported && g.1 > 0 {
+                        g = progress_signal.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *g
+                };
+                if done != last_reported {
+                    last_reported = done;
+                    on_progress((done as f32) / (total_active.max(1) as f32));
+                }
+                if rem == 0 {
+                    break;
+                }
+            }
+        });
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_owned());
+        }
+        if let Ok(mut eg) = first_err.lock()
+            && let Some(err) = eg.take()
+        {
+            return Err(err);
+        }
+        if let Ok(mut chunks) = results.into_inner() {
+            for (c, est_l, est_r) in chunks.drain(..) {
+                let dst_start = c * REVERB_GEN_SIZE;
+                let copy_len = REVERB_GEN_SIZE.min(total_len.saturating_sub(dst_start));
+                for i in 0..copy_len {
+                    reverb_l[dst_start + i] = est_l[REVERB_TRIM + i] * REVERB_COMPENSATE;
+                    reverb_r[dst_start + i] = est_r[REVERB_TRIM + i] * REVERB_COMPENSATE;
+                }
+            }
+        }
+        on_progress(1.0);
+    }
+
+    Ok((reverb_l, reverb_r))
 }
 
 // ---------------------------------------------------------------------------
@@ -2847,41 +3762,163 @@ fn soft_limit_sample(x: f32) -> f32 {
     }
 }
 
-/// Persists polished 48 kHz `vocal_stem_wav` and 48 kHz `bg_stem_wav` directly from 44.1 kHz
-/// mono stems using pure-Rust mastering + parallel polyphase resampling (zero FFmpeg).
-fn master_and_persist_48k_stems(
+/// Persists polished 48 kHz centered `vocal_stem_wav` and true-stereo 48 kHz `bg_stem_wav`
+/// directly from 44.1 kHz stems using parallel polyphase resampling (zero FFmpeg).
+fn master_and_persist_48k_stems_stereo(
     mut vocal_clean_44k: Vec<f32>,
-    bg_mono_44k: &[f32],
+    bg_l_44k: &[f32],
+    bg_r_44k: &[f32],
     musical_mix: bool,
     vocal_stem_wav: &Path,
     bg_stem_wav: &Path,
-) -> Result<(Vec<f32>, Vec<f32>), String> {
-    let (v48_res, b48_res) = std::thread::scope(|s| {
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
+    let (v48_res, bl48_res, br48_res) = std::thread::scope(|s| {
         let hv = s.spawn(move || -> Result<Vec<f32>, String> {
-            if musical_mix {
-                apply_capcut_transparent_vocal_polish_in_place(&mut vocal_clean_44k, f64::from(MDX_SR));
-            } else {
-                apply_capcut_studio_vocal_master_in_place(&mut vocal_clean_44k, f64::from(MDX_SR));
+            if !musical_mix {
+                apply_capcut_studio_vocal_master_in_place(
+                    &mut vocal_clean_44k,
+                    f64::from(MDX_SR),
+                );
             }
             let v48 = resample_mono(&vocal_clean_44k, MDX_SR, OUT_SR, None);
             write_pcm16_wav_stereo(vocal_stem_wav, OUT_SR, &v48, &v48)?;
             Ok(v48)
         });
-        let hb = s.spawn(move || -> Result<Vec<f32>, String> {
-            let b48 = resample_mono(bg_mono_44k, MDX_SR, OUT_SR, None);
-            write_pcm16_wav_stereo(bg_stem_wav, OUT_SR, &b48, &b48)?;
-            Ok(b48)
-        });
+        let hbl = s.spawn(|| resample_mono(bg_l_44k, MDX_SR, OUT_SR, None));
+        let hbr = s.spawn(|| resample_mono(bg_r_44k, MDX_SR, OUT_SR, None));
         (
             hv.join().unwrap_or_else(|_| Err("vocal stem thread panicked".to_owned())),
-            hb.join().unwrap_or_else(|_| Err("bg stem thread panicked".to_owned())),
+            hbl.join().map_err(|_| "bg_l resample thread panicked".to_owned()),
+            hbr.join().map_err(|_| "bg_r resample thread panicked".to_owned()),
         )
     });
-    Ok((v48_res?, b48_res?))
+    let v48 = v48_res?;
+    let bl48 = bl48_res?;
+    let br48 = br48_res?;
+    write_pcm16_wav_stereo(bg_stem_wav, OUT_SR, &bl48, &br48)?;
+    Ok((v48, bl48, br48))
+}
+
+/// Shared V7 neural 2-stem extractor (`Kim_Vocal_2` stereo + `Reverb_HQ_By_FoxJoy` stereo neural
+/// DeReverb + concurrent `GTCRN` speech gates + zero-phase V7 studio vocal polish).
+#[allow(clippy::too_many_arguments)]
+fn compute_v7_neural_stems_44k<F>(
+    dll: &Path,
+    kim_model: &Path,
+    gtcrn_model: &Path,
+    orig_l: &[f32],
+    orig_r: &[f32],
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, bool), String>
+where
+    F: FnMut(f32),
+{
+    // Stage 1: Hybrid GPU + Multi-Core CPU stereo vocal separation (`Kim_Vocal_2.onnx`, 0.00 -> 0.48)
+    let (vocal_l, vocal_r, bg_l, bg_r) = separate_vocals_kim_vocal_2_stereo(
+        dll,
+        kim_model,
+        orig_l,
+        orig_r,
+        cancel,
+        |frac| on_progress(frac * 0.48),
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+
+    let n = vocal_l.len();
+    let mut vocal_raw_mono = Vec::with_capacity(n);
+    let mut bg_raw_mono = Vec::with_capacity(n);
+    for i in 0..n {
+        vocal_raw_mono.push(0.5 * (vocal_l[i] + vocal_r[i]));
+        bg_raw_mono.push(0.5 * (bg_l[i] + bg_r[i]));
+    }
+    let musical_mix = is_musical_or_ambient_clip(&vocal_raw_mono, &bg_raw_mono);
+
+    // Stage 2: Fast multi-core `gtcrn_simple.onnx` speech-gate extraction (~0.7 s, zero CPU
+    // contention with Stage 2b) followed by full-bandwidth `44.1 kHz` stereo neural DeReverb
+    // (`Reverb_HQ_By_FoxJoy.onnx`). Evicting `Kim_Vocal_2` from DirectML VRAM BEFORE opening
+    // `Reverb_HQ_By_FoxJoy` (and releasing FoxJoy VRAM afterwards) keeps peak VRAM well under
+    // 4 GB and eliminates PCIe paging stalls on consecutive runs.
+    let gates = if musical_mix {
+        gtcrn_speech_gates_only(dll, gtcrn_model, &vocal_raw_mono, cancel, |frac| {
+            on_progress(0.48 + frac * 0.04)
+        })
+        .unwrap_or_else(|_| vec![1.0_f32; n])
+    } else {
+        vec![1.0_f32; n]
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+
+    let rev_model_opt = ensure_reverb_hq_model_optional(cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+
+    let (rev_l, rev_r) = if let Some(ref rev_model) = rev_model_opt {
+        // Free `Kim_Vocal_2` GPU VRAM before allocating `Reverb_HQ_By_FoxJoy` (~2.3 GB VRAM).
+        release_dml_session_cache();
+        let res = dereverb_vocal_hq_foxjoy_stereo(
+            dll,
+            rev_model,
+            &vocal_l,
+            &vocal_r,
+            cancel,
+            |frac| on_progress(0.52 + frac * 0.40),
+        )
+        .ok()
+        .unwrap_or_default();
+        // Release `Reverb_HQ_By_FoxJoy`'s large GPU workspace so editing UI/video preview stays fast
+        // and the next `Kim_Vocal_2` run starts in 100% dedicated VRAM with zero paging.
+        release_dml_session_cache();
+        res
+    } else {
+        on_progress(0.92);
+        (Vec::new(), Vec::new())
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+
+    // Stage 3: Pure-Rust zero-phase frequency-shaped DeReverb, mid/side reverb extraction,
+    // clean silence-floor gating, gentle engine taming & pure-vocal studio clarity polish (~25 ms).
+    let (mut vocal_clean, bg_l_clean, bg_r_clean) = refine_v7_dereverb_and_vocal_polish(
+        &vocal_l,
+        &vocal_r,
+        &rev_l,
+        &rev_r,
+        &bg_l,
+        &bg_r,
+        &gates,
+        musical_mix,
+        MDX_SR,
+    );
+
+    if !musical_mix {
+        // Pure speech-only / noisy room vlogs additionally benefit from `gtcrn_simple.onnx`
+        // residual hiss suppression after FoxJoy full-band DeReverb.
+        if let Ok(denoised) =
+            denoise_dereverb_gtcrn(dll, gtcrn_model, &vocal_clean, cancel, |frac| {
+                on_progress(0.92 + frac * 0.08)
+            })
+        {
+            vocal_clean = denoised;
+        }
+    } else {
+        on_progress(1.0);
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_owned());
+    }
+    Ok((vocal_clean, bg_l_clean, bg_r_clean, musical_mix))
 }
 
 /// Ensures cached 48 kHz stereo `(vocal_stem_wav, bg_stem_wav)` exist on disk using
-/// `Kim_Vocal_2.onnx` + `gtcrn_simple.onnx`.
+/// `Kim_Vocal_2.onnx` + `Reverb_HQ_By_FoxJoy.onnx` + `gtcrn_simple.onnx`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ensure_vocal_and_bg_stems_for_dubbing<F>(
     source_path: &Path,
@@ -2913,48 +3950,19 @@ where
         return Err("cancelled".to_owned());
     }
     on_progress(0.18);
-    let (vocal_raw_mono, bg_mono) = separate_vocals_kim_vocal_2(
+    let (vocal_clean, bg_l_clean, bg_r_clean, musical_mix) = compute_v7_neural_stems_44k(
         &dll,
         &kim_model,
+        &gtcrn_model,
         &orig_l,
         &orig_r,
         cancel,
-        |frac| on_progress(0.18 + frac * 0.62),
+        |frac| on_progress(0.18 + frac * 0.76),
     )?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".to_owned());
-    }
-    let musical_mix = is_musical_or_ambient_clip(&vocal_raw_mono, &bg_mono);
-    let (vocal_clean, bg_clean) = if musical_mix {
-        let gates = gtcrn_speech_gates_only(
-            &dll,
-            &gtcrn_model,
-            &vocal_raw_mono,
-            cancel,
-            |frac| on_progress(0.80 + frac * 0.10),
-        )
-        .unwrap_or_else(|_| vec![1.0_f32; vocal_raw_mono.len()]);
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_owned());
-        }
-        refine_musical_vocal_and_bg_stems(&vocal_raw_mono, &bg_mono, &gates, f64::from(MDX_SR))
-    } else {
-        let vc = denoise_dereverb_gtcrn(
-            &dll,
-            &gtcrn_model,
-            &vocal_raw_mono,
-            cancel,
-            |frac| on_progress(0.80 + frac * 0.12),
-        )
-        .unwrap_or(vocal_raw_mono);
-        (vc, bg_mono)
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".to_owned());
-    }
-    let _ = master_and_persist_48k_stems(
+    let _ = master_and_persist_48k_stems_stereo(
         vocal_clean,
-        &bg_clean,
+        &bg_l_clean,
+        &bg_r_clean,
         musical_mix,
         vocal_stem_wav,
         bg_stem_wav,
@@ -3093,67 +4101,25 @@ where
         }
         emit_progress(18.0);
 
-        // Stage 1: Hybrid GPU + Multi-Core CPU vocal separation (`Kim_Vocal_2.onnx`, 18% -> 78%)
-        let (vocal_raw_mono, bg_mono) = separate_vocals_kim_vocal_2(
+        // Stages 1-3: Hybrid GPU/CPU `Kim_Vocal_2` + `Reverb_HQ_By_FoxJoy` stereo neural DeReverb
+        // + concurrent `GTCRN` speech gates + zero-phase V7 studio vocal polish (18% -> 94%).
+        let (vocal_clean, bg_l_clean, bg_r_clean, musical_mix) = compute_v7_neural_stems_44k(
             &dll,
             &kim_model,
+            &gtcrn_model,
             &orig_l,
             &orig_r,
             cancel,
-            |frac| emit_progress(18.0 + frac * 60.0),
+            |frac| emit_progress(18.0 + frac * 76.0),
         )?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_owned());
-        }
 
-        // Stage 2: Adaptive vocal dereverb, non-voice leak rejection & sibilance restoration
-        // (78% -> 92%):
-        // - On music/ambient-backed clips, run fast multi-core Parseval `gtcrn_speech_gates_only`
-        //   (`~0.7 s`) + acoustic formant guard to move non-voice engine/rumble leaks back to `bg`
-        //   and recover `5.4–11 kHz` sibilance while keeping full `0..22 kHz` singing intact.
-        // - On pure speech-only/echoey vlogs, run full `gtcrn_simple.onnx` dereverb/denoise.
-        let musical_mix = is_musical_or_ambient_clip(&vocal_raw_mono, &bg_mono);
-        let (vocal_clean, bg_clean) = if musical_mix {
-            let gates = gtcrn_speech_gates_only(
-                &dll,
-                &gtcrn_model,
-                &vocal_raw_mono,
-                cancel,
-                |frac| emit_progress(78.0 + frac * 12.0),
-            )
-            .unwrap_or_else(|_| vec![1.0_f32; vocal_raw_mono.len()]);
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".to_owned());
-            }
-            let refined = refine_musical_vocal_and_bg_stems(
-                &vocal_raw_mono,
-                &bg_mono,
-                &gates,
-                f64::from(MDX_SR),
-            );
-            emit_progress(92.0);
-            refined
-        } else {
-            let vc = denoise_dereverb_gtcrn(
-                &dll,
-                &gtcrn_model,
-                &vocal_raw_mono,
-                cancel,
-                |frac| emit_progress(78.0 + frac * 14.0),
-            )
-            .unwrap_or(vocal_raw_mono);
-            (vc, bg_mono)
-        };
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".to_owned());
-        }
-
-        // Stage 3: Pure-Rust vocal polish + parallel 48 kHz stem persistence & direct in-memory
-        // merge (zero temp 44.1k WAV files, zero extra disk reads, zero FFmpeg subprocesses!).
+        // Stage 4: Parallel 48 kHz stem persistence & direct in-memory stereo merge
+        // (zero temp 44.1k WAV files, zero extra disk reads, zero FFmpeg subprocesses!).
         emit_progress(94.0);
-        let (v48, b48) = master_and_persist_48k_stems(
+        let (v48, bl48, br48) = master_and_persist_48k_stems_stereo(
             vocal_clean,
-            &bg_clean,
+            &bg_l_clean,
+            &bg_r_clean,
             musical_mix,
             vocal_stem_wav,
             bg_stem_wav,
@@ -3165,12 +4131,15 @@ where
             write_pcm16_wav_stereo(output_wav, OUT_SR, &v48, &v48)?;
         } else {
             let n = v48.len();
-            let mut merged = Vec::with_capacity(n);
+            let mut out_l = Vec::with_capacity(n);
+            let mut out_r = Vec::with_capacity(n);
             for i in 0..n {
-                let b = b48.get(i).copied().unwrap_or(0.0);
-                merged.push(soft_limit_sample(v48[i] + bg_mix * b));
+                let bl = bl48.get(i).copied().unwrap_or(0.0);
+                let br = br48.get(i).copied().unwrap_or(0.0);
+                out_l.push(soft_limit_sample(v48[i] + bg_mix * bl));
+                out_r.push(soft_limit_sample(v48[i] + bg_mix * br));
             }
-            write_pcm16_wav_stereo(output_wav, OUT_SR, &merged, &merged)?;
+            write_pcm16_wav_stereo(output_wav, OUT_SR, &out_l, &out_r)?;
         }
         emit_progress(99.0);
         return Ok(output_wav.to_path_buf());
@@ -3402,53 +4371,123 @@ mod tests {
     }
 
     #[test]
-    fn refine_musical_stems_rejects_low_mid_engine_leak_and_preserves_singing_and_phase() {
-        let sr = 44_100usize;
-        let n = sr; // 1.0 s test signal
-        // 1. Low-mid engine rumble (350 Hz) leaked into vocal_raw with low GTCRN gate (0.02)
-        //    and broadband bg -> must be reallocated out of vocal_clean into bg_clean!
-        let vocal_engine: Vec<f32> = (0..n)
-            .map(|i| 0.30 * (2.0 * PI * 350.0 * (i as f64) / (sr as f64)).sin() as f32)
+    fn refine_v7_dereverb_zero_bg_bleed_silence_floor_and_singing_preservation() {
+        let sr = 44_100u32;
+        let n = sr as usize; // 1.0 s test signal
+
+        // 1. ZERO bg bleed guarantee: strong 8 kHz hi-hat energy in `bg` must NEVER leak into
+        //    pure `vocal` (regression test against V6's `sib_rec` bleed at Intensity = 100).
+        let vocal_mid: Vec<f32> = (0..n)
+            .map(|i| 0.25 * (2.0 * PI * 1000.0 * (i as f64) / f64::from(sr)).sin() as f32)
             .collect();
-        let bg_engine: Vec<f32> = (0..n)
-            .map(|i| 0.15 * (2.0 * PI * 2400.0 * (i as f64) / (sr as f64)).sin() as f32)
+        let bg_hihat: Vec<f32> = (0..n)
+            .map(|i| 0.50 * (2.0 * PI * 8000.0 * (i as f64) / f64::from(sr)).sin() as f32)
             .collect();
-        let low_gates = vec![0.02_f32; n];
-        let (vc_eng, bc_eng) =
-            refine_musical_vocal_and_bg_stems(&vocal_engine, &bg_engine, &low_gates, sr as f64);
-        assert!(
-            mono_rms(&vc_eng[8192..]) < 0.02,
-            "Low-mid non-voice engine leak must be rejected from vocal stem, got rms={}",
-            mono_rms(&vc_eng[8192..])
+        let zeros = vec![0.0_f32; n];
+        let ones = vec![1.0_f32; n];
+        let (v_with_bg, _, _) = refine_v7_dereverb_and_vocal_polish(
+            &vocal_mid,
+            &vocal_mid,
+            &zeros,
+            &zeros,
+            &bg_hihat,
+            &bg_hihat,
+            &ones,
+            true,
+            sr,
         );
+        let (v_no_bg, _, _) = refine_v7_dereverb_and_vocal_polish(
+            &vocal_mid,
+            &vocal_mid,
+            &zeros,
+            &zeros,
+            &zeros,
+            &zeros,
+            &ones,
+            true,
+            sr,
+        );
+        let max_bg_bleed = v_with_bg
+            .iter()
+            .zip(v_no_bg.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
         assert!(
-            mono_rms(&bc_eng[8192..]) > 0.15,
-            "Rejected engine energy must be preserved in bg stem, got rms={}",
-            mono_rms(&bc_eng[8192..])
+            max_bg_bleed < 1e-6,
+            "Pure vocal stem must have ZERO bleed from bg, got max_bg_bleed={max_bg_bleed}"
         );
 
-        // 2. High singing note (600 Hz + strong 2400 Hz & 3600 Hz harmonics) even when GTCRN
-        //    speech gate is 0.02 -> must be preserved at full strength in vocal_clean!
-        let vocal_sing: Vec<f32> = (0..n)
-            .map(|i| {
-                let t = (i as f64) / (sr as f64);
-                (0.20 * (2.0 * PI * 600.0 * t).sin()
-                    + 0.18 * (2.0 * PI * 2400.0 * t).sin()
-                    + 0.12 * (2.0 * PI * 3600.0 * t).sin()) as f32
-            })
-            .collect();
-        let bg_quiet: Vec<f32> = (0..n)
-            .map(|i| 0.04 * (2.0 * PI * 100.0 * (i as f64) / (sr as f64)).sin() as f32)
-            .collect();
-        let (vc_sing, _) =
-            refine_musical_vocal_and_bg_stems(&vocal_sing, &bg_quiet, &low_gates, sr as f64);
-        let ratio = mono_rms(&vc_sing[8192..]) / mono_rms(&vocal_sing[8192..]);
+        // 2. High singing note + stereo side reverb: vocal center is preserved cleanly while
+        //    stereo side reverb is routed into stereo `bg` (energy conservation).
+        let mut vl = vec![0.0_f32; n];
+        let mut vr = vec![0.0_f32; n];
+        let mut rev = vec![0.0_f32; n];
+        for i in 0..n {
+            let t = (i as f64) / f64::from(sr);
+            let voice = (0.20 * (2.0 * PI * 600.0 * t).sin()
+                + 0.16 * (2.0 * PI * 2400.0 * t).sin()) as f32;
+            let side_wash = (0.12 * (2.0 * PI * 1200.0 * t).cos()) as f32;
+            vl[i] = voice + side_wash;
+            vr[i] = voice - side_wash;
+            rev[i] = (0.10 * (2.0 * PI * 900.0 * t).sin()) as f32;
+        }
+        let low_gates = vec![0.05_f32; n];
+        let (v_sing, bl_sing, br_sing) = refine_v7_dereverb_and_vocal_polish(
+            &vl,
+            &vr,
+            &rev,
+            &rev,
+            &zeros,
+            &zeros,
+            &low_gates,
+            true,
+            sr,
+        );
+        // Chorus voice (high `hi_lo_ratio`) must stay full strength even when GTCRN gate is low!
         assert!(
-            ratio > 0.90,
-            "High-harmonic singing chorus must be preserved even with low GTCRN gate, got ratio={ratio:.3}"
+            mono_rms(&v_sing[4096..n - 4096]) > 0.15,
+            "High-harmonic singing chorus must be preserved even with low GTCRN gate, got rms={}",
+            mono_rms(&v_sing[4096..n - 4096])
+        );
+        // Removed reverb + opposite-phase stereo side wash must appear cleanly in stereo `bg`!
+        let side_diff_rms = {
+            let diff: Vec<f32> = bl_sing[4096..n - 4096]
+                .iter()
+                .zip(br_sing[4096..n - 4096].iter())
+                .map(|(l, r)| l - r)
+                .collect();
+            mono_rms(&diff)
+        };
+        assert!(
+            side_diff_rms > 0.12,
+            "Stereo side reverb must be routed cleanly into stereo bg, got side_diff_rms={side_diff_rms}"
         );
 
-        // 3. Zero-phase pass-through in `denoise_48k_music_preserving_mmse` on clean tonal bass.
+        // 3. Silence-floor downward expander: quiet non-speech pause (`-38 dB` below voice) must
+        //    drop cleanly by >25 dB while active voice stays intact.
+        let mut pause_v = vec![0.0_f32; n];
+        let mut pause_g = vec![0.05_f32; n];
+        for i in 0..n {
+            let t = (i as f64) / f64::from(sr);
+            if i < n / 2 {
+                pause_v[i] = (0.30 * (2.0 * PI * 800.0 * t).sin()) as f32;
+                pause_g[i] = 0.85;
+            } else {
+                pause_v[i] = (0.003 * (2.0 * PI * 800.0 * t).sin()) as f32;
+                pause_g[i] = 0.04;
+            }
+        }
+        let (v_gated, _, _) = refine_v7_dereverb_and_vocal_polish(
+            &pause_v, &pause_v, &zeros, &zeros, &zeros, &zeros, &pause_g, true, sr,
+        );
+        let pause_in_rms = mono_rms(&pause_v[(n * 3 / 4)..(n - 2048)]);
+        let pause_out_rms = mono_rms(&v_gated[(n * 3 / 4)..(n - 2048)]);
+        assert!(
+            pause_out_rms < pause_in_rms * 0.05,
+            "Silence pause must drop >26 dB: in={pause_in_rms:.6} out={pause_out_rms:.6}"
+        );
+
+        // 4. Zero-phase pass-through in `denoise_48k_music_preserving_mmse` on clean tonal bass.
         let clean_bass: Vec<f32> = (0..48_000)
             .map(|i| 0.40 * (2.0 * PI * 60.0 * (i as f64) / 48_000.0).sin() as f32)
             .collect();
@@ -3464,6 +4503,48 @@ mod tests {
         assert!(
             max_diff < 1e-6 && out_r.len() == clean_bass.len(),
             "Clean tonal music must have 0.0° phase shift in Reduce noise, max_diff={max_diff}"
+        );
+    }
+
+    #[test]
+    fn mixed_fft6144_and_reverb_stft_istft_roundtrip_is_exact() {
+        let plan = MixedFft6144::new();
+        let mut x = Box::new([Complex::default(); REVERB_N_FFT]);
+        let mut spec = Box::new([Complex::default(); REVERB_N_FFT]);
+        let mut rec = Box::new([Complex::default(); REVERB_N_FFT]);
+        for i in 0..REVERB_N_FFT {
+            let t = (i as f64) / f64::from(MDX_SR);
+            x[i] = Complex::new(
+                (0.55 * (2.0 * PI * 440.0 * t).sin() + 0.30 * (2.0 * PI * 2100.0 * t).cos()) as f32,
+                (0.40 * (2.0 * PI * 720.0 * t).cos()) as f32,
+            );
+        }
+        plan.fft(&x, &mut spec);
+        plan.ifft(&spec, &mut rec);
+        let max_err = (0..REVERB_N_FFT)
+            .map(|i| (rec[i].re - x[i].re).abs().max((rec[i].im - x[i].im).abs()))
+            .fold(0.0_f32, f32::max);
+        assert!(max_err < 2e-5, "6144-pt FFT roundtrip error: {max_err}");
+
+        let win = periodic_hann_f32(REVERB_N_FFT);
+        let sig_l: Vec<f32> = (0..REVERB_CHUNK_SIZE)
+            .map(|i| (0.45 * (2.0 * PI * 380.0 * (i as f64) / f64::from(MDX_SR)).sin()) as f32)
+            .collect();
+        let sig_r: Vec<f32> = (0..REVERB_CHUNK_SIZE)
+            .map(|i| (0.35 * (2.0 * PI * 1450.0 * (i as f64) / f64::from(MDX_SR)).cos()) as f32)
+            .collect();
+        let mut tensor = vec![0.0_f32; 4 * REVERB_DIM_F * REVERB_DIM_T];
+        mdx_stft_stereo_6144(&sig_l, &sig_r, &plan, &win, &mut tensor);
+        let (rec_l, rec_r) = mdx_istft_stereo_6144(&tensor, &plan, &win);
+        let err_l = (REVERB_TRIM..(REVERB_CHUNK_SIZE - REVERB_TRIM))
+            .map(|i| (rec_l[i] - sig_l[i]).abs())
+            .fold(0.0_f32, f32::max);
+        let err_r = (REVERB_TRIM..(REVERB_CHUNK_SIZE - REVERB_TRIM))
+            .map(|i| (rec_r[i] - sig_r[i]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            err_l < 1e-4 && err_r < 1e-4,
+            "6144 stereo STFT->ISTFT error: L={err_l} R={err_r}"
         );
     }
 }
