@@ -2730,7 +2730,7 @@ pub(super) fn compute_timeline_tile_source_secs(
     let end_px = ((tile_k + 1.0) * tile_w).min(strip_width.max(start_px));
     let visible_span = (end_px - start_px).max(0.0);
     // Anchor the first tile near the clip's opening frame (matching CapCut's `MainTimeLineSegmentVideo`)
-    // so short 1–3s split clips always display their own opening scene instead of drifting toward the tail.
+    // so short 1-3s split clips always display their own opening scene instead of drifting toward the tail.
     let sample_px = if tile_k < 0.5 {
         start_px + visible_span * 0.25
     } else {
@@ -2745,6 +2745,37 @@ pub(super) fn compute_timeline_tile_source_secs(
         clip.trim_in_secs + src_offset
     };
     raw_t.clamp(clip.trim_in_secs, max_t)
+}
+
+/// Computes CapCut `10.1.0.4336` `VEFramePaintedItem` source-zero screen X for a non-frozen,
+/// forward-playing video clip so filmstrip tiles remain anchored to source media time during
+/// left-edge trimming and keep their exact left partial-tile crop after magnetic compaction.
+#[inline]
+pub(super) fn compute_source_anchored_filmstrip_origin_x(
+    strip_inner_min_x: f32,
+    clip: &TimelineClip,
+    px_per_sec: f32,
+) -> f32 {
+    let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+    let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
+    strip_inner_min_x - ((clip.trim_in_secs.max(0.0) / speed) as f32) * safe_pps
+}
+
+/// Computes the fixed source timestamp sampled by source-anchored filmstrip tile `k` (`0, 1, 2, ...`),
+/// matching CapCut `10.1.0.4336`'s fixed `k * tile_duration` tile grid so tiles neither shift nor
+/// flicker as the left trim edge sweeps across them.
+#[inline]
+pub(super) fn compute_source_anchored_filmstrip_tile_secs(
+    clip: &TimelineClip,
+    tile_k: f32,
+    tile_w: f32,
+    px_per_sec: f32,
+    dur_src: f64,
+) -> f64 {
+    let safe_pps = f64::from(px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
+    let speed = f64::from(clip.meta.speed_rate.clamp(0.1, 100.0));
+    let raw_t = (f64::from(tile_k.max(0.0) * tile_w) / safe_pps) * speed;
+    raw_t.clamp(0.0, (dur_src - 0.001).max(0.0))
 }
 
 /// Computes the strict clip rectangle for a timeline clip's `18px` caption band

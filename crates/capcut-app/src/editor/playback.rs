@@ -319,8 +319,13 @@ pub(super) fn poll_media_imports_and_playback(
     // Video layers (`slot_key == clip.id`).
     let polled_seeks = ui_state.seek_worker.poll_results();
     if !polled_seeks.is_empty() && !state.is_playing {
-        let trim_sample = resolve_trim_preview_timestamps(state, ui_state.trimming_clip)
-            .map(|(_, sample)| sample);
+        let trim_sample = resolve_trim_preview_timestamps_with_origin(
+            state,
+            ui_state.trimming_clip,
+            ui_state.trimming_orig_start_secs,
+            ui_state.trimming_orig_trim_in_secs,
+        )
+        .map(|(_, sample)| sample);
         let active_tl_secs = trim_sample
             .or(ui_state.preview_axis_hover_secs)
             .unwrap_or(state.timeline_playhead_secs);

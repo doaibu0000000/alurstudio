@@ -1458,6 +1458,7 @@ pub(super) fn show_timeline_panel(
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
     ui_state.marker_ui.visible_clip_anchors.clear();
+    ui_state.trim_snapped_to_playhead = false;
     let (over_any_clip, track_header_tip, cutting_axis_clip_band) = if has_track_content {
         show_main_track_content(
             ui,
@@ -1759,14 +1760,23 @@ pub(super) fn show_timeline_panel(
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
+        // Exact CapCut `10.1.0.4336` `MainTimeLine.qml:1813,1889`: when playhead is adsorbed during
+        // scrubbing OR when an active clip/caption edge trim snaps onto the playhead, BOTH the U-cap
+        // (`header_adsorb.svg`) AND the full vertical stem switch to `#00C1CD` (`Brand_Primary_Default`).
+        let playhead_cyan = ui_state.playhead_adsorbed || ui_state.trim_snapped_to_playhead;
         let (head_tint, stem_color) = if show_ruler {
-            (Color32::WHITE, PLAYHEAD_STEM_COLOR)
+            let stem = if playhead_cyan {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                PLAYHEAD_STEM_COLOR
+            };
+            (Color32::WHITE, stem)
         } else if playhead_pressed {
             (Color32::WHITE, PLAYHEAD_STEM_COLOR)
         } else {
             (Color32::from_rgb(0x55, 0x55, 0x55), Color32::from_rgb(0x3B, 0x3B, 0x3F))
         };
-        let head_tex = if show_ruler && ui_state.playhead_adsorbed {
+        let head_tex = if show_ruler && playhead_cyan {
             if playhead_pressed {
                 &editor_icons.tl_playhead_adsorb_pressed
             } else {
@@ -2297,12 +2307,12 @@ pub(super) fn show_timeline_clips_pass(
                     if is_left {
                         Rect::from_min_size(
                             Pos2::new(clip_rect.min.x - TIMELINE_RANGE_SLIDER_W, clip_rect.min.y),
-                            Vec2::new(TIMELINE_RANGE_SLIDER_W + 4.0, clip_rect.height()),
+                            Vec2::new(TIMELINE_RANGE_SLIDER_W + 6.0, clip_rect.height()),
                         )
                     } else {
                         Rect::from_min_size(
-                            Pos2::new(clip_rect.max.x - 4.0, clip_rect.min.y),
-                            Vec2::new(4.0 + TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
+                            Pos2::new(clip_rect.max.x - 6.0, clip_rect.min.y),
+                            Vec2::new(6.0 + TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
                         )
                     }
                 } else if is_left {
@@ -3853,6 +3863,21 @@ pub(super) fn show_main_track_content(
         let cresp = ui.interact(cover_hit, egui::Id::NULL.with("ed_tl_cover"), Sense::click());
         let cover_bg = if cresp.hovered() && has_clips {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            if !ui_state.track_more_menu_open
+                && !ui_state.track_fold_menu_open
+                && ui_state.trimming_clip.is_none()
+                && ui_state.trimming_caption.is_none()
+                && ui_state.dragging_timeline_clip.is_none()
+                && !ui_state.playhead_scrubbing
+            {
+                header_tip = Some((
+                    Pos2::new(
+                        layout.cover.center().x,
+                        layout.cover.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                    ),
+                    "Click to edit cover",
+                ));
+            }
             Color32::from_rgb(0x45, 0x45, 0x45)
         } else {
             Color32::from_rgb(0x3B, 0x3B, 0x3B)
@@ -4351,16 +4376,26 @@ pub(super) fn show_main_track_content(
         if effective_dx.abs() > 1e-4 && state.trim_caption_clip(cid, is_left, effective_dx) {
             ui.ctx().request_repaint();
         }
-        ui_state.caption_trim_snap_line_x = if stopped {
+        let matched_cap_snap = if stopped {
             None
         } else {
             snap_candidate.and_then(|(snapped_edge, sx)| {
                 state.caption_clips.iter().find(|c| c.id == cid).and_then(|c| {
                     let actual_edge = if is_left { c.start_secs } else { c.end_secs };
-                    ((actual_edge - snapped_edge).abs() <= 1e-3).then_some(sx)
+                    ((actual_edge - snapped_edge).abs() <= 1e-3).then_some((snapped_edge, sx))
                 })
             })
         };
+        if let Some((snapped_edge, sx)) = matched_cap_snap {
+            if (snapped_edge - state.timeline_playhead_secs).abs() <= 1e-3 {
+                ui_state.trim_snapped_to_playhead = true;
+                ui_state.caption_trim_snap_line_x = None;
+            } else {
+                ui_state.caption_trim_snap_line_x = (snapped_edge > 1e-3).then_some(sx);
+            }
+        } else {
+            ui_state.caption_trim_snap_line_x = None;
+        }
         if stopped {
             if state
                 .caption_undo_stack
@@ -4374,6 +4409,7 @@ pub(super) fn show_main_track_content(
             }
             ui_state.trimming_caption = None;
             ui_state.caption_trim_snap_line_x = None;
+            ui_state.trim_snapped_to_playhead = false;
             ui.ctx().request_repaint();
         }
     } else if !primary_down {
@@ -4501,6 +4537,7 @@ pub(super) fn show_main_track_content(
     }
 
     if let Some((cid, is_left, dx_secs, started, stopped)) = trim_delta {
+        let safe_pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
         if started {
             if state.is_playing {
                 state.is_playing = false;
@@ -4516,26 +4553,95 @@ pub(super) fn show_main_track_content(
             }
             ui_state.trimming_clip = Some((cid, is_left));
             ui_state.trimming_pre_total_secs = Some(state.timeline_duration_secs());
+            if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) {
+                ui_state.trimming_orig_start_secs = Some(clip.start_secs);
+                ui_state.trimming_orig_trim_in_secs = Some(clip.trim_in_secs);
+                let cur_edge = if is_left { clip.start_secs } else { clip.end_secs() };
+                let cur_edge_x = origin_x + (cur_edge as f32) * safe_pps;
+                ui_state.trimming_grab_offset_x = pointer
+                    .map(|p| {
+                        let press_x = p.x - (dx_secs as f32) * safe_pps;
+                        (press_x - cur_edge_x).clamp(-12.0, 12.0)
+                    })
+                    .unwrap_or(0.0);
+                let defer_magnet =
+                    is_left && clip.track_index == 0 && state.timeline.main_track_magnet;
+                ui_state.trimming_defer_magnet = defer_magnet;
+                ui_state.trimming_pre_drag_main_clips = if defer_magnet {
+                    state.snapshot_main_track_clips()
+                } else {
+                    Vec::new()
+                };
+            } else {
+                ui_state.trimming_orig_start_secs = None;
+                ui_state.trimming_orig_trim_in_secs = None;
+                ui_state.trimming_grab_offset_x = 0.0;
+                ui_state.trimming_defer_magnet = false;
+                ui_state.trimming_pre_drag_main_clips.clear();
+            }
             ui_state.trim_snap_line_x = None;
+            ui_state.trim_snapped_to_playhead = false;
             ui.ctx().request_repaint();
         }
         let mut effective_dx = dx_secs;
         let mut snap_candidate: Option<(f64, f32)> = None;
         if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) {
-            let direct_edge_drag = !is_left || clip.track_index > 0 || !state.timeline.main_track_magnet;
-            if direct_edge_drag {
-                if let Some(p) = pointer {
-                    let cur_edge = if is_left { clip.start_secs } else { clip.end_secs() };
-                    let raw_edge = f64::from((p.x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
+            if let Some(p) = pointer {
+                let cur_edge = if is_left { clip.start_secs } else { clip.end_secs() };
+                let raw_edge_unclamped =
+                    f64::from((p.x - ui_state.trimming_grab_offset_x - origin_x) / safe_pps);
+                let prev_neighbor_end = if is_left && ui_state.trimming_defer_magnet {
+                    state
+                        .timeline_clips
+                        .iter()
+                        .filter(|c| {
+                            c.id != cid
+                                && c.track_index == 0
+                                && c.end_secs() <= clip.start_secs + 1e-4
+                        })
+                        .map(TimelineClip::end_secs)
+                        .fold(0.0_f64, f64::max)
+                } else {
+                    0.0
+                };
+                if is_left
+                    && ui_state.trimming_defer_magnet
+                    && raw_edge_unclamped < prev_neighbor_end
+                    && clip.start_secs <= prev_neighbor_end + 1e-4
+                {
+                    // Dragging left of `00:00` (or the previous Main Track clip) while flush:
+                    // unwind or re-trim source `trim_in_secs` using incremental pointer delta
+                    // so holding still in the left gutter never drifts.
+                    let orig_in = ui_state.trimming_orig_trim_in_secs.unwrap_or(clip.trim_in_secs);
+                    let speed = f64::from(clip.meta.speed_rate.clamp(
+                        capcut_core::editor::AUDIO_SPEED_MIN,
+                        capcut_core::editor::AUDIO_SPEED_MAX,
+                    ));
+                    if dx_secs > 0.0 && clip.trim_in_secs < orig_in {
+                        effective_dx = dx_secs.min((orig_in - clip.trim_in_secs) / speed);
+                    } else if dx_secs < 0.0 {
+                        effective_dx = dx_secs;
+                    } else {
+                        effective_dx = 0.0;
+                    }
+                } else {
+                    let raw_edge = raw_edge_unclamped.max(prev_neighbor_end);
                     let (snapped_edge, sx) =
-                        snap_trim_edge_secs(cid, raw_edge, origin_x, px_per_sec, state);
+                        snap_trim_edge_secs(cid, raw_edge, origin_x, safe_pps, state);
                     effective_dx = snapped_edge - cur_edge;
                     snap_candidate = sx.map(|x| (snapped_edge, x));
                 }
             }
         }
         let mut trimmed = false;
-        if effective_dx.abs() > 1e-4 && state.trim_selected_timeline_clips(cid, is_left, effective_dx) {
+        if effective_dx.abs() > 1e-4
+            && state.trim_selected_timeline_clips_live(
+                cid,
+                is_left,
+                effective_dx,
+                ui_state.trimming_defer_magnet,
+            )
+        {
             trimmed = true;
             // Flicker-free Player scrub while trimming: preserve `player_live_texture` instead of
             // calling `reset_player_cache()`, so Video & Photo frames live-preview with zero black flash.
@@ -4543,17 +4649,31 @@ pub(super) fn show_main_track_content(
             ui_state.last_fast_scrub_key = None;
             ui.ctx().request_repaint();
         }
-        ui_state.trim_snap_line_x = if stopped {
+        let matched_snap = if stopped {
             None
         } else {
             snap_candidate.and_then(|(snapped_edge, sx)| {
                 state.timeline_clips.iter().find(|c| c.id == cid).and_then(|c| {
                     let actual_edge = if is_left { c.start_secs } else { c.end_secs() };
-                    ((actual_edge - snapped_edge).abs() <= 1e-3).then_some(sx)
+                    ((actual_edge - snapped_edge).abs() <= 1e-3).then_some((snapped_edge, sx))
                 })
             })
         };
+        if let Some((snapped_edge, sx)) = matched_snap {
+            if (snapped_edge - state.timeline_playhead_secs).abs() <= 1e-3 {
+                ui_state.trim_snapped_to_playhead = true;
+                ui_state.trim_snap_line_x = None;
+            } else {
+                ui_state.trim_snap_line_x = (snapped_edge > 1e-3).then_some(sx);
+            }
+        } else {
+            ui_state.trim_snap_line_x = None;
+        }
         if stopped {
+            if ui_state.trimming_defer_magnet {
+                let main_before = std::mem::take(&mut ui_state.trimming_pre_drag_main_clips);
+                state.finish_main_track_trim_magnet(&main_before);
+            }
             if state
                 .timeline_undo_stack
                 .last()
@@ -4563,7 +4683,13 @@ pub(super) fn show_main_track_content(
             }
             ui_state.trimming_clip = None;
             ui_state.trimming_pre_total_secs = None;
+            ui_state.trimming_orig_start_secs = None;
+            ui_state.trimming_orig_trim_in_secs = None;
+            ui_state.trimming_grab_offset_x = 0.0;
+            ui_state.trimming_defer_magnet = false;
+            ui_state.trimming_pre_drag_main_clips.clear();
             ui_state.trim_snap_line_x = None;
+            ui_state.trim_snapped_to_playhead = false;
             ui_state.timeline_still_key = None;
             ui_state.timeline_seek_dirty = true;
             ui.ctx().request_repaint();
@@ -4572,17 +4698,39 @@ pub(super) fn show_main_track_content(
         }
     } else if !primary_down {
         // Safety release guard matching `dragging_volume_clip_id`: releasing the mouse anywhere
-        // (even after touching a fade anchor or leaving the viewport) MUST clear `trimming_clip`
-        // so marquee selection, clip dragging, and click-to-deselect can never deadlock.
+        // (even after touching a fade anchor or leaving the viewport) MUST commit deferred magnet
+        // compaction and clear `trimming_clip` so drag state can never deadlock.
         if ui_state.trimming_clip.is_some() {
+            if ui_state.trimming_defer_magnet {
+                let main_before = std::mem::take(&mut ui_state.trimming_pre_drag_main_clips);
+                state.finish_main_track_trim_magnet(&main_before);
+            }
+            if state
+                .timeline_undo_stack
+                .last()
+                .is_some_and(|prev| *prev == state.timeline_clips)
+            {
+                state.timeline_undo_stack.pop();
+            }
             ui_state.timeline_still_key = None;
             ui_state.timeline_seek_dirty = true;
         }
         ui_state.trimming_clip = None;
         ui_state.trimming_pre_total_secs = None;
+        ui_state.trimming_orig_start_secs = None;
+        ui_state.trimming_orig_trim_in_secs = None;
+        ui_state.trimming_grab_offset_x = 0.0;
+        ui_state.trimming_defer_magnet = false;
+        ui_state.trimming_pre_drag_main_clips.clear();
         ui_state.trim_snap_line_x = None;
+        ui_state.trim_snapped_to_playhead = false;
     } else if ui_state.trimming_clip.is_none() {
         ui_state.trimming_pre_total_secs = None;
+        ui_state.trimming_orig_start_secs = None;
+        ui_state.trimming_orig_trim_in_secs = None;
+        ui_state.trimming_grab_offset_x = 0.0;
+        ui_state.trimming_defer_magnet = false;
+        ui_state.trimming_pre_drag_main_clips.clear();
         ui_state.trim_snap_line_x = None;
     }
     if let Some(sx) = ui_state.trim_snap_line_x {
@@ -6273,22 +6421,38 @@ pub(super) fn paint_timeline_clip(
             let painter = ui.painter().with_clip_rect(vis_strip);
             painter.rect_filled(vis_strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
             let tile_w = TIMELINE_FRAME_TILE_W;
+            let source_anchored = !clip.is_frozen() && !clip.quick_tools.reversed;
+            let tile_origin_x = if source_anchored {
+                compute_source_anchored_filmstrip_origin_x(strip_inner.min.x, clip, px_per_sec)
+            } else {
+                strip_inner.min.x
+            };
             if let Some(atlas) = ui_state.media_timeline_atlases.get(&asset.id) {
                 let ts = atlas.resolution_vec2();
                 let cols = ::media::VIDEO_TIMELINE_ATLAS_COLS;
                 let rows = ::media::VIDEO_TIMELINE_ATLAS_ROWS;
                 let tiles = ::media::VIDEO_TIMELINE_ATLAS_TILES;
                 let src_aspect = (ts.x / (cols as f32)) / (ts.y / (rows as f32)).max(1.0);
-                let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
-                while strip_inner.min.x + k * tile_w < vis_strip.max.x {
-                    let x = (strip_inner.min.x + k * tile_w).round();
-                    let t = compute_timeline_tile_source_secs(
-                        clip,
-                        k,
-                        tile_w,
-                        strip_inner.width(),
-                        px_per_sec,
-                    );
+                let mut k = ((vis_strip.min.x - tile_origin_x) / tile_w).floor().max(0.0);
+                while tile_origin_x + k * tile_w < vis_strip.max.x {
+                    let x = (tile_origin_x + k * tile_w).round();
+                    let t = if source_anchored {
+                        compute_source_anchored_filmstrip_tile_secs(
+                            clip,
+                            k,
+                            tile_w,
+                            px_per_sec,
+                            dur_src,
+                        )
+                    } else {
+                        compute_timeline_tile_source_secs(
+                            clip,
+                            k,
+                            tile_w,
+                            strip_inner.width(),
+                            px_per_sec,
+                        )
+                    };
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
                     let idx = (frac * (tiles as f32)).floor() as usize;
                     let tile_uv = compute_timeline_atlas_tile_cover_uv(
@@ -6311,16 +6475,26 @@ pub(super) fn paint_timeline_clip(
                 let ts = tex.resolution_vec2();
                 let tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
                 let src_aspect = (ts.x / (tiles as f32)) / ts.y.max(1.0);
-                let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
-                while strip_inner.min.x + k * tile_w < vis_strip.max.x {
-                    let x = (strip_inner.min.x + k * tile_w).round();
-                    let t = compute_timeline_tile_source_secs(
-                        clip,
-                        k,
-                        tile_w,
-                        strip_inner.width(),
-                        px_per_sec,
-                    );
+                let mut k = ((vis_strip.min.x - tile_origin_x) / tile_w).floor().max(0.0);
+                while tile_origin_x + k * tile_w < vis_strip.max.x {
+                    let x = (tile_origin_x + k * tile_w).round();
+                    let t = if source_anchored {
+                        compute_source_anchored_filmstrip_tile_secs(
+                            clip,
+                            k,
+                            tile_w,
+                            px_per_sec,
+                            dur_src,
+                        )
+                    } else {
+                        compute_timeline_tile_source_secs(
+                            clip,
+                            k,
+                            tile_w,
+                            strip_inner.width(),
+                            px_per_sec,
+                        )
+                    };
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
                     let idx = (frac * (tiles as f32)).floor() as usize;
                     let tile_uv = compute_timeline_tile_cover_uv(src_aspect, tile_w, strip_h, idx, tiles);

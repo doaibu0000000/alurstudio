@@ -1325,19 +1325,34 @@ impl EditorWorkspaceState {
     }
 
     /// Trims either a single clip or all multi-selected unlocked clips (`multi_cutLeft`/`multi_cutRight`)
-    /// on the requested edge by `delta_secs`.
+    /// on the requested edge by `delta_secs`, immediately compacting Main Track when magnet is ON.
     pub fn trim_selected_timeline_clips(&mut self, anchor_clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
+        self.trim_selected_timeline_clips_live(anchor_clip_id, is_left, delta_secs, false)
+    }
+
+    /// Live-drag variant of [`Self::trim_selected_timeline_clips`]. When `defer_magnet_compact` is
+    /// `true` during a Main Track left-edge trim with `main_track_magnet` enabled, the clip's right
+    /// edge stays pinned and `start_secs` moves directly with the cursor (leaving a temporary left
+    /// gap) until [`Self::finish_main_track_trim_magnet`] compacts track 0 on mouse release,
+    /// matching CapCut `10.1.0.4336` `MainTimeLineSegmentViewModel::cutLeftPositionChanged` / `cutLeftFinished`.
+    pub fn trim_selected_timeline_clips_live(
+        &mut self,
+        anchor_clip_id: u64,
+        is_left: bool,
+        delta_secs: f64,
+        defer_magnet_compact: bool,
+    ) -> bool {
         let sel = self.selected_timeline_clip_ids_effective();
         if sel.len() > 1 && sel.contains(&anchor_clip_id) {
             let mut any = false;
             for cid in sel {
-                if self.trim_timeline_clip(cid, is_left, delta_secs) {
+                if self.trim_timeline_clip_live(cid, is_left, delta_secs, defer_magnet_compact) {
                     any = true;
                 }
             }
             any
         } else {
-            self.trim_timeline_clip(anchor_clip_id, is_left, delta_secs)
+            self.trim_timeline_clip_live(anchor_clip_id, is_left, delta_secs, defer_magnet_compact)
         }
     }
 
@@ -2242,6 +2257,61 @@ impl EditorWorkspaceState {
         true
     }
 
+    /// Captures a `(clip_id, start_secs, end_secs)` snapshot of all Main Track (`track_index == 0`)
+    /// clips prior to a deferred-magnet left-edge trim drag so linked overlays can shift accurately
+    /// upon mouse release (`cutLeftFinished`).
+    #[must_use]
+    pub fn snapshot_main_track_clips(&self) -> Vec<(u64, f64, f64)> {
+        self.timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| (c.id, c.start_secs, c.end_secs()))
+            .collect()
+    }
+
+    /// Completes a deferred Main Track left-edge trim (`VECreator.dll` `cutLeftFinished`):
+    /// compacts any temporary left gap on Main Track (`track_index == 0`) when `main_track_magnet`
+    /// is enabled, shifts linked overlays (`linkage && linkage_settings.overlay`) relative to the
+    /// pre-drag Main Track snapshot, and clamps `timeline_playhead_secs <= timeline_duration_secs()`.
+    pub fn finish_main_track_trim_magnet(&mut self, main_before: &[(u64, f64, f64)]) -> bool {
+        if !self.timeline.main_track_magnet {
+            let total = self.timeline_duration_secs();
+            if self.timeline_playhead_secs > total {
+                self.timeline_playhead_secs = total;
+            }
+            return false;
+        }
+        let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
+        let overlay_parents = if link_overlays {
+            self.collect_linked_overlay_parents(main_before)
+        } else {
+            Vec::new()
+        };
+        let before_starts: Vec<(u64, f64)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| (c.id, c.start_secs))
+            .collect();
+        self.compact_main_track();
+        if link_overlays {
+            self.apply_linked_overlay_shifts(&overlay_parents);
+        }
+        let total = self.timeline_duration_secs();
+        if self.timeline_playhead_secs > total {
+            self.timeline_playhead_secs = total;
+        }
+        self.timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .any(|c| {
+                before_starts
+                    .iter()
+                    .find(|&&(id, _)| id == c.id)
+                    .is_some_and(|&(_, s)| (c.start_secs - s).abs() > 1e-6)
+            })
+    }
+
     /// Trims a Timeline clip's left or right edge and compacts subsequent main-track clips when
     /// `main_track_magnet` is enabled.
     ///
@@ -2254,6 +2324,30 @@ impl EditorWorkspaceState {
     /// - On overlay/audio tracks or Main Track with magnet OFF, edge extensions stop flush against
     ///   adjacent clips on the same track without overlapping.
     pub fn trim_timeline_clip(&mut self, clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
+        self.trim_timeline_clip_impl(clip_id, is_left, delta_secs, false)
+    }
+
+    /// Live-drag variant of [`Self::trim_timeline_clip`]. Setting `defer_magnet_compact = true`
+    /// matches CapCut `10.1.0.4336` Main Track left-edge trimming (`cutLeftPositionChanged`):
+    /// `start_secs` tracks the cursor directly while `end_secs()` stays pinned, deferring magnetic
+    /// compaction until [`Self::finish_main_track_trim_magnet`] on mouse release.
+    pub fn trim_timeline_clip_live(
+        &mut self,
+        clip_id: u64,
+        is_left: bool,
+        delta_secs: f64,
+        defer_magnet_compact: bool,
+    ) -> bool {
+        self.trim_timeline_clip_impl(clip_id, is_left, delta_secs, defer_magnet_compact)
+    }
+
+    fn trim_timeline_clip_impl(
+        &mut self,
+        clip_id: u64,
+        is_left: bool,
+        delta_secs: f64,
+        defer_magnet_compact: bool,
+    ) -> bool {
         if delta_secs.abs() < 1e-4 {
             return false;
         }
@@ -2264,7 +2358,10 @@ impl EditorWorkspaceState {
         if self.is_track_locked(clip_track) {
             return false;
         }
-        let link_overlays = clip_track == 0
+        let defer_left_main =
+            defer_magnet_compact && is_left && clip_track == 0 && self.timeline.main_track_magnet;
+        let link_overlays = !defer_left_main
+            && clip_track == 0
             && self.timeline.main_track_magnet
             && self.timeline.linkage
             && self.timeline.linkage_settings.overlay;
@@ -2295,9 +2392,10 @@ impl EditorWorkspaceState {
         let is_extendable_still = media_kind == MediaAssetKind::Photo
             || self.timeline_clips[idx].quick_tools.frozen_frame_secs.is_some();
         let free_track_placement = clip_track > 0 || !self.timeline.main_track_magnet;
+        let direct_left_move = free_track_placement || defer_left_main;
         let cur_start = self.timeline_clips[idx].start_secs;
         let cur_end = self.timeline_clips[idx].end_secs();
-        let prev_neighbor_end = if free_track_placement {
+        let prev_neighbor_end = if direct_left_move {
             self.timeline_clips
                 .iter()
                 .filter(|c| {
@@ -2326,34 +2424,64 @@ impl EditorWorkspaceState {
 
         let clip = &mut self.timeline_clips[idx];
         const MIN_DUR: f64 = TIMELINE_MIN_CLIP_DURATION_SECS;
+        let speed = f64::from(clip.meta.speed_rate.clamp(
+            capcut_core::editor::AUDIO_SPEED_MIN,
+            capcut_core::editor::AUDIO_SPEED_MAX,
+        ));
+        let min_src_span = MIN_DUR * speed;
+        let mut untrimmed_flush_main = false;
+
         if is_left {
-            if is_extendable_still && free_track_placement {
-                let min_start = prev_neighbor_end
-                    .max(cur_end - PHOTO_MAX_DURATION_SECS)
-                    .max(0.0);
-                let max_start = (cur_end - MIN_DUR).max(min_start);
-                let new_start = (cur_start + delta_secs).clamp(min_start, max_start);
-                if (new_start - cur_start).abs() < 1e-4 {
-                    return false;
-                }
-                clip.start_secs = new_start;
-                clip.trim_in_secs = 0.0;
-                clip.trim_out_secs = (cur_end - new_start).max(MIN_DUR);
-            } else {
-                let min_in = if free_track_placement {
-                    (clip.trim_in_secs + (prev_neighbor_end - cur_start)).max(0.0)
+            if is_extendable_still && direct_left_move {
+                if defer_left_main && delta_secs < 0.0 && cur_start <= prev_neighbor_end + 1e-4 {
+                    let new_out =
+                        (clip.trim_out_secs - delta_secs).clamp(MIN_DUR, PHOTO_MAX_DURATION_SECS);
+                    if (new_out - clip.trim_out_secs).abs() < 1e-4 {
+                        return false;
+                    }
+                    clip.start_secs = prev_neighbor_end;
+                    clip.trim_in_secs = 0.0;
+                    clip.trim_out_secs = new_out;
+                    untrimmed_flush_main = true;
                 } else {
-                    0.0
-                };
-                let max_in = (clip.trim_out_secs - MIN_DUR).max(min_in);
-                let new_in = (clip.trim_in_secs + delta_secs).clamp(min_in, max_in);
+                    let min_start = prev_neighbor_end
+                        .max(cur_end - PHOTO_MAX_DURATION_SECS)
+                        .max(0.0);
+                    let max_start = (cur_end - MIN_DUR).max(min_start);
+                    let new_start = (cur_start + delta_secs).clamp(min_start, max_start);
+                    if (new_start - cur_start).abs() < 1e-4 {
+                        return false;
+                    }
+                    clip.start_secs = new_start;
+                    clip.trim_in_secs = 0.0;
+                    clip.trim_out_secs = (cur_end - new_start).max(MIN_DUR);
+                }
+            } else if defer_left_main && delta_secs < 0.0 && cur_start <= prev_neighbor_end + 1e-4 {
+                // Recovering previously trimmed-off source footage while flush at `00:00` or the
+                // preceding Main Track clip: `start_secs` stays anchored while `trim_in_secs` unwinds.
+                let max_in = (clip.trim_out_secs - min_src_span).max(0.0);
+                let new_in = (clip.trim_in_secs + delta_secs * speed).clamp(0.0, max_in);
                 if (new_in - clip.trim_in_secs).abs() < 1e-4 {
                     return false;
                 }
-                let shift = new_in - clip.trim_in_secs;
                 clip.trim_in_secs = new_in;
-                if free_track_placement {
-                    clip.start_secs = (clip.start_secs + shift).max(prev_neighbor_end);
+                clip.start_secs = prev_neighbor_end;
+                untrimmed_flush_main = true;
+            } else {
+                let min_in = if direct_left_move {
+                    (clip.trim_in_secs + (prev_neighbor_end - cur_start) * speed).max(0.0)
+                } else {
+                    0.0
+                };
+                let max_in = (clip.trim_out_secs - min_src_span).max(min_in);
+                let new_in = (clip.trim_in_secs + delta_secs * speed).clamp(min_in, max_in);
+                if (new_in - clip.trim_in_secs).abs() < 1e-4 {
+                    return false;
+                }
+                let shift_tl = (new_in - clip.trim_in_secs) / speed;
+                clip.trim_in_secs = new_in;
+                if direct_left_move {
+                    clip.start_secs = (cur_start + shift_tl).max(prev_neighbor_end);
                 }
             }
         } else {
@@ -2365,26 +2493,28 @@ impl EditorWorkspaceState {
             let max_out = match next_neighbor_start {
                 Some(next_s) => {
                     let max_dur_by_neighbor = (next_s - clip.start_secs).max(MIN_DUR);
-                    max_out_by_media.min(clip.trim_in_secs + max_dur_by_neighbor)
+                    max_out_by_media.min(clip.trim_in_secs + max_dur_by_neighbor * speed)
                 }
                 None => max_out_by_media,
             };
-            let min_out = (clip.trim_in_secs + MIN_DUR).min(max_out);
-            let new_out = (clip.trim_out_secs + delta_secs).clamp(min_out, max_out);
+            let min_out = (clip.trim_in_secs + min_src_span).min(max_out);
+            let new_out = (clip.trim_out_secs + delta_secs * speed).clamp(min_out, max_out);
             if (new_out - clip.trim_out_secs).abs() < 1e-4 {
                 return false;
             }
             clip.trim_out_secs = new_out;
         }
-        if clip_track == 0 && self.timeline.main_track_magnet {
+        if clip_track == 0 && self.timeline.main_track_magnet && (!defer_left_main || untrimmed_flush_main) {
             self.compact_main_track();
             if link_overlays {
                 self.apply_linked_overlay_shifts(&overlay_parents);
             }
         }
-        let total = self.timeline_duration_secs();
-        if self.timeline_playhead_secs > total {
-            self.timeline_playhead_secs = total;
+        if !defer_left_main {
+            let total = self.timeline_duration_secs();
+            if self.timeline_playhead_secs > total {
+                self.timeline_playhead_secs = total;
+            }
         }
         true
     }

@@ -5243,3 +5243,86 @@ fn capcut_10_1_freeze_reverse_mirror_rotate_domain_parity() {
     assert!(!state.can_reverse_selected_timeline_clip());
     assert!(state.can_mirror_or_rotate_selected_timeline_clip());
 }
+
+#[test]
+fn capcut_10_1_deferred_main_track_left_trim_magnet_and_linked_overlays() {
+    let mut state = EditorWorkspaceState::new_project("1230", "C:/Drafts");
+    state.timeline.main_track_magnet = true;
+    state.timeline.linkage = true;
+    state.timeline.linkage_settings.overlay = true;
+
+    let v1 = state.add_imported_media(
+        "C:/Media/clip1.mp4".to_owned(),
+        "clip1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.533333,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let v2 = state.add_imported_media(
+        "C:/Media/clip2.mp4".to_owned(),
+        "clip2.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:01".to_owned(),
+    );
+    let ov_m = state.add_imported_media(
+        "C:/Media/ov.png".to_owned(),
+        "ov.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "12:00:02".to_owned(),
+    );
+
+    let c1 = state.add_media_to_timeline(v1, 0.0, 1.0, "12:00:03".to_owned()).unwrap();
+    state.timeline_playhead_secs = 53.533333;
+    let c2 = state.add_media_to_timeline(v2, 0.0, 1.0, "12:00:04".to_owned()).unwrap();
+    let ov = state
+        .add_media_to_timeline_on_track(ov_m, 0.0, 1.0, 1, 55.0, false, "12:00:05".to_owned())
+        .unwrap();
+
+    let main_before = state.snapshot_main_track_clips();
+    assert_eq!(main_before.len(), 2);
+
+    // Live left-edge drag on Main Track (`defer_magnet_compact = true`):
+    // `c1.start_secs` moves right cleanly while `c1.end_secs()` stays pinned, leaving a temporary
+    // dark gap on the left, and neither `c2` nor linked overlay `ov` moves until release.
+    assert!(state.trim_timeline_clip_live(c1, true, 9.266667, true));
+    let clip1_mid = state.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    let clip2_mid = state.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    let ov_mid = state.timeline_clips.iter().find(|c| c.id == ov).unwrap();
+    assert!((clip1_mid.start_secs - 9.266667).abs() < 1e-4);
+    assert!((clip1_mid.end_secs() - 53.533333).abs() < 1e-4, "Right edge must stay pinned during live drag");
+    assert!((clip1_mid.trim_in_secs - 9.266667).abs() < 1e-4);
+    assert!((clip2_mid.start_secs - 53.533333).abs() < 1e-4, "Following Main Track clip must not ripple until release");
+    assert!((ov_mid.start_secs - 55.0).abs() < 1e-4, "Linked overlay must wait until release");
+
+    // On mouse release (`cutLeftFinished`): Main Track compacts cleanly to `00:00`, `c2` and linked
+    // overlay `ov` shift leftward by `-9.266667s`.
+    assert!(state.finish_main_track_trim_magnet(&main_before));
+    let clip1_after = state.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    let clip2_after = state.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    let ov_after = state.timeline_clips.iter().find(|c| c.id == ov).unwrap();
+    assert!((clip1_after.start_secs - 0.0).abs() < 1e-4);
+    assert!((clip1_after.duration_secs() - 44.266666).abs() < 1e-3);
+    assert!((clip1_after.trim_in_secs - 9.266667).abs() < 1e-4);
+    assert!((clip2_after.start_secs - 44.266666).abs() < 1e-3);
+    assert!((ov_after.start_secs - 45.733333).abs() < 1e-3);
+
+    // Un-trimming leftward while flush at `00:00` recovers trimmed source footage without creating
+    // a gap or overlapping `c2`.
+    assert!(state.trim_timeline_clip_live(c1, true, -3.0, true));
+    let clip1_un = state.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    let clip2_un = state.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    assert!((clip1_un.start_secs - 0.0).abs() < 1e-4);
+    assert!((clip1_un.trim_in_secs - 6.266667).abs() < 1e-4);
+    assert!((clip2_un.start_secs - clip1_un.end_secs()).abs() < 1e-4);
+}
