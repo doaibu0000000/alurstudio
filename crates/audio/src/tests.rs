@@ -644,3 +644,43 @@ fn waveform_peak_folder_downsampling_handles_zero_cap_odd_buckets_and_multi_pass
     assert!((folded_2[1] - 0.75).abs() < 1e-5);
 }
 
+#[test]
+fn extract_audio_waveform_peaks_uses_pure_rust_fast_path_for_pcm16_wav() {
+    let dir = std::env::temp_dir().join("alurstudio_audio_wav_fast_peaks_test");
+    let _ = std::fs::create_dir_all(&dir);
+    let wav_path = dir.join("stereo_48k.wav");
+
+    // 48 kHz stereo PCM16, 4800 frames (0.1 s): first half 0.25 amplitude, second half 0.75.
+    let sr: u32 = 48_000;
+    let channels: u16 = 2;
+    let total_frames: usize = 4_800;
+    let data_bytes: u32 = (total_frames * 4) as u32;
+    let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&sr.to_le_bytes());
+    bytes.extend_from_slice(&(sr * 4).to_le_bytes());
+    bytes.extend_from_slice(&4_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..total_frames {
+        let s: i16 = if i < total_frames / 2 { 8_192 } else { -24_576 };
+        bytes.extend_from_slice(&s.to_le_bytes());
+        bytes.extend_from_slice(&0_i16.to_le_bytes());
+    }
+    std::fs::write(&wav_path, &bytes).expect("write test wav");
+
+    let peaks = extract_audio_waveform_peaks(&wav_path);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(peaks.len() >= 180 && peaks.len() <= 240, "expected ~210 peaks for 0.1s at 2100 Hz, got {}", peaks.len());
+    assert!((peaks[0] - 0.25).abs() < 1e-4, "first-half peak should be 0.25, got {}", peaks[0]);
+    assert!((peaks[peaks.len() - 1] - 0.75).abs() < 1e-4, "second-half peak should be 0.75, got {}", peaks[peaks.len() - 1]);
+}
+

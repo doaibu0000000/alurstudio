@@ -88,9 +88,157 @@ impl WaveformPeakFolder {
     }
 }
 
-/// Streams native `44.1 kHz` stereo PCM from `ffmpeg` and folds every `21` frames (`2,100 Hz`)
-/// into true full-scale `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2` (`V3_jianyingpro`).
+/// Pure-Rust zero-subprocess waveform peak extractor for standard uncompressed PCM16 `.wav`
+/// files (`audio_format == 1`, `bits_per_sample == 16`, mono/stereo). Matches CapCut `.waveDataV2`
+/// (`2,100 Hz` target peak rate, `max(|L|, |R|) / 32768.0`) in ~2 ms instead of spawning FFmpeg.
+fn extract_pcm16_wav_peaks_fast(path: &Path) -> Option<Vec<f32>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hdr = [0u8; 12];
+    file.read_exact(&mut hdr).ok()?;
+    if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
+        return None;
+    }
+
+    let mut channels: u16 = 0;
+    let mut sample_rate: u32 = 0;
+    let mut bits_per_sample: u16 = 0;
+    let mut audio_format: u16 = 0;
+    let mut data_size: usize = 0;
+    let mut found_data = false;
+
+    let mut ch_hdr = [0u8; 8];
+    while file.read_exact(&mut ch_hdr).is_ok() {
+        let id = &ch_hdr[0..4];
+        let sz = u32::from_le_bytes([ch_hdr[4], ch_hdr[5], ch_hdr[6], ch_hdr[7]]) as usize;
+        if id == b"fmt " {
+            if sz < 16 {
+                return None;
+            }
+            let mut fmt_buf = vec![0u8; sz];
+            file.read_exact(&mut fmt_buf).ok()?;
+            audio_format = u16::from_le_bytes([fmt_buf[0], fmt_buf[1]]);
+            channels = u16::from_le_bytes([fmt_buf[2], fmt_buf[3]]);
+            sample_rate = u32::from_le_bytes([fmt_buf[4], fmt_buf[5], fmt_buf[6], fmt_buf[7]]);
+            bits_per_sample = u16::from_le_bytes([fmt_buf[14], fmt_buf[15]]);
+            if (sz & 1) == 1 {
+                let mut pad = [0u8; 1];
+                let _ = file.read_exact(&mut pad);
+            }
+        } else if id == b"data" {
+            data_size = sz;
+            found_data = true;
+            break;
+        } else {
+            let skip = (sz + (sz & 1)) as i64;
+            use std::io::Seek;
+            file.seek(std::io::SeekFrom::Current(skip)).ok()?;
+        }
+    }
+
+    if !found_data
+        || audio_format != 1
+        || bits_per_sample != 16
+        || !(1..=2).contains(&channels)
+        || sample_rate == 0
+        || data_size == 0
+    {
+        return None;
+    }
+
+    let frame_bytes = usize::from(channels) * 2;
+    let frames_per_peak = ((f64::from(sample_rate) / 2100.0).round() as usize).max(1);
+    let total_frames = data_size / frame_bytes;
+    let mut peaks = Vec::with_capacity((total_frames / frames_per_peak + 1).min(MAX_WAVEFORM_PEAKS));
+    let mut remaining = data_size;
+    let mut buf = vec![0u8; 65_536];
+    let mut tail = [0u8; 4];
+    let mut tail_len = 0usize;
+    let mut in_bucket = 0usize;
+    let mut bucket_peak = 0.0_f32;
+
+    let push_sample_frame = |frame: &[u8],
+                             channels: u16,
+                             in_bucket: &mut usize,
+                             bucket_peak: &mut f32,
+                             peaks: &mut Vec<f32>| {
+        let mag = if channels == 2 {
+            let l = f32::from(i16::from_le_bytes([frame[0], frame[1]])).abs();
+            let r = f32::from(i16::from_le_bytes([frame[2], frame[3]])).abs();
+            (l.max(r) / 32768.0).min(1.0)
+        } else {
+            let m = f32::from(i16::from_le_bytes([frame[0], frame[1]])).abs();
+            (m / 32768.0).min(1.0)
+        };
+        if mag > *bucket_peak {
+            *bucket_peak = mag;
+        }
+        *in_bucket += 1;
+        if *in_bucket >= frames_per_peak {
+            peaks.push(*bucket_peak);
+            *in_bucket = 0;
+            *bucket_peak = 0.0;
+        }
+    };
+
+    while remaining > 0 {
+        let want = remaining.min(buf.len());
+        let n = file.read(&mut buf[..want]).ok()?;
+        if n == 0 {
+            break;
+        }
+        remaining -= n;
+        let mut chunk = &buf[..n];
+        if tail_len > 0 {
+            let need = frame_bytes - tail_len;
+            let take = need.min(chunk.len());
+            tail[tail_len..tail_len + take].copy_from_slice(&chunk[..take]);
+            tail_len += take;
+            chunk = &chunk[take..];
+            if tail_len == frame_bytes {
+                push_sample_frame(&tail[..frame_bytes], channels, &mut in_bucket, &mut bucket_peak, &mut peaks);
+                tail_len = 0;
+            }
+        }
+        let mut iter = chunk.chunks_exact(frame_bytes);
+        for f in &mut iter {
+            push_sample_frame(f, channels, &mut in_bucket, &mut bucket_peak, &mut peaks);
+        }
+        let rem = iter.remainder();
+        if !rem.is_empty() {
+            tail[..rem.len()].copy_from_slice(rem);
+            tail_len = rem.len();
+        }
+    }
+
+    if in_bucket > 0 {
+        peaks.push(bucket_peak);
+    }
+    while peaks.len() > MAX_WAVEFORM_PEAKS {
+        let mut next = Vec::with_capacity(peaks.len().div_ceil(2));
+        for pair in peaks.chunks(2) {
+            next.push(if pair.len() == 2 {
+                pair[0].max(pair[1])
+            } else {
+                pair[0]
+            });
+        }
+        peaks = next;
+    }
+    Some(peaks)
+}
+
+/// Streams native `44.1 kHz` stereo PCM from `ffmpeg` (or reads PCM16 `.wav` files directly in
+/// pure Rust in ~2 ms) and folds every `21` frames (`2,100 Hz`) into true full-scale
+/// `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2` (`V3_jianyingpro`).
 pub fn extract_audio_waveform_peaks(path: &Path) -> Vec<f32> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        && let Some(peaks) = extract_pcm16_wav_peaks_fast(path)
+    {
+        return peaks;
+    }
     let Ok(mut child) = hidden_command("ffmpeg")
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)

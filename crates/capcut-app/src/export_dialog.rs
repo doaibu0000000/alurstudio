@@ -2912,8 +2912,13 @@ pub fn build_ffmpeg_video_args(
                 in_idx
             };
             let rev_af = if clip_reversed { "areverse," } else { "" };
+            let boost_lim_af = if clip.volume_linear > 1.05 {
+                ",alimiter=limit=0.98:attack=2:release=40:level=disabled"
+            } else {
+                ""
+            };
             filter_parts.push(format!(
-                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+                "[{audio_in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4}{boost_lim_af},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
                 clip.volume_linear
             ));
             a_labels.push(alabel);
@@ -3243,8 +3248,13 @@ pub fn build_ffmpeg_audio_args(
             .get(idx)
             .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
         let rev_af = if clip_reversed { "areverse," } else { "" };
+        let boost_lim_af = if clip.volume_linear > 1.05 {
+            ",alimiter=limit=0.98:attack=2:release=40:level=disabled"
+        } else {
+            ""
+        };
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,{rev_af}{af_extra}{voice_af}{speed_af}volume={:.4}{boost_lim_af},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);

@@ -237,15 +237,45 @@ pub(super) fn sync_and_poll_loudness_normalize(
             flag.store(true, Ordering::Relaxed);
             ui_state.normalize_loudness_in_flight.remove(&clip.id);
         }
+        // CapCut 10.1 parity (`draft_content.json` `loudnesses.file_id`): when `Enhance voice`
+        // or `Reduce noise` is enabled on a real media clip, wait for the processed WAV to finish
+        // and measure THAT WAV (`trim_in = 0.0`) so the final enhanced output lands at exact -23 LUFS.
+        let raw_path = PathBuf::from(&asset.path);
+        let raw_exists = raw_path.is_file();
+        let (target_path, target_trim_in, target_dur) = if raw_exists && clip.quick_tools.reduce_noise {
+            let rn_sig = clip.reduce_noise_signature(&asset.path);
+            let rn_wav = ui_state
+                .reduce_noise_cache
+                .get(&rn_sig)
+                .cloned()
+                .unwrap_or_else(|| super::reduce_noise_worker::reduce_noise_cache_path(rn_sig));
+            if std::fs::metadata(&rn_wav).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                (rn_wav, 0.0, clip.duration_secs())
+            } else {
+                ui_state.normalize_loudness_progress.entry(clip.id).or_insert(0);
+                continue;
+            }
+        } else if raw_exists
+            && clip.quick_tools.enhance_voice
+            && clip.active_enhance_voice_filter().is_some()
+        {
+            let enh_sig = clip.enhance_voice_signature(&asset.path);
+            let enh_wav = ui_state
+                .enhance_voice_cache
+                .get(&enh_sig)
+                .cloned()
+                .unwrap_or_else(|| super::enhance_voice_worker::enhance_voice_cache_path(enh_sig));
+            if std::fs::metadata(&enh_wav).is_ok_and(|m| m.is_file() && m.len() > 44) {
+                (enh_wav, 0.0, clip.duration_secs())
+            } else {
+                ui_state.normalize_loudness_progress.entry(clip.id).or_insert(0);
+                continue;
+            }
+        } else {
+            (raw_path, clip.trim_in_secs, clip.duration_secs())
+        };
         let peaks = ui_state.media_waveforms.get(&asset.id).cloned();
-        to_spawn.push((
-            clip.id,
-            sig,
-            PathBuf::from(&asset.path),
-            clip.trim_in_secs,
-            clip.duration_secs(),
-            peaks,
-        ));
+        to_spawn.push((clip.id, sig, target_path, target_trim_in, target_dur, peaks));
     }
 
     // Cancel and clear jobs for clips that were unchecked or deleted.
