@@ -27,6 +27,8 @@ use timeline::{
 };
 
 use super::enhance_voice_worker::parse_ffmpeg_progress_out_time_us;
+use super::onnx_enhance_voice::render_neural_isolate_voice_stems_and_peaks_with_progress;
+#[cfg(test)]
 use super::onnx_enhance_voice::render_neural_isolate_voice_stems_with_progress;
 use super::playback::start_timeline_playback_engine;
 use super::EditorUiState;
@@ -410,29 +412,18 @@ pub(super) fn sync_and_poll_isolate_voice(
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
                     super::pin_worker_thread_cache_scope(&cache_scope);
-                    let res = if is_valid_cached_wav(&keep_wav) && is_valid_cached_wav(&remove_wav)
-                    {
-                        Ok(())
-                    } else {
-                        match render_neural_isolate_voice_stems_with_progress(
-                            &src_path,
-                            trim_in,
-                            dur,
-                            &keep_wav,
-                            &remove_wav,
-                            &cancel,
-                            |pct| {
-                                let _ = tx_job.send(IsolateVoiceAsyncEvent::Progress {
-                                    clip_id,
-                                    stem_sig,
-                                    pct,
-                                });
-                                ctx_job.request_repaint();
-                            },
-                        ) {
-                            Ok(()) => Ok(()),
-                            Err(_) if cancel.load(Ordering::Relaxed) => Err("cancelled".to_owned()),
-                            Err(_) => render_isolate_voice_ffmpeg_fallback_stems(
+                    let res: Result<(Vec<f32>, Vec<f32>), String> =
+                        if is_valid_cached_wav(&keep_wav) && is_valid_cached_wav(&remove_wav) {
+                            let (kp, rp) = std::thread::scope(|s| {
+                                let hk =
+                                    s.spawn(|| audio::extract_audio_waveform_peaks(&keep_wav));
+                                let hr =
+                                    s.spawn(|| audio::extract_audio_waveform_peaks(&remove_wav));
+                                (hk.join().unwrap_or_default(), hr.join().unwrap_or_default())
+                            });
+                            Ok((kp, rp))
+                        } else {
+                            match render_neural_isolate_voice_stems_and_peaks_with_progress(
                                 &src_path,
                                 trim_in,
                                 dur,
@@ -447,16 +438,49 @@ pub(super) fn sync_and_poll_isolate_voice(
                                     });
                                     ctx_job.request_repaint();
                                 },
-                            ),
-                        }
-                    };
+                            ) {
+                                Ok(peaks) => Ok(peaks),
+                                Err(_) if cancel.load(Ordering::Relaxed) => {
+                                    Err("cancelled".to_owned())
+                                }
+                                Err(_) => render_isolate_voice_ffmpeg_fallback_stems(
+                                    &src_path,
+                                    trim_in,
+                                    dur,
+                                    &keep_wav,
+                                    &remove_wav,
+                                    &cancel,
+                                    |pct| {
+                                        let _ = tx_job.send(IsolateVoiceAsyncEvent::Progress {
+                                            clip_id,
+                                            stem_sig,
+                                            pct,
+                                        });
+                                        ctx_job.request_repaint();
+                                    },
+                                )
+                                .map(|()| {
+                                    let (kp, rp) = std::thread::scope(|s| {
+                                        let hk = s.spawn(|| {
+                                            audio::extract_audio_waveform_peaks(&keep_wav)
+                                        });
+                                        let hr = s.spawn(|| {
+                                            audio::extract_audio_waveform_peaks(&remove_wav)
+                                        });
+                                        (
+                                            hk.join().unwrap_or_default(),
+                                            hr.join().unwrap_or_default(),
+                                        )
+                                    });
+                                    (kp, rp)
+                                }),
+                            }
+                        };
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
                     match res {
-                        Ok(()) => {
-                            let keep_peaks = audio::extract_audio_waveform_peaks(&keep_wav);
-                            let remove_peaks = audio::extract_audio_waveform_peaks(&remove_wav);
+                        Ok((keep_peaks, remove_peaks)) => {
                             let _ = tx_job.send(IsolateVoiceAsyncEvent::Ready {
                                 clip_id,
                                 stem_sig,

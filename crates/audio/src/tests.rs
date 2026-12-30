@@ -684,3 +684,73 @@ fn extract_audio_waveform_peaks_uses_pure_rust_fast_path_for_pcm16_wav() {
     assert!((peaks[peaks.len() - 1] - 0.75).abs() < 1e-4, "second-half peak should be 0.75, got {}", peaks[peaks.len() - 1]);
 }
 
+#[test]
+fn extract_stereo_f32_waveform_peaks_matches_wav_fast_path_and_handles_edges() {
+    assert!(extract_stereo_f32_waveform_peaks(&[], &[], 48_000).is_empty());
+    assert!(extract_stereo_f32_waveform_peaks(&[0.5; 64], &[0.5; 64], 0).is_empty());
+
+    // Build a 0.25 s 48 kHz stereo signal with asymmetric L/R envelopes and clipping edges.
+    let sr: u32 = 48_000;
+    let total_frames: usize = 12_000;
+    let mut left = Vec::with_capacity(total_frames);
+    let mut right = Vec::with_capacity(total_frames);
+    for i in 0..total_frames {
+        let t = (i as f32) / (sr as f32);
+        let l = if i < total_frames / 3 {
+            0.25 * (2.0 * std::f32::consts::PI * 320.0 * t).sin()
+        } else if i < 2 * total_frames / 3 {
+            0.0
+        } else {
+            1.4 // clamps cleanly to full-scale 1.0
+        };
+        let r = if i >= total_frames / 3 && i < 2 * total_frames / 3 {
+            -0.75 * (2.0 * std::f32::consts::PI * 740.0 * t).cos()
+        } else {
+            0.0
+        };
+        left.push(l);
+        right.push(r);
+    }
+
+    let dir = std::env::temp_dir().join(format!("alurstudio_f32_peaks_parity_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let wav_path = dir.join("parity_48k.wav");
+    let data_bytes = (total_frames * 4) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..total_frames {
+        let sl = (left[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let sr_s = (right[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        wav.extend_from_slice(&sl.to_le_bytes());
+        wav.extend_from_slice(&sr_s.to_le_bytes());
+    }
+    std::fs::write(&wav_path, &wav).expect("write parity wav");
+
+    let wav_peaks = extract_audio_waveform_peaks(&wav_path);
+    let mem_peaks = extract_stereo_f32_waveform_peaks(&left, &right, sr);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(wav_peaks.len(), mem_peaks.len());
+    let max_diff = wav_peaks
+        .iter()
+        .zip(mem_peaks.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-6,
+        "in-memory f32 waveform peaks must match WAV fast path bit-for-bit, max_diff={max_diff}"
+    );
+}
+

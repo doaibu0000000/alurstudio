@@ -22,6 +22,7 @@ pub use playback::{
 };
 pub use waveform::{
     MAX_WAVEFORM_PEAKS, WAVEFORM_FRAMES_PER_PEAK, WaveformPeakFolder, extract_audio_waveform_peaks,
+    extract_stereo_f32_waveform_peaks,
 };
 
 /// Trait boundary (`crates/audio/README.md`) for real-time audio effects / master limiters.
