@@ -340,6 +340,19 @@ pub(super) fn show_timeline_panel(
                     has_sel_clip,
                     "Enhance quality",
                 ),
+                TimelineLeftItem::Transcript => {
+                    let on = ui_state.auto_caption_job.is_some();
+                    (
+                        if on {
+                            &editor_icons.tl_transcript_on
+                        } else {
+                            &editor_icons.tl_transcript
+                        },
+                        on,
+                        has_sel_clip,
+                        "Transcript",
+                    )
+                }
                 TimelineLeftItem::AutoMarkBeats => {
                     let on = sel_qt.ai_beat_mode.is_some();
                     (
@@ -391,7 +404,7 @@ pub(super) fn show_timeline_panel(
                     },
                     sel_qt.vocal_isolation,
                     has_sel_clip,
-                    "Vocal isolation",
+                    "Isolate voice",
                 ),
                 TimelineLeftItem::Separator => unreachable!(),
             };
@@ -662,6 +675,18 @@ pub(super) fn show_timeline_panel(
                 ui_state.left_tb_popup_anchor = Some(anchor);
                 ui_state.left_tb_popup_leave_since = None;
             }
+            TimelineLeftItem::Transcript => {
+                let targets = state.selected_timeline_clip_ids_effective();
+                let _ = super::timeline_context_workers::launch_transcript_for_selected_clips(
+                    state,
+                    ui_state,
+                    &targets,
+                    ui.ctx().clone(),
+                    now,
+                );
+                ui_state.left_tb_popup_item = None;
+                ui_state.left_tb_popup_anchor = None;
+            }
             TimelineLeftItem::AutoMarkBeats => {
                 let _ = state.mutate_selected_clip_quick_tools(true, |q| {
                     q.ai_beat_mode = if q.ai_beat_mode.is_some() { None } else { Some(0) };
@@ -675,6 +700,9 @@ pub(super) fn show_timeline_panel(
                 if state.set_selected_clip_normalize_loudness(next) {
                     sync_track_live_audio(state, ui_state);
                 }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::EnhanceVoice => {
                 let next = !state.selected_clip_audio_basic_snapshot().enhance_voice;
@@ -683,6 +711,9 @@ pub(super) fn show_timeline_panel(
                         super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
                     }
                 }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::ReduceNoise => {
                 let next = !state.selected_clip_audio_basic_snapshot().reduce_noise;
@@ -691,6 +722,9 @@ pub(super) fn show_timeline_panel(
                         super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
                     }
                 }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::VocalIsolation => {
                 let next = !state.selected_clip_audio_basic_snapshot().isolate_voice;
@@ -699,6 +733,9 @@ pub(super) fn show_timeline_panel(
                         super::playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
                     }
                 }
+                ui_state.left_tb_popup_item = Some(item);
+                ui_state.left_tb_popup_anchor = Some(anchor);
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::Separator => {}
         }
