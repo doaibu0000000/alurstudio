@@ -2,7 +2,6 @@
 
 mod app;
 mod cleartype_text;
-mod cloud_space;
 mod cover_selector;
 mod crash_log;
 mod editor;
