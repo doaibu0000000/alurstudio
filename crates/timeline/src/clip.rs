@@ -1983,7 +1983,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"loudness_v4");
+        mix(&mut h, b"loudness_v5");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
@@ -2011,7 +2011,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"enhv_stem_v5");
+        mix(&mut h, b"enhv_stem_v6");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
@@ -2031,7 +2031,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"enhv_v5");
+        mix(&mut h, b"enhv_v6");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
@@ -2064,7 +2064,7 @@ impl TimelineClip {
                 *h = h.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        mix(&mut h, b"rnoise_v4");
+        mix(&mut h, b"rnoise_v5");
         mix(&mut h, asset_path.as_bytes());
         let trim_in_ms = (self.trim_in_secs * 1000.0).round() as i64;
         let trim_out_ms = (self.trim_out_secs * 1000.0).round() as i64;
