@@ -347,4 +347,111 @@ mod tests {
         assert!(!TextTreeSelection::AutoCaptions.is_hidden_in_text_tree());
         assert!(!TextTreeSelection::LocalCaptions.is_hidden_in_text_tree());
     }
+
+    #[test]
+    fn timecode_and_card_duration_format_handle_negative_invalid_fps_fractional_and_multi_hour_edges() {
+        // Negative timestamp clamps to 00:00:00:00; invalid/sub-1 fps falls back to 30 fps.
+        assert_eq!(ImportedMediaAsset::format_timecode(-3.5, 30.0), "00:00:00:00");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, 0.0), "00:00:01:15");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, -24.0), "00:00:01:15");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, 0.5), "00:00:01:15");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, f32::NAN), "00:00:01:15");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, f32::INFINITY), "00:00:01:15");
+
+        // Fractional NTSC/cinema rates round cleanly (`23.976 -> 24`, `29.97 -> 30`, `59.94 -> 60`).
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, 23.976), "00:00:01:12");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, 29.97), "00:00:01:15");
+        assert_eq!(ImportedMediaAsset::format_timecode(1.5, 59.94), "00:00:01:30");
+
+        // Multi-hour timecode (`7h 40m 8s + 8/30s`) and card duration rounding / >= 1h formatting.
+        let multi_hour_secs = 7.0 * 3600.0 + 40.0 * 60.0 + 8.0 + (8.0 / 30.0) + 1e-4;
+        assert_eq!(ImportedMediaAsset::format_timecode(multi_hour_secs, 30.0), "07:40:08:08");
+
+        let make_asset = |duration_secs: f64| ImportedMediaAsset {
+            id: 1,
+            path: "sample.mp4".into(),
+            file_name: "sample.mp4".into(),
+            kind: MediaAssetKind::Video,
+            duration_secs,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            created_at_unix_ms: 0,
+        };
+        assert_eq!(make_asset(-10.0).format_card_duration(), "00:00");
+        assert_eq!(make_asset(59.6).format_card_duration(), "01:00");
+        assert_eq!(make_asset(3661.4).format_card_duration(), "1:01:01");
+    }
+
+    #[test]
+    fn media_path_normalization_and_extension_classification_handle_unc_roots_whitespace_and_case() {
+        assert_eq!(normalize_media_path_key(""), "");
+        assert_eq!(normalize_media_path_key("   \t\n  "), "");
+        assert_eq!(normalize_media_path_key("/"), "/");
+        assert_eq!(normalize_media_path_key(r"C:\"), "c:/");
+        assert_eq!(normalize_media_path_key("C:///"), "c:/");
+        assert_eq!(normalize_media_path_key(r"\\"), "//");
+        assert_eq!(
+            normalize_media_path_key(r"  \\Server\Share\\Sub\CLIP.MP4/  "),
+            "//server/share/sub/clip.mp4"
+        );
+
+        assert_eq!(MediaAssetKind::from_extension("PNG"), MediaAssetKind::Photo);
+        assert_eq!(MediaAssetKind::from_extension("WeBp"), MediaAssetKind::Photo);
+        assert_eq!(MediaAssetKind::from_extension("FLAC"), MediaAssetKind::Audio);
+        assert_eq!(MediaAssetKind::from_extension("m4a"), MediaAssetKind::Audio);
+        assert_eq!(MediaAssetKind::from_extension("MP4"), MediaAssetKind::Video);
+        assert_eq!(MediaAssetKind::from_extension(""), MediaAssetKind::Video);
+        assert_eq!(MediaAssetKind::Video.preview_header_label(), "Previewing — video");
+        assert_eq!(MediaAssetKind::Photo.preview_header_label(), "Previewing — Image");
+        assert_eq!(MediaAssetKind::Audio.preview_header_label(), "Previewing — Audio");
+    }
+
+    #[test]
+    fn project_details_and_audio_domain_validators_clamp_custom_bounds_and_non_finite_speed() {
+        let mut details = ProjectDetails::new_draft("1230", r"C:\Drafts///");
+        assert_eq!(details.full_path(), r"C:\Drafts/1230");
+        assert_eq!(details.resolution_display_label(), "Adapted");
+        assert_eq!(details.aspect_ratio_dimensions(), None);
+        assert_eq!(details.arrange_layers_label(), "Turned on");
+        assert_eq!(details.proxy_label(), "Turned off");
+
+        // Preset ratios and unknown fallback.
+        details.aspect_ratio = "9:16".to_owned();
+        assert_eq!(details.aspect_ratio_dimensions(), Some((1080, 1920)));
+        details.aspect_ratio = "UnknownRatio".to_owned();
+        assert_eq!(details.aspect_ratio_dimensions(), None);
+
+        // Custom resolution clamps strictly to `CUSTOM_RATIO_MIN..=CUSTOM_RATIO_MAX` (`64..=4096`).
+        details.resolution = "Custom".to_owned();
+        details.custom_width = 10;
+        details.custom_height = 99_999;
+        assert_eq!(details.resolution_display_label(), "64x4096");
+        assert_eq!(details.aspect_ratio_dimensions(), Some((64, 4096)));
+
+        // `AudioFillChannelMode` index fallback and sample routing.
+        assert_eq!(AudioFillChannelMode::from_index(0), AudioFillChannelMode::None);
+        assert_eq!(AudioFillChannelMode::from_index(1), AudioFillChannelMode::FillRightWithLeft);
+        assert_eq!(AudioFillChannelMode::from_index(2), AudioFillChannelMode::FillLeftWithRight);
+        assert_eq!(AudioFillChannelMode::from_index(99), AudioFillChannelMode::None);
+        assert_eq!(AudioFillChannelMode::None.apply_stereo_i16(100, -200), (100, -200));
+        assert_eq!(AudioFillChannelMode::FillRightWithLeft.apply_stereo_i16(100, -200), (100, 100));
+        assert_eq!(AudioFillChannelMode::FillLeftWithRight.apply_stereo_i16(100, -200), (-200, -200));
+
+        // `audio_speed_ffmpeg_filter` clamps non-finite, extreme speeds, and low sample rates.
+        assert_eq!(audio_speed_ffmpeg_filter(f32::NAN, false, 48_000), None);
+        assert_eq!(audio_speed_ffmpeg_filter(f32::INFINITY, true, 48_000), None);
+        assert_eq!(
+            audio_speed_ffmpeg_filter(0.01, false, 48_000),
+            audio_speed_ffmpeg_filter(AUDIO_SPEED_MIN, false, 48_000)
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(500.0, false, 48_000).as_deref(),
+            Some("atempo=100.00000")
+        );
+        assert_eq!(
+            audio_speed_ffmpeg_filter(2.0, true, 0).as_deref(),
+            Some("asetrate=16000.0,aresample=8000")
+        );
+    }
 }
