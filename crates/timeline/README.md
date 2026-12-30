@@ -16,6 +16,7 @@ Model data domain timeline non-destruktif bebas-UI untuk AlurStudio: manajemen m
 - `clip_menu_ops`: operasi menu konteks clip timeline beserta undo.
 - `linkage`: pengaturan & perilaku *Main track linkage* (penautan overlay/audio/caption terhadap Main Track).
 - `markers`: marker timeline & clip-scoped (warna, navigasi O(log n), split, dan undo).
+- `transcript_edit`: model dokumen *Transcript-based editing* (`TranscriptDocument`, `TranscriptWord`, deteksi `Hesitation`/`Repetition`/`Pause` dinamis, potong/pulihkan/salin/tempel/koreksi kata tersinkronisasi 1:1 ke clip timeline beserta undo/redo atomik & sinkronisasi caption).
 - `project_store`: serialisasi/deserialisasi proyek, pemulihan `.bak`, rename, duplikasi, serta trash/restore.
 
 ### Operasi Domain Inspector

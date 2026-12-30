@@ -1529,23 +1529,33 @@ pub(super) fn dispatch_editor_shortcuts(
     }
 
     // --- Clipboard (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) ---
+    let tr_exclusive = ui_state.transcript_ui.wants_exclusive_word_shortcuts();
     if pressed("ba_copy") {
-        let sel = state.selected_timeline_clip_ids_effective();
-        if !sel.is_empty() {
-            ui_state.clipboard_clips = state
-                .timeline_clips
-                .iter()
-                .filter(|c| sel.contains(&c.id))
-                .cloned()
-                .collect();
-            ui_state.show_toast(
-                if ui_state.clipboard_clips.len() == 1 {
-                    "Clip copied"
-                } else {
-                    "Clips copied"
-                },
-                now,
-            );
+        if tr_exclusive {
+            let sel_words = ui_state.transcript_ui.selected_word_ids.clone();
+            match state.transcript_copy_words(&sel_words) {
+                Ok(n) if n > 0 => ui_state.show_timeline_toast("Copied", now),
+                Err(msg) => ui_state.show_timeline_toast(msg, now),
+                _ => {}
+            }
+        } else {
+            let sel = state.selected_timeline_clip_ids_effective();
+            if !sel.is_empty() {
+                ui_state.clipboard_clips = state
+                    .timeline_clips
+                    .iter()
+                    .filter(|c| sel.contains(&c.id))
+                    .cloned()
+                    .collect();
+                ui_state.show_toast(
+                    if ui_state.clipboard_clips.len() == 1 {
+                        "Clip copied"
+                    } else {
+                        "Clips copied"
+                    },
+                    now,
+                );
+            }
         }
     }
 
@@ -1554,20 +1564,43 @@ pub(super) fn dispatch_editor_shortcuts(
     let mut audio_gain_changed = false;
 
     if pressed("ba_cut") {
-        let sel = state.selected_timeline_clip_ids_effective();
-        let unlocked: Vec<TimelineClip> = state
-            .timeline_clips
-            .iter()
-            .filter(|c| sel.contains(&c.id) && !state.is_track_locked(c.track_index))
-            .cloned()
-            .collect();
-        if !unlocked.is_empty() {
-            ui_state.clipboard_clips = unlocked;
-            edited |= state.delete_selected_timeline_clip();
+        if tr_exclusive {
+            let sel_words = ui_state.transcript_ui.selected_word_ids.clone();
+            match state.transcript_cut_words(&sel_words) {
+                Ok(n) if n > 0 => {
+                    ui_state.transcript_ui.selected_word_ids.clear();
+                    ui_state.transcript_ui.floating_bar_anchor = None;
+                    edited = true;
+                }
+                Err(msg) => ui_state.show_timeline_toast(msg, now),
+                _ => {}
+            }
+        } else {
+            let sel = state.selected_timeline_clip_ids_effective();
+            let unlocked: Vec<TimelineClip> = state
+                .timeline_clips
+                .iter()
+                .filter(|c| sel.contains(&c.id) && !state.is_track_locked(c.track_index))
+                .cloned()
+                .collect();
+            if !unlocked.is_empty() {
+                ui_state.clipboard_clips = unlocked;
+                edited |= state.delete_selected_timeline_clip();
+            }
         }
-    } else if pressed("ba_paste") && !ui_state.clipboard_clips.is_empty() {
-        let pasted = state.paste_timeline_clips_at_playhead(&ui_state.clipboard_clips);
-        edited |= !pasted.is_empty();
+    } else if pressed("ba_paste") {
+        if tr_exclusive
+            && state
+                .transcript_doc
+                .as_ref()
+                .is_some_and(|d| !d.clipboard.is_empty())
+        {
+            let anchor = ui_state.transcript_ui.selected_word_ids.last().copied();
+            edited |= state.transcript_paste_after_word(anchor) > 0;
+        } else if !ui_state.clipboard_clips.is_empty() {
+            let pasted = state.paste_timeline_clips_at_playhead(&ui_state.clipboard_clips);
+            edited |= !pasted.is_empty();
+        }
     }
 
     if pressed("tl_split_all") {
@@ -1635,6 +1668,14 @@ pub(super) fn dispatch_editor_shortcuts(
         })
     });
     if (pressed("ba_delete") && non_repeat_key_press) || std_del_fallback {
+        if tr_exclusive {
+            let sel_words = ui_state.transcript_ui.selected_word_ids.clone();
+            if state.transcript_delete_words(&sel_words) > 0 {
+                ui_state.transcript_ui.selected_word_ids.clear();
+                ui_state.transcript_ui.floating_bar_anchor = None;
+                edited = true;
+            }
+        } else {
         // CapCut 10.0 `NewMediaInspector.qml:1018-1034` (`ExclusiveEditorShortcut` `VEShortcut.del`
         // -> `ShortcutDeleteManager::execute()` `VECreator.dll` `0x181903010`): when `Import -> Media`
         // is visible and 1+ Media cards are selected, `D` / `Del` / `Backspace` exclusively deletes
@@ -1660,6 +1701,7 @@ pub(super) fn dispatch_editor_shortcuts(
             edited = true;
             ui_state.player_caption_edit_drag = None;
             ui_state.editing_caption_clip = None;
+        }
         }
     }
 

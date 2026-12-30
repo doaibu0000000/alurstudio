@@ -19,9 +19,6 @@ use ::timeline::{
 };
 use media::hidden_command;
 
-use super::auto_captions_engine::{
-    spawn_auto_captions_job, AutoCaptionRequest, CaptionAudioSource,
-};
 use super::media_context_menu::pick_single_file_win32;
 use super::*;
 
@@ -686,8 +683,8 @@ pub(super) fn spawn_prerender_range_worker(
     });
 }
 
-/// Launches AlurStudio's real local Whisper ASR engine (`auto_captions_engine`) directly on the
-/// selected timeline clip(s) (`Transcript ◆`) and switches Panel 2 to the `Captions` tab.
+/// Launches CapCut `10.1.0.4336` Transcript-based editing (`TranscriptEditViewContainer` in Panel 1)
+/// with local OpenBLAS Whisper word-level ASR directly on the selected Audio/Video timeline clip(s).
 pub(super) fn launch_transcript_for_selected_clips(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -695,56 +692,15 @@ pub(super) fn launch_transcript_for_selected_clips(
     ctx: egui::Context,
     now: f64,
 ) -> bool {
-    if ui_state.auto_caption_job.is_some() {
-        ui_state.show_timeline_toast("Transcription is already running...", now);
-        return false;
-    }
-    let mut sources = Vec::new();
-    for &cid in target_clip_ids {
-        let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) else {
-            continue;
-        };
-        if clip.disabled || state.is_track_muted(clip.track_index) {
-            continue;
-        }
-        let gain = clip.volume_linear_gain();
-        if gain <= 1e-4 {
-            continue;
-        }
-        let Some(asset) = state.media_by_id(clip.media_id) else {
-            continue;
-        };
-        if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
-            continue;
-        }
-        let path = PathBuf::from(&asset.path);
-        if !path.is_file() {
-            continue;
-        }
-        sources.push(CaptionAudioSource {
-            path,
-            timeline_start_secs: clip.start_secs,
-            trim_in_secs: clip.trim_in_secs,
-            duration_secs: clip.duration_secs(),
-            linear_gain: gain,
-        });
-    }
-    if let Err(toast_msg) = super::auto_captions_engine::validate_transcript_sources(&sources) {
-        ui_state.show_timeline_toast(toast_msg, now);
-        return false;
-    }
-    state.caption_inspector_tab = 0; // Panel 2 `Captions` transcript view
-    state.caption_filter_words_mode = false;
-    let req = AutoCaptionRequest {
-        sources,
-        spoken_language: "Auto detect".to_owned(),
-        bilingual_language: None,
-        identify_filler_words: false,
-        delete_current_captions: false,
-        is_lyrics: false,
-    };
-    ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ctx, now));
-    true
+    ui_state.transcript_ui.last_target_clip_ids = target_clip_ids.to_vec();
+    super::transcript_worker::start_transcript_mode_for_clips(
+        state,
+        ui_state,
+        target_clip_ids,
+        false,
+        ctx,
+        now,
+    )
 }
 
 /// Polls all Timeline clip context menu async results (`Split scenes`, `Sync video and audio`,

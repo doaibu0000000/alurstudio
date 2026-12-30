@@ -31,7 +31,7 @@ const WHISPER_CPP_ZIP_URL: &str =
 /// `Lottie Creator`, `ngerti`, `net worth`, `self worth`), paired with OpenBLAS acceleration,
 /// fast 0.3s language pre-detection, greedy decoding (`-bs 1 -bo 1`), proportional `-ac` on
 /// short clips, Silero neural VAD (`0.8 MB`), and CapCut word-level DP clause grouping.
-const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
+pub(super) const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
 const WHISPER_MODEL_URL: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
 /// Ultra-light (`32 MB`) Whisper Tiny model used ONLY for 0.3s language pre-detection (`-dl`)
@@ -52,7 +52,7 @@ const WHISPER_VAD_MODEL_URL: &str =
 /// Leading silence prepended to mixed WAV (`300 ms`) so Silero VAD + Whisper never clip opening
 /// speech words starting right at `t = 0.00s` (subtracted cleanly from returned timestamps).
 const ASR_LEAD_PAD_MS: u64 = 300;
-const ASR_LEAD_PAD_SECS: f64 = 0.300;
+pub(super) const ASR_LEAD_PAD_SECS: f64 = 0.300;
 
 /// Exact CapCut 10.0 single-clip maximum duration for Auto captions / Auto lyrics / Transcript
 /// (`VECreator.dll` `0x185eab4c3` + `0x185ea7650`: `0x6ddd00` = `7_200_000 ms` = `7200.0 s` = 2 hours).
@@ -372,6 +372,7 @@ pub(super) fn spawn_auto_captions_job_with_pre(
 }
 
 /// Spawns a non-blocking background auto-caption worker thread without speculative pre-recognition.
+#[allow(dead_code)]
 pub(super) fn spawn_auto_captions_job(
     req: AutoCaptionRequest,
     ctx: egui::Context,
@@ -707,7 +708,7 @@ fn spawn_speculative_pre_asr(
 }
 
 /// Monotonically advances worker progress (`0..=1000`) so displayed progress never jumps backwards.
-fn set_progress(progress: &AtomicU32, ctx: &egui::Context, permille: u32) {
+pub(super) fn set_progress(progress: &AtomicU32, ctx: &egui::Context, permille: u32) {
     let clamped = permille.min(1000);
     let prev = progress.fetch_max(clamped, Ordering::Relaxed);
     if clamped > prev {
@@ -756,7 +757,7 @@ impl StageBudget {
     }
 }
 
-fn map_range_permille(range: (u32, u32), frac: f64) -> u32 {
+pub(super) fn map_range_permille(range: (u32, u32), frac: f64) -> u32 {
     let f = frac.clamp(0.0, 1.0);
     let span = range.1.saturating_sub(range.0) as f64;
     range.0 + (span * f).round() as u32
@@ -1099,7 +1100,7 @@ fn run_auto_captions_pipeline(
     }
 }
 
-fn make_temp_wav_path() -> PathBuf {
+pub(super) fn make_temp_wav_path() -> PathBuf {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -1137,7 +1138,7 @@ pub(super) fn parse_ffmpeg_out_time_us(line: &str) -> Option<u64> {
 
 /// Mixes all active timeline audio segments at their exact timeline offsets into a 16 kHz mono WAV,
 /// streaming real-time extraction progress via `ffmpeg -progress pipe:1`.
-fn extract_timeline_mix_wav(
+pub(super) fn extract_timeline_mix_wav(
     sources: &[CaptionAudioSource],
     out_wav: &Path,
     progress: &AtomicU32,
@@ -2403,6 +2404,409 @@ pub(super) fn group_timed_words_dp(words: &[TimedWord], max_chars: usize) -> Vec
         .collect()
 }
 
+/// Parses Whisper `-ojf` full JSON output into exact per-word [`TimedWord`] spans (preserving
+/// punctuation in `raw`) with Silero-VAD timestamps remapped cleanly to source audio seconds.
+pub(super) fn parse_whisper_json_to_timed_words(
+    raw_json: &str,
+    lead_pad_secs: f64,
+) -> Vec<TimedWord> {
+    let segments = parse_whisper_full_json_segments(raw_json);
+    let mut out: Vec<TimedWord> = Vec::new();
+    for seg in &segments {
+        if is_whisper_nonspeech_artifact(&seg.text, false) {
+            continue;
+        }
+        let words = extract_remapped_segment_words(seg, lead_pad_secs);
+        if !words.is_empty() {
+            out.extend(words);
+        } else {
+            let trimmed = seg.text.trim();
+            if !trimmed.is_empty() {
+                let s = (seg.from_ms / 1000.0 - lead_pad_secs).max(0.0);
+                let e = (seg.to_ms / 1000.0 - lead_pad_secs).max(s + 0.15);
+                out.extend(split_phrase_into_timed_words(s, e, trimmed));
+            }
+        }
+    }
+    out
+}
+
+/// Splits a fallback phrase `(start_secs, end_secs, text)` proportionally by character weight into
+/// per-word [`TimedWord`] spans when fine-grained token offsets are unavailable.
+pub(super) fn split_phrase_into_timed_words(
+    start_secs: f64,
+    end_secs: f64,
+    text: &str,
+) -> Vec<TimedWord> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let total_chars: usize = tokens.iter().map(|t| t.chars().count().max(1)).sum();
+    let total_dur = (end_secs - start_secs).max(0.08 * tokens.len() as f64);
+    let mut cur = start_secs.max(0.0);
+    let mut out = Vec::with_capacity(tokens.len());
+    for (idx, tok) in tokens.iter().enumerate() {
+        let weight = tok.chars().count().max(1) as f64 / total_chars.max(1) as f64;
+        let w_end = if idx + 1 == tokens.len() {
+            end_secs.max(cur + 0.05)
+        } else {
+            cur + (total_dur * weight).max(0.05)
+        };
+        let clean = clean_caption_cue_text(tok);
+        out.push(TimedWord {
+            start_secs: cur,
+            end_secs: w_end,
+            raw: (*tok).to_owned(),
+            clean: if clean.is_empty() { (*tok).to_owned() } else { clean },
+        });
+        cur = w_end;
+    }
+    out
+}
+
+/// Maps an ISO-639-1 Whisper detected code back to a CapCut display language label.
+#[must_use]
+pub(super) fn whisper_code_to_display_language(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "id" => "Indonesian",
+        "en" => "English",
+        "zh" => "Chinese",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "es" => "Spanish (Latam)",
+        "fr" => "French",
+        "de" => "German",
+        "pt" => "Portuguese (Brazil)",
+        "ru" => "Russian",
+        "ar" => "Arabic",
+        "hi" => "Hindi",
+        "ms" => "Malay",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "tr" => "Turkish",
+        "pl" => "Polish",
+        _ => "Auto detect",
+    }
+}
+
+/// Runs native OpenBLAS `whisper-cli.exe` on `wav_path` and returns exact word-level [`TimedWord`]
+/// spans + resolved spoken language label for CapCut 10.1 Transcript-based editing (`text_cut`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_whisper_cpp_word_level(
+    wav_path: &Path,
+    total_wav_secs: f64,
+    vad_speech_secs: f64,
+    spoken_language: &str,
+    stage: Option<&AtomicU8>,
+    progress: &AtomicU32,
+    range: (u32, u32),
+    cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
+) -> (Vec<TimedWord>, String) {
+    let requested_lang = spoken_language_to_whisper_code(spoken_language);
+    let download_end = map_range_permille(range, 0.25);
+    let Some((cli_path, model_path, vad_path, fast_detect_model)) = ensure_whisper_cpp_runtime(
+        requested_lang == "auto",
+        progress,
+        (range.0, download_end),
+        cancel_flag,
+        ctx,
+    ) else {
+        return (Vec::new(), spoken_language.to_owned());
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return (Vec::new(), spoken_language.to_owned());
+    }
+
+    let threads = thread::available_parallelism()
+        .map(|n| compute_optimal_asr_threads(n.get()))
+        .unwrap_or(6);
+
+    let resolved_lang: String = if requested_lang == "auto" {
+        if let Some(st) = stage {
+            st.fetch_max(3, Ordering::Relaxed);
+        }
+        set_progress(progress, ctx, map_range_permille(range, 0.05));
+        let detected = fast_detect_model
+            .as_deref()
+            .and_then(|tiny| detect_spoken_language_fast(&cli_path, tiny, wav_path, threads, cancel_flag))
+            .unwrap_or_else(|| "auto".to_owned());
+        set_progress(progress, ctx, map_range_permille(range, 0.14));
+        detected
+    } else {
+        requested_lang.to_owned()
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return (Vec::new(), spoken_language.to_owned());
+    }
+
+    let out_prefix = std::env::temp_dir().join(format!(
+        "alurstudio_wcpp_tr_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    ));
+
+    let effective_ctx_secs = if vad_path.is_some() && vad_speech_secs > 0.2 {
+        total_wav_secs.min(vad_speech_secs + 2.0)
+    } else {
+        total_wav_secs
+    };
+    let audio_ctx = compute_optimal_whisper_audio_ctx(effective_ctx_secs);
+    let mut cmd = hidden_cmd(cli_path.to_string_lossy().as_ref());
+    if let Some(parent) = cli_path.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.env("OPENBLAS_NUM_THREADS", threads.to_string())
+        .args(["-m"])
+        .arg(&model_path)
+        .args(["-f"])
+        .arg(wav_path)
+        .args([
+            "-l",
+            resolved_lang.as_str(),
+            "-t",
+            &threads.to_string(),
+            "-bs",
+            "1",
+            "-bo",
+            "1",
+            "-nf",
+            "-fa",
+        ]);
+    if let Some(ac) = audio_ctx {
+        cmd.args(["-ac", &ac.to_string()]);
+    }
+    if let Some(vad) = &vad_path {
+        cmd.args(["--vad", "-vm"])
+            .arg(vad)
+            .args(["-vt", "0.45", "-vsd", "180", "-vp", "150"]);
+    }
+    cmd.args(["-pp", "-ojf", "-of"])
+        .arg(&out_prefix)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return (Vec::new(), spoken_language.to_owned());
+    };
+
+    let phase_arc = Arc::new(AtomicU8::new(0));
+    let whisper_pct_arc = Arc::new(AtomicU32::new(0));
+    let vad_speech_ms_arc = Arc::new(AtomicU32::new(0));
+    let stdout_end_ms_arc = Arc::new(AtomicU32::new(0));
+    let detected_lang_arc = Arc::new(Mutex::new(None::<String>));
+
+    let err_phase = Arc::clone(&phase_arc);
+    let err_pct = Arc::clone(&whisper_pct_arc);
+    let err_vad_ms = Arc::clone(&vad_speech_ms_arc);
+    let err_lang = Arc::clone(&detected_lang_arc);
+    let ctx_err = ctx.clone();
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some((code, _)) = parse_whisper_detected_language(&line)
+                    && let Ok(mut g) = err_lang.lock()
+                {
+                    *g = Some(code);
+                }
+                if let Some(ev) = parse_whisper_stderr_event(&line) {
+                    match ev {
+                        WhisperStderrEvent::LoadingModel => {
+                            err_phase.fetch_max(1, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::ModelLoaded => {
+                            err_phase.fetch_max(2, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::VadDone { speech_secs } => {
+                            let ms = (speech_secs * 1000.0).round().clamp(1.0, 86_400_000.0) as u32;
+                            err_vad_ms.store(ms, Ordering::Relaxed);
+                            err_phase.fetch_max(3, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::ProcessingStarted => {
+                            if err_vad_ms.load(Ordering::Relaxed) == 0 && vad_path.is_none() {
+                                err_phase.fetch_max(3, Ordering::Relaxed);
+                            }
+                        }
+                        WhisperStderrEvent::ProgressPercent(pct) => {
+                            err_pct.fetch_max(pct.min(100), Ordering::Relaxed);
+                            err_phase.fetch_max(3, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::SavingOutput => {
+                            err_pct.store(100, Ordering::Relaxed);
+                            err_phase.fetch_max(4, Ordering::Relaxed);
+                        }
+                    }
+                    ctx_err.request_repaint();
+                }
+            }
+        })
+    });
+
+    let out_ms = Arc::clone(&stdout_end_ms_arc);
+    let ctx_out = ctx.clone();
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(end_secs) = parse_whisper_stdout_end_secs(&line) {
+                    let ms = (end_secs * 1000.0).round().clamp(0.0, 86_400_000.0) as u32;
+                    out_ms.fetch_max(ms, Ordering::Relaxed);
+                    ctx_out.request_repaint();
+                }
+            }
+        })
+    });
+
+    let model_loading_pm = map_range_permille(range, 0.22);
+    let model_loaded_pm = map_range_permille(range, 0.36);
+    let encode_start_pm = map_range_permille(range, 0.40);
+    let encode_range = (encode_start_pm, range.1);
+    let calibrated_ms_per_window = f64::from(calibrated_asr_ms_cell(threads).load(Ordering::Relaxed));
+
+    let start_instant = std::time::Instant::now();
+    let mut encode_started_at: Option<std::time::Instant> = None;
+    let mut live_est_encode_secs: Option<f64> = None;
+    let mut last_recal_pct: u32 = 0;
+    let whisper_timeout_secs = ((total_wav_secs * 6.0).ceil() as u64).clamp(240, 7200);
+
+    let completed_ok = loop {
+        let phase = phase_arc.load(Ordering::Relaxed);
+        let pct = whisper_pct_arc.load(Ordering::Relaxed);
+        let vad_ms = vad_speech_ms_arc.load(Ordering::Relaxed);
+        let speech_secs = if vad_ms > 0 {
+            f64::from(vad_ms) / 1000.0
+        } else {
+            total_wav_secs.max(0.5)
+        };
+
+        if phase >= 4 || pct >= 100 {
+            if let Some(st) = stage {
+                st.fetch_max(5, Ordering::Relaxed);
+            }
+            set_progress(progress, ctx, range.1);
+        } else if phase >= 3 {
+            let enc_t0 = *encode_started_at.get_or_insert_with(std::time::Instant::now);
+            let enc_elapsed = enc_t0.elapsed().as_secs_f64();
+            let work_units = compute_whisper_work_units(speech_secs, audio_ctx);
+            let base_est = (work_units * calibrated_ms_per_window / 1000.0).max(0.6);
+
+            if pct > last_recal_pct && pct < 100 && enc_elapsed > 0.25 {
+                last_recal_pct = pct;
+                let measured_total = enc_elapsed / (f64::from(pct) / 100.0);
+                live_est_encode_secs = Some(measured_total.clamp(0.5, 7200.0));
+            }
+            let est_secs = live_est_encode_secs.unwrap_or(base_est);
+            let decoded_secs = f64::from(stdout_end_ms_arc.load(Ordering::Relaxed)) / 1000.0;
+            let stdout_frac = (decoded_secs / total_wav_secs.max(0.5)).clamp(0.0, 0.96);
+            let real_frac = (f64::from(pct) / 100.0).max(stdout_frac);
+            let est_frac = calibrated_encode_progress_curve(enc_elapsed / est_secs.max(0.25));
+            let combined = real_frac.max(est_frac).min(0.97);
+            let pm = map_range_permille(encode_range, combined);
+            if let Some(st) = stage {
+                st.fetch_max(if pm >= 800 { 5 } else { 4 }, Ordering::Relaxed);
+            }
+            set_progress(progress, ctx, pm);
+        } else if phase >= 2 {
+            if let Some(st) = stage {
+                st.fetch_max(4, Ordering::Relaxed);
+            }
+            set_progress(progress, ctx, model_loaded_pm);
+        } else if phase >= 1 {
+            if let Some(st) = stage {
+                st.fetch_max(3, Ordering::Relaxed);
+            }
+            set_progress(progress, ctx, model_loading_pm);
+        }
+
+        if cancel_flag.load(Ordering::Relaxed)
+            || start_instant.elapsed().as_secs() > whisper_timeout_secs
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(35)),
+            Err(_) => break false,
+        }
+    };
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    let json_path = out_prefix.with_extension("json");
+    let srt_path = out_prefix.with_extension("srt");
+    if !completed_ok {
+        let _ = std::fs::remove_file(&json_path);
+        let _ = std::fs::remove_file(&srt_path);
+        return (Vec::new(), spoken_language.to_owned());
+    }
+
+    if let Some(enc_t0) = encode_started_at {
+        let actual_ms = enc_t0.elapsed().as_secs_f64() * 1000.0;
+        let vad_ms = vad_speech_ms_arc.load(Ordering::Relaxed);
+        let speech_secs = if vad_ms > 0 {
+            f64::from(vad_ms) / 1000.0
+        } else {
+            total_wav_secs.max(0.5)
+        };
+        let work_units = compute_whisper_work_units(speech_secs, audio_ctx);
+        if actual_ms >= 250.0 {
+            record_calibrated_asr_ms(threads, actual_ms / work_units);
+        }
+    }
+    set_progress(progress, ctx, range.1);
+
+    let final_lang_code = if resolved_lang != "auto" {
+        resolved_lang
+    } else {
+        detected_lang_arc
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| "auto".to_owned())
+    };
+    let display_lang = if spoken_language != "Auto detect" {
+        spoken_language.to_owned()
+    } else {
+        whisper_code_to_display_language(&final_lang_code).to_owned()
+    };
+
+    let words = std::fs::read_to_string(&json_path)
+        .map(|raw| parse_whisper_json_to_timed_words(&raw, ASR_LEAD_PAD_SECS))
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&json_path);
+
+    if !words.is_empty() {
+        let _ = std::fs::remove_file(&srt_path);
+        return (words, display_lang);
+    }
+
+    // Fallback to `.srt` if JSON had no tokens.
+    let mut fallback_words = Vec::new();
+    if let Ok(raw) = std::fs::read_to_string(&srt_path) {
+        for c in timeline::parse_subtitle_file_content("srt", &raw) {
+            if is_whisper_nonspeech_artifact(&c.text, false) {
+                continue;
+            }
+            let s = (c.start_secs - ASR_LEAD_PAD_SECS).max(0.0);
+            let e = (c.end_secs - ASR_LEAD_PAD_SECS).max(s + 0.15);
+            fallback_words.extend(split_phrase_into_timed_words(s, e, &c.text));
+        }
+    }
+    let _ = std::fs::remove_file(&srt_path);
+    (fallback_words, display_lang)
+}
+
 /// Parses Whisper `-ojf` full JSON output into CapCut-paced, millisecond-synced cues with
 /// `adjust_endtime` micro-gap closure (`< 0.20s`).
 pub(super) fn parse_whisper_json_to_synced_cues(
@@ -3030,7 +3434,7 @@ fn run_whisper_cpp_stt(
 
 /// Optional local `whisper` CLI backend supporting all 50 CapCut languages (including Indonesian)
 /// when the user has OpenAI Whisper installed on `PATH`. Returns empty immediately if absent.
-fn run_local_whisper_cli(
+pub(super) fn run_local_whisper_cli(
     wav_path: &Path,
     spoken_language: &str,
     cancel_flag: &AtomicBool,
@@ -3086,7 +3490,7 @@ fn run_local_whisper_cli(
 
 /// Runs Windows built-in `System.Speech` offline Dictation recognition on a 16 kHz WAV file.
 #[cfg(target_os = "windows")]
-fn run_windows_sapi_stt(
+pub(super) fn run_windows_sapi_stt(
     wav_path: &Path,
     spoken_language: &str,
     cancel_flag: &AtomicBool,
@@ -3175,7 +3579,7 @@ $engine.Dispose()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn run_windows_sapi_stt(
+pub(super) fn run_windows_sapi_stt(
     _wav_path: &Path,
     _spoken_language: &str,
     _cancel_flag: &AtomicBool,

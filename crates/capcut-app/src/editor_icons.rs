@@ -320,6 +320,27 @@ pub struct EditorIconTextures {
     pub rmbg_smart_eraser: TextureHandle,
     pub rmbg_brush: TextureHandle,
     pub rmbg_eraser: TextureHandle,
+    pub tr_close: TextureHandle,
+    pub tr_search: TextureHandle,
+    pub tr_search_close: TextureHandle,
+    pub tr_prev: TextureHandle,
+    pub tr_next: TextureHandle,
+    pub tr_show_cuts: TextureHandle,
+    pub tr_show_cuts_active: TextureHandle,
+    pub tr_edit: TextureHandle,
+    pub tr_edit_active: TextureHandle,
+    pub tr_remove_fillers: TextureHandle,
+    pub tr_remove_fillers_active: TextureHandle,
+    pub tr_auto_captions: TextureHandle,
+    pub tr_fold: TextureHandle,
+    pub tr_expand: TextureHandle,
+    pub tr_warning: TextureHandle,
+    pub tr_warning_yellow: TextureHandle,
+    pub tr_cancel_banner: TextureHandle,
+    pub tr_loading_done: TextureHandle,
+    pub tr_tip_delete: TextureHandle,
+    pub tr_tip_restore: TextureHandle,
+    pub tr_tip_unmark: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -681,6 +702,27 @@ impl EditorIconTextures {
             rmbg_smart_eraser: upload_linear("ed_rmbg_smart_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_ERASER),
             rmbg_brush: upload_linear("ed_rmbg_brush", 16.0, 16.0, 16, 16, OPS_RMBG_BRUSH),
             rmbg_eraser: upload_linear("ed_rmbg_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_ERASER),
+            tr_close: upload_linear("ed_tr_close", 16.0, 16.0, 16, 16, OPS_TR_CLOSE),
+            tr_search: upload_linear("ed_tr_search", 18.0, 18.0, 16, 16, OPS_TR_SEARCH),
+            tr_search_close: upload_linear("ed_tr_search_close", 18.0, 19.0, 18, 18, OPS_TR_SEARCH_CLOSE),
+            tr_prev: upload_linear("ed_tr_prev", 22.0, 23.0, 18, 18, OPS_TR_PREV),
+            tr_next: upload_linear("ed_tr_next", 22.0, 23.0, 18, 18, OPS_TR_NEXT),
+            tr_show_cuts: upload_linear("ed_tr_show_cuts", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS),
+            tr_show_cuts_active: upload_linear("ed_tr_show_cuts_active", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS_ACTIVE),
+            tr_edit: upload_linear("ed_tr_edit", 24.0, 24.0, 24, 24, OPS_TR_EDIT),
+            tr_edit_active: upload_linear("ed_tr_edit_active", 24.0, 24.0, 24, 24, OPS_TR_EDIT_ACTIVE),
+            tr_remove_fillers: upload_linear("ed_tr_remove_fillers", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS),
+            tr_remove_fillers_active: upload_linear("ed_tr_remove_fillers_active", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS_ACTIVE),
+            tr_auto_captions: upload_linear("ed_tr_auto_captions", 16.0, 16.0, 16, 16, OPS_TR_AUTO_CAPTIONS),
+            tr_fold: upload_linear("ed_tr_fold", 16.0, 16.0, 16, 16, OPS_TR_FOLD),
+            tr_expand: upload_linear("ed_tr_expand", 16.0, 16.0, 16, 16, OPS_TR_EXPAND),
+            tr_warning: upload_linear("ed_tr_warning", 48.0, 48.0, 48, 48, OPS_TR_WARNING),
+            tr_warning_yellow: upload_linear("ed_tr_warning_yellow", 12.0, 12.0, 12, 12, OPS_TR_WARNING_YELLOW),
+            tr_cancel_banner: upload_linear("ed_tr_cancel_banner", 14.0, 14.0, 14, 14, OPS_TR_CANCEL_BANNER),
+            tr_loading_done: upload_linear("ed_tr_loading_done", 14.0, 14.0, 14, 14, OPS_TR_LOADING_DONE),
+            tr_tip_delete: upload_linear("ed_tr_tip_delete", 20.0, 20.0, 16, 16, OPS_TR_TIP_DELETE),
+            tr_tip_restore: upload_linear("ed_tr_tip_restore", 20.0, 20.0, 16, 16, OPS_TR_TIP_RESTORE),
+            tr_tip_unmark: upload_linear("ed_tr_tip_unmark", 20.0, 20.0, 16, 16, OPS_TR_TIP_UNMARK),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
@@ -3729,6 +3771,204 @@ const OPS_PRESET_STYLE_FOLD: &[DrawOp] = &[DrawOp::FillEvenOdd {
     color: Color32::WHITE,
 }];
 
+// ============================================================================
+// CapCut 10.1.0.4336 Transcript-based editing (`TextEditor/resources/*`) SVGs
+// ============================================================================
+
+const OPS_TR_CLOSE: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M8.70801 8L13 12.292L12.292 13L8 8.70801L3.70801 13L3 12.292L7.29199 8L3 3.70801L3.70801 3L8 7.29199L12.292 3L13 3.70801L8.70801 8Z",
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+const OPS_TR_SEARCH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M13 8.5C13 10.9853 10.9853 13 8.5 13C6.01472 13 4 10.9853 4 8.5C4 6.01472 6.01472 4 8.5 4C10.9853 4 13 6.01472 13 8.5Z",
+        width: 1.35,
+        color: Color32::from_rgb(0x8A, 0x8A, 0x8E),
+    },
+    DrawOp::Stroke {
+        path: "M12 12L13.9799 13.9799",
+        width: 1.35,
+        color: Color32::from_rgb(0x8A, 0x8A, 0x8E),
+    },
+];
+
+const OPS_TR_SEARCH_CLOSE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 9.0,
+        cy: 9.5,
+        rx: 9.0,
+        ry: 9.0,
+        color: rgba(0xFA, 0xFA, 0xFA, 0x16),
+    },
+    DrawOp::Stroke {
+        path: "M5.68359 6.18359L12.3165 12.8165",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M12.3165 6.18359L5.68359 12.8165",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+const OPS_TR_PREV: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M16.4818 14.2401L11.2964 9.05469L6.11094 14.2401",
+    width: 1.45,
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+const OPS_TR_NEXT: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M5.51816 8.75986L10.7036 13.9453L15.8891 8.75986",
+    width: 1.45,
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+const TR_BTN_BG_PATH: &str = "M4 0H20C22.2091 0 24 1.79086 24 4V20C24 22.2091 22.2091 24 20 24H4C1.79086 24 0 22.2091 0 20V4C0 1.79086 1.79086 0 4 0Z";
+const TR_SHOW_CUTS_EYE_OUTER: &str = "M6.84681 11.1623C6.57916 11.5877 6.5013 11.8817 6.5013 12C6.5013 12.121 6.5788 12.4163 6.84274 12.8405C7.09313 13.243 7.47113 13.6958 7.96294 14.1203C8.94698 14.9697 10.3394 15.6667 12.0013 15.6667C13.6632 15.6667 15.0556 14.9697 16.0397 14.1203C16.5315 13.6958 16.9095 13.243 17.1599 12.8405C17.4238 12.4163 17.5013 12.121 17.5013 12C17.5013 11.8817 17.4234 11.5877 17.1558 11.1623C16.9023 10.7594 16.5202 10.3059 16.0252 9.88071C15.0341 9.02936 13.6411 8.33333 12.0013 8.33333C10.3615 8.33333 8.96849 9.02936 7.97736 9.88071C7.48238 10.3059 7.10033 10.7594 6.84681 11.1623ZM7.10857 8.86929C8.28411 7.85953 9.97444 7 12.0013 7C14.0282 7 15.7185 7.85953 16.894 8.86929C17.4824 9.37466 17.9545 9.92808 18.2843 10.4523C18.6 10.9539 18.8346 11.5072 18.8346 12C18.8346 12.4901 18.6048 13.042 18.292 13.5449C17.9655 14.0695 17.4972 14.6236 16.9109 15.1297C15.7387 16.1414 14.0478 17 12.0013 17C9.95484 17 8.26395 16.1414 7.09175 15.1297C6.50543 14.6236 6.03707 14.0695 5.71065 13.5449C5.39776 13.042 5.16797 12.4901 5.16797 12C5.16797 11.5072 5.40262 10.9539 5.71829 10.4523C6.04811 9.92808 6.52023 9.37466 7.10857 8.86929Z";
+const TR_SHOW_CUTS_EYE_INNER: &str = "M12.0013 13.6667C12.9218 13.6667 13.668 12.9205 13.668 12C13.668 11.0795 12.9218 10.3333 12.0013 10.3333C11.0808 10.3333 10.3346 11.0795 10.3346 12C10.3346 12.9205 11.0808 13.6667 12.0013 13.6667ZM12.0013 14.6667C13.4741 14.6667 14.668 13.4728 14.668 12C14.668 10.5272 13.4741 9.33333 12.0013 9.33333C10.5285 9.33333 9.33464 10.5272 9.33464 12C9.33464 13.4728 10.5285 14.6667 12.0013 14.6667Z";
+
+const OPS_TR_SHOW_CUTS: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: TR_BTN_BG_PATH, color: rgba(0xFA, 0xFA, 0xFA, 0x14) },
+    DrawOp::FillEvenOdd { path: TR_SHOW_CUTS_EYE_OUTER, color: Color32::from_rgb(0xD4, 0xD4, 0xD4) },
+    DrawOp::FillEvenOdd { path: TR_SHOW_CUTS_EYE_INNER, color: Color32::from_rgb(0xD4, 0xD4, 0xD4) },
+];
+
+const OPS_TR_SHOW_CUTS_ACTIVE: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: TR_BTN_BG_PATH, color: rgba(0xFA, 0xFA, 0xFA, 0x14) },
+    DrawOp::FillEvenOdd { path: TR_SHOW_CUTS_EYE_OUTER, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+    DrawOp::FillEvenOdd { path: TR_SHOW_CUTS_EYE_INNER, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+];
+
+const TR_EDIT_PATH: &str = "M16.4792 8.94011L15.0634 7.5251L14.1192 8.46843L15.5351 9.88344L16.4792 8.94011ZM7.33466 15.2471L13.176 9.4108L14.5919 10.8258L8.7505 16.6621L7.33417 16.6624L7.33466 15.2471ZM16.0066 6.58271C15.4857 6.06216 14.6412 6.0621 14.1203 6.58258L6.19629 14.4996C6.07126 14.6246 6.00099 14.794 6.00093 14.9707L6 17.6621C5.99994 17.8462 6.14929 17.9954 6.33352 17.9954L9.02691 17.9949C9.20372 17.9948 9.37328 17.9246 9.49832 17.7997L17.4223 9.88264C17.9432 9.36217 17.9433 8.51826 17.4225 7.99772L16.0066 6.58271ZM18.6676 17.5C18.6676 17.7761 18.4437 18 18.1676 18L11.0768 18L12.4111 16.6666H18.1676C18.4437 16.6666 18.6676 16.8905 18.6676 17.1666V17.5Z";
+
+const OPS_TR_EDIT: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: TR_BTN_BG_PATH, color: rgba(0xFA, 0xFA, 0xFA, 0x14) },
+    DrawOp::FillEvenOdd { path: TR_EDIT_PATH, color: Color32::from_rgb(0xD4, 0xD4, 0xD4) },
+];
+
+const OPS_TR_EDIT_ACTIVE: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: TR_BTN_BG_PATH, color: rgba(0xFA, 0xFA, 0xFA, 0x14) },
+    DrawOp::FillEvenOdd { path: TR_EDIT_PATH, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+];
+
+const TR_REMOVE_FILLERS_PATH: &str = "M1.33334 3.00002C1.33334 2.81593 1.48258 2.66669 1.66668 2.66669H13.6667C13.8508 2.66669 14 2.81593 14 3.00002V3.66568C14 3.84978 13.8508 3.99902 13.6667 3.99902L1.66668 3.99902C1.48258 3.99902 1.33334 3.84978 1.33334 3.66568V3.00002ZM8.63871 6.69494C8.44649 6.88967 8.44649 7.20274 8.63871 7.39746L10.2507 9.0304L9.27174 10.0221C9.18331 10.0076 9.09254 10 9.00001 10C8.07954 10 7.33334 10.7462 7.33334 11.6667C7.33334 12.5872 8.07954 13.3334 9.00001 13.3334C9.92048 13.3334 10.6667 12.5872 10.6667 11.6667C10.6667 11.2402 10.5065 10.8511 10.243 10.5564L11 9.7895L11.757 10.5564C11.4935 10.8511 11.3333 11.2402 11.3333 11.6667C11.3333 12.5872 12.0795 13.3334 13 13.3334C13.9205 13.3334 14.6667 12.5872 14.6667 11.6667C14.6667 10.7462 13.9205 10 13 10C12.9075 10 12.8167 10.0076 12.7283 10.0221L11.7494 9.0304L13.3613 7.39746C13.5535 7.20274 13.5535 6.88967 13.3613 6.69494L13.3145 6.64756C13.1188 6.44924 12.7986 6.44924 12.6029 6.64756L11 8.27129L9.39715 6.64756C9.20138 6.44924 8.88126 6.44924 8.68549 6.64756L8.63871 6.69494ZM9.60001 11.6667C9.60001 11.9981 9.33138 12.2667 9.00001 12.2667C8.66864 12.2667 8.40001 11.9981 8.40001 11.6667C8.40001 11.3353 8.66864 11.0667 9.00001 11.0667C9.33138 11.0667 9.60001 11.3353 9.60001 11.6667ZM13 12.2667C13.3314 12.2667 13.6 11.9981 13.6 11.6667C13.6 11.3353 13.3314 11.0667 13 11.0667C12.6686 11.0667 12.4 11.3353 12.4 11.6667C12.4 11.9981 12.6686 12.2667 13 12.2667ZM1.69223 7.33335C1.49402 7.33335 1.33334 7.49403 1.33334 7.69224V8.3078C1.33334 8.50601 1.49402 8.66669 1.69223 8.66669L6.00001 8.66669V7.33335H1.69223ZM1.33334 12.3589C1.33334 12.1607 1.49402 12 1.69223 12H6.00001V13.3323H1.69223C1.49402 13.3323 1.33334 13.1717 1.33334 12.9735V12.3589Z";
+
+const OPS_TR_REMOVE_FILLERS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: TR_REMOVE_FILLERS_PATH,
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+const OPS_TR_REMOVE_FILLERS_ACTIVE: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: TR_REMOVE_FILLERS_PATH,
+    color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+}];
+
+const OPS_TR_AUTO_CAPTIONS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M13.3333 3.66671H2.66659V12.3334H13.3333V3.66671ZM2.66659 2.33337C1.93021 2.33337 1.33325 2.93033 1.33325 3.66671V12.3334C1.33325 13.0698 1.93021 13.6667 2.66659 13.6667H13.3333C14.0696 13.6667 14.6666 13.0698 14.6666 12.3334V3.66671C14.6666 2.93033 14.0696 2.33337 13.3333 2.33337H2.66659ZM5.17544 5.75426C5.68182 5.47091 6.28046 5.37497 6.83351 5.34538C7.10926 5.33062 7.33325 5.55723 7.33325 5.83337V6.16671C7.33325 6.44285 7.10899 6.66329 6.83346 6.68158C6.41125 6.70961 6.07244 6.78021 5.82652 6.91782C5.67533 7.00241 5.56366 7.11053 5.48396 7.25949C5.4014 7.41378 5.33325 7.64972 5.33325 8.01577C5.33325 8.37159 5.40585 8.59856 5.49198 8.7469C5.57664 8.89269 5.69766 9.0029 5.86273 9.08969C6.11752 9.22365 6.45178 9.28989 6.83355 9.31727C7.10899 9.33703 7.33325 9.5572 7.33325 9.83335V10.1667C7.33325 10.4428 7.10923 10.6696 6.83354 10.6538C6.32166 10.6244 5.74357 10.5334 5.24223 10.2698C4.88978 10.0845 4.56785 9.81065 4.33894 9.41643C4.11151 9.02476 3.99992 8.55579 3.99992 8.01577C3.99992 7.486 4.09879 7.02206 4.30834 6.63044C4.52074 6.23348 4.82627 5.94964 5.17544 5.75426ZM11.3333 5.83337C11.3333 5.55723 11.1093 5.33062 10.8335 5.34538C10.2805 5.37497 9.68182 5.47091 9.17544 5.75426C8.82627 5.94964 8.52074 6.23348 8.30834 6.63044C8.09879 7.02206 7.99992 7.486 7.99992 8.01577C7.99992 8.55579 8.11151 9.02476 8.33894 9.41643C8.56785 9.81065 8.88978 10.0845 9.24223 10.2698C9.74357 10.5334 10.3217 10.6244 10.8335 10.6538C11.1092 10.6696 11.3333 10.4428 11.3333 10.1667V9.83334C11.3333 9.5572 11.109 9.33703 10.8336 9.31727C10.4518 9.28989 10.1175 9.22365 9.86273 9.08969C9.69766 9.0029 9.57664 8.89269 9.49198 8.7469C9.40585 8.59856 9.33325 8.37159 9.33325 8.01577C9.33325 7.64972 9.4014 7.41378 9.48396 7.25949C9.56366 7.11053 9.67533 7.00241 9.82652 6.91782C10.0724 6.78021 10.4113 6.70961 10.8335 6.68158C11.109 6.66329 11.3333 6.44285 11.3333 6.16671V5.83337Z",
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+const OPS_TR_FOLD: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M10.7927 9.50019L8 6.70748L5.20729 9.50019L10.7927 9.50019Z",
+    color: Color32::from_rgb(0x8C, 0x8C, 0x90),
+}];
+
+const OPS_TR_EXPAND: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M10.7927 6.49981L8 9.29252L5.20729 6.49981L10.7927 6.49981Z",
+    color: Color32::from_rgb(0x8C, 0x8C, 0x90),
+}];
+
+const OPS_TR_WARNING: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M42 24C42 33.9411 33.9411 42 24 42C14.0589 42 6 33.9411 6 24C6 14.0589 14.0589 6 24 6C33.9411 6 42 14.0589 42 24ZM44 24C44 35.0457 35.0457 44 24 44C12.9543 44 4 35.0457 4 24C4 12.9543 12.9543 4 24 4C35.0457 4 44 12.9543 44 24ZM22.5 28V14H25.5V28H22.5ZM22.5 34V31H25.5V34H22.5Z",
+    color: Color32::from_rgb(0x66, 0x66, 0x6B),
+}];
+
+const OPS_TR_WARNING_YELLOW: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 6.0,
+        cy: 6.0,
+        rx: 6.0,
+        ry: 6.0,
+        color: Color32::from_rgb(0xFC, 0xCF, 0x15),
+    },
+    DrawOp::Stroke {
+        path: "M5.9983 2.93823V6.73169",
+        width: 1.1,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+    DrawOp::Stroke {
+        path: "M5.99928 7.65795L5.99928 8.78932",
+        width: 1.1,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+];
+
+const OPS_TR_CANCEL_BANNER: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 7.0,
+        cy: 7.0,
+        rx: 7.0,
+        ry: 7.0,
+        color: rgba(0xFA, 0xFA, 0xFA, 0x1F),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M7.7071 7.00115L9.99931 9.29215L9.29202 9.99907L6.99981 7.70807L4.7076 9.99907L4.00031 9.29215L6.29252 7.00115L4 4.70985L4.70729 4.00293L6.99981 6.29423L9.29232 4.00293L9.99962 4.70985L7.7071 7.00115Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+const OPS_TR_LOADING_DONE: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 7.0,
+        cy: 7.0,
+        rx: 7.0,
+        ry: 7.0,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M3.5 6.99006L6.14717 9.5821L10.5 4.37488",
+        width: 1.6,
+        color: Color32::from_rgb(0xE8, 0xF8, 0xF9),
+    },
+];
+
+const OPS_TR_TIP_DELETE: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M5.47949 5.00391H14.5784V15.7058H5.47949V5.00391Z",
+        width: 1.42,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M10.0293 2.78125V5.00368",
+        width: 1.42,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M3.20508 5.00391H16.8534",
+        width: 1.42,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+const OPS_TR_TIP_RESTORE: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M4 15H11.8638C14.1481 15 16 13.1481 16 10.8638C16 8.57938 14.1481 6.72753 11.8638 6.72753H4M4 6.72753L6.62737 4M4 6.72753L6.62737 9.45505",
+    width: 1.42,
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+const OPS_TR_TIP_UNMARK: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M6.72099 9.53354L4.32363 11.9308C4.07359 12.1809 3.93311 12.52 3.93311 12.8737V14.9308C3.93311 15.4831 4.38083 15.9308 4.93311 15.9308H6.9903C7.34392 15.9308 7.68306 15.7904 7.93311 15.5403L10.3305 13.143L9.38771 12.2002L6.9903 14.5975H5.26644V12.8737L7.6638 10.4763L6.72099 9.53354ZM10.3305 11.2573L14.3236 7.26424L12.5998 5.54036L8.60661 9.53354L7.6638 8.59074L11.657 4.59756C12.1777 4.07686 13.0219 4.07685 13.5426 4.59756L15.2664 6.32141C15.7871 6.84211 15.7871 7.68634 15.2664 8.20704L11.2733 12.2002L10.3305 11.2573Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M3.56903 3.09763C3.6992 2.96746 3.91026 2.96745 4.04043 3.09763L16.7684 15.8255C16.8986 15.9557 16.8986 16.1667 16.7684 16.2969L16.297 16.7683C16.1668 16.8985 15.9558 16.8985 15.8256 16.7683L3.09764 4.04044C2.96745 3.91026 2.96745 3.69921 3.09764 3.56903L3.56903 3.09763Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3840,6 +4080,27 @@ mod tests {
             ("tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
             ("tl_transcript", 24.0, 24.0, 24, 24, OPS_TL_TRANSCRIPT),
             ("tl_transcript_on", 24.0, 24.0, 24, 24, OPS_TL_TRANSCRIPT_ON),
+            ("tr_close", 16.0, 16.0, 16, 16, OPS_TR_CLOSE),
+            ("tr_search", 18.0, 18.0, 16, 16, OPS_TR_SEARCH),
+            ("tr_search_close", 18.0, 19.0, 18, 18, OPS_TR_SEARCH_CLOSE),
+            ("tr_prev", 22.0, 23.0, 18, 18, OPS_TR_PREV),
+            ("tr_next", 22.0, 23.0, 18, 18, OPS_TR_NEXT),
+            ("tr_show_cuts", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS),
+            ("tr_show_cuts_active", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS_ACTIVE),
+            ("tr_edit", 24.0, 24.0, 24, 24, OPS_TR_EDIT),
+            ("tr_edit_active", 24.0, 24.0, 24, 24, OPS_TR_EDIT_ACTIVE),
+            ("tr_remove_fillers", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS),
+            ("tr_remove_fillers_active", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS_ACTIVE),
+            ("tr_auto_captions", 16.0, 16.0, 16, 16, OPS_TR_AUTO_CAPTIONS),
+            ("tr_fold", 16.0, 16.0, 16, 16, OPS_TR_FOLD),
+            ("tr_expand", 16.0, 16.0, 16, 16, OPS_TR_EXPAND),
+            ("tr_warning", 48.0, 48.0, 48, 48, OPS_TR_WARNING),
+            ("tr_warning_yellow", 12.0, 12.0, 12, 12, OPS_TR_WARNING_YELLOW),
+            ("tr_cancel_banner", 14.0, 14.0, 14, 14, OPS_TR_CANCEL_BANNER),
+            ("tr_loading_done", 14.0, 14.0, 14, 14, OPS_TR_LOADING_DONE),
+            ("tr_tip_delete", 20.0, 20.0, 16, 16, OPS_TR_TIP_DELETE),
+            ("tr_tip_restore", 20.0, 20.0, 16, 16, OPS_TR_TIP_RESTORE),
+            ("tr_tip_unmark", 20.0, 20.0, 16, 16, OPS_TR_TIP_UNMARK),
             ("tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             ("tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
             ("tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),

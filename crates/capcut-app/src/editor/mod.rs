@@ -104,6 +104,8 @@ mod timeline_context_workers;
 mod timeline_layout;
 mod timeline_toolbar;
 mod titlebar;
+mod transcript_panel_ui;
+mod transcript_worker;
 mod transitions_panel_ui;
 mod video_basic_render;
 pub(crate) mod video_basic_workers;
@@ -364,6 +366,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
         job.cancel();
     }
     ui_state.auto_caption_pre_recognizer.cancel_and_clear();
+    ui_state.transcript_ui.cancel_and_reset();
     if let Some(job) = ui_state.split_scenes_job.take() {
         job.cancel();
     }
@@ -840,6 +843,8 @@ pub struct EditorUiState {
     pub export_dialog: crate::export_dialog::ExportDialogState,
     /// Active background `Auto captions` / `Auto lyrics` recognition job (`Generating captions...`).
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
+    /// CapCut `10.1.0.4336` Transcript-based editing (`text_cut`) dock panel & word-ASR job state.
+    pub(super) transcript_ui: transcript_panel_ui::TranscriptUiState,
     /// Active background multi-core `Split scenes` job (`Splitting scenes... XX%`).
     split_scenes_job: Option<split_scenes::SplitScenesJob>,
     /// Active background `Reverse` job (`Reversing clip...\nXX%`).
@@ -2191,6 +2196,7 @@ pub fn show_editor_workspace(
     loudness_normalize_worker::sync_and_poll_loudness_normalize(ui.ctx(), state, ui_state);
     isolate_voice_worker::sync_and_poll_isolate_voice(ui.ctx(), state, ui_state, now_secs);
     audio_translator_worker::poll_audio_translator(ui.ctx(), state, ui_state, now_secs);
+    transcript_worker::poll_transcript_worker(ui.ctx(), state, ui_state, now_secs);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
@@ -2226,6 +2232,7 @@ pub fn show_editor_workspace(
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
         || ui_state.auto_caption_job.is_some()
+        || ui_state.transcript_ui.has_modal_or_menu_open()
         || ui_state.split_scenes_job.is_some()
         || ui_state.reverse_clip_job.is_some()
         || ui_state.editing_caption_clip.is_some()
@@ -2277,8 +2284,19 @@ pub fn show_editor_workspace(
     // multi-item drag once the pointer moves `>= 6px` (preserving multi-selection when dragging a selected card).
     update_media_drag_state(ui, state, ui_state);
 
-    // 3. Render the 4 docked panels.
-    show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
+    // 3. Render the 4 docked panels (`TranscriptEditViewContainer` docks cleanly in Panel 1 when open).
+    if ui_state.transcript_ui.open {
+        transcript_panel_ui::show_transcript_dock_panel(
+            ui,
+            rects.media,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+        );
+    } else {
+        show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
+    }
     let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
     let has_cap_sel = state.has_selected_caption_clips();
     let has_clip_sel = state.has_selected_timeline_clips();
@@ -2974,6 +2992,7 @@ pub fn show_editor_workspace(
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
     captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
+    transcript_panel_ui::show_transcript_overlays(ui, full, state, ui_state, editor_icons, cleartype_text);
     split_scenes::poll_and_show_split_scenes_modal(ui, full, state, ui_state, brand_mark, cleartype_text);
     reverse_worker::poll_and_show_reverse_modal(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
