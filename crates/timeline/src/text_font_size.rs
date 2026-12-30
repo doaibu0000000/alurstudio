@@ -254,4 +254,45 @@ mod tests {
         assert_eq!(quantize_text_raster_px(124.93).0, TEXT_RASTER_MID_BUCKET_PX);
         assert_eq!(quantize_text_raster_px(669.3).0, TEXT_RASTER_LARGE_BUCKET_PX);
     }
+
+    #[test]
+    fn font_size_em_padding_and_raster_quantization_handle_non_finite_and_extreme_bounds() {
+        // Non-finite & out-of-range edits clamp cleanly for both Text and Caption modes.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(clamp_font_size_edit(bad, true), TEXT_FONT_SIZE_DEFAULT);
+            assert_eq!(clamp_font_size_edit(bad, false), CAPTION_FONT_SIZE_DEFAULT);
+        }
+        assert_eq!(clamp_font_size_edit(-10.0, false), CAPTION_FONT_SIZE_MIN);
+        assert_eq!(clamp_font_size_edit(500.0, false), CAPTION_FONT_SIZE_SLIDER_MAX);
+        assert_eq!(clamp_font_size_edit(15.6, true), 16.0);
+        assert_eq!(font_size_to_slider_norm(-100.0, true), 0.0);
+        assert_eq!(slider_norm_to_font_size(-0.5, false), CAPTION_FONT_SIZE_MIN);
+        assert_eq!(slider_norm_to_font_size(2.0, false), CAPTION_FONT_SIZE_SLIDER_MAX);
+
+        // `text_overlay_em_px`: floor `6.0`, ceiling `20_000.0`, and >2:1 ultra-wide aspect guard.
+        assert_eq!(text_overlay_em_px(0.0, 0.0, 5.0, 0.0), 6.0);
+        assert_eq!(text_overlay_em_px(4000.0, 4000.0, 9999.0, 10.0), 20_000.0);
+        let ultrawide = text_overlay_em_px(4000.0, 200.0, 15.0, 1.0);
+        let capped_2_1 = text_overlay_em_px(400.0, 200.0, 15.0, 1.0);
+        assert!((ultrawide - capped_2_1).abs() < 1e-4);
+
+        // `text_overlay_box_padding`: bubble branch & non-bubble min/max clamps.
+        assert_eq!(text_overlay_box_padding(50.0, true, 2.0), (52.0, 36.0));
+        assert_eq!(text_overlay_box_padding(5.0, false, 1.0), (10.0, 8.0));
+        assert_eq!(text_overlay_box_padding(1000.0, false, 1.0), (120.0, 80.0));
+
+        // `quantize_text_raster_px`: non-finite fallback, min/max clamps, and exact tier cutoffs.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(quantize_text_raster_px(bad), (16.0, 1.0));
+        }
+        assert_eq!(quantize_text_raster_px(-50.0), (4.0, 1.0));
+        assert_eq!(quantize_text_raster_px(0.0), (4.0, 1.0));
+        assert_eq!(quantize_text_raster_px(TEXT_RASTER_NATIVE_MAX_PX), (TEXT_RASTER_NATIVE_MAX_PX, 1.0));
+        assert_eq!(quantize_text_raster_px(TEXT_RASTER_NATIVE_MAX_PX + 0.1).0, TEXT_RASTER_MID_BUCKET_PX);
+        assert_eq!(quantize_text_raster_px(TEXT_RASTER_MID_MAX_PX).0, TEXT_RASTER_MID_BUCKET_PX);
+        assert_eq!(quantize_text_raster_px(TEXT_RASTER_MID_MAX_PX + 0.1).0, TEXT_RASTER_LARGE_BUCKET_PX);
+        let (max_raster, max_scale) = quantize_text_raster_px(100_000.0);
+        assert_eq!(max_raster, TEXT_RASTER_LARGE_BUCKET_PX);
+        assert!((max_raster * max_scale - 20_000.0).abs() < 1e-2);
+    }
 }
