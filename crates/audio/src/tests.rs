@@ -321,3 +321,147 @@ fn capcut_10_voice_filter_clip_reader_af_chains_with_speed_and_passes_ffmpeg() {
     }
 }
 
+#[test]
+fn audio_master_limiter_handles_empty_short_negative_gain_mismatched_slices_and_audio_effect_trait() {
+    // Low sample rate (`0`) and negative initial/target gain must clamp safely to silence.
+    let mut lim_zero = AudioMasterLimiter::new(0, -2.0);
+    let mut empty: [u8; 0] = [];
+    lim_zero.process_stereo_pcm16(&mut empty, 1.0);
+
+    let mut short = [0xAA_u8, 0xBB, 0xCC];
+    lim_zero.process_stereo_pcm16(&mut short, 1.0);
+    assert_eq!(short, [0xAA, 0xBB, 0xCC]);
+
+    // Trailing unaligned bytes beyond whole 4-byte stereo frames stay untouched.
+    let mut unaligned = [0x00, 0x40, 0x00, 0xC0, 0xDE, 0xAD, 0xBE];
+    lim_zero.process_stereo_pcm16(&mut unaligned, -5.0);
+    assert_eq!(&unaligned[0..4], &[0, 0, 0, 0]);
+    assert_eq!(&unaligned[4..7], &[0xDE, 0xAD, 0xBE]);
+
+    // `AudioEffect` trait dispatch must match `process_stereo_pcm16` byte-for-byte.
+    let mut direct = AudioMasterLimiter::new(44_100, 1.0);
+    let mut via_trait = AudioMasterLimiter::new(44_100, 1.0);
+    let mut buf_a = Vec::with_capacity(400 * 4);
+    for i in 0..400_usize {
+        let s = (((i % 32) as i16) - 16) * 800;
+        buf_a.extend_from_slice(&s.to_le_bytes());
+        buf_a.extend_from_slice(&(-s).to_le_bytes());
+    }
+    let mut buf_b = buf_a.clone();
+    direct.process_stereo_pcm16(&mut buf_a, 2.0);
+    let effect: &mut dyn AudioEffect = &mut via_trait;
+    effect.process_stereo_pcm16_in_place(&mut buf_b, 2.0);
+    assert_eq!(buf_a, buf_b);
+
+    // Mismatched f32 / output buffer sizes process only `min(l, r, out/4)` frames.
+    let mut lim_slice = AudioMasterLimiter::new(44_100, 1.0);
+    let mut out = [0xAB_u8; 40];
+    lim_slice.process_stereo_f32_to_pcm16(&[0.5; 10], &[0.25; 4], &mut out);
+    assert!(out[16..].iter().all(|&b| b == 0xAB));
+
+    let mut small_out = [0xAB_u8; 10];
+    lim_slice.process_stereo_f32_to_pcm16(&[0.5; 4], &[0.5; 4], &mut small_out);
+    assert_eq!(&small_out[8..10], &[0xAB, 0xAB]);
+
+    // Stereo-linked limiting: a hot Left channel (`4.0`) attenuates Right (`0.4`) proportionally.
+    let mut stereo_lim = AudioMasterLimiter::new(44_100, 1.0);
+    let frames = 400_usize;
+    let mix_l = vec![4.0_f32; frames];
+    let mix_r = vec![0.4_f32; frames];
+    let mut out_stereo = vec![0_u8; frames * 4];
+    stereo_lim.process_stereo_f32_to_pcm16(&mix_l, &mix_r, &mut out_stereo);
+    let tail_off = 350 * 4;
+    let out_l = i16::from_le_bytes([out_stereo[tail_off], out_stereo[tail_off + 1]]);
+    let out_r = i16::from_le_bytes([out_stereo[tail_off + 2], out_stereo[tail_off + 3]]);
+    assert!(out_l > 25_000 && out_l <= 31_300, "unexpected limited L={out_l}");
+    assert!(out_r > 2_000 && out_r < 4_000, "expected stereo-linked attenuation on R, got {out_r}");
+}
+
+#[test]
+fn shape_audio_scrub_grain_envelopes_edges_clamps_gain_and_handles_tiny_buffers() {
+    // Empty and sub-frame buffers are safe no-ops.
+    let mut empty: [u8; 0] = [];
+    shape_audio_scrub_grain(&mut empty, 1.0, 44_100);
+    let mut short = [1_u8, 2, 3];
+    shape_audio_scrub_grain(&mut short, 1.0, 44_100);
+    assert_eq!(short, [1, 2, 3]);
+
+    // Single-frame buffer fades cleanly to silence without panic or division by zero.
+    let mut single = Vec::with_capacity(4);
+    single.extend_from_slice(&10_000_i16.to_le_bytes());
+    single.extend_from_slice(&(-10_000_i16).to_le_bytes());
+    shape_audio_scrub_grain(&mut single, 1.0, 44_100);
+    assert_eq!(single, [0, 0, 0, 0]);
+
+    // 60ms stereo grain at 44.1 kHz (`fade_frames = 264`): zeroed ends, linear ramps, untouched tail.
+    let total_frames = 2_646_usize;
+    let mut pcm = Vec::with_capacity(total_frames * 4 + 3);
+    for _ in 0..total_frames {
+        pcm.extend_from_slice(&10_000_i16.to_le_bytes());
+        pcm.extend_from_slice(&(-10_000_i16).to_le_bytes());
+    }
+    pcm.extend_from_slice(&[0x11, 0x22, 0x33]);
+    shape_audio_scrub_grain(&mut pcm, 1.0, 44_100);
+
+    let read_lr = |buf: &[u8], frame: usize| -> (i16, i16) {
+        let off = frame * 4;
+        (
+            i16::from_le_bytes([buf[off], buf[off + 1]]),
+            i16::from_le_bytes([buf[off + 2], buf[off + 3]]),
+        )
+    };
+    assert_eq!(read_lr(&pcm, 0), (0, 0));
+    assert_eq!(read_lr(&pcm, 132), (5_000, -5_000));
+    assert_eq!(read_lr(&pcm, total_frames / 2), (10_000, -10_000));
+    assert_eq!(read_lr(&pcm, total_frames - 1 - 132), (5_000, -5_000));
+    assert_eq!(read_lr(&pcm, total_frames - 1), (0, 0));
+    assert_eq!(&pcm[total_frames * 4..], &[0x11, 0x22, 0x33]);
+
+    // Negative gain produces exact silence; excessive gain clamps sample output at +-30_000.
+    let mut neg = Vec::with_capacity(40 * 4);
+    for _ in 0..40 {
+        neg.extend_from_slice(&12_000_i16.to_le_bytes());
+        neg.extend_from_slice(&(-12_000_i16).to_le_bytes());
+    }
+    shape_audio_scrub_grain(&mut neg, -2.0, 1_000);
+    assert!(neg.iter().all(|&b| b == 0));
+
+    let mut loud = Vec::with_capacity(100 * 4);
+    for _ in 0..100 {
+        loud.extend_from_slice(&25_000_i16.to_le_bytes());
+        loud.extend_from_slice(&(-25_000_i16).to_le_bytes());
+    }
+    shape_audio_scrub_grain(&mut loud, 5.0, 1_000);
+    assert_eq!(read_lr(&loud, 50), (30_000, -30_000));
+}
+
+#[test]
+fn meter_helpers_handle_non_finite_empty_subframe_and_negative_full_scale_edges() {
+    assert_eq!(capcut_db_to_meter_ratio(f64::NAN), 0.0);
+    assert_eq!(capcut_db_to_meter_ratio(f64::INFINITY), 0.0);
+    assert_eq!(capcut_db_to_meter_ratio(f64::NEG_INFINITY), 0.0);
+    assert_eq!(capcut_db_to_meter_ratio(-80.0), 0.0);
+    assert!(capcut_db_to_meter_ratio(-79.9) > 0.0);
+
+    assert!(capcut_meter_ratio_to_db(f32::NAN) < -100.0);
+    assert!(capcut_meter_ratio_to_db(f32::INFINITY) < -100.0);
+    assert!(capcut_meter_ratio_to_db(f32::NEG_INFINITY) < -100.0);
+    assert!(capcut_meter_ratio_to_db(-0.5) < -100.0);
+    assert!(capcut_meter_ratio_to_db(1e-4) < -100.0);
+    assert!((capcut_meter_ratio_to_db(1.5) - 6.0).abs() < 1e-4);
+
+    assert_eq!(pcm16_stereo_levels(&[]), [0.0, 0.0]);
+    assert_eq!(pcm16_stereo_levels(&[0xFF, 0x7F, 0xFF]), [0.0, 0.0]);
+    let mut neg_full = Vec::with_capacity(4);
+    neg_full.extend_from_slice(&i16::MIN.to_le_bytes());
+    neg_full.extend_from_slice(&0_i16.to_le_bytes());
+    let [neg_l, neg_r] = pcm16_stereo_levels(&neg_full);
+    assert!((neg_l - 0.85).abs() < 1e-4, "expected 0.85 at i16::MIN full scale, got {neg_l}");
+    assert_eq!(neg_r, 0.0);
+
+    assert_eq!(stereo_f32_peak_levels(&[], &[]), [0.0, 0.0]);
+    let [mm_l, mm_r] = stereo_f32_peak_levels(&[0.0, 1.0], &[0.5]);
+    assert_eq!(mm_l, 0.0);
+    assert!(mm_r > 0.60 && mm_r < 0.70, "expected -6 dBFS ratio on R, got {mm_r}");
+}
+
