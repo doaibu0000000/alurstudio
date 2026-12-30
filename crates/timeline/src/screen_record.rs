@@ -600,4 +600,50 @@ mod tests {
         assert_eq!(record_panel_width(false), 357.0);
         assert_eq!(record_panel_width(true), 429.0);
     }
+
+    #[test]
+    fn capture_rect_trim_range_and_timecodes_handle_odd_zero_inverted_and_non_finite_edges() {
+        // Odd/zero screen & capture dimensions clamp to >=64px even bounds.
+        assert_eq!(
+            clamp_even_capture_rect(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            ScreenRecordRect::new(0, 0, 64, 64)
+        );
+        assert_eq!(
+            clamp_even_capture_rect(0.0, 0.0, 1367.0, 769.0, 1367.0, 769.0),
+            ScreenRecordRect::new(0, 0, 1366, 768)
+        );
+        assert_eq!(
+            clamp_even_capture_rect(5.0, 5.0, 65.0, 101.0, 1920.0, 1080.0),
+            ScreenRecordRect::new(5, 5, 64, 100)
+        );
+        assert_eq!(
+            hit_test_desktop_window(&[], 500.0, 500.0, 1367.0, 769.0),
+            ScreenRecordRect::new(0, 0, 1366, 768)
+        );
+
+        // Inverted, out-of-range, and zero-duration trim ranges clamp safely with positive span.
+        let inv = compute_trim_range(0.8, 0.2, 10.0, 0.2);
+        assert!(inv.needs_trim);
+        assert_eq!(inv.start_secs, 8.0);
+        assert_eq!(inv.end_secs, 8.2);
+        assert_eq!(inv.trimmed_secs, 0.2);
+
+        let wide = compute_trim_range(-0.5, 1.5, 10.0, 0.2);
+        assert!(!wide.needs_trim);
+        assert_eq!(wide.left_frac, 0.0);
+        assert_eq!(wide.right_frac, 1.0);
+
+        let pinned_right = compute_trim_range(1.0, 1.0, 10.0, 0.5);
+        assert!(pinned_right.right_frac == 1.0 && pinned_right.trimmed_secs >= 0.5);
+
+        let zero_dur = compute_trim_range(0.5, 0.1, 0.0, -1.0);
+        assert!(zero_dur.right_frac > zero_dur.left_frac);
+
+        // Negative / non-finite elapsed & playback timecodes plus fps=0 guard.
+        for bad in [-5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(format_record_elapsed(bad), "00:00:00");
+            assert_eq!(format_playback_timecode(bad, 30), "00:00:00:00");
+        }
+        assert_eq!(format_playback_timecode(2.0, 0), "00:00:02:00");
+    }
 }
