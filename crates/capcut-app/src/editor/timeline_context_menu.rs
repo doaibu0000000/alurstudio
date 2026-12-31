@@ -23,8 +23,8 @@ use super::media_context_menu::{
     MEDIA_CTX_MENU_ROW_H, MEDIA_CTX_MENU_TEXT, MEDIA_CTX_MENU_TEXT_DISABLED,
 };
 use super::timeline_context_modals::{
-    AiEditPanelState, AiExtendModalState, CropClipModalState, EditPilotPanelState,
-    GenerateAudioModalState, PasteAttributesModalState, SavePresetModalState, TrimClipModalState,
+    AiExtendModalState, CropClipModalState, EditPilotPanelState, GenerateAudioModalState,
+    PasteAttributesModalState, SavePresetModalState, TrimClipModalState,
 };
 use super::timeline_context_workers::{
     clear_prerender_cache_dir, ensure_clip_presets_loaded, ensure_tl_ctx_async_sender,
@@ -38,7 +38,7 @@ use super::*;
 pub(super) const TL_CTX_MENU_WIDTH: f32 = 306.0;
 pub(super) const TL_CTX_MENU_DIVIDER_H: f32 = 5.0;
 pub(super) const TL_CTX_MENU_DIVIDER_COLOR: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
-pub(super) const TL_CTX_MENU_ITEM_COUNT: usize = 33;
+pub(super) const TL_CTX_MENU_ITEM_COUNT: usize = 32;
 pub(super) const TL_CTX_MENU_DIVIDER_COUNT: usize = 5;
 pub(super) const TL_CTX_MENU_FULL_HEIGHT: f32 = MEDIA_CTX_MENU_PAD_Y * 2.0
     + (TL_CTX_MENU_ITEM_COUNT as f32) * MEDIA_CTX_MENU_ROW_H
@@ -66,10 +66,9 @@ pub enum TimelineClipMenuItem {
     CopyAttributes,
     PasteAttributes,
     Delete,
-    // Group 3 (11)
+    // Group 3 (10)
     Edit,
     GenerateVideoUsingSelectedMedia,
-    AiEdit,
     AiExtend,
     MoreAiTools,
     SplitScenes,
@@ -121,7 +120,6 @@ impl TimelineClipMenuItem {
         // Group 3
         Self::Edit,
         Self::GenerateVideoUsingSelectedMedia,
-        Self::AiEdit,
         Self::AiExtend,
         Self::MoreAiTools,
         Self::SplitScenes,
@@ -184,7 +182,7 @@ impl TimelineClipMenuItem {
             Self::SplitScenes | Self::IsolateVoice | Self::CreateMultiCameraClip => {
                 TimelineMenuBadge::Free
             }
-            Self::AiEdit | Self::AiExtend | Self::Transcript | Self::ExtractAudio => {
+            Self::AiExtend | Self::Transcript | Self::ExtractAudio => {
                 TimelineMenuBadge::ProDiamond
             }
             _ => TimelineMenuBadge::None,
@@ -203,7 +201,6 @@ impl TimelineClipMenuItem {
             Self::Delete => "Delete",
             Self::Edit => "Edit",
             Self::GenerateVideoUsingSelectedMedia => "Generate video using selected media",
-            Self::AiEdit => "AI edit",
             Self::AiExtend => "AI extend",
             Self::MoreAiTools => "More AI tools",
             Self::SplitScenes => "Split scenes",
@@ -307,7 +304,6 @@ pub struct TimelineClipMenuEnableFlags {
     pub delete: bool,
     pub edit: bool,
     pub generate_video: bool,
-    pub ai_edit: bool,
     pub ai_extend: bool,
     pub more_ai_tools: bool,
     pub split_scenes: bool,
@@ -348,7 +344,6 @@ impl TimelineClipMenuEnableFlags {
             TimelineClipMenuItem::Delete => self.delete,
             TimelineClipMenuItem::Edit => self.edit,
             TimelineClipMenuItem::GenerateVideoUsingSelectedMedia => self.generate_video,
-            TimelineClipMenuItem::AiEdit => self.ai_edit,
             TimelineClipMenuItem::AiExtend => self.ai_extend,
             TimelineClipMenuItem::MoreAiTools => self.more_ai_tools,
             TimelineClipMenuItem::SplitScenes => self.split_scenes,
@@ -508,7 +503,6 @@ where
                 delete: false,
                 edit: false,
                 generate_video: false,
-                ai_edit: false,
                 ai_extend: false,
                 more_ai_tools: false,
                 split_scenes: false,
@@ -600,7 +594,6 @@ where
         delete: any_unlocked,
         edit: is_single && lead_unlocked && lead_is_visual,
         generate_video: is_single && lead_is_visual && lead_online,
-        ai_edit: is_single && lead_unlocked && lead_is_visual && lead_online,
         // CapCut 10.0 `pc_ai_extend_toast_image`: "Select a video over 2s to extend"
         ai_extend: is_single
             && lead_unlocked
@@ -1930,14 +1923,6 @@ fn dispatch_top_level_action(
                     now,
                 );
             }
-        }
-        TimelineClipMenuItem::AiEdit => {
-            ui_state.ai_edit_panel = AiEditPanelState {
-                open: true,
-                clip_id: Some(lead_id),
-                prompt: String::new(),
-                last_applied: None,
-            };
         }
         TimelineClipMenuItem::AiExtend => {
             ui_state.ai_extend_modal = AiExtendModalState {

@@ -2,7 +2,6 @@
 //! Context Menu:
 //! - `Paste attributes` (`PasteSegmentAttribute.qml`)
 //! - `EditPilot` assistant drawer (`CommonAgent` local command runner)
-//! - `AI edit` visual enhancement & prompt-driven edit panel
 //! - `AI extend` FFmpeg clip extension modal
 //! - `Edit > Crop` aspect ratio & custom crop rect modal
 //! - `Generate audio` FFmpeg/SAPI `.wav` generator modal
@@ -36,15 +35,6 @@ pub struct EditPilotPanelState {
     pub clip_id: Option<u64>,
     pub prompt: String,
     pub log: Vec<String>,
-}
-
-/// Floating panel state for `AI edit` local visual edit assistant.
-#[derive(Debug, Clone, Default)]
-pub struct AiEditPanelState {
-    pub open: bool,
-    pub clip_id: Option<u64>,
-    pub prompt: String,
-    pub last_applied: Option<String>,
 }
 
 /// Modal state for `AI extend` (FFmpeg video extension).
@@ -412,63 +402,6 @@ pub(super) fn execute_editpilot_local_command(
     "Local EditPilot supports: captions, split scenes, auto adjust color, enhance quality, stabilize, remove background, normalize loudness, reduce noise, extract audio, mirror, rotate, reverse, freeze, split, mute, deactivate, undo, delete.".to_owned()
 }
 
-/// Applies an `AI edit` local preset or prompt to the targeted clip with atomic Undo.
-pub(super) fn apply_ai_edit_preset_or_prompt(
-    prompt: &str,
-    target_clip_id: Option<u64>,
-    state: &mut EditorWorkspaceState,
-    ui_state: &mut EditorUiState,
-) -> Option<String> {
-    let p = prompt.trim().to_ascii_lowercase();
-    if p.is_empty() {
-        return None;
-    }
-    let sel_id = target_clip_id.or(state.selected_timeline_clip_id)?;
-    let idx = state.timeline_clips.iter().position(|c| c.id == sel_id)?;
-    if state.is_track_locked(state.timeline_clips[idx].track_index) {
-        return None;
-    }
-    state.timeline_undo_stack.push(state.timeline_clips.clone());
-    state.timeline_redo_stack.clear();
-    let clip = &mut state.timeline_clips[idx];
-
-    let applied_label = if p.contains("cinematic") || p.contains("color") || p.contains("grade") {
-        clip.quick_tools.auto_adjust = true;
-        clip.quick_tools.auto_adjust_intensity = 72;
-        clip.quick_tools.enhance_quality = true;
-        "AI edit: Cinematic color & clarity".to_owned()
-    } else if p.contains("relight") || p.contains("bright") || p.contains("light") {
-        clip.quick_tools.auto_adjust = true;
-        clip.quick_tools.auto_adjust_intensity = 65;
-        clip.meta.basic_fx.relight_enabled = true;
-        state.relight_enabled = true;
-        state.relight_expanded = true;
-        "AI edit: Studio relight".to_owned()
-    } else if p.contains("background") || p.contains("remove") || p.contains("cutout") {
-        clip.quick_tools.auto_removal = true;
-        "AI edit: Background removal".to_owned()
-    } else if p.contains("stabil") || p.contains("smooth") || p.contains("motion") {
-        clip.quick_tools.stabilize = true;
-        clip.quick_tools.optical_flow = true;
-        clip.meta.basic_fx.motion_blur_enabled = true;
-        state.motion_blur_enabled = true;
-        "AI edit: Stabilize & smooth motion".to_owned()
-    } else if p.contains("denoise") || p.contains("clean") || p.contains("sharp") || p.contains("upscale") {
-        clip.quick_tools.enhance_quality = true;
-        clip.quick_tools.reduce_image_noise = true;
-        "AI edit: Denoise & sharpen".to_owned()
-    } else {
-        clip.quick_tools.auto_adjust = true;
-        clip.quick_tools.enhance_quality = true;
-        format!("AI edit: {}", prompt.trim())
-    };
-    if !clip.meta.active_effects.contains(&applied_label) {
-        clip.meta.active_effects.push(applied_label.clone());
-    }
-    ui_state.reset_player_cache();
-    Some(applied_label)
-}
-
 /// Renders ALL active Timeline clip context menu modals & floating drawers.
 pub(super) fn show_timeline_context_modals(
     ui: &mut egui::Ui,
@@ -480,7 +413,6 @@ pub(super) fn show_timeline_context_modals(
 ) {
     show_paste_attributes_modal(ui, parent_rect, state, ui_state, editor_icons, cleartype_text);
     show_editpilot_panel(ui, parent_rect, state, ui_state, cleartype_text);
-    show_ai_edit_panel(ui, parent_rect, state, ui_state, cleartype_text);
     show_ai_extend_modal(ui, parent_rect, state, ui_state, cleartype_text);
     super::crop_modal::show_crop_clip_modal(ui, parent_rect, state, ui_state, cleartype_text);
     show_generate_audio_modal(ui, parent_rect, ui_state, cleartype_text);
@@ -830,162 +762,7 @@ fn show_editpilot_panel(
     }
 }
 
-/// 3. Interactive `AI edit` local visual edit panel.
-fn show_ai_edit_panel(
-    ui: &mut egui::Ui,
-    parent_rect: Rect,
-    state: &mut EditorWorkspaceState,
-    ui_state: &mut EditorUiState,
-    cleartype_text: &mut ClearTypeTextCache,
-) {
-    if !ui_state.ai_edit_panel.open {
-        return;
-    }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ui_state.ai_edit_panel.open = false;
-        return;
-    }
-    const W: f32 = 340.0;
-    const H: f32 = 286.0;
-    let pos = Pos2::new(
-        (parent_rect.center().x - W * 0.5).round(),
-        (parent_rect.center().y - H * 0.5).round(),
-    );
-    let clip_name = ui_state
-        .ai_edit_panel
-        .clip_id
-        .and_then(|cid| state.timeline_clips.iter().find(|c| c.id == cid))
-        .or_else(|| state.selected_timeline_clip())
-        .and_then(|c| state.media_by_id(c.media_id))
-        .map_or_else(|| "Selected clip".to_owned(), |a| a.file_name.clone());
-    let mut apply_prompt: Option<String> = None;
-    let mut close_req = false;
-
-    egui::Area::new(egui::Id::NULL.with("ed_tl_ai_edit_panel"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .constrain(false)
-        .interactable(true)
-        .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(W, H), Sense::hover());
-            paint_modal_frame(ui.painter(), rect);
-            if paint_modal_titlebar(ui, rect, "AI edit", "ed_aie_close", cleartype_text) {
-                close_req = true;
-            }
-            let bg = Color32::from_rgb(0x26, 0x26, 0x26);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(rect.min.x + 16.0, rect.min.y + 56.0),
-                &format!("Clip: {clip_name}"),
-                11.0,
-                CtWeight::Regular,
-                rgb(EditorPalette::BRAND_CYAN),
-                bg,
-            );
-            const PRESETS: [&str; 4] = [
-                "Cinematic color grade",
-                "Studio relight",
-                "Remove background",
-                "Denoise & sharpen",
-            ];
-            let pw = ((W - 40.0) * 0.5).floor();
-            for (i, label) in PRESETS.iter().enumerate() {
-                let col = (i % 2) as f32;
-                let row = (i / 2) as f32;
-                let br = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 16.0 + col * (pw + 8.0), rect.min.y + 72.0 + row * 30.0),
-                    Vec2::new(pw, 24.0),
-                );
-                if paint_modal_button(
-                    ui,
-                    br,
-                    egui::Id::NULL.with(("ed_aie_preset", i)),
-                    label,
-                    false,
-                    true,
-                    cleartype_text,
-                ) {
-                    apply_prompt = Some((*label).to_owned());
-                }
-            }
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(rect.min.x + 16.0, rect.min.y + 148.0),
-                "Describe edit (applied locally via real-time filters):",
-                10.5,
-                CtWeight::Regular,
-                Color32::from_rgb(0x9C, 0x9C, 0xA4),
-                bg,
-            );
-            let inp_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 16.0, rect.min.y + 162.0),
-                Vec2::new(W - 32.0, 52.0),
-            );
-            ui.painter()
-                .rect_filled(inp_r, CornerRadius::same(4), Color32::from_rgb(0x12, 0x12, 0x14));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inp_r.shrink(6.0)));
-            child.add_sized(
-                inp_r.shrink(12.0).size(),
-                egui::TextEdit::multiline(&mut ui_state.ai_edit_panel.prompt)
-                    .id(egui::Id::NULL.with("ed_aie_prompt"))
-                    .frame(egui::Frame::NONE)
-                    .hint_text("e.g. bright cinematic relight, remove background, stabilize...")
-                    .font(FontId::new(11.0, FontFamily::Proportional))
-                    .text_color(Color32::from_rgb(0xEC, 0xEC, 0xF0)),
-            );
-
-            if let Some(ref applied) = ui_state.ai_edit_panel.last_applied {
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(rect.min.x + 16.0, rect.min.y + 228.0),
-                    &format!("Applied: {applied}"),
-                    10.5,
-                    CtWeight::Regular,
-                    rgb(EditorPalette::BRAND_CYAN),
-                    bg,
-                );
-            }
-
-            let btn_y = rect.max.y - 36.0;
-            let ok_r = Rect::from_min_size(Pos2::new(rect.max.x - 168.0, btn_y), Vec2::new(72.0, 24.0));
-            let can_r = Rect::from_min_size(Pos2::new(rect.max.x - 88.0, btn_y), Vec2::new(72.0, 24.0));
-            if paint_modal_button(
-                ui,
-                ok_r,
-                egui::Id::NULL.with("ed_aie_apply"),
-                "Apply",
-                true,
-                !ui_state.ai_edit_panel.prompt.trim().is_empty(),
-                cleartype_text,
-            ) {
-                apply_prompt = Some(ui_state.ai_edit_panel.prompt.clone());
-            }
-            if paint_modal_button(
-                ui,
-                can_r,
-                egui::Id::NULL.with("ed_aie_cancel"),
-                "Close",
-                false,
-                true,
-                cleartype_text,
-            ) {
-                close_req = true;
-            }
-        });
-
-    if close_req {
-        ui_state.ai_edit_panel.open = false;
-    } else if let Some(p) = apply_prompt
-        && let Some(applied) =
-            apply_ai_edit_preset_or_prompt(&p, ui_state.ai_edit_panel.clip_id, state, ui_state)
-    {
-        ui_state.ai_edit_panel.last_applied = Some(applied.clone());
-        let now = ui.input(|i| i.time);
-        ui_state.show_timeline_toast(applied, now);
-    }
-}
-
-/// 4. `AI extend` modal launching real FFmpeg clip extension.
+/// 3. `AI extend` modal launching real FFmpeg clip extension.
 fn show_ai_extend_modal(
     ui: &mut egui::Ui,
     parent_rect: Rect,

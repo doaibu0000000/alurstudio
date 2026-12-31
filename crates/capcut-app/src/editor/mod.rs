@@ -629,7 +629,6 @@ pub enum TimelineLeftItem {
     Rotate,
     Separator,
     AiExtend,
-    AiSmartEdit,
     SplitScenes,
     RemoveBackground,
     AutoAdjust,
@@ -662,7 +661,6 @@ impl TimelineLeftItem {
             self,
             Self::MoreActions
                 | Self::AiExtend
-                | Self::AiSmartEdit
                 | Self::SplitScenes
                 | Self::RemoveBackground
                 | Self::AutoAdjust
@@ -696,7 +694,6 @@ impl TimelineLeftItem {
             Self::Rotate => "tl_rotate",
             Self::Separator => "tl_left_sep",
             Self::AiExtend => "tl_video_expand",
-            Self::AiSmartEdit => "tl_ai_smart_edit",
             Self::SplitScenes => "tl_split_scenes",
             Self::RemoveBackground => "tl_auto_removal",
             Self::AutoAdjust => "tl_auto_adjust",
@@ -751,9 +748,9 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::ExtractAudio,
             I::EnhanceAudio,
         ],
-        // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x182a45970..0x182a45d65` Photo branch:
+        // Photo clip timeline toolbar (`AI edit` intentionally removed per user request):
         // `Undo..Marker`, `Crop` (`0x0e`), `Mirror` (`0x0c`), `Rotate` (`0x0d`), `|`,
-        // `AiSmartEdit` (`0x23`), `EnhanceQuality` (`0x95`), `AutoAdjust` (`0x8a`), `RemoveBackground` (`0x89`).
+        // `EnhanceQuality` (`0x95`), `AutoAdjust` (`0x8a`), `RemoveBackground` (`0x89`).
         Some(MediaAssetKind::Photo) => vec![
             I::Undo,
             I::Redo,
@@ -766,7 +763,6 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::Mirror,
             I::Rotate,
             I::Separator,
-            I::AiSmartEdit,
             I::EnhanceQuality,
             I::AutoAdjust,
             I::RemoveBackground,
@@ -1213,8 +1209,6 @@ pub struct EditorUiState {
     pub paste_attrs_modal: PasteAttributesModalState,
     /// Floating panel state for local `EditPilot` assistant.
     pub editpilot_panel: EditPilotPanelState,
-    /// Floating panel state for `AI edit`.
-    pub ai_edit_panel: AiEditPanelState,
     /// Modal state for `AI extend` (FFmpeg video extension).
     pub ai_extend_modal: AiExtendModalState,
     pub ai_extend_busy: bool,
@@ -2234,7 +2228,6 @@ pub fn show_editor_workspace(
         || ui_state.tl_clip_ctx_menu.open
         || ui_state.paste_attrs_modal.open
         || ui_state.editpilot_panel.open
-        || ui_state.ai_edit_panel.open
         || ui_state.ai_extend_modal.open
         || ui_state.crop_clip_modal.open
         || ui_state.marker_ui.is_modal_open()

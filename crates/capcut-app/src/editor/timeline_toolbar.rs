@@ -1557,9 +1557,6 @@ pub(super) fn show_left_toolbar_hover_popup(
         // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:595-652` (`enhanceImagePopup`,
         // `useGroupCheck: false` -> `baseHeight: 46 + 32 = 78`, `ToolSpliter` at `topMargin: 34`).
         TimelineLeftItem::EnhanceQuality => (240.0, 78.0),
-        // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x1828fb961..0x1828fba74` + `defaultPopup`:
-        // `10px` margins + `185px` wrapped description -> `205×68`.
-        TimelineLeftItem::AiSmartEdit => (205.0, 68.0),
         TimelineLeftItem::AiExtend => (240.0, 74.0),
         // Exact CapCut `10.1.0.4336` `VECreator.dll` `0x182a30e0d` (`desc == ""`) +
         // `MainTimeLineToolBarPopup.qml` `defaultPopup`: compact 1-line `Split scenes [Free]`.
@@ -3793,40 +3790,6 @@ pub(super) fn show_left_toolbar_hover_popup(
                             now,
                         );
                     }
-                }
-                TimelineLeftItem::AiSmartEdit => {
-                    // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x1828fb961..0x1828fba74` +
-                    // `MainTimelineToolbarPopup.qml` `defaultPopup`: `10px` margins, `11px SemiBold`
-                    // `"AI edit"` title (no VIP badge), `2px` gap, `185px` wrapped description
-                    // (`pc_ai_edit_hovertip_desc`, `rgba(255, 255, 255, 0.5)`, `16px` line height).
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(rect.min.x + 10.0, rect.min.y + 17.0),
-                        "AI edit",
-                        11.0,
-                        CtWeight::SemiBold,
-                        fg_primary,
-                        bg,
-                    );
-                    let desc_col = Color32::from_rgb(0x98, 0x98, 0x9B);
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(rect.min.x + 10.0, rect.min.y + 34.0),
-                        "Edit images and videos just by",
-                        11.0,
-                        CtWeight::Regular,
-                        desc_col,
-                        bg,
-                    );
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(rect.min.x + 10.0, rect.min.y + 50.0),
-                        "describing what you want",
-                        11.0,
-                        CtWeight::Regular,
-                        desc_col,
-                        bg,
-                    );
                 }
                 TimelineLeftItem::SplitScenes => {
                     // Exact CapCut `10.1.0.4336` `VECreator.dll` `0x182a30e0d` (`desc == ""`) +

@@ -147,7 +147,7 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     let audio_list = build_timeline_left_items(Some(MediaAssetKind::Audio));
     assert_eq!(none_list.len(), 8);
     assert_eq!(video_list.len(), 17);
-    assert_eq!(photo_list.len(), 15);
+    assert_eq!(photo_list.len(), 14);
     assert_eq!(audio_list.len(), 14);
     assert_eq!(video_list[7], I::Crop);
     assert_eq!(video_list[8], I::MoreActions);
@@ -159,10 +159,9 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(photo_list[8], I::Mirror);
     assert_eq!(photo_list[9], I::Rotate);
     assert_eq!(photo_list[10], I::Separator);
-    assert_eq!(photo_list[11], I::AiSmartEdit);
-    assert_eq!(photo_list[12], I::EnhanceQuality);
-    assert_eq!(photo_list[13], I::AutoAdjust);
-    assert_eq!(photo_list[14], I::RemoveBackground);
+    assert_eq!(photo_list[11], I::EnhanceQuality);
+    assert_eq!(photo_list[12], I::AutoAdjust);
+    assert_eq!(photo_list[13], I::RemoveBackground);
     assert_eq!(audio_list[7], I::Separator);
     assert_eq!(audio_list[8], I::Transcript);
     assert_eq!(audio_list[9], I::AutoMarkBeats);
@@ -9396,8 +9395,8 @@ fn caption_multiselect_border_rule_matches_capcut_10_rea() {
 
 #[test]
 fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
-    // 1. Exact CapCut 10.0 structure: 33 top-level items, 5 dividers, `306×955` full height.
-    assert_eq!(TimelineClipMenuItem::ALL.len(), 33);
+    // 1. Top-level items (`AI edit` removed per user request): 32 items, 5 dividers, `306×929` full height.
+    assert_eq!(TimelineClipMenuItem::ALL.len(), 32);
     assert_eq!(
         TimelineClipMenuItem::ALL
             .iter()
@@ -9406,7 +9405,7 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
         5
     );
     assert!((TL_CTX_MENU_WIDTH - 306.0).abs() < 1e-4);
-    assert!((TL_CTX_MENU_FULL_HEIGHT - 957.0).abs() <= 2.5);
+    assert!((TL_CTX_MENU_FULL_HEIGHT - 929.0).abs() <= 2.5);
 
     // 2. Single freshly-placed untrimmed online Video clip MUST match `media_1797409294801_77258d5c.png`
     //    enable/disable matrix item-for-item!
@@ -9442,7 +9441,6 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
     assert!(flags.delete);
     assert!(flags.edit);
     assert!(flags.generate_video);
-    assert!(flags.ai_edit);
     assert!(flags.ai_extend);
     assert!(flags.more_ai_tools);
     assert!(flags.split_scenes);
@@ -9629,15 +9627,10 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
     .clear();
     assert!(st.selected_timeline_clip().unwrap().has_variable_speed(), "Shift+B must enable curve speed");
 
-    // 7. EditPilot local command runner + AI edit local apply + FFmpeg arg builders.
+    // 7. EditPilot local command runner + FFmpeg arg builders.
     let ep_msg = execute_editpilot_local_command("mirror", &mut st, &mut ui_st, ctx.clone(), 1.0);
     assert!(ep_msg.contains("Mirror"));
     assert!(st.selected_timeline_clip().unwrap().quick_tools.mirror_h);
-
-    let ai_msg = apply_ai_edit_preset_or_prompt("Cinematic color grade", Some(cur_first), &mut st, &mut ui_st)
-        .expect("AI edit must apply");
-    assert!(ai_msg.contains("Cinematic"));
-    assert!(st.selected_timeline_clip().unwrap().has_active_effects());
 
     let sd_args = split_scenes::build_fast_scene_decode_ffmpeg_args("C:/a.mp4", 1.0, 5.0, 30.0, 2);
     assert!(sd_args.iter().any(|a| a == "all") && sd_args.iter().any(|a| a == "yuv420p"));
@@ -9667,10 +9660,9 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
     }
     ui_st.tl_clip_ctx_menu.close();
 
-    // Render all 8 modals headlessly to guarantee zero layout panics.
+    // Render all 7 modals headlessly to guarantee zero layout panics.
     ui_st.paste_attrs_modal.open = true;
     ui_st.editpilot_panel.open = true;
-    ui_st.ai_edit_panel.open = true;
     ui_st.ai_extend_modal.open = true;
     ui_st.crop_clip_modal.open = true;
     ui_st.generate_audio_modal.open = true;
@@ -37345,14 +37337,12 @@ fn capcut_10_1_left_trim_deferred_magnet_playhead_adsorb_and_filmstrip_e2e_rea()
 }
 
 #[test]
-fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
+fn capcut_10_1_photo_toolbar_without_ai_edit_and_enhance_image_popup_match_rea() {
     use capcut_core::editor::VideoEnhanceQualityLevel;
     use TimelineLeftItem as I;
 
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
-    assert_eq!(icons.tl_ai_smart_edit.resolution(), [24, 24]);
-    assert_eq!(icons.tl_ai_smart_edit_on.resolution(), [24, 24]);
 
     let mut st = EditorWorkspaceState::new_project("PhotoToolbarRea101", "C:/Drafts");
     let p1_mid = st.add_imported_media(
@@ -37383,8 +37373,8 @@ fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
         .expect("photo 2 added");
     st.select_single_timeline_clip(p1_cid);
 
-    // 1. Exact CapCut 10.1 Photo toolbar list (`VECreator.dll @ 0x182a45970..0x182a45d65`):
-    //    15 inline items for single Photo; 14 items (RemoveBackground hidden) for multi-select Photo.
+    // 1. Photo toolbar list (AI edit removed): 14 inline items for single Photo;
+    //    13 items (RemoveBackground hidden) for multi-select Photo (`VECreator.dll @ 0x182a45cf9`).
     let single_items = build_timeline_left_items_for_state(&st);
     assert_eq!(
         single_items,
@@ -37400,20 +37390,16 @@ fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
             I::Mirror,
             I::Rotate,
             I::Separator,
-            I::AiSmartEdit,
             I::EnhanceQuality,
             I::AutoAdjust,
             I::RemoveBackground,
         ]
     );
-    assert!(I::AiSmartEdit.has_rich_popup());
-    assert_eq!(I::AiSmartEdit.widget_id(), "tl_ai_smart_edit");
 
     st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
     let multi_items = build_timeline_left_items_for_state(&st);
-    assert_eq!(multi_items.len(), 14);
+    assert_eq!(multi_items.len(), 13);
     assert!(!multi_items.contains(&I::RemoveBackground));
-    assert!(multi_items.contains(&I::AiSmartEdit));
     assert!(multi_items.contains(&I::EnhanceQuality));
     assert!(multi_items.contains(&I::AutoAdjust));
     st.select_single_timeline_clip(p1_cid);
@@ -37477,13 +37463,9 @@ fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
         );
     };
 
-    // 2. Single Photo: `tl_ai_smart_edit`, `tl_enhance_quality`, `tl_auto_adjust`, `tl_auto_removal`
-    //    all render inline in strict left-to-right order (no `tl_video_expand`).
+    // 2. Single Photo: `tl_enhance_quality`, `tl_auto_adjust`, `tl_auto_removal` render inline
+    //    in strict left-to-right order (neither `tl_ai_smart_edit` nor `tl_video_expand` present).
     run_tl(&mut st, &mut ui_st, vec![]);
-    let ai_rect = ctx
-        .read_response(egui::Id::NULL.with("tl_ai_smart_edit"))
-        .expect("AI edit button visible for Photo")
-        .rect;
     let eq_rect = ctx
         .read_response(egui::Id::NULL.with("tl_enhance_quality"))
         .expect("Enhance quality button visible for Photo")
@@ -37496,46 +37478,12 @@ fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
         .read_response(egui::Id::NULL.with("tl_auto_removal"))
         .expect("Remove background button visible for single Photo")
         .rect;
-    assert!(ai_rect.max.x < eq_rect.min.x);
     assert!(eq_rect.max.x < aa_rect.min.x);
     assert!(aa_rect.max.x < ar_rect.min.x);
+    assert!(ctx.read_response(egui::Id::NULL.with("tl_ai_smart_edit")).is_none());
     assert!(ctx.read_response(egui::Id::NULL.with("tl_video_expand")).is_none());
 
-    // 3. Hovering `tl_ai_smart_edit` past CapCut's hover delay opens `205×68` `"AI edit"` popup;
-    //    clicking toggles `ai_edit_panel` cleanly for single Photo, and blocks multi-select with exact toast.
-    for _ in 0..8 {
-        run_tl(
-            &mut st,
-            &mut ui_st,
-            vec![egui::Event::PointerMoved(ai_rect.center())],
-        );
-    }
-    assert_eq!(ui_st.left_tb_popup_item, Some(I::AiSmartEdit));
-    let ai_popup_rect = ctx
-        .memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_left_hover_popup")))
-        .expect("AI edit hover popup rendered");
-    assert!((ai_popup_rect.width() - 205.0).abs() <= 0.5);
-    assert!((ai_popup_rect.height() - 68.0).abs() <= 0.5);
-
-    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
-    assert!(ui_st.ai_edit_panel.open);
-    assert_eq!(ui_st.ai_edit_panel.clip_id, Some(p1_cid));
-    assert!(ui_st.left_tb_popup_item.is_none());
-
-    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
-    assert!(!ui_st.ai_edit_panel.open);
-
-    // Multi-select guard (`pc_ai_edit_multiple_clips_error_toast`)
-    st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
-    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
-    assert!(!ui_st.ai_edit_panel.open);
-    assert_eq!(
-        ui_st.status_toast.as_ref().map(|(msg, _)| msg.as_str()),
-        Some("AI edit works with one clip only")
-    );
-    st.select_single_timeline_clip(p1_cid);
-
-    // 4. Hovering & clicking `tl_enhance_quality` on Photo shows CapCut 10.1 `240×78`
+    // 3. Hovering & clicking `tl_enhance_quality` on Photo shows CapCut 10.1 `240×78`
     //    `enhanceImagePopup` (no checkbox, `Level` `HD`/`UHD` combo dimmed when OFF and active when ON).
     for _ in 0..8 {
         run_tl(
