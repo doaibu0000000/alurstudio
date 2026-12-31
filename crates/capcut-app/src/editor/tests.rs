@@ -2096,24 +2096,26 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
-    // Continuous L-shaped CapCut `Import` dropzone filling `inner 325×259px` with a `7px` uniform
-    // top-right cutout notch around the exact original CapCut `Record` card (`104×80`).
+    // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
+    // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`), with
+    // `Generate`, `AI avatars`, and top `AI avatar` tab removed and `Record` spanning full width.
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    assert_eq!(layout.import_rect, inner);
-    assert_eq!(layout.record_card_rect.width(), 104.0);
+    assert_eq!(layout.import_rect.width(), 325.0);
+    assert_eq!(layout.import_rect.height(), 138.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.max.y, 41.0);
     assert_eq!(layout.record_card_rect.height(), 80.0);
-    assert_eq!(layout.record_card_rect.min.y, inner.min.y);
+    assert_eq!(layout.divider_cy - layout.import_rect.max.y, 19.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.divider_cy, 22.0);
+    assert_eq!(layout.record_card_rect.min.x, inner.min.x);
     assert_eq!(layout.record_card_rect.max.x, inner.max.x);
-    assert_eq!(layout.record_card_rect.min.x - layout.notch_rect.min.x, 7.0);
-    assert_eq!(layout.notch_rect.max.y - layout.record_card_rect.max.y, 7.0);
-    assert_eq!(layout.notch_rect.min.y, inner.min.y);
-    assert_eq!(layout.notch_rect.max.x, inner.max.x);
-    assert!(layout.notch_rect.contains_rect(layout.record_card_rect));
 
+    assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 2.0);
+    assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x37, 0x37, 0x37));
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
     assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
+    assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
     assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
     assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
     assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
