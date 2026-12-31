@@ -6304,26 +6304,23 @@ pub fn show_export_dialog(
                         egui::TextureOptions::LINEAR,
                     ));
                 }
-                CoverSelectionResult::BlankCanvas { image } => {
-                    dialog.custom_cover_path = Some("Blank cover canvas".to_owned());
-                    dialog.cover_texture = Some(ui.ctx().load_texture(
-                        "ed_export_cover_frame",
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    ));
-                }
             }
         }
     }
 
     if open_cover_selector {
         dialog.open_combo = None;
+        let existing_crop = state
+            .project_cover
+            .as_ref()
+            .map(|c| c.crop);
         dialog.cover_selector.open_for_timeline(
             state,
             dialog.cover_time_secs,
             dialog.settings.canvas_aspect_ratio,
             dialog.settings.project_fps.nominal_fps(),
             dialog.custom_cover_path.as_deref(),
+            existing_crop,
             Some(ui.ctx()),
         );
     }

@@ -640,9 +640,6 @@ fn hash_project_cover(h: &mut Fnv1a, cover: Option<&crate::cover::ProjectCoverCo
             h.u8(1);
             h.str(path);
         }
-        crate::cover::CoverSourceKind::BlankCanvas => {
-            h.u8(2);
-        }
     }
     h.f32(c.crop.left);
     h.f32(c.crop.top);
@@ -650,38 +647,6 @@ fn hash_project_cover(h: &mut Fnv1a, cover: Option<&crate::cover::ProjectCoverCo
     h.f32(c.crop.bottom);
     h.opt_str(c.rendered_cover_path.as_deref());
     h.u64(c.updated_at_ms);
-    h.usize(c.text_layers.len());
-    for l in &c.text_layers {
-        h.u64(l.id);
-        h.str(&l.text);
-        h.str(&l.font_family);
-        h.f32(l.font_size);
-        h.bool(l.bold);
-        h.bool(l.italic);
-        h.bool(l.underline);
-        h.bytes(&l.text_color);
-        h.bool(l.stroke_enabled);
-        h.bytes(&l.stroke_color);
-        h.f32(l.stroke_width);
-        h.bool(l.shadow_enabled);
-        h.bytes(&l.shadow_color);
-        h.f32(l.shadow_blur);
-        h.f32(l.shadow_distance);
-        h.f32(l.shadow_angle_deg);
-        h.bool(l.bg_enabled);
-        h.bytes(&l.bg_color);
-        h.f32(l.bg_radius);
-        h.f32(l.bg_pad_x);
-        h.f32(l.bg_pad_y);
-        h.f32(l.letter_spacing);
-        h.f32(l.line_spacing);
-        h.u8(l.align.to_u8());
-        h.f32(l.norm_x);
-        h.f32(l.norm_y);
-        h.f32(l.scale);
-        h.f32(l.rotation_deg);
-        h.opt_str(l.preset_id.as_deref());
-    }
 }
 
 fn hash_scalar_kfs(h: &mut Fnv1a, kfs: &[ScalarKeyframe]) {
@@ -1918,58 +1883,15 @@ fn write_project_cover(w: &mut JsonWriter, c: &crate::cover::ProjectCoverConfig)
             w.field_str("source_kind", "local_image");
             w.field_str("source_path", path);
         }
-        crate::cover::CoverSourceKind::BlankCanvas => {
-            w.field_str("source_kind", "blank_canvas");
-        }
     }
     w.field_f64("crop_left", f64::from(c.crop.left));
     w.field_f64("crop_top", f64::from(c.crop.top));
     w.field_f64("crop_right", f64::from(c.crop.right));
     w.field_f64("crop_bottom", f64::from(c.crop.bottom));
-    w.field_u64("next_layer_id", c.next_layer_id);
     if let Some(ref rp) = c.rendered_cover_path {
         w.field_str("rendered_cover_path", rp);
     }
     w.field_u64("updated_at_ms", c.updated_at_ms);
-    w.key("text_layers");
-    w.begin_arr();
-    for l in &c.text_layers {
-        w.arr_sep();
-        w.begin_obj();
-        w.field_u64("id", l.id);
-        w.field_str("text", &l.text);
-        w.field_str("font_family", &l.font_family);
-        w.field_f64("font_size", f64::from(l.font_size));
-        w.field_bool("bold", l.bold);
-        w.field_bool("italic", l.italic);
-        w.field_bool("underline", l.underline);
-        w.field_u64("text_rgba", u64::from(u32::from_be_bytes(l.text_color)));
-        w.field_bool("stroke_enabled", l.stroke_enabled);
-        w.field_u64("stroke_rgba", u64::from(u32::from_be_bytes(l.stroke_color)));
-        w.field_f64("stroke_width", f64::from(l.stroke_width));
-        w.field_bool("shadow_enabled", l.shadow_enabled);
-        w.field_u64("shadow_rgba", u64::from(u32::from_be_bytes(l.shadow_color)));
-        w.field_f64("shadow_blur", f64::from(l.shadow_blur));
-        w.field_f64("shadow_distance", f64::from(l.shadow_distance));
-        w.field_f64("shadow_angle_deg", f64::from(l.shadow_angle_deg));
-        w.field_bool("bg_enabled", l.bg_enabled);
-        w.field_u64("bg_rgba", u64::from(u32::from_be_bytes(l.bg_color)));
-        w.field_f64("bg_radius", f64::from(l.bg_radius));
-        w.field_f64("bg_pad_x", f64::from(l.bg_pad_x));
-        w.field_f64("bg_pad_y", f64::from(l.bg_pad_y));
-        w.field_f64("letter_spacing", f64::from(l.letter_spacing));
-        w.field_f64("line_spacing", f64::from(l.line_spacing));
-        w.field_u64("align", u64::from(l.align.to_u8()));
-        w.field_f64("norm_x", f64::from(l.norm_x));
-        w.field_f64("norm_y", f64::from(l.norm_y));
-        w.field_f64("scale", f64::from(l.scale));
-        w.field_f64("rotation_deg", f64::from(l.rotation_deg));
-        if let Some(ref pid) = l.preset_id {
-            w.field_str("preset_id", pid);
-        }
-        w.end_obj();
-    }
-    w.end_arr();
     w.end_obj();
 }
 
@@ -2984,7 +2906,6 @@ fn parse_project_cover(v: &JsonVal) -> crate::cover::ProjectCoverConfig {
         "local_image" => crate::cover::CoverSourceKind::LocalImage {
             path: obj_str(v, "source_path").unwrap_or("").to_owned(),
         },
-        "blank_canvas" => crate::cover::CoverSourceKind::BlankCanvas,
         _ => crate::cover::CoverSourceKind::VideoFrame {
             time_secs: obj_f64(v, "source_time_secs").unwrap_or(0.0).max(0.0),
         },
@@ -2996,70 +2917,9 @@ fn parse_project_cover(v: &JsonVal) -> crate::cover::ProjectCoverConfig {
         bottom: obj_f32(v, "crop_bottom").unwrap_or(1.0),
     }
     .clamped();
-    let mut text_layers = Vec::new();
-    if let Some(arr) = obj_arr(v, "text_layers") {
-        for item in arr {
-            let id = obj_u64(item, "id").unwrap_or(0);
-            if id == 0 {
-                continue;
-            }
-            let mut layer = crate::cover::CoverTextLayer::new_default(id);
-            layer.text = crate::cover::sanitize_cover_text_input(
-                obj_str(item, "text").unwrap_or("Default text"),
-            );
-            if let Some(ff) = obj_str(item, "font_family") {
-                if !ff.trim().is_empty() {
-                    layer.font_family = ff.to_owned();
-                }
-            }
-            layer.font_size = obj_f32(item, "font_size").unwrap_or(48.0).clamp(12.0, 200.0);
-            layer.bold = obj_bool(item, "bold").unwrap_or(true);
-            layer.italic = obj_bool(item, "italic").unwrap_or(false);
-            layer.underline = obj_bool(item, "underline").unwrap_or(false);
-            if let Some(c) = obj_u64(item, "text_rgba") {
-                layer.text_color = (c as u32).to_be_bytes();
-            }
-            layer.stroke_enabled = obj_bool(item, "stroke_enabled").unwrap_or(false);
-            if let Some(c) = obj_u64(item, "stroke_rgba") {
-                layer.stroke_color = (c as u32).to_be_bytes();
-            }
-            layer.stroke_width = obj_f32(item, "stroke_width").unwrap_or(40.0).clamp(0.0, 100.0);
-            layer.shadow_enabled = obj_bool(item, "shadow_enabled").unwrap_or(true);
-            if let Some(c) = obj_u64(item, "shadow_rgba") {
-                layer.shadow_color = (c as u32).to_be_bytes();
-            }
-            layer.shadow_blur = obj_f32(item, "shadow_blur").unwrap_or(30.0).clamp(0.0, 100.0);
-            layer.shadow_distance = obj_f32(item, "shadow_distance").unwrap_or(28.0).clamp(0.0, 100.0);
-            layer.shadow_angle_deg = obj_f32(item, "shadow_angle_deg").unwrap_or(-45.0).clamp(-180.0, 180.0);
-            layer.bg_enabled = obj_bool(item, "bg_enabled").unwrap_or(false);
-            if let Some(c) = obj_u64(item, "bg_rgba") {
-                layer.bg_color = (c as u32).to_be_bytes();
-            }
-            layer.bg_radius = obj_f32(item, "bg_radius").unwrap_or(20.0).clamp(0.0, 100.0);
-            layer.bg_pad_x = obj_f32(item, "bg_pad_x").unwrap_or(45.0).clamp(0.0, 100.0);
-            layer.bg_pad_y = obj_f32(item, "bg_pad_y").unwrap_or(35.0).clamp(0.0, 100.0);
-            layer.letter_spacing = obj_f32(item, "letter_spacing").unwrap_or(0.0).clamp(-10.0, 100.0);
-            layer.line_spacing = obj_f32(item, "line_spacing").unwrap_or(2.0).clamp(-10.0, 100.0);
-            layer.align = crate::cover::CoverTextAlign::from_u8(
-                obj_u64(item, "align").unwrap_or(1) as u8,
-            );
-            layer.norm_x = obj_f32(item, "norm_x").unwrap_or(0.5).clamp(0.0, 1.0);
-            layer.norm_y = obj_f32(item, "norm_y").unwrap_or(0.5).clamp(0.0, 1.0);
-            layer.scale = obj_f32(item, "scale").unwrap_or(1.0).clamp(0.25, 4.0);
-            layer.rotation_deg = obj_f32(item, "rotation_deg").unwrap_or(0.0).clamp(-180.0, 180.0);
-            layer.preset_id = obj_str(item, "preset_id")
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            text_layers.push(layer);
-        }
-    }
-    let max_id = text_layers.iter().map(|l| l.id).max().unwrap_or(0);
-    let next_layer_id = obj_u64(v, "next_layer_id").unwrap_or(1).max(max_id + 1);
     crate::cover::ProjectCoverConfig {
         source,
         crop,
-        text_layers,
-        next_layer_id,
         rendered_cover_path: obj_str(v, "rendered_cover_path")
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
@@ -4767,9 +4627,6 @@ mod tests {
                 bottom: 0.95,
             },
         );
-        let lid = cover.add_effect_text_layer(&crate::cover::COVER_TEXT_EFFECT_PRESETS[0]);
-        cover.text_layers[0].text = "HELLO CAPCUT".to_owned();
-        cover.text_layers[0].rotation_deg = -6.5;
         cover.rendered_cover_path = Some("C:/Projects/CoverProj/draft_custom_cover.png".to_owned());
         cover.updated_at_ms = 123_456;
         ws.set_project_cover(cover);
@@ -4780,10 +4637,10 @@ mod tests {
         let parsed = parse_json(&raw).expect("parse cover json");
         let loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize cover");
         let lc = loaded.project_cover.as_ref().expect("cover restored");
-        assert_eq!(lc.text_layers.len(), 1);
-        assert_eq!(lc.text_layers[0].id, lid);
-        assert_eq!(lc.text_layers[0].text, "HELLO CAPCUT");
-        assert!((lc.text_layers[0].rotation_deg + 6.5).abs() < 1e-3);
+        assert!(matches!(
+            lc.source,
+            crate::cover::CoverSourceKind::LocalImage { ref path } if path == "C:/images/thumb.png"
+        ));
         assert!((lc.crop.left - 0.1).abs() < 1e-4);
         assert_eq!(
             lc.rendered_cover_path.as_deref(),
