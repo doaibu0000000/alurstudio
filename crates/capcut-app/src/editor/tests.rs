@@ -2096,23 +2096,25 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
-    // Native CapCut 10.0 full-height `Import` dropzone inside `470×325` (`inner 325×259px`) with
-    // a compact `78×54` `Record` box tucked into its top-right corner (`10px` inset).
+    // Native CapCut 10.0 full-height `Import` dropzone on the left + exact `7px` separator +
+    // exact original CapCut `Record` card (`104×80`) aligned top-right inside `inner 325×259px`.
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    assert_eq!(layout.import_rect, inner);
-    assert_eq!(layout.record_card_rect.width(), 78.0);
-    assert_eq!(layout.record_card_rect.height(), 54.0);
-    assert_eq!(layout.import_rect.max.x - layout.record_card_rect.max.x, 10.0);
-    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.min.y, 10.0);
-    assert!(layout.import_rect.contains_rect(layout.record_card_rect));
+    assert_eq!(layout.import_rect.min, inner.min);
+    assert_eq!(layout.import_rect.height(), 259.0);
+    assert_eq!(layout.record_card_rect.width(), 104.0);
+    assert_eq!(layout.record_card_rect.height(), 80.0);
+    assert_eq!(layout.record_card_rect.min.y, inner.min.y);
+    assert_eq!(layout.record_card_rect.max.x, inner.max.x);
+    assert_eq!(layout.record_card_rect.min.x - layout.import_rect.max.x, 7.0);
+    assert!(!layout.import_rect.intersects(layout.record_card_rect));
 
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
     assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
-    assert_eq!(EMPTY_MEDIA_RECORD_BOX_BG, Color32::from_rgb(0x28, 0x28, 0x2B));
-    assert_eq!(EMPTY_MEDIA_RECORD_BOX_HOVER_BG, Color32::from_rgb(0x31, 0x31, 0x36));
-    assert_eq!(EMPTY_MEDIA_RECORD_BOX_BORDER, Color32::from_rgb(0x4B, 0x4B, 0x50));
+    assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
+    assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
+    assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
 
     // Verify rendered Media panel exposes only the 10 visible top tabs (no `AI avatar` tab at index 10)
     // and only the top-right `Record` box inside the `Import` dropzone (no `Generate` / `AI avatars`).

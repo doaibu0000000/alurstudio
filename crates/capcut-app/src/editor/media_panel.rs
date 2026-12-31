@@ -1959,11 +1959,10 @@ pub(super) fn paint_vertical_gradient_rounded_rect(
 
 /// CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
 /// + `FusionUI.dll` exact metrics and colors for the empty Media panel: full-height native
-/// `Import` dropzone with a compact `Record` box tucked into its top-right corner (`Generate`,
-/// `AI avatars`, and the bottom divider removed per user preference).
-pub(super) const EMPTY_MEDIA_RECORD_BOX_W: f32 = 78.0;
-pub(super) const EMPTY_MEDIA_RECORD_BOX_H: f32 = 54.0;
-pub(super) const EMPTY_MEDIA_RECORD_BOX_INSET: f32 = 10.0;
+/// `Import` dropzone on the left, exact `7px` `EMPTY_MEDIA_CARD_GAP` separator, and exact
+/// CapCut-sized `Record` card (`~104×80px`) aligned at top-right.
+pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 80.0;
+pub(super) const EMPTY_MEDIA_CARD_GAP: f32 = 7.0;
 pub(super) const EMPTY_MEDIA_IMPORT_ROW_VOFFSET: f32 = -12.0;
 pub(super) const EMPTY_MEDIA_IMPORT_PLUS_GAP: f32 = 9.0;
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_PX: f32 = 14.0;
@@ -1974,13 +1973,12 @@ pub(super) const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xE0, 
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
 /// `FusionUI.dll`: `LVColor.Fill_Button_Level3` `#4F4F4F` (`SubtitlesImportItem.qml:87` hover).
 pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
-/// Top-right `Record` corner box tokens over `#3B3B3B` dropzone (`#28282B` idle / `#313136` hover).
-pub(super) const EMPTY_MEDIA_RECORD_BOX_BG: Color32 = Color32::from_rgb(0x28, 0x28, 0x2B);
-pub(super) const EMPTY_MEDIA_RECORD_BOX_HOVER_BG: Color32 = Color32::from_rgb(0x31, 0x31, 0x36);
-pub(super) const EMPTY_MEDIA_RECORD_BOX_PRESS_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x21);
-pub(super) const EMPTY_MEDIA_RECORD_BOX_BORDER: Color32 = Color32::from_rgb(0x4B, 0x4B, 0x50);
-pub(super) const EMPTY_MEDIA_RECORD_BOX_HOVER_BORDER: Color32 = Color32::from_rgb(0x5E, 0x5E, 0x66);
-pub(super) const EMPTY_MEDIA_RECORD_BOX_LABEL_FG: Color32 = Color32::from_rgb(0xD8, 0xD8, 0xDC);
+/// `GenAiButton.qml:67` hover fill (`#333337`), press fill (`#1E1E21`), and `LVColor.Text_Secondary` (`#CCCCCC`).
+pub(super) const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
+pub(super) const GENAI_CARD_PRESS_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x21);
+pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
+/// `LocalMediaImport2.qml:3443` `Record` `buttonTextTopMargin: 3`.
+pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
@@ -1989,19 +1987,23 @@ pub(super) struct EmptyMediaImportLayout {
 }
 
 /// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
-/// full-height native `Import` dropzone (`import_rect = inner`) with a compact `78×54` `Record`
-/// box inset `10px` from the top-right corner.
+/// exact original CapCut `Record` card (`w = (inner.width - 2*7) / 3 ≈ 104px`, `h = 80px`) flush
+/// top-right, separated by exact `7px` `EMPTY_MEDIA_CARD_GAP` from the full-height `Import` dropzone
+/// on the left.
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
-    let import_rect = inner;
-    let rec_w = EMPTY_MEDIA_RECORD_BOX_W
-        .min((inner.width() * 0.34).max(60.0))
+    let rec_w = ((inner.width() - 2.0 * EMPTY_MEDIA_CARD_GAP) / 3.0)
+        .round()
+        .clamp(76.0, (inner.width() * 0.45).max(76.0));
+    let rec_h = EMPTY_MEDIA_CARD_HEIGHT
+        .min((inner.height() * 0.45).max(58.0))
         .round();
-    let rec_h = EMPTY_MEDIA_RECORD_BOX_H
-        .min((inner.height() * 0.28).max(44.0))
-        .round();
-    let rec_x = (inner.max.x - EMPTY_MEDIA_RECORD_BOX_INSET - rec_w).round();
-    let rec_y = (inner.min.y + EMPTY_MEDIA_RECORD_BOX_INSET).round();
-    let record_card_rect = Rect::from_min_size(Pos2::new(rec_x, rec_y), Vec2::new(rec_w, rec_h));
+    let rec_min_x = (inner.max.x - rec_w).round();
+    let record_card_rect = Rect::from_min_max(
+        Pos2::new(rec_min_x, inner.min.y),
+        Pos2::new(inner.max.x, inner.min.y + rec_h),
+    );
+    let import_max_x = (rec_min_x - EMPTY_MEDIA_CARD_GAP).max(inner.min.x + 80.0);
+    let import_rect = Rect::from_min_max(inner.min, Pos2::new(import_max_x, inner.max.y));
     EmptyMediaImportLayout {
         import_rect,
         record_card_rect,
@@ -5102,22 +5104,13 @@ pub(super) fn show_media_panel(
         let empty_layout = compute_empty_media_import_layout(inner);
         let import_rect = empty_layout.import_rect;
 
-        // Native CapCut 10.0 full-height `Import` dropzone (`#3B3B3B` idle / `#4F4F4F` hover,
-        // `1px` dashed `[1, 2]` border) with a compact `Record` box tucked into its top-right corner.
+        // Native CapCut 10.0 full-height `Import` dropzone on the left (`#3B3B3B` idle / `#4F4F4F`
+        // hover, `1px` dashed `[1, 2]` border), separated by `7px` from the `Record` card on the right.
         let rec_rect = empty_layout.record_card_rect;
-        // Register backdrop `imp_resp` FIRST and foreground `rec_resp` AFTER so egui z-order
-        // routes hover/clicks on `Record` cleanly before falling through to the Import dropzone.
         let imp_resp =
             ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let rec_resp =
-            ui.interact(rec_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
-
-        let pointer_in_rec = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|p| rec_rect.contains(p));
-        let imp_hovered =
-            imp_resp.hovered() && !rec_resp.hovered() && !pointer_in_rec && !ui_state.media_import_menu_open;
-        if imp_hovered || rec_resp.hovered() {
+        let imp_hovered = imp_resp.hovered() && !ui_state.media_import_menu_open;
+        if imp_hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let imp_bg = if imp_hovered {
@@ -5146,7 +5139,7 @@ pub(super) fn show_media_panel(
             sub_fg,
             imp_bg,
         );
-        let fits_single_line = sub_single_w <= (import_rect.width() - 48.0);
+        let fits_single_line = sub_single_w <= (import_rect.width() - 32.0);
 
         // Exact CapCut center lockup (`LocalMediaImport2.qml:2959-2982`): `18×18` cyan circle (`+`),
         // `9px` gap, `Import` (`14px` SemiBold `#E0E0E0`), `verticalCenterOffset: -12`.
@@ -5160,9 +5153,7 @@ pub(super) fn show_media_panel(
             imp_bg,
         );
         let row_w = 18.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP + imp_tw;
-        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET)
-            .max(rec_rect.max.y + 20.0)
-            .round();
+        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET).round();
         let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
         ui.painter()
             .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
@@ -5215,39 +5206,31 @@ pub(super) fn show_media_panel(
             );
         }
 
-        // Compact `Record` box tucked into top-right corner of the `Import` dropzone (`78×54`).
+        // Exact CapCut `Record` card (`~104×80px`, `GenAiButton.qml` + `LocalMediaImport2.qml:3443`)
+        // aligned top-right beside `import_rect` with exact `7px` `EMPTY_MEDIA_CARD_GAP` separator.
+        let rec_resp =
+            ui.interact(rec_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
         let rec_hovered = rec_resp.hovered();
         let rec_pressed = rec_resp.is_pointer_button_down_on();
-        let (rec_bg, rec_border, rec_fg, rec_icon_tint) = if rec_pressed {
-            (
-                EMPTY_MEDIA_RECORD_BOX_PRESS_BG,
-                EMPTY_MEDIA_RECORD_BOX_HOVER_BORDER,
-                Color32::WHITE,
-                Color32::WHITE,
-            )
+        if rec_hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let rec_bg = if rec_pressed {
+            GENAI_CARD_PRESS_BG
         } else if rec_hovered {
-            (
-                EMPTY_MEDIA_RECORD_BOX_HOVER_BG,
-                EMPTY_MEDIA_RECORD_BOX_HOVER_BORDER,
-                Color32::WHITE,
-                Color32::WHITE,
-            )
+            GENAI_CARD_HOVER_BG
         } else {
-            (
-                EMPTY_MEDIA_RECORD_BOX_BG,
-                EMPTY_MEDIA_RECORD_BOX_BORDER,
-                EMPTY_MEDIA_RECORD_BOX_LABEL_FG,
-                Color32::from_rgb(0xE0, 0xE0, 0xE4),
-            )
+            rgb(EditorPalette::PANEL_HEADER_BG)
         };
         ui.painter().rect(
             rec_rect,
             CornerRadius::same(8),
             rec_bg,
-            Stroke::new(1.0, rec_border),
+            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
             StrokeKind::Inside,
         );
-        let icon_y = (rec_rect.min.y + 10.0).round();
+        let rec_h = rec_rect.height();
+        let icon_y = (rec_rect.min.y + 20.0_f32.min((rec_h * 0.25).round())).round();
         ui.painter().image(
             editor_icons.record.id(),
             Rect::from_min_size(
@@ -5255,23 +5238,24 @@ pub(super) fn show_media_panel(
                 Vec2::splat(18.0),
             ),
             uv,
-            rec_icon_tint,
+            Color32::WHITE,
         );
-        let rec_label_cy = (icon_y + 18.0 + 3.0 + 8.0).round();
+        let rec_label_cy =
+            (icon_y + 18.0 + GENAI_CARD_TEXT_TOP_MARGIN_RECORD + 8.0).round();
         cleartype_text.paint_center_w(
             ui,
             Pos2::new(rec_rect.center().x.round(), rec_label_cy),
             "Record",
-            11.5,
+            12.0,
             CtWeight::Regular,
-            rec_fg,
+            GENAI_CARD_LABEL_FG,
             rec_bg,
         );
 
         if rec_resp.clicked() {
             ui_state.media_import_menu_open = false;
             ui_state.screen_recorder.open_region_selector(ui.ctx());
-        } else if imp_resp.clicked() && !pointer_in_rec {
+        } else if imp_resp.clicked() {
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
         if ui_state.media_import_menu_open {
