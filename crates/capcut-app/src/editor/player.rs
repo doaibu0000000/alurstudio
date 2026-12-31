@@ -6741,27 +6741,63 @@ fn paint_timeline_composited_layers(
                     ui_state,
                 );
             }
-            // Grab or lazily load CPU ColorImage for real per-pixel non-Default Blend compositing.
+            // Grab or lazily load high-resolution CPU ColorImage for real per-pixel `Auto adjust`
+            // and Blend compositing, honoring processed Photo layers (`Custom removal`,
+            // `Remove background`, `Enhance quality`) in exact `preview_tex` priority order.
             let cur_layer_img: Option<(u64, Arc<egui::ColorImage>)> =
                 if asset.kind == MediaAssetKind::Photo {
-                    if !ui_state.media_photo_images.contains_key(&asset.id)
-                        && std::path::Path::new(&asset.path).is_file()
-                        && let Some(frame) = ::media::decode_video_frame_at(
-                            std::path::Path::new(&asset.path),
-                            0.0,
-                            Some((640, 360)),
-                        )
-                    {
-                        let ci = egui::ColorImage::from_rgba_unmultiplied(
-                            frame.dimensions(),
-                            &frame.rgba,
-                        );
-                        ui_state.media_photo_images.insert(asset.id, Arc::new(ci));
-                    }
-                    ui_state
-                        .media_photo_images
-                        .get(&asset.id)
-                        .map(|img| (asset.id, Arc::clone(img)))
+                    custom_rmbg_sig
+                        .and_then(|s| {
+                            ui_state
+                                .custom_removal_photo_images
+                                .get(&(clip.id, s))
+                                .map(|img| (s ^ 0x4352_4d42_4731_u64, Arc::clone(img)))
+                        })
+                        .or_else(|| {
+                            rmbg_sig.and_then(|s| {
+                                ui_state
+                                    .auto_removal_photo_images
+                                    .get(&(clip.id, s))
+                                    .map(|img| (s ^ 0x4152_4d42_4731_u64, Arc::clone(img)))
+                            })
+                        })
+                        .or_else(|| {
+                            fx_sig.and_then(|s| {
+                                ui_state
+                                    .video_fx_photo_images
+                                    .get(&(clip.id, s))
+                                    .map(|img| (s ^ 0x5646_5850_4831_u64, Arc::clone(img)))
+                            })
+                        })
+                        .or_else(|| {
+                            if !ui_state.media_photo_images.contains_key(&asset.id)
+                                && std::path::Path::new(&asset.path).is_file()
+                            {
+                                let target_dims = if asset.width > 1440 || asset.height > 1440 {
+                                    ::media::fit_even_dimensions(asset.width, asset.height, 1440)
+                                } else {
+                                    None
+                                };
+                                if let Some(frame) = ::media::decode_video_frame_at(
+                                    std::path::Path::new(&asset.path),
+                                    0.0,
+                                    target_dims,
+                                ) {
+                                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                        frame.dimensions(),
+                                        &frame.rgba,
+                                    );
+                                    ui_state.media_photo_images.insert(asset.id, Arc::new(ci));
+                                }
+                            }
+                            ui_state.media_photo_images.get(&asset.id).map(|img| {
+                                let [iw, ih] = img.resolution();
+                                let sig = asset.id
+                                    ^ ((iw as u64) << 32)
+                                    ^ ((ih as u64) << 16);
+                                (sig, Arc::clone(img))
+                            })
+                        })
                 } else {
                     ui_state
                         .timeline_clip_images

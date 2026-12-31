@@ -273,8 +273,8 @@ pub(super) fn compute_timeline_left_toolbar_layout(
     }
 }
 
-/// Paints a CapCut 10.1 `MainTimelineToolbarPopup.qml` `#303030` surface (`r=4`, double border
-/// `0.5px #242424` outer + `0.5px #3E3E40` inner + subtle drop shadow).
+/// Paints a CapCut 10.1 `MainTimelineToolbarPopup.qml` `#303030` surface (`r=4`, crisp `1px
+/// #242424` border + subtle drop shadow matching live `media_1798679584191_dd2e40f9.png`).
 pub(super) fn paint_toolbar_popup_surface(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(
         rect.expand(3.0).translate(Vec2::new(0.0, 2.0)),
@@ -286,12 +286,6 @@ pub(super) fn paint_toolbar_popup_surface(painter: &egui::Painter, rect: Rect) {
         rect,
         CornerRadius::same(4),
         Stroke::new(1.0, Color32::from_rgb(0x24, 0x24, 0x24)),
-        StrokeKind::Outside,
-    );
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        CornerRadius::same(4),
-        Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x40)),
         StrokeKind::Inside,
     );
 }
@@ -692,10 +686,13 @@ struct PopupSpinSliderResult {
 }
 
 /// Paints CapCut `10.1.0.4336` `ParamSettingSliderViewEx` + `VESpinBoxSlider` row inside a
-/// `240px`-wide `MainTimelineToolbarPopup.qml` (`Intensity`, left `1×7` zero-tick `|`, `2px`
-/// bright white `#FAFAFA` filled track + `#5A5A5E` unfilled track, `8×12` white rounded capsule
+/// Paints CapCut `10.1.0.4336` `ParamSettingSliderViewEx` + `VESpinBoxSlider` inside a
+/// `240px`-wide `MainTimelineToolbarPopup.qml` (`Intensity`, left `1×8` zero-tick `|`, `2px`
+/// bright white `#FAFAFA` filled track + `#494949` unfilled track, `8×12` white rounded capsule
 /// thumb `r=3`, `54×22` `#1C1C1C` editable numeric box + `2px` gap + `16×22` `#3B3B3B` `^/v`
-/// stepper pill). Renders at CapCut `opacity: 0.3` dimmed palette when `enabled == false`.
+/// stepper pill). Pixel-matched to CapCut `10.1` OFF (`#505050`/`#585858`/`#444444`/`#3C3C3C`/
+/// `#484848`/`#1F1F1F`/`#343434`/`#575757`) and ON (`#B0B0B0`/`#FAFAFA`/`#494949`/`#FFFFFF`/
+/// `#1C1C1C`/`#E9E9E9`/`#3B3B3B`/`#EBEBEB`) states.
 #[allow(clippy::too_many_arguments)]
 fn paint_popup_vespinbox_slider_row(
     ui: &mut egui::Ui,
@@ -706,6 +703,7 @@ fn paint_popup_vespinbox_slider_row(
     min_val: i32,
     max_val: i32,
     default_val: i32,
+    is_mix: bool,
     enabled: bool,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> PopupSpinSliderResult {
@@ -720,6 +718,7 @@ fn paint_popup_vespinbox_slider_row(
 
     let (
         label_fg,
+        tick_col,
         fill_col,
         track_col,
         thumb_col,
@@ -730,27 +729,29 @@ fn paint_popup_vespinbox_slider_row(
         chev_col,
     ) = if enabled {
         (
-            Color32::from_rgb(0xE0, 0xE0, 0xE4),
+            Color32::from_rgb(0xB0, 0xB0, 0xB0),
             Color32::from_rgb(0xFA, 0xFA, 0xFA),
-            Color32::from_rgb(0x5A, 0x5A, 0x5E),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0x49, 0x49, 0x49),
             Color32::WHITE,
             Color32::from_rgb(0x1C, 0x1C, 0x1C),
-            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            Color32::from_rgb(0xE9, 0xE9, 0xE9),
             Color32::from_rgb(0x3B, 0x3B, 0x3B),
             Color32::from_rgb(0x4A, 0x4A, 0x4E),
-            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+            Color32::from_rgb(0xEB, 0xEB, 0xEB),
         )
     } else {
         (
-            Color32::from_rgb(0x6D, 0x6D, 0x71),
-            Color32::from_rgb(0x58, 0x58, 0x5C),
-            Color32::from_rgb(0x3D, 0x3D, 0x40),
-            Color32::from_rgb(0x6E, 0x6E, 0x72),
-            Color32::from_rgb(0x28, 0x28, 0x2A),
-            Color32::from_rgb(0x6D, 0x6D, 0x71),
-            Color32::from_rgb(0x35, 0x35, 0x37),
-            Color32::from_rgb(0x35, 0x35, 0x37),
-            Color32::from_rgb(0x68, 0x68, 0x6C),
+            Color32::from_rgb(0x50, 0x50, 0x50),
+            Color32::from_rgb(0x58, 0x58, 0x58),
+            Color32::from_rgb(0x44, 0x44, 0x44),
+            Color32::from_rgb(0x3C, 0x3C, 0x3C),
+            Color32::from_rgb(0x48, 0x48, 0x48),
+            Color32::from_rgb(0x1F, 0x1F, 0x1F),
+            Color32::from_rgb(0x4E, 0x4E, 0x4E),
+            Color32::from_rgb(0x34, 0x34, 0x34),
+            Color32::from_rgb(0x34, 0x34, 0x34),
+            Color32::from_rgb(0x57, 0x57, 0x57),
         )
     };
 
@@ -840,11 +841,11 @@ fn paint_popup_vespinbox_slider_row(
             fill_col,
         );
     }
-    // Left `0` mark tick (`1×7px` vertical white stop matching CapCut `media_1798540865461_755841d6.png`)
+    // Left `0` mark tick (`1×8px` vertical stop at `dx=67`, `#FAFAFA` ON / `#585858` OFF)
     ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(track_min_x, cy - 3.5), Vec2::new(1.0, 7.0)),
+        Rect::from_min_size(Pos2::new(track_min_x, cy - 3.5), Vec2::new(1.0, 8.0)),
         CornerRadius::ZERO,
-        fill_col,
+        tick_col,
     );
     // Vertical rounded white capsule thumb (`8×12`, `r=3`)
     ui.painter().rect_filled(
@@ -921,7 +922,11 @@ fn paint_popup_vespinbox_slider_row(
     } else {
         ui.painter()
             .rect_filled(box_rect, CornerRadius::same(4), box_bg);
-        let val_str = cur_val.to_string();
+        let val_str = if is_mix && out.new_value.is_none() {
+            "-".to_owned()
+        } else {
+            cur_val.to_string()
+        };
         cleartype_text.paint_center_w(
             ui,
             box_rect.center().round(),
@@ -1885,6 +1890,15 @@ pub(super) fn show_left_toolbar_hover_popup(
                         CornerRadius::ZERO,
                         Color32::from_rgb(0x40, 0x40, 0x40),
                     );
+                    let aa_summary = state.auto_adjust_inspector_summary();
+                    let (aa_checked, aa_intensity, aa_int_mix) = match aa_summary {
+                        Some((st_chk, intensity, is_mix)) => (
+                            st_chk == ::timeline::UniformScaleCheckState::Checked,
+                            intensity,
+                            is_mix,
+                        ),
+                        None => (qt.auto_adjust, qt.auto_adjust_intensity, false),
+                    };
                     let row_rect = Rect::from_min_size(
                         Pos2::new(rect.min.x, (rect.min.y + 40.0).round()),
                         Vec2::new(rect.width(), 22.0),
@@ -1894,19 +1908,19 @@ pub(super) fn show_left_toolbar_hover_popup(
                         "pop_aa_int",
                         row_rect,
                         "Intensity",
-                        i32::from(qt.auto_adjust_intensity),
+                        i32::from(aa_intensity),
                         0,
                         100,
                         i32::from(::timeline::AUTO_ADJUST_DEFAULT_INTENSITY),
-                        qt.auto_adjust,
+                        aa_int_mix,
+                        aa_checked,
                         cleartype_text,
                     );
                     keep_open_for_edit |= res.editing_active;
                     consumed_escape |= res.consumed_escape;
                     if let Some(v) = res.new_value {
-                        let _ = state.mutate_selected_clip_quick_tools(res.record_undo, |q| {
-                            q.auto_adjust_intensity = v.clamp(0, 100) as u8;
-                        });
+                        let _ = state
+                            .set_auto_adjust_intensity(v.clamp(0, 100) as u8, res.record_undo);
                     }
                 }
                 TimelineLeftItem::EnhanceVisuals => {

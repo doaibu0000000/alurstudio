@@ -281,16 +281,23 @@ pub(super) fn show_timeline_panel(
                     has_sel_clip,
                     "Remove background",
                 ),
-                TimelineLeftItem::AutoAdjust => (
-                    if sel_qt.auto_adjust {
-                        &editor_icons.tl_auto_adjust_on
-                    } else {
-                        &editor_icons.tl_auto_adjust
-                    },
-                    sel_qt.auto_adjust,
-                    has_sel_clip,
-                    "Auto adjust",
-                ),
+                TimelineLeftItem::AutoAdjust => {
+                    let aa_on = state
+                        .auto_adjust_inspector_summary()
+                        .map_or(sel_qt.auto_adjust, |(s, _, _)| {
+                            s == ::timeline::UniformScaleCheckState::Checked
+                        });
+                    (
+                        if aa_on {
+                            &editor_icons.tl_auto_adjust_on
+                        } else {
+                            &editor_icons.tl_auto_adjust
+                        },
+                        aa_on,
+                        has_sel_clip,
+                        "Auto adjust",
+                    )
+                }
                 TimelineLeftItem::EnhanceVisuals => {
                     let on = sel_qt.enhance_visuals_active();
                     (
@@ -657,9 +664,10 @@ pub(super) fn show_timeline_panel(
                 ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::AutoAdjust => {
-                let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                    q.auto_adjust = !q.auto_adjust;
-                });
+                // Exact CapCut `10.1.0.4336` `AdjustSettingHandleViewModel` group toggle:
+                // enables `Auto adjust` on all selected unlocked clips when any is OFF (including
+                // mixed multi-select), or disables all when every selected unlocked clip is ON.
+                let _ = state.toggle_auto_adjust_group();
                 ui_state.left_tb_popup_item = Some(item);
                 ui_state.left_tb_popup_anchor = Some(anchor);
                 ui_state.left_tb_popup_leave_since = None;

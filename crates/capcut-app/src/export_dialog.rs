@@ -2238,7 +2238,55 @@ pub fn build_timeline_export_snapshot_for_clips(
                 }
             }
         }
+        let mut photo_auto_adjust_baked = false;
+        if include_video
+            && is_photo
+            && clip.quick_tools.auto_adjust
+            && clip.quick_tools.auto_adjust_intensity > 0
+            && resolved_path.is_file()
+        {
+            // Exact CapCut `10.1` Photo `Auto adjust` (`VideoVHDRPipelineV4`) export parity:
+            // bake `apply_auto_adjust_rgba_frame` directly onto `resolved_path` (after any
+            // `Custom removal`, `Remove background`, or `Enhance quality`) into a cached PNG
+            // so exported Photo pixels match the Player preview 1:1 with strict alpha preservation.
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&resolved_path.to_string_lossy().as_ref(), &mut hasher);
+            if let Ok(meta) = std::fs::metadata(&resolved_path) {
+                std::hash::Hash::hash(&meta.len(), &mut hasher);
+                if let Ok(modified) = meta.modified()
+                    && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+                {
+                    std::hash::Hash::hash(&dur.as_secs(), &mut hasher);
+                }
+            }
+            std::hash::Hash::hash(&clip.quick_tools.auto_adjust_intensity, &mut hasher);
+            std::hash::Hash::hash(&0x5648_4452_5634_0002_u64, &mut hasher);
+            let aa_sig = std::hash::Hasher::finish(&hasher);
+            let aa_cached = fx_cache_dir.join(format!("aa_{aa_sig:016x}.png"));
+            let cache_ready = aa_cached.is_file()
+                && std::fs::metadata(&aa_cached).is_ok_and(|m| m.len() > 256);
+            if cache_ready {
+                resolved_path = aa_cached;
+                photo_auto_adjust_baked = true;
+            } else if let Some(frame) = media::decode_video_frame_at(&resolved_path, 0.0, None) {
+                let (fw, fh) = (frame.width as usize, frame.height as usize);
+                let mut out_rgba = vec![0u8; frame.rgba.len()];
+                ::timeline::apply_auto_adjust_rgba_frame(
+                    &frame.rgba,
+                    fw,
+                    fh,
+                    clip.quick_tools.auto_adjust_intensity,
+                    &mut out_rgba,
+                );
+                let _ = std::fs::create_dir_all(&fx_cache_dir);
+                if crate::editor::write_rgba_png(&aa_cached, frame.width, frame.height, &out_rgba) {
+                    resolved_path = aa_cached;
+                    photo_auto_adjust_baked = true;
+                }
+            }
+        }
         if clip.quick_tools.auto_adjust
+            && !photo_auto_adjust_baked
             && let Some(aa_vf) =
                 ::timeline::build_auto_adjust_ffmpeg_filter(clip.quick_tools.auto_adjust_intensity)
         {

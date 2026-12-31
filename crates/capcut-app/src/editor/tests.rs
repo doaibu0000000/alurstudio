@@ -37557,3 +37557,270 @@ fn capcut_10_1_photo_toolbar_without_ai_edit_and_enhance_image_popup_match_rea()
         VideoEnhanceQualityLevel::Hd
     );
 }
+
+#[test]
+fn capcut_10_1_photo_auto_adjust_popup_multiselect_highres_cutout_and_export_parity() {
+    use TimelineLeftItem as I;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut st = EditorWorkspaceState::new_project("PhotoAutoAdjustRea101", "C:/Drafts");
+
+    // Create a real high-res (800×800) transparent-friendly test photo PNG so both Player
+    // high-res compositing and Export 1:1 baked VHDR PNG paths exercise real image bytes.
+    let tmp_dir = std::env::temp_dir().join("alurstudio_test_photo_aa_parity");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let photo_path = tmp_dir.join("download_4_portrait.png");
+    let (pw, ph) = (800usize, 800usize);
+    let mut src_rgba = vec![0u8; pw * ph * 4];
+    for y in 0..ph {
+        for x in 0..pw {
+            let p = (y * pw + x) * 4;
+            let (r, g, b) = if x > 200 && x < 600 && y > 180 && y < 680 {
+                // Orange jacket + warm skin midtones with subtle texture
+                let tex = (((x * 11 + y * 19) % 15) as i16) - 7;
+                (
+                    (205i16 + tex).clamp(0, 255) as u8,
+                    (104i16 + tex).clamp(0, 255) as u8,
+                    (36i16 + tex).clamp(0, 255) as u8,
+                )
+            } else {
+                // Dark studio backdrop
+                (16u8, 12u8, 28u8)
+            };
+            src_rgba[p] = r;
+            src_rgba[p + 1] = g;
+            src_rgba[p + 2] = b;
+            src_rgba[p + 3] = 255;
+        }
+    }
+    assert!(write_rgba_png(&photo_path, pw as u32, ph as u32, &src_rgba));
+
+    let p1_mid = st.add_imported_media(
+        photo_path.to_string_lossy().into_owned(),
+        "download (4).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        pw as u32,
+        ph as u32,
+        30.0,
+        "10:15:00".to_owned(),
+    );
+    let p2_mid = st.add_imported_media(
+        photo_path.to_string_lossy().into_owned(),
+        "download (5).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        pw as u32,
+        ph as u32,
+        30.0,
+        "10:15:01".to_owned(),
+    );
+    let p1_cid = st
+        .add_media_to_timeline(p1_mid, 0.0, 1.0, "10:15:02".to_owned())
+        .expect("photo 1 added");
+    st.timeline_playhead_secs = 5.0;
+    let p2_cid = st
+        .add_media_to_timeline(p2_mid, 0.0, 1.0, "10:15:03".to_owned())
+        .expect("photo 2 added");
+    st.timeline_playhead_secs = 0.0;
+    st.select_single_timeline_clip(p1_cid);
+
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+    let mut sim_time = 1.0_f64;
+    let mut run_tl = |st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      events: Vec<egui::Event>| {
+        ui_st.media_click_over_popup = false;
+        sim_time += 0.05;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(sim_time);
+        raw.screen_rect = Some(screen);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::Area::new(egui::Id::NULL.with("photo_aa_rea_host"))
+                .fixed_pos(tl_rect.min)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(tl_rect.size());
+                    ui.set_max_size(tl_rect.size());
+                    show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+                });
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |run_tl: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>),
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    pos: Pos2| {
+        run_tl(st, ui_st, vec![egui::Event::PointerMoved(pos)]);
+        run_tl(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_tl(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Hovering `tl_auto_adjust` on Photo opens `240×74` popup in dimmed OFF state.
+    run_tl(&mut st, &mut ui_st, vec![]);
+    let aa_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_adjust"))
+        .expect("Auto adjust button visible on Photo toolbar")
+        .rect;
+    for _ in 0..8 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(aa_rect.center())],
+        );
+    }
+    assert_eq!(ui_st.left_tb_popup_item, Some(I::AutoAdjust));
+    let pop_rect = ctx
+        .memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_left_hover_popup")))
+        .expect("Auto adjust popup rendered");
+    assert!((pop_rect.width() - 240.0).abs() <= 0.5);
+    assert!((pop_rect.height() - 74.0).abs() <= 0.5);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with(("pop_aa_int", "spin_box")))
+            .is_none(),
+        "Spinbox must stay non-interactive while Auto adjust is OFF"
+    );
+
+    // 2. Clicking `tl_auto_adjust` turns Auto adjust ON at default 80 and keeps popup open & active.
+    click_at(&mut run_tl, &mut st, &mut ui_st, aa_rect.center());
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::Checked, 80, false))
+    );
+    assert_eq!(ui_st.left_tb_popup_item, Some(I::AutoAdjust));
+    assert!(
+        ctx.read_response(egui::Id::NULL.with(("pop_aa_int", "spin_box")))
+            .is_some(),
+        "Spinbox must become interactive once Auto adjust is ON"
+    );
+
+    // 3. Multi-select mixed state: p1=ON (80), p2=OFF (80) -> summary is PartiallyChecked;
+    //    clicking `tl_auto_adjust` enables BOTH atomically (does NOT invert p1 off!).
+    st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::PartiallyChecked, 80, false))
+    );
+    click_at(&mut run_tl, &mut st, &mut ui_st, aa_rect.center());
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::Checked, 80, false))
+    );
+    // Single atomic Ctrl+Z restores mixed state (p1=ON, p2=OFF).
+    assert!(st.undo_timeline());
+    assert!(st.timeline_clips.iter().find(|c| c.id == p1_cid).unwrap().quick_tools.auto_adjust);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == p2_cid).unwrap().quick_tools.auto_adjust);
+    st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::PartiallyChecked, 80, false))
+    );
+    // Enable both again, set different intensities, verify mixed `intensity_is_mix == true`.
+    assert_eq!(st.toggle_auto_adjust_group(), Some(true));
+    st.timeline_clips
+        .iter_mut()
+        .find(|c| c.id == p2_cid)
+        .unwrap()
+        .quick_tools
+        .auto_adjust_intensity = 45;
+    let (_, _, int_mixed) = st.auto_adjust_inspector_summary().unwrap();
+    assert!(int_mixed, "Different intensities across multi-selected clips must flag mix");
+    assert!(st.set_auto_adjust_intensity(65, true));
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::Checked, 65, false))
+    );
+    // Clicking when ALL are ON disables all clips together.
+    assert_eq!(st.toggle_auto_adjust_group(), Some(false));
+    assert_eq!(
+        st.auto_adjust_inspector_summary(),
+        Some((::timeline::UniformScaleCheckState::Unchecked, 65, false))
+    );
+
+    // 4. Photo Player compositing preserves full 800×800 resolution (NOT 640×360 downscale)
+    //    AND respects processed cutout Photo images (`auto_removal_photo_images`) when stacked!
+    st.select_single_timeline_clip(p1_cid);
+    assert!(st.set_auto_adjust_enabled(true));
+    assert!(st.set_auto_adjust_intensity(80, true));
+    let mut cutout_rgba = src_rgba.clone();
+    // Transparent border representing Remove background cutout alpha
+    for px in cutout_rgba.chunks_exact_mut(4).take(pw * 10) {
+        px[3] = 0;
+    }
+    let cutout_ci = egui::ColorImage::from_rgba_unmultiplied([pw, ph], &cutout_rgba);
+    let adjusted_ci = build_auto_adjusted_color_image(&cutout_ci, 80);
+    assert_eq!(adjusted_ci.resolution(), [800, 800], "Photo Auto adjust must stay full 800x800");
+    assert_eq!(
+        adjusted_ci.as_raw()[3],
+        0,
+        "Cutout alpha=0 must stay strictly preserved after Auto adjust"
+    );
+    assert_ne!(
+        adjusted_ci.as_raw(),
+        cutout_ci.as_raw(),
+        "Auto adjust intensity=80 must visibly transform photo pixels"
+    );
+
+    // 5. Export snapshot bakes exact 1:1 VideoVHDRPipelineV4 PNG for Photo clips with Auto adjust
+    //    and omits the approximate FFmpeg `curves=` filter.
+    let p1_start = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == p1_cid)
+        .unwrap()
+        .start_secs;
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    let p1_idx = snap
+        .clips
+        .iter()
+        .position(|c| (c.start_secs - p1_start).abs() < 1e-3)
+        .expect("photo 1 export clip present");
+    let p1_snap = &snap.clips[p1_idx];
+    let p1_fx = &snap.clip_basic_fx[p1_idx];
+    assert!(
+        p1_snap
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with("aa_") && n.ends_with(".png")),
+        "Photo Auto adjust export must bake 1:1 VHDR PNG, got {:?}",
+        p1_snap.path
+    );
+    assert!(
+        !p1_fx
+            .inline_vf_filters
+            .iter()
+            .any(|f| f.contains("curves=all=")),
+        "Baked Photo Auto adjust must not double-apply approximate curves filter"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

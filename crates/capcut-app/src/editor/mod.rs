@@ -83,6 +83,7 @@ mod player;
 mod preset_style_thumbs;
 mod split_scenes;
 mod sticker_raster;
+pub(crate) use sticker_raster::write_rgba_png;
 mod stickers_panel_ui;
 mod template_thumbs;
 mod templates_panel_ui;
@@ -1277,6 +1278,9 @@ pub struct EditorUiState {
     pub auto_removal_cache: HashMap<u64, std::path::PathBuf>,
     /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, rmbg_sig)`.
     pub auto_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Cached RGBA cutout `ColorImage` buffers for Photo clips keyed by `(clip_id, rmbg_sig)`
+    /// so real-time `Auto adjust` & Blend compositing preserve cutout alpha at full resolution.
+    pub auto_removal_photo_images: HashMap<(u64, u64), Arc<egui::ColorImage>>,
     /// Live CapCut `10.1.0.4336` `Video > Remove BG > Custom removal` phase per `clip_id`
     /// (`Queued` -> `Processing(1..=99)` -> `"Processing XX%"`).
     pub custom_removal_progress: HashMap<u64, ::timeline::AutoRemovalPhase>,
@@ -1291,6 +1295,8 @@ pub struct EditorUiState {
     pub custom_removal_photo_paths: HashMap<u64, std::path::PathBuf>,
     /// Cached RGBA cutout textures for Photo clips keyed by `(clip_id, mask_sig)`.
     pub custom_removal_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    /// Cached RGBA cutout `ColorImage` buffers for Photo clips keyed by `(clip_id, mask_sig)`.
+    pub custom_removal_photo_images: HashMap<(u64, u64), Arc<egui::ColorImage>>,
     /// Live Player zero-reencode alpha-cutout textures per `clip_id` (`(cache_key, TextureHandle)`).
     pub custom_removal_alpha_textures: HashMap<u64, (u64, egui::TextureHandle)>,
     /// Interactive anchor frame cache for sub-5ms `Smart brush`/`Smart eraser`/`Brush`/`Eraser` preview.
@@ -1364,6 +1370,7 @@ pub struct EditorUiState {
     /// True while CapCut 10.0 `TaskCenterPanel.qml` dropdown is open beneath the Player header.
     pub task_center_popup_open: bool,
     pub video_fx_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    pub video_fx_photo_images: HashMap<(u64, u64), Arc<egui::ColorImage>>,
     pub timeline_clip_fx_sigs: HashMap<u64, Option<u64>>,
     pub relight_saved_presets: Vec<::timeline::RelightPresetRecord>,
     pub relight_presets_loaded: bool,

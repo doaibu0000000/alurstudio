@@ -126,22 +126,34 @@ fn vhdr_filmic_tone_1d(x: f32) -> f32 {
     }
 }
 
-/// Blends 55% per-channel filmic tone with 45% RMS-luminance-preserving shift so saturated
-/// highlights (neon, yellow road paint, foliage) keep clean hue separation.
+/// Blends per-channel filmic tone with toe- and ceiling-gated RMS-luminance shift so deep blacks
+/// (`<= 15/255`) stay pure black, pure saturated primaries stay crisp at `255`, and midtone
+/// highlights (orange, skin tones, yellow paint, foliage) keep clean hue separation matching
+/// CapCut `10.1.0.4336`'s `VideoVHDRPipelineV4` 3D LUT finish.
 #[inline(always)]
 fn apply_vhdr_color_finish(r: f32, g: f32, b: f32) -> [f32; 3] {
+    const TOE_LO: f32 = 15.0 / 255.0;
+    const TOE_SPAN: f32 = 30.0 / 255.0;
+    const HI_SPAN: f32 = 15.0 / 255.0;
+    const BETA_MAX: f32 = 0.45;
     let rc = vhdr_filmic_tone_1d(r);
     let gc = vhdr_filmic_tone_1d(g);
     let bc = vhdr_filmic_tone_1d(b);
     let y = (0.299 * r * r + 0.587 * g * g + 0.114 * b * b).sqrt();
     let dy = vhdr_filmic_tone_1d(y) - y;
-    const ALPHA: f32 = 0.55;
-    const BETA: f32 = 0.45;
-    [
-        (ALPHA * rc + BETA * (r + dy).clamp(0.0, 1.0)).clamp(0.0, 1.0),
-        (ALPHA * gc + BETA * (g + dy).clamp(0.0, 1.0)).clamp(0.0, 1.0),
-        (ALPHA * bc + BETA * (b + dy).clamp(0.0, 1.0)).clamp(0.0, 1.0),
-    ]
+    let blend_ch = |c: f32, cc: f32| -> f32 {
+        if c <= TOE_LO {
+            return 0.0;
+        }
+        if c >= 1.0 {
+            return 1.0;
+        }
+        let toe_w = ((c - TOE_LO) / TOE_SPAN).min(1.0);
+        let hi_w = ((1.0 - c) / HI_SPAN).min(1.0);
+        let w_luma = BETA_MAX * toe_w * hi_w;
+        ((1.0 - w_luma) * cc + w_luma * (c + dy).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    };
+    [blend_ch(r, rc), blend_ch(g, gc), blend_ch(b, bc)]
 }
 
 fn build_v_curve(target_v: f32, mean_v: f32, cnt0: f32) -> [f32; 256] {
@@ -1127,5 +1139,14 @@ mod tests {
         let mut small_out = [0u8; 4 * 4 * 4];
         apply_auto_adjust_rgba_frame(&small, 4, 4, 80, &mut small_out);
         assert_eq!(small_out[3], 80);
+
+        // Pure saturated primary `(255, 0, 0)` stays crisp at `255` and dark channels `<= 15`
+        // inside bright highlights stay pure `0` (matching CapCut 10.1 `lens_vhdr_image_lut_rgb`).
+        let pure_r = apply_vhdr_color_finish(1.0, 0.0, 0.0);
+        assert_eq!((pure_r[0] * 255.0).round() as u8, 255);
+        assert_eq!((pure_r[1] * 255.0).round() as u8, 0);
+        assert_eq!((pure_r[2] * 255.0).round() as u8, 0);
+        let yel_hi = apply_vhdr_color_finish(240.0 / 255.0, 210.0 / 255.0, 15.0 / 255.0);
+        assert_eq!((yel_hi[2] * 255.0).round() as u8, 0);
     }
 }

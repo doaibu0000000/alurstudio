@@ -49,7 +49,7 @@ fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
 }
 
 /// Encodes `rgba` (`width * height * 4` bytes) into a standard transparent PNG file.
-pub(super) fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> bool {
+pub(crate) fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> bool {
     let row_bytes = (width as usize) * 4;
     if rgba.len() != row_bytes * (height as usize) || width == 0 || height == 0 {
         return false;

@@ -1073,11 +1073,15 @@ pub(super) fn load_custom_removal_photo_texture(
 ) {
     if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
         let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let shared = Arc::new(color_img.clone());
         let tex = ctx.load_texture(
             format!("ed_crmbg_photo_{clip_id}_{mask_sig:016x}"),
             color_img,
             egui::TextureOptions::LINEAR,
         );
+        ui_state
+            .custom_removal_photo_images
+            .insert((clip_id, mask_sig), shared);
         ui_state
             .custom_removal_photo_textures
             .insert((clip_id, mask_sig), tex);
@@ -1260,11 +1264,15 @@ pub(super) fn load_auto_removal_photo_texture(
 ) {
     if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
         let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let shared = Arc::new(color_img.clone());
         let tex = ctx.load_texture(
             format!("ed_rmbg_photo_{clip_id}_{rmbg_sig:016x}"),
             color_img,
             egui::TextureOptions::LINEAR,
         );
+        ui_state
+            .auto_removal_photo_images
+            .insert((clip_id, rmbg_sig), shared);
         ui_state
             .auto_removal_photo_textures
             .insert((clip_id, rmbg_sig), tex);
@@ -1794,11 +1802,13 @@ fn load_processed_photo_texture(
 ) {
     if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
         let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let shared = Arc::new(color_img.clone());
         let tex = ctx.load_texture(
             format!("ed_vfx_photo_{clip_id}_{sig:016x}"),
             color_img,
             egui::TextureOptions::LINEAR,
         );
+        ui_state.video_fx_photo_images.insert((clip_id, sig), shared);
         ui_state.video_fx_photo_textures.insert((clip_id, sig), tex);
     }
 }
