@@ -90,8 +90,6 @@ pub struct EditorIconTextures {
     pub tab_scroll_left: TextureHandle,
     pub import_plus: TextureHandle,
     pub media_bar_import_plus: TextureHandle,
-    pub import_from_device: TextureHandle,
-    pub import_from_library: TextureHandle,
     pub favorites_empty_box: TextureHandle,
     pub text_collection_empty: TextureHandle,
     pub media_common_empty: TextureHandle,
@@ -466,8 +464,6 @@ impl EditorIconTextures {
             tab_scroll_left: upload("ed_tab_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
             import_plus: upload("ed_import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
             media_bar_import_plus: upload("ed_media_bar_import_plus", 18.0, 18.0, 12, 12, OPS_IMPORT_PLUS),
-            import_from_device: upload("ed_import_from_device", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_DEVICE),
-            import_from_library: upload("ed_import_from_library", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_LIBRARY),
             favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
             text_collection_empty: upload("ed_text_collection_empty", 48.0, 48.0, 48, 48, OPS_TEXT_COLLECTION_EMPTY),
             media_common_empty: upload("ed_media_common_empty", 49.0, 48.0, 49, 48, OPS_MEDIA_COMMON_EMPTY),
@@ -1576,22 +1572,6 @@ const OPS_TAB_SCROLL_LEFT: &[DrawOp] = &[
 // CapCut 9.9 REA SVG: `addMedia.svg` (viewBox `0 0 18 18`)
 const OPS_IMPORT_PLUS: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.4 9L12.6 9M9 12.6L9 5.4", width: 1.350, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
-];
-
-// CapCut 10.0 REA SVGs (`VECreator.dll`: `qrc:/MaterialPanel/resource/ai_generate/ai_generate_computer.svg`
-// and `ai_generate_folder.svg`, exact `18×18` `viewBox="0 0 18 18"`, `fill="#E0E0E0"`).
-const OPS_IMPORT_FROM_DEVICE: &[DrawOp] = &[
-    DrawOp::FillEvenOdd {
-        path: "M1.5 3.75C1.5 2.92157 2.17157 2.25 3 2.25H15C15.8284 2.25 16.5 2.92157 16.5 3.75V12C16.5 12.8284 15.8284 13.5 15 13.5H10.5V14.25H12V15.75H6V14.25H7.5V13.5H3C2.17157 13.5 1.5 12.8284 1.5 12V3.75ZM3 3.75H15V12H3V3.75Z",
-        color: Color32::from_rgb(0xE0, 0xE0, 0xE0),
-    },
-];
-
-const OPS_IMPORT_FROM_LIBRARY: &[DrawOp] = &[
-    DrawOp::FillNonZero {
-        path: "M14.7992 10.6387C14.8677 10.4537 15.1292 10.4537 15.1977 10.6387L15.5092 11.4824C15.7675 12.1802 16.3182 12.73 17.016 12.9883L17.8598 13.3008C18.0444 13.3694 18.0444 13.6307 17.8598 13.6992L17.016 14.0107C16.3181 14.269 15.7674 14.8196 15.5092 15.5176L15.1977 16.3613C15.1291 16.5461 14.8678 16.546 14.7992 16.3613L14.4867 15.5176C14.2285 14.8198 13.6786 14.269 12.9809 14.0107L12.1371 13.6992C11.9521 13.6308 11.9521 13.3692 12.1371 13.3008L12.9809 12.9883C13.6784 12.73 14.2284 12.18 14.4867 11.4824L14.7992 10.6387ZM7.11953 2.25C8.36217 2.25 9.36953 3.25736 9.36953 4.5H14.2445C15.4872 4.5 16.4945 5.50736 16.4945 6.75V9.65625C16.0304 9.47537 15.5256 9.37502 14.9975 9.375H14.9945V6.75C14.9945 6.33579 14.6587 6 14.2445 6H9.06973C8.40779 5.99905 7.86953 5.46196 7.86953 4.7998V4.5C7.86953 4.08579 7.53374 3.75 7.11953 3.75H3.74453C3.33121 3.75105 2.99453 4.08644 2.99453 4.5V12.75C2.99453 13.1636 3.33121 13.4989 3.74453 13.5H10.8725L10.8773 13.7119C10.9003 14.1644 10.9974 14.5975 11.1547 15H3.74453C2.50279 14.9989 1.49453 13.992 1.49453 12.75V4.5C1.49453 3.25801 2.50279 2.25105 3.74453 2.25H7.11953Z",
-        color: Color32::from_rgb(0xE0, 0xE0, 0xE0),
-    },
 ];
 
 // CapCut 9.9 Favorites empty box + 5-point star (viewBox `0 0 36 30`) and filter funnel + bars (`0 0 16 16`)
@@ -4047,8 +4027,6 @@ mod tests {
             ("tab_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
             ("import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
             ("media_bar_import_plus", 18.0, 18.0, 12, 12, OPS_IMPORT_PLUS),
-            ("import_from_device", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_DEVICE),
-            ("import_from_library", 18.0, 18.0, 18, 18, OPS_IMPORT_FROM_LIBRARY),
             ("favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
             ("text_collection_empty", 48.0, 48.0, 48, 48, OPS_TEXT_COLLECTION_EMPTY),
             ("media_common_empty", 49.0, 48.0, 49, 48, OPS_MEDIA_COMMON_EMPTY),

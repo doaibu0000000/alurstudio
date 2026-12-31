@@ -1515,184 +1515,6 @@ pub(super) fn paint_media_drag_preview(
     );
 }
 
-/// CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml` + `LVMenuItem.qml`
-/// + `VEShortcutMenuItem.qml` + `FusionUI.dll` exact metrics and colors for the `"From device"`
-/// / `"From library"` import popup menu.
-pub(super) const MEDIA_IMPORT_POPUP_CONTENT_PAD: f32 = 6.0;
-pub(super) const MEDIA_IMPORT_POPUP_MENU_SPACING: f32 = 4.0;
-pub(super) const MEDIA_IMPORT_POPUP_ITEM_PREFER_W: f32 = 170.0;
-pub(super) const MEDIA_IMPORT_POPUP_ITEM_HEIGHT: f32 = 28.0;
-pub(super) const MEDIA_IMPORT_POPUP_ITEM_PAD_X: f32 = 8.0;
-pub(super) const MEDIA_IMPORT_POPUP_ICON_SIZE: f32 = 18.0;
-pub(super) const MEDIA_IMPORT_POPUP_TEXT_LEFT_MARGIN: f32 = 8.0;
-pub(super) const MEDIA_IMPORT_POPUP_RADIUS: u8 = 8;
-pub(super) const MEDIA_IMPORT_POPUP_WIDTH: f32 = MEDIA_IMPORT_POPUP_ITEM_PREFER_W + 2.0 * MEDIA_IMPORT_POPUP_CONTENT_PAD;
-pub(super) const MEDIA_IMPORT_POPUP_TOP_PAD: f32 = MEDIA_IMPORT_POPUP_CONTENT_PAD - MEDIA_IMPORT_POPUP_MENU_SPACING * 0.5;
-pub(super) const MEDIA_IMPORT_POPUP_HEIGHT: f32 = 2.0 * MEDIA_IMPORT_POPUP_TOP_PAD + 2.0 * MEDIA_IMPORT_POPUP_ITEM_HEIGHT;
-pub(super) const MEDIA_IMPORT_POPUP_DROPZONE_Y_OFFSET: f32 = 5.0;
-pub(super) const MEDIA_IMPORT_POPUP_TOOLBAR_Y_OFFSET: f32 = 10.0;
-pub(super) const MEDIA_IMPORT_POPUP_TEXT_PX: f32 = 11.5;
-/// `FusionUI.dll`: `LVColor.Fill_Background_Level4` `#303030`, `LVColor.White0_Text_Primary` `#E0E0E0`,
-/// `LVColor.Alpha8W_White_008` (`8%` white over `#303030` = `#414141`).
-pub(super) const MEDIA_IMPORT_POPUP_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
-pub(super) const MEDIA_IMPORT_POPUP_TEXT_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
-pub(super) const MEDIA_IMPORT_POPUP_HOVER_BG: Color32 = Color32::from_rgb(0x41, 0x41, 0x41);
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct MediaImportPopupRowLayout {
-    pub(super) hit_rect: Rect,
-    pub(super) hover_rect: Rect,
-    pub(super) icon_rect: Rect,
-    pub(super) text_pos: Pos2,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct MediaImportPopupLayout {
-    pub(super) pop_rect: Rect,
-    pub(super) rows: [MediaImportPopupRowLayout; 2],
-}
-
-/// CapCut 10.0 `LocalMediaImport2.qml:3051-3053`:
-/// `point = barImportViewBtn2.mapToItem(parentItem, width/2, height/2)`
-/// `addAssetSourceMenu.popupInWindowEx(..., point.x - width/2, point.y + 5)`.
-pub(super) fn compute_media_import_popup_pos_for_dropzone(import_rect: Rect) -> Pos2 {
-    Pos2::new(
-        (import_rect.center().x - MEDIA_IMPORT_POPUP_WIDTH * 0.5).round(),
-        (import_rect.center().y + MEDIA_IMPORT_POPUP_DROPZONE_Y_OFFSET).round(),
-    )
-}
-
-/// CapCut 10.0 `LocalMediaImport2.qml:2603-2605`:
-/// `point = barImportViewBtn.mapToItem(parentItem, 0, barImportViewBtn.height)`
-/// `addAssetSourceMenu.popupInWindowEx(..., point.x, point.y + 10)`.
-pub(super) fn compute_media_import_popup_pos_for_toolbar(imp_btn_rect: Rect) -> Pos2 {
-    Pos2::new(
-        imp_btn_rect.min.x.round(),
-        (imp_btn_rect.max.y + MEDIA_IMPORT_POPUP_TOOLBAR_Y_OFFSET).round(),
-    )
-}
-
-pub(super) fn compute_media_import_popup_layout(pop_pos: Pos2) -> MediaImportPopupLayout {
-    let pop_rect = Rect::from_min_size(
-        pop_pos,
-        Vec2::new(MEDIA_IMPORT_POPUP_WIDTH, MEDIA_IMPORT_POPUP_HEIGHT),
-    );
-    let hover_inset_y = MEDIA_IMPORT_POPUP_MENU_SPACING * 0.5;
-    let icon_x = (pop_rect.min.x + MEDIA_IMPORT_POPUP_CONTENT_PAD + MEDIA_IMPORT_POPUP_ITEM_PAD_X).round();
-    let text_x = (icon_x + MEDIA_IMPORT_POPUP_ICON_SIZE + MEDIA_IMPORT_POPUP_TEXT_LEFT_MARGIN).round();
-    let make_row = |idx: usize| -> MediaImportPopupRowLayout {
-        let hit_rect = Rect::from_min_size(
-            Pos2::new(
-                pop_rect.min.x + MEDIA_IMPORT_POPUP_CONTENT_PAD,
-                pop_rect.min.y + MEDIA_IMPORT_POPUP_TOP_PAD + (idx as f32) * MEDIA_IMPORT_POPUP_ITEM_HEIGHT,
-            ),
-            Vec2::new(MEDIA_IMPORT_POPUP_ITEM_PREFER_W, MEDIA_IMPORT_POPUP_ITEM_HEIGHT),
-        );
-        let hover_rect = Rect::from_min_max(
-            Pos2::new(hit_rect.min.x, hit_rect.min.y + hover_inset_y),
-            Pos2::new(hit_rect.max.x, hit_rect.max.y - hover_inset_y),
-        );
-        let cy = hit_rect.center().y.round();
-        let icon_rect = Rect::from_min_size(
-            Pos2::new(icon_x, (cy - MEDIA_IMPORT_POPUP_ICON_SIZE * 0.5).round()),
-            Vec2::splat(MEDIA_IMPORT_POPUP_ICON_SIZE),
-        );
-        MediaImportPopupRowLayout {
-            hit_rect,
-            hover_rect,
-            icon_rect,
-            text_pos: Pos2::new(text_x, cy),
-        }
-    };
-    MediaImportPopupLayout {
-        pop_rect,
-        rows: [make_row(0), make_row(1)],
-    }
-}
-
-/// Renders the CapCut 10.0 `AddAssetSourceMenu` (`"From device"` / `"From library"`) popup
-/// anchored to either the empty `Import` dropzone or the compact `+ Import` toolbar button.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn show_media_import_popup(
-    ui: &mut egui::Ui,
-    anchor_rect: Rect,
-    pop_pos: Pos2,
-    state: &mut EditorWorkspaceState,
-    ui_state: &mut EditorUiState,
-    editor_icons: &EditorIconTextures,
-    cleartype_text: &mut ClearTypeTextCache,
-    uv: Rect,
-) {
-    let layout = compute_media_import_popup_layout(pop_pos);
-    let pop_rect = layout.pop_rect;
-    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
-        ui_state.media_click_over_popup = true;
-    }
-    let mut close_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::Area::new(egui::Id::NULL.with("ed_media_import_popup"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(pop_pos)
-        .interactable(true)
-        .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
-            let menu_bg = MEDIA_IMPORT_POPUP_BG;
-            paint_lv_menu_surface(ui.painter(), rect, MEDIA_IMPORT_POPUP_RADIUS);
-            for (idx, label) in ["From device", "From library"].into_iter().enumerate() {
-                let row = layout.rows[idx];
-                let resp = ui.interact(row.hit_rect, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
-                let rbg = if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    ui.painter()
-                        .rect_filled(row.hover_rect, CornerRadius::same(4), MEDIA_IMPORT_POPUP_HOVER_BG);
-                    MEDIA_IMPORT_POPUP_HOVER_BG
-                } else {
-                    menu_bg
-                };
-                let ic_tex = if idx == 0 {
-                    editor_icons.import_from_device.id()
-                } else {
-                    editor_icons.import_from_library.id()
-                };
-                ui.painter().image(ic_tex, row.icon_rect, uv, Color32::WHITE);
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    row.text_pos,
-                    label,
-                    MEDIA_IMPORT_POPUP_TEXT_PX,
-                    CtWeight::Regular,
-                    MEDIA_IMPORT_POPUP_TEXT_FG,
-                    rbg,
-                );
-                if resp.clicked() {
-                    if idx == 0 {
-                        let tx = ui_state.media_import_sender();
-                        let existing_keys = state.imported_media_path_keys();
-                        media_import::open_media_file_dialog_async(
-                            tx,
-                            ui.ctx().clone(),
-                            existing_keys,
-                        );
-                    } else {
-                        if !state.is_group_expanded(MediaTreeGroup::Library) {
-                            state.toggle_group(MediaTreeGroup::Library);
-                        }
-                        state.selected_tree_child = MediaTreeChild::Trending;
-                    }
-                    close_menu = true;
-                }
-            }
-        });
-    let click_away = ui.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !pop_rect.contains(p) && !anchor_rect.contains(p))
-    });
-    if close_menu || click_away {
-        ui_state.media_import_menu_open = false;
-    }
-}
-
 /// CapCut 10.0 `LocalMediaImport2.qml:964-1054` (`roughCutEnter`) + `AIClipperStatusBar.qml` +
 /// `AIClipperGradientButton.qml` exact REA metrics and colors.
 pub(super) const AI_CLIPPER_CONTAINER_HEIGHT: f32 = 41.0;
@@ -2679,7 +2501,7 @@ pub(super) fn show_media_panel(
             let imp_btn_bg = if imp_btn_resp.is_pointer_button_down_on() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 Color32::from_rgb(0x30, 0x30, 0x30)
-            } else if imp_btn_resp.hovered() || ui_state.media_import_menu_open {
+            } else if imp_btn_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 Color32::from_rgb(0x4F, 0x4F, 0x4F)
             } else {
@@ -2725,9 +2547,13 @@ pub(super) fn show_media_panel(
                 imp_btn_bg,
             );
             if imp_btn_resp.clicked() {
-                ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
+                // CapCut 10.1 (`LocalMediaImport2.qml:1298-1312`): opens native "Select a media
+                // resource" IFileOpenDialog directly with no source-choice popup.
                 ui_state.media_sort_menu_open = false;
                 ui_state.media_filter_menu_open = false;
+                let tx = ui_state.media_import_sender();
+                let existing_keys = state.imported_media_path_keys();
+                media_import::open_media_file_dialog_async(tx, ui.ctx().clone(), existing_keys);
             }
 
             // Compact `[Record]` button (`64×24`, `VEShellButton` `LVColor.White0A_Btn_Level2` `#3B3B3B`).
@@ -2817,7 +2643,6 @@ pub(super) fn show_media_panel(
                 if sresp.clicked() {
                     ui_state.media_sort_menu_open = !ui_state.media_sort_menu_open;
                     ui_state.media_filter_menu_open = false;
-                    ui_state.media_import_menu_open = false;
                     ui.ctx().request_repaint();
                 }
             }
@@ -2904,7 +2729,6 @@ pub(super) fn show_media_panel(
                     ui_state.media_search_focus_req = true;
                     ui_state.media_sort_menu_open = false;
                     ui_state.media_filter_menu_open = false;
-                    ui_state.media_import_menu_open = false;
                 }
             }
         }
@@ -2954,28 +2778,19 @@ pub(super) fn show_media_panel(
         if fresp.clicked() {
             ui_state.media_filter_menu_open = !ui_state.media_filter_menu_open;
             ui_state.media_sort_menu_open = false;
-            ui_state.media_import_menu_open = false;
             ui.ctx().request_repaint();
         }
 
         // Pre-block grid hover, click, and marquee whenever the pointer is over an open Media
-        // toolbar popup (`AddAssetSourceMenu` / `SortMenu` / `filterModeOptionMenu`) so clicking
-        // a popup row never clicks through onto cards or blank grid space underneath.
+        // toolbar popup (`SortMenu` / `filterModeOptionMenu`) so clicking a popup row never clicks
+        // through onto cards or blank grid space underneath.
         let pre_over_open_toolbar_popup = {
-            let mut open_rects: [Option<Rect>; 3] = [None, None, None];
-            if ui_state.media_import_menu_open && !ui_state.media_search_open {
-                open_rects[0] = Some(
-                    compute_media_import_popup_layout(compute_media_import_popup_pos_for_toolbar(
-                        imp_btn_rect,
-                    ))
-                    .pop_rect,
-                );
-            }
+            let mut open_rects: [Option<Rect>; 2] = [None, None];
             if ui_state.media_sort_menu_open && !ui_state.media_search_open {
-                open_rects[1] = Some(compute_media_sort_popup_rect(sort_btn_rect, content_rect));
+                open_rects[0] = Some(compute_media_sort_popup_rect(sort_btn_rect, content_rect));
             }
             if ui_state.media_filter_menu_open {
-                open_rects[2] = Some(compute_media_filter_popup_rect(filter_rect));
+                open_rects[1] = Some(compute_media_filter_popup_rect(filter_rect));
             }
             ui.input(|i| {
                 let pts = [
@@ -4895,20 +4710,7 @@ pub(super) fn show_media_panel(
             }
         }
 
-        // Popups: `+ Import` (`From device` / `From library`), `Sort v`, and `Filter v`.
-        if ui_state.media_import_menu_open && !ui_state.media_search_open {
-            show_media_import_popup(
-                ui,
-                imp_btn_rect,
-                compute_media_import_popup_pos_for_toolbar(imp_btn_rect),
-                state,
-                ui_state,
-                editor_icons,
-                cleartype_text,
-                uv,
-            );
-        }
-
+        // Popups: `Sort v` and `Filter v`.
         if ui_state.media_sort_menu_open && !ui_state.media_search_open {
             // Exact CapCut 10.0 `LocalMediaImport2.qml:1863-1892` `SortMenu`: `204×242`,
             // `listItemHeight: 28` (`Duration` row `38px` including the bottom `LVColor.White0A`
@@ -5115,7 +4917,10 @@ pub(super) fn show_media_panel(
         // Large Import dropzone (`SubtitlesImportItem.qml:85-93`: radius 8, `#3B3B3B` idle / `#4F4F4F` hover,
         // `1px` dashed `[1, 2]` border).
         let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let imp_bg = if imp_resp.hovered() && !ui_state.media_import_menu_open {
+        let imp_bg = if imp_resp.is_pointer_button_down_on() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x30, 0x30, 0x30)
+        } else if imp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             EMPTY_MEDIA_IMPORT_HOVER_BG
         } else {
@@ -5209,19 +5014,11 @@ pub(super) fn show_media_panel(
             );
         }
         if imp_resp.clicked() {
-            ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
-        }
-        if ui_state.media_import_menu_open {
-            show_media_import_popup(
-                ui,
-                import_rect,
-                compute_media_import_popup_pos_for_dropzone(import_rect),
-                state,
-                ui_state,
-                editor_icons,
-                cleartype_text,
-                uv,
-            );
+            // CapCut 10.1 (`LocalMediaImport2.qml:1514-1536`): opens native "Select a media
+            // resource" IFileOpenDialog directly with no source-choice popup.
+            let tx = ui_state.media_import_sender();
+            let existing_keys = state.imported_media_path_keys();
+            media_import::open_media_file_dialog_async(tx, ui.ctx().clone(), existing_keys);
         }
 
         // Exact CapCut divider row (`LocalMediaImport2.qml:3261-3335`): `NoMaterialText` (`12px`

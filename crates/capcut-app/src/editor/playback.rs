@@ -143,7 +143,6 @@ pub(super) fn poll_media_imports_and_playback(
                 }
                 state.active_media_tab = MediaMainTab::Media;
                 state.selected_tree_child = MediaTreeChild::Media;
-                ui_state.media_import_menu_open = false;
                 record_import_batch_selection(state, ui_state, batch_id, batch_total, id, saved_hms);
             }
             MediaImportEvent::AlreadyImported {
@@ -156,7 +155,6 @@ pub(super) fn poll_media_imports_and_playback(
                     let prev_selected = state.selected_media_id;
                     state.active_media_tab = MediaMainTab::Media;
                     state.selected_tree_child = MediaTreeChild::Media;
-                    ui_state.media_import_menu_open = false;
                     record_import_batch_selection(
                         state,
                         ui_state,

@@ -2146,42 +2146,60 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
 }
 
 #[test]
-fn media_import_popup_matches_capcut_10_add_asset_source_menu_rea() {
-    // Exact CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml`
-    // + `LVMenuItem.qml` + `VEShortcutMenuItem.qml` + `LocalMediaImport2.qml`.
-    let dropzone = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 138.0));
-    let pop_pos = compute_media_import_popup_pos_for_dropzone(dropzone);
-    // `point = (width/2, height/2)`, `x = point.x - 182/2`, `y = point.y + 5`.
-    assert_eq!(pop_pos, Pos2::new(205.0, 136.0));
-
-    let layout = compute_media_import_popup_layout(pop_pos);
-    assert_eq!(layout.pop_rect.width(), 182.0);
-    assert_eq!(layout.pop_rect.height(), 64.0);
-    assert_eq!(MEDIA_IMPORT_POPUP_RADIUS, 8);
-
-    // 2 rows: `6px` side padding (`170px` wide), `4px` top/bottom padding (`28px` each),
-    // `24px` hover pills with `4px` vertical spacing (`menuSpacing: 4`).
-    assert_eq!(layout.rows[0].hit_rect.width(), 170.0);
-    assert_eq!(layout.rows[0].hit_rect.height(), 28.0);
-    assert_eq!(layout.rows[0].hit_rect.min.y - layout.pop_rect.min.y, 4.0);
-    assert_eq!(layout.rows[1].hit_rect.min.y - layout.rows[0].hit_rect.max.y, 0.0);
-    assert_eq!(layout.rows[0].hover_rect.height(), 24.0);
-    assert_eq!(layout.rows[1].hover_rect.min.y - layout.rows[0].hover_rect.max.y, 4.0);
-
-    // `18×18` icon at `contentPadding (6) + itemPadding (8) = +14px`, text at `+14 + 18 + 8 = +40px`.
-    assert_eq!(layout.rows[0].icon_rect.width(), 18.0);
-    assert_eq!(layout.rows[0].icon_rect.height(), 18.0);
-    assert_eq!(layout.rows[0].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
-    assert_eq!(layout.rows[0].text_pos.x - layout.pop_rect.min.x, 40.0);
-    assert_eq!(layout.rows[1].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
-    assert_eq!(layout.rows[1].text_pos.x - layout.pop_rect.min.x, 40.0);
-
-    // Compact toolbar `+ Import` anchor (`LocalMediaImport2.qml:2603-2605`: `point.x, point.y + 10`).
-    let tb_btn = Rect::from_min_size(Pos2::new(133.0, 56.0), Vec2::new(66.0, 24.0));
-    assert_eq!(
-        compute_media_import_popup_pos_for_toolbar(tb_btn),
-        Pos2::new(133.0, 90.0)
+fn media_import_opens_native_picker_directly_without_source_popup_rea() {
+    // CapCut 10.1 (`LocalMediaImport2.qml:1298-1312, 1514-1536` + `VECreator.dll`
+    // `ImportDialog::open` `0x186a1ae00`): clicking Import opens native "Select a media resource"
+    // directly with no "From device" / "From library" popup.
+    assert_eq!(media_import::MEDIA_DIALOG_TITLE, "Select a media resource");
+    assert_eq!(media_import::MEDIA_IMPORT_FOLDER_BUTTON_ID, 0x259);
+    assert_eq!(media_import::MEDIA_IMPORT_FOLDER_BUTTON_LABEL, "Import folder");
+    assert_eq!(media_import::MEDIA_DIALOG_FILTERS.len(), 1);
+    assert!(
+        media_import::MEDIA_DIALOG_FILTER_NAME.starts_with("Media files (*.mpg;*.f4v;*.mov;")
     );
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("DirectMediaImport", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 52.0), Vec2::new(450.0, 320.0));
+
+    // Empty state exposes direct `ed_import_box` and never renders `ed_media_import_popup`.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out.textures_delta.clear();
+    assert!(ctx.read_response(egui::Id::NULL.with("ed_import_box")).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_imp_opt", 0usize))).is_none());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_imp_opt", 1usize))).is_none());
+
+    // Populated state exposes direct toolbar `ed_imp_bar_btn` and never renders the source popup.
+    st.add_imported_media(
+        "C:\\media\\sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        4.0,
+        1920,
+        1080,
+        30.0,
+        "00:00:01".to_owned(),
+    );
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out2.textures_delta.clear();
+    assert!(ctx.read_response(egui::Id::NULL.with("ed_imp_bar_btn")).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_imp_opt", 0usize))).is_none());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_imp_opt", 1usize))).is_none());
 }
 
 #[test]

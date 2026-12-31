@@ -332,7 +332,6 @@ pub(super) fn open_media_context_menu(
     // Dismiss conflicting menus/popups cleanly.
     ui_state.menu_open = false;
     ui_state.layout_menu_open = false;
-    ui_state.media_import_menu_open = false;
     ui_state.media_sort_menu_open = false;
     ui_state.media_filter_menu_open = false;
     ui_state.media_drag_candidate = None;

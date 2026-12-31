@@ -1,8 +1,13 @@
-//! Native Windows file picker ("Select a media resource") + CapCut-style realtime 2-stage
+//! Native Windows file picker ("Select a media resource") + CapCut 10.1 realtime 2-stage
 //! media import:
 //! - Pre-mounted standby `IFileOpenDialog` on a dedicated STA thread (all 87 Explorer/Shell COM
 //!   DLLs + DirectUI + `IShellView` pre-initialized invisibly on Editor entry -> `~10ms` instant
-//!   reveal when clicking `"From device"` or pressing `Ctrl+I`, zero focus steal, zero flash).
+//!   reveal when clicking `Import` or pressing `Ctrl+I`, zero focus steal, zero flash).
+//! - Exact CapCut 10.1 (`VECreator.dll` `ImportDialog::open` / `ImportDialogEventHandler` +
+//!   `videoeditor.dll` `lvve::supported{Video,Audio,Image}Suffix`) dialog configuration:
+//!   single `"Media files (*.mpg;*.f4v;*.mov;...)"` filter, custom `"Import folder"` button
+//!   (`0x259`) via `IFileDialogCustomize` that enables iff filesystem folder(s) are selected,
+//!   and recursive folder traversal matching `VECreator.dll` `0x186db3490`.
 //! - `<5ms` Stage 1 pure-Rust header parsing (MP4/MOV, WAV, PNG/JPEG/BMP/WebP) + Win32 Shell
 //!   cached thumbnail (parallelized across cores on multi-file batches).
 //! - Fully parallel Stage 2 enrichment: in-process Win32 WIC photo decode (zero `ffmpeg` spawn),
@@ -89,9 +94,131 @@ pub enum MediaImportEvent {
     },
 }
 
+/// Native media picker window title (`VECreator.dll` `ImportDialog::open`).
+pub const MEDIA_DIALOG_TITLE: &str = "Select a media resource";
+
+/// Exact CapCut 10.1 `IFileDialogCustomize` control ID for `"Import folder"`
+/// (`VECreator.dll` `0x186a1b072`, `0x186ddd064`, `0x1835738da`).
+pub const MEDIA_IMPORT_FOLDER_BUTTON_ID: u32 = 0x259;
+
+/// Exact CapCut 10.1 custom button label (`VECreator.dll` `tr("import_folder")`).
+pub const MEDIA_IMPORT_FOLDER_BUTTON_LABEL: &str = "Import folder";
+
+/// Exact CapCut 10.1 supported media extensions extracted from `videoeditor.dll`
+/// (`lvve::supportedVideoSuffix`, `lvve::supportedAudioSuffix`, `lvve::supportedImageSuffix`),
+/// preserving the leading `mpg;f4v;mov;...` ordering shown in the native filter combo box.
+pub const CAPCUT_MEDIA_EXTENSIONS: &[&str] = &[
+    // Video (`0x1848599b0` + `0x1848599c8`)
+    "mpg", "f4v", "mov", "mp4", "m4v", "mpeg4", "mts", "m2ts", "m2t", "ts", "mxf", "webm", "flv",
+    "mkv", "avi", "rmvb", "wmv", "mpeg", "m2v", "vob",
+    // Audio (`0x1848599e0` + `0x1848599f8` + `0x184859a10` + `0x184859a28`)
+    "wma", "aac", "m4a", "mp3", "wav", "flac", "ac3", "opus", "spx", "ogg", "aif", "aiff", "aifc",
+    // Image (`0x184859a40` + `0x184859a58` + `0x184859a70` + `0x184859a88` + `0x184859aa0`)
+    "jpg", "png", "jpeg", "gif", "heif", "heic", "hif", "webp", "bmp", "tif", "tiff", "cr2", "cr3",
+    "arw", "ico", "psd", "raf", "nef", "rw2", "dng", "jfif", "avif", "jxl",
+];
+
+/// Exact CapCut 10.1 `"Media files (...)"` filter spec (`VECreator.dll` `0x1869dccf0` + `0x186af7f72`).
+pub const MEDIA_DIALOG_FILTER_SPEC: &str = "*.mpg;*.f4v;*.mov;*.mp4;*.m4v;*.mpeg4;*.mts;*.m2ts;*.m2t;*.ts;*.mxf;*.webm;*.flv;*.mkv;*.avi;*.rmvb;*.wmv;*.mpeg;*.m2v;*.vob;*.wma;*.aac;*.m4a;*.mp3;*.wav;*.flac;*.ac3;*.opus;*.spx;*.ogg;*.aif;*.aiff;*.aifc;*.jpg;*.png;*.jpeg;*.gif;*.heif;*.heic;*.hif;*.webp;*.bmp;*.tif;*.tiff;*.cr2;*.cr3;*.arw;*.ico;*.psd;*.raf;*.nef;*.rw2;*.dng;*.jfif;*.avif;*.jxl";
+
+/// Exact CapCut 10.1 single filter label passed to `IFileDialog::SetFileTypes(1, &spec)`.
+pub const MEDIA_DIALOG_FILTER_NAME: &str = "Media files (*.mpg;*.f4v;*.mov;*.mp4;*.m4v;*.mpeg4;*.mts;*.m2ts;*.m2t;*.ts;*.mxf;*.webm;*.flv;*.mkv;*.avi;*.rmvb;*.wmv;*.mpeg;*.m2v;*.vob;*.wma;*.aac;*.m4a;*.mp3;*.wav;*.flac;*.ac3;*.opus;*.spx;*.ogg;*.aif;*.aiff;*.aifc;*.jpg;*.png;*.jpeg;*.gif;*.heif;*.heic;*.hif;*.webp;*.bmp;*.tif;*.tiff;*.cr2;*.cr3;*.arw;*.ico;*.psd;*.raf;*.nef;*.rw2;*.dng;*.jfif;*.avif;*.jxl)";
+
+/// Exact single-entry filter slice matching `VECreator.dll` `0x186a1b0bf` (`SetFileTypes(1, &spec)`).
+pub const MEDIA_DIALOG_FILTERS: &[(&str, &str)] =
+    &[(MEDIA_DIALOG_FILTER_NAME, MEDIA_DIALOG_FILTER_SPEC)];
+
+const MAX_IMPORT_FOLDER_DEPTH: usize = 32;
+
+/// Returns `true` when `path` carries one of CapCut 10.1's supported video, audio, or image
+/// extensions (case-insensitive).
+#[must_use]
+pub fn is_supported_media_import_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    CAPCUT_MEDIA_EXTENSIONS
+        .iter()
+        .any(|supported| ext.eq_ignore_ascii_case(supported))
+}
+
+fn is_hidden_dir_entry(entry: &std::fs::DirEntry) -> bool {
+    if entry
+        .file_name()
+        .to_str()
+        .is_some_and(|name| name.starts_with('.'))
+    {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        if let Ok(meta) = entry.metadata() {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn collect_media_files_from_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_IMPORT_FOLDER_DEPTH {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(String, PathBuf, bool)> = Vec::new();
+    for entry in read_dir.flatten() {
+        if is_hidden_dir_entry(&entry) {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let sort_key = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if file_type.is_dir() {
+            entries.push((sort_key, path, true));
+        } else if file_type.is_file() && is_supported_media_import_path(&path) {
+            entries.push((sort_key, path, false));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, path, is_dir) in entries {
+        if is_dir {
+            collect_media_files_from_dir(&path, depth + 1, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Expands any directory paths returned by `"Import folder"` (or folder drag-and-drop) recursively
+/// into supported media files, matching CapCut 10.1 `VECreator.dll` `0x186db3490`
+/// (`QDir::AllEntries | QDir::NoDotAndDotDot`, skipping hidden entries), while keeping directly
+/// selected file paths intact.
+#[must_use]
+pub fn expand_import_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path.is_dir() {
+            collect_media_files_from_dir(&path, 0, &mut expanded);
+        } else if path.is_file() {
+            expanded.push(path);
+        }
+    }
+    expanded
+}
+
 /// Pre-warms the native Windows `"Select a media resource"` `IFileOpenDialog` invisibly on a
-/// dedicated background STA thread right when entering the Editor, so clicking `"From device"`
-/// reveals the fully populated Explorer picker in `~10ms` instead of `~430ms`.
+/// dedicated background STA thread right when entering the Editor, so clicking `Import` reveals
+/// the fully populated Explorer picker in `~10ms` instead of `~430ms`.
 pub fn prewarm_media_file_dialog() {
     #[cfg(target_os = "windows")]
     win_dialog::prewarm_media_dialog(current_active_hwnd());
@@ -440,6 +567,7 @@ fn ingest_media_paths_staged(
     tx: mpsc::Sender<MediaImportEvent>,
     ctx: egui::Context,
 ) {
+    let paths = expand_import_paths(paths);
     let deduped = dedup_import_batch_paths(paths, &existing_path_keys);
     if deduped.is_empty() {
         return;
@@ -749,15 +877,19 @@ mod win_dialog {
     use std::ffi::{OsString, c_void};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::PathBuf;
-    use std::sync::{Condvar, Mutex, OnceLock, mpsc};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
     use std::time::Duration;
 
     use eframe::egui;
 
-    use super::{MediaImportEvent, ingest_media_paths_staged};
+    use super::{
+        MEDIA_DIALOG_FILTERS, MEDIA_DIALOG_TITLE, MEDIA_IMPORT_FOLDER_BUTTON_ID,
+        MEDIA_IMPORT_FOLDER_BUTTON_LABEL, MediaImportEvent, ingest_media_paths_staged,
+    };
 
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub(super) struct Guid {
         data1: u32,
         data2: u16,
@@ -809,6 +941,15 @@ mod win_dialog {
     const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
     const FOS_FILEMUSTEXIST: u32 = 0x0000_1000;
     const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    const SFGAO_FOLDER: u32 = 0x2000_0000;
+    const SFGAO_FILESYSTEM: u32 = 0x4000_0000;
+    const CDCS_VISIBLE: u32 = 0x0000_0002;
+    const CDCS_ENABLEDVISIBLE: u32 = 0x0000_0003;
+
+    const S_OK: i32 = 0;
+    const E_NOTIMPL: i32 = 0x8000_4001_u32 as i32;
+    const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+    const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 
     const GWLP_WNDPROC: i32 = -4;
     const GWLP_HWNDPARENT: i32 = -8;
@@ -840,17 +981,59 @@ mod win_dialog {
     const DWMWA_CLOAK: u32 = 13;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
+    const IID_IUNKNOWN: Guid = Guid {
+        data1: 0x0000_0000,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
     const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
         data1: 0xDC1C_5A9C,
         data2: 0xE88A,
         data3: 0x4DDE,
         data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
     };
+    const IID_IFILE_DIALOG: Guid = Guid {
+        data1: 0x42F8_5136,
+        data2: 0xDB7E,
+        data3: 0x439C,
+        data4: [0x85, 0xF1, 0xE4, 0x07, 0x5D, 0x13, 0x5F, 0xC8],
+    };
     const IID_IFILE_OPEN_DIALOG: Guid = Guid {
         data1: 0xD57C_7288,
         data2: 0xD4AD,
         data3: 0x4768,
         data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    };
+    const IID_IFILE_DIALOG_EVENTS: Guid = Guid {
+        data1: 0x9735_10DB,
+        data2: 0x7D7F,
+        data3: 0x452B,
+        data4: [0x89, 0x75, 0x74, 0xA8, 0x58, 0x28, 0xD3, 0x54],
+    };
+    const IID_IFILE_DIALOG_CONTROL_EVENTS: Guid = Guid {
+        data1: 0x3611_6642,
+        data2: 0xD713,
+        data3: 0x4B97,
+        data4: [0x9B, 0x83, 0x74, 0x84, 0xA9, 0xD0, 0x04, 0x33],
+    };
+    const IID_IFILE_DIALOG_CUSTOMIZE: Guid = Guid {
+        data1: 0xE6FD_D21A,
+        data2: 0x163F,
+        data3: 0x4975,
+        data4: [0x9C, 0x8C, 0xA6, 0x9F, 0x1B, 0xA3, 0x70, 0x34],
+    };
+    const SID_SFOLDER_VIEW: Guid = Guid {
+        data1: 0xCDE7_25B0,
+        data2: 0xCCC9,
+        data3: 0x4519,
+        data4: [0x91, 0x7E, 0x32, 0x5D, 0x72, 0xFA, 0xB4, 0xCE],
+    };
+    const IID_IFOLDER_VIEW2: Guid = Guid {
+        data1: 0x1AF3_A467,
+        data2: 0x214F,
+        data3: 0x4298,
+        data4: [0x90, 0x8E, 0x06, 0xB0, 0x3E, 0x0B, 0x39, 0xF9],
     };
     const GUID_ALUR_MEDIA_OPEN_DIALOG: Guid = Guid {
         data1: 0x7B5E_3A19,
@@ -859,14 +1042,15 @@ mod win_dialog {
         data4: [0x9A, 0x3E, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
     };
 
-    const MEDIA_DIALOG_TITLE: &str = "Select a media resource";
-    const MEDIA_DIALOG_FILTERS: &[(&str, &str)] = &[
-        (
-            "Media files (*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a)",
-            "*.mpg;*.f4v;*.mov;*.mp4;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.mp3;*.wav;*.aac;*.flac;*.m4a",
-        ),
-        ("All files (*.*)", "*.*"),
-    ];
+    #[link(name = "shlwapi")]
+    unsafe extern "system" {
+        fn IUnknown_QueryService(
+            punk: *mut c_void,
+            guid_service: *const Guid,
+            riid: *const Guid,
+            ppv_out: *mut *mut c_void,
+        ) -> i32;
+    }
 
     #[link(name = "ole32")]
     unsafe extern "system" {
@@ -958,20 +1142,44 @@ mod win_dialog {
             .collect()
     }
 
-    /// Reads all selected filesystem paths from a completed `IFileOpenDialog`.
-    unsafe fn read_dialog_results(p_dlg: *mut c_void) -> Vec<PathBuf> {
-        unsafe {
-            let vtbl = *(p_dlg as *const *const *const c_void);
-            let get_results: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-                std::mem::transmute(*vtbl.add(27));
-            let mut p_arr: *mut c_void = std::ptr::null_mut();
-            if get_results(p_dlg, &mut p_arr) < 0 || p_arr.is_null() {
-                return Vec::new();
+    unsafe fn com_release(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            unsafe {
+                let vtbl = *(ptr as *const *const *const c_void);
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(*vtbl.add(2));
+                release(ptr);
             }
+        }
+    }
 
+    unsafe fn com_query_interface(ptr: *mut c_void, riid: &Guid) -> *mut c_void {
+        if ptr.is_null() {
+            return std::ptr::null_mut();
+        }
+        unsafe {
+            let vtbl = *(ptr as *const *const *const c_void);
+            let qi: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                *mut *mut c_void,
+            ) -> i32 = std::mem::transmute(*vtbl.add(0));
+            let mut out: *mut c_void = std::ptr::null_mut();
+            if qi(ptr, riid, &mut out) >= 0 {
+                out
+            } else {
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    /// Reads filesystem paths from an `IShellItemArray`, optionally skipping folders.
+    unsafe fn read_shell_item_array_paths(p_arr: *mut c_void, skip_folders: bool) -> Vec<PathBuf> {
+        if p_arr.is_null() {
+            return Vec::new();
+        }
+        unsafe {
             let arr_vtbl = *(p_arr as *const *const *const c_void);
-            let arr_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                std::mem::transmute(*arr_vtbl.add(2));
             let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
                 std::mem::transmute(*arr_vtbl.add(7));
             let get_item_at: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
@@ -987,38 +1195,450 @@ mod win_dialog {
                         continue;
                     }
                     let item_vtbl = *(p_item as *const *const *const c_void);
-                    let item_release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                        std::mem::transmute(*item_vtbl.add(2));
                     let get_display_name: unsafe extern "system" fn(
                         *mut c_void,
                         u32,
                         *mut *mut u16,
                     ) -> i32 = std::mem::transmute(*item_vtbl.add(5));
+                    let get_attributes: unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        *mut u32,
+                    ) -> i32 = std::mem::transmute(*item_vtbl.add(6));
 
-                    let mut psz: *mut u16 = std::ptr::null_mut();
-                    if get_display_name(p_item, SIGDN_FILESYSPATH, &mut psz) >= 0 && !psz.is_null()
-                    {
-                        let mut len = 0usize;
-                        while *psz.add(len) != 0 {
-                            len += 1;
+                    let mut keep = true;
+                    if skip_folders {
+                        let mut attrs = 0_u32;
+                        if get_attributes(p_item, SFGAO_FOLDER, &mut attrs) == S_OK {
+                            keep = false;
                         }
-                        let slice = std::slice::from_raw_parts(psz, len);
-                        out.push(PathBuf::from(OsString::from_wide(slice)));
-                        CoTaskMemFree(psz.cast());
                     }
-                    item_release(p_item);
+                    if keep {
+                        let mut psz: *mut u16 = std::ptr::null_mut();
+                        if get_display_name(p_item, SIGDN_FILESYSPATH, &mut psz) >= 0
+                            && !psz.is_null()
+                        {
+                            let mut len = 0usize;
+                            while *psz.add(len) != 0 {
+                                len += 1;
+                            }
+                            let slice = std::slice::from_raw_parts(psz, len);
+                            out.push(PathBuf::from(OsString::from_wide(slice)));
+                            CoTaskMemFree(psz.cast());
+                        }
+                    }
+                    com_release(p_item);
                 }
             }
-            arr_release(p_arr);
             out
         }
     }
 
-    /// Creates and configures a modern Windows `IFileOpenDialog` (`CLSID_FileOpenDialog`).
+    /// Reads all selected filesystem paths from a completed `IFileOpenDialog`.
+    unsafe fn read_dialog_results(p_dlg: *mut c_void) -> Vec<PathBuf> {
+        unsafe {
+            let vtbl = *(p_dlg as *const *const *const c_void);
+            let get_results: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*vtbl.add(27));
+            let mut p_arr: *mut c_void = std::ptr::null_mut();
+            if get_results(p_dlg, &mut p_arr) < 0 || p_arr.is_null() {
+                return Vec::new();
+            }
+            let out = read_shell_item_array_paths(p_arr, false);
+            com_release(p_arr);
+            out
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Exact CapCut 10.1 COM `ImportDialogEventHandler`
+    // (`VECreator.dll` `0x1835737b0` OnSelectionChange + `0x186ddd020` OnButtonClicked)
+    // -------------------------------------------------------------------------
+
+    #[repr(C)]
+    struct IFileDialogEventsVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        on_file_ok: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        on_folder_changing: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32,
+        on_folder_change: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        on_selection_change: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        on_share_violation:
+            unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut u32) -> i32,
+        on_type_change: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        on_overwrite:
+            unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut u32) -> i32,
+    }
+
+    #[repr(C)]
+    struct IFileDialogControlEventsVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        on_item_selected: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32) -> i32,
+        on_button_clicked: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> i32,
+        on_check_button_toggled:
+            unsafe extern "system" fn(*mut c_void, *mut c_void, u32, i32) -> i32,
+        on_control_activating: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> i32,
+    }
+
+    #[repr(C)]
+    struct ImportDialogEventHandler {
+        events_vtbl: *const IFileDialogEventsVtbl,
+        control_events_vtbl: *const IFileDialogControlEventsVtbl,
+        ref_count: AtomicU32,
+        captured_paths: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    static EVENTS_VTBL: IFileDialogEventsVtbl = IFileDialogEventsVtbl {
+        query_interface: handler_events_qi,
+        add_ref: handler_events_add_ref,
+        release: handler_events_release,
+        on_file_ok: handler_on_file_ok,
+        on_folder_changing: handler_on_folder_changing,
+        on_folder_change: handler_on_folder_change,
+        on_selection_change: handler_on_selection_change,
+        on_share_violation: handler_on_share_violation,
+        on_type_change: handler_on_type_change,
+        on_overwrite: handler_on_overwrite,
+    };
+
+    static CONTROL_EVENTS_VTBL: IFileDialogControlEventsVtbl = IFileDialogControlEventsVtbl {
+        query_interface: handler_ctrl_qi,
+        add_ref: handler_ctrl_add_ref,
+        release: handler_ctrl_release,
+        on_item_selected: handler_on_item_selected,
+        on_button_clicked: handler_on_button_clicked,
+        on_check_button_toggled: handler_on_check_button_toggled,
+        on_control_activating: handler_on_control_activating,
+    };
+
+    impl ImportDialogEventHandler {
+        fn new_raw(captured_paths: Arc<Mutex<Vec<PathBuf>>>) -> *mut Self {
+            Box::into_raw(Box::new(Self {
+                events_vtbl: &EVENTS_VTBL,
+                control_events_vtbl: &CONTROL_EVENTS_VTBL,
+                ref_count: AtomicU32::new(1),
+                captured_paths,
+            }))
+        }
+
+        unsafe fn from_ctrl_ptr(this_ctrl: *mut c_void) -> *mut Self {
+            unsafe {
+                (this_ctrl as *mut u8)
+                    .sub(std::mem::offset_of!(Self, control_events_vtbl))
+                    .cast::<Self>()
+            }
+        }
+    }
+
+    unsafe fn handler_qi_impl(
+        this: *mut ImportDialogEventHandler,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32 {
+        if ppv.is_null() {
+            return E_POINTER;
+        }
+        unsafe {
+            *ppv = std::ptr::null_mut();
+            if riid.is_null() {
+                return E_NOINTERFACE;
+            }
+            let iid = *riid;
+            if iid == IID_IUNKNOWN || iid == IID_IFILE_DIALOG_EVENTS {
+                *ppv = this.cast();
+                (*this).ref_count.fetch_add(1, Ordering::Relaxed);
+                S_OK
+            } else if iid == IID_IFILE_DIALOG_CONTROL_EVENTS {
+                *ppv = (this as *mut u8)
+                    .add(std::mem::offset_of!(
+                        ImportDialogEventHandler,
+                        control_events_vtbl
+                    ))
+                    .cast();
+                (*this).ref_count.fetch_add(1, Ordering::Relaxed);
+                S_OK
+            } else {
+                E_NOINTERFACE
+            }
+        }
+    }
+
+    unsafe fn handler_add_ref_impl(this: *mut ImportDialogEventHandler) -> u32 {
+        unsafe { (*this).ref_count.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+
+    unsafe fn handler_release_impl(this: *mut ImportDialogEventHandler) -> u32 {
+        unsafe {
+            let prev = (*this).ref_count.fetch_sub(1, Ordering::Release);
+            if prev == 1 {
+                std::sync::atomic::fence(Ordering::Acquire);
+                drop(Box::from_raw(this));
+                0
+            } else {
+                prev - 1
+            }
+        }
+    }
+
+    unsafe extern "system" fn handler_events_qi(
+        this: *mut c_void,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32 {
+        unsafe { handler_qi_impl(this.cast(), riid, ppv) }
+    }
+
+    unsafe extern "system" fn handler_events_add_ref(this: *mut c_void) -> u32 {
+        unsafe { handler_add_ref_impl(this.cast()) }
+    }
+
+    unsafe extern "system" fn handler_events_release(this: *mut c_void) -> u32 {
+        unsafe { handler_release_impl(this.cast()) }
+    }
+
+    unsafe extern "system" fn handler_ctrl_qi(
+        this_ctrl: *mut c_void,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32 {
+        unsafe { handler_qi_impl(ImportDialogEventHandler::from_ctrl_ptr(this_ctrl), riid, ppv) }
+    }
+
+    unsafe extern "system" fn handler_ctrl_add_ref(this_ctrl: *mut c_void) -> u32 {
+        unsafe { handler_add_ref_impl(ImportDialogEventHandler::from_ctrl_ptr(this_ctrl)) }
+    }
+
+    unsafe extern "system" fn handler_ctrl_release(this_ctrl: *mut c_void) -> u32 {
+        unsafe { handler_release_impl(ImportDialogEventHandler::from_ctrl_ptr(this_ctrl)) }
+    }
+
+    /// Mirrors CapCut 10.1 `VECreator.dll` `0x1835737b0`: enables `"Import folder"` (`0x259`)
+    /// iff at least one item is selected in the Explorer view and EVERY selected item has both
+    /// `SFGAO_FOLDER` and `SFGAO_FILESYSTEM`; otherwise keeps it visible and disabled.
+    unsafe fn update_import_folder_button_state(pfd: *mut c_void) {
+        if pfd.is_null() {
+            return;
+        }
+        unsafe {
+            let pfdc = com_query_interface(pfd, &IID_IFILE_DIALOG_CUSTOMIZE);
+            if pfdc.is_null() {
+                return;
+            }
+            let mut all_folders = false;
+            let mut pfv2: *mut c_void = std::ptr::null_mut();
+            if IUnknown_QueryService(pfd, &SID_SFOLDER_VIEW, &IID_IFOLDER_VIEW2, &mut pfv2) >= 0
+                && !pfv2.is_null()
+            {
+                let fv_vtbl = *(pfv2 as *const *const *const c_void);
+                let get_selection: unsafe extern "system" fn(
+                    *mut c_void,
+                    i32,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*fv_vtbl.add(32));
+                let mut psia: *mut c_void = std::ptr::null_mut();
+                let hr = get_selection(pfv2, 0, &mut psia);
+                com_release(pfv2);
+
+                if hr >= 0 && !psia.is_null() {
+                    let arr_vtbl = *(psia as *const *const *const c_void);
+                    let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                        std::mem::transmute(*arr_vtbl.add(7));
+                    let get_item_at: unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        *mut *mut c_void,
+                    ) -> i32 = std::mem::transmute(*arr_vtbl.add(8));
+
+                    let mut count = 0_u32;
+                    if get_count(psia, &mut count) >= 0 && count > 0 {
+                        let mut any_checked = false;
+                        all_folders = true;
+                        for idx in 0..count {
+                            let mut p_item: *mut c_void = std::ptr::null_mut();
+                            if get_item_at(psia, idx, &mut p_item) < 0 || p_item.is_null() {
+                                continue;
+                            }
+                            any_checked = true;
+                            let item_vtbl = *(p_item as *const *const *const c_void);
+                            let get_attributes: unsafe extern "system" fn(
+                                *mut c_void,
+                                u32,
+                                *mut u32,
+                            ) -> i32 = std::mem::transmute(*item_vtbl.add(6));
+                            let mut attr = 0_u32;
+                            let is_folder =
+                                get_attributes(p_item, SFGAO_FOLDER, &mut attr) == S_OK;
+                            let is_fs = is_folder
+                                && get_attributes(p_item, SFGAO_FILESYSTEM, &mut attr) == S_OK;
+                            com_release(p_item);
+                            if !is_fs {
+                                all_folders = false;
+                                break;
+                            }
+                        }
+                        if !any_checked {
+                            all_folders = false;
+                        }
+                    }
+                    com_release(psia);
+                }
+            }
+
+            let c_vtbl = *(pfdc as *const *const *const c_void);
+            let set_control_state: unsafe extern "system" fn(*mut c_void, u32, u32) -> i32 =
+                std::mem::transmute(*c_vtbl.add(14));
+            let state = if all_folders {
+                CDCS_ENABLEDVISIBLE
+            } else {
+                CDCS_VISIBLE
+            };
+            let _ = set_control_state(pfdc, MEDIA_IMPORT_FOLDER_BUTTON_ID, state);
+            com_release(pfdc);
+        }
+    }
+
+    unsafe extern "system" fn handler_on_file_ok(_this: *mut c_void, _pfd: *mut c_void) -> i32 {
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_folder_changing(
+        _this: *mut c_void,
+        _pfd: *mut c_void,
+        _psi_folder: *mut c_void,
+    ) -> i32 {
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_folder_change(
+        _this: *mut c_void,
+        pfd: *mut c_void,
+    ) -> i32 {
+        unsafe { update_import_folder_button_state(pfd) };
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_selection_change(
+        _this: *mut c_void,
+        pfd: *mut c_void,
+    ) -> i32 {
+        unsafe { update_import_folder_button_state(pfd) };
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_share_violation(
+        _this: *mut c_void,
+        _pfd: *mut c_void,
+        _psi: *mut c_void,
+        _p_response: *mut u32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+
+    unsafe extern "system" fn handler_on_type_change(
+        _this: *mut c_void,
+        _pfd: *mut c_void,
+    ) -> i32 {
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_overwrite(
+        _this: *mut c_void,
+        _pfd: *mut c_void,
+        _psi: *mut c_void,
+        _p_response: *mut u32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+
+    unsafe extern "system" fn handler_on_item_selected(
+        _this_ctrl: *mut c_void,
+        _pfdc: *mut c_void,
+        _dw_id_ctl: u32,
+        _dw_id_item: u32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+
+    /// Mirrors CapCut 10.1 `VECreator.dll` `0x186ddd020`: when `"Import folder"` (`0x259`) is
+    /// clicked, reads the selected folder path(s) via `IFolderView2::GetSelection(TRUE)` and
+    /// immediately closes the dialog with `IFileDialog::Close(S_OK)`.
+    unsafe extern "system" fn handler_on_button_clicked(
+        this_ctrl: *mut c_void,
+        pfdc: *mut c_void,
+        dw_id_ctl: u32,
+    ) -> i32 {
+        if pfdc.is_null() {
+            return S_OK;
+        }
+        unsafe {
+            let pfd = com_query_interface(pfdc, &IID_IFILE_DIALOG);
+            if pfd.is_null() {
+                return S_OK;
+            }
+            if dw_id_ctl == MEDIA_IMPORT_FOLDER_BUTTON_ID {
+                let this = ImportDialogEventHandler::from_ctrl_ptr(this_ctrl);
+                let mut pfv2: *mut c_void = std::ptr::null_mut();
+                if IUnknown_QueryService(pfdc, &SID_SFOLDER_VIEW, &IID_IFOLDER_VIEW2, &mut pfv2)
+                    >= 0
+                    && !pfv2.is_null()
+                {
+                    let fv_vtbl = *(pfv2 as *const *const *const c_void);
+                    let get_selection: unsafe extern "system" fn(
+                        *mut c_void,
+                        i32,
+                        *mut *mut c_void,
+                    ) -> i32 = std::mem::transmute(*fv_vtbl.add(32));
+                    let mut psia: *mut c_void = std::ptr::null_mut();
+                    let hr = get_selection(pfv2, 1, &mut psia);
+                    com_release(pfv2);
+
+                    if hr >= 0 && !psia.is_null() {
+                        let paths = read_shell_item_array_paths(psia, false);
+                        com_release(psia);
+                        if let Ok(mut guard) = (*this).captured_paths.lock() {
+                            *guard = paths;
+                        }
+                    }
+                }
+                let fd_vtbl = *(pfd as *const *const *const c_void);
+                let close: unsafe extern "system" fn(*mut c_void, i32) -> i32 =
+                    std::mem::transmute(*fd_vtbl.add(23));
+                let _ = close(pfd, S_OK);
+            }
+            com_release(pfd);
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn handler_on_check_button_toggled(
+        _this_ctrl: *mut c_void,
+        _pfdc: *mut c_void,
+        _dw_id_ctl: u32,
+        _b_checked: i32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+
+    unsafe extern "system" fn handler_on_control_activating(
+        _this_ctrl: *mut c_void,
+        _pfdc: *mut c_void,
+        _dw_id_ctl: u32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+
+    /// Creates and configures a modern Windows `IFileOpenDialog` (`CLSID_FileOpenDialog`),
+    /// optionally attaching CapCut 10.1's `"Import folder"` custom button (`0x259`).
     unsafe fn create_configured_dialog(
         title: &str,
         filters: &[(&str, &str)],
         client_guid: Option<&Guid>,
+        enable_import_folder: bool,
     ) -> Option<*mut c_void> {
         unsafe {
             let mut p_dlg: *mut c_void = std::ptr::null_mut();
@@ -1038,6 +1658,8 @@ mod win_dialog {
                 u32,
                 *const ComdlgFilterSpec,
             ) -> i32 = std::mem::transmute(*vtbl.add(4));
+            let set_file_type_index: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(*vtbl.add(5));
             let set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
                 std::mem::transmute(*vtbl.add(9));
             let get_options: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
@@ -1052,16 +1674,39 @@ mod win_dialog {
             }
             let mut opts = 0_u32;
             let _ = get_options(p_dlg, &mut opts);
-            let _ = set_options(
-                p_dlg,
-                opts | FOS_FORCEFILESYSTEM
+            let extra_opts = if enable_import_folder {
+                // Exact CapCut 10.1 (`VECreator.dll` `0x186a1afcb`): `FOS_ALLOWMULTISELECT |
+                // FOS_FORCEFILESYSTEM` plus `FOS_NOCHANGEDIR` so cwd never mutates.
+                FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT | FOS_NOCHANGEDIR
+            } else {
+                FOS_FORCEFILESYSTEM
                     | FOS_ALLOWMULTISELECT
                     | FOS_PATHMUSTEXIST
                     | FOS_FILEMUSTEXIST
-                    | FOS_NOCHANGEDIR,
-            );
-            let title_w = to_wide_nul(title);
-            let _ = set_title(p_dlg, title_w.as_ptr());
+                    | FOS_NOCHANGEDIR
+            };
+            let _ = set_options(p_dlg, opts | extra_opts);
+
+            if enable_import_folder {
+                let pfdc = com_query_interface(p_dlg, &IID_IFILE_DIALOG_CUSTOMIZE);
+                if !pfdc.is_null() {
+                    let c_vtbl = *(pfdc as *const *const *const c_void);
+                    let add_push_button: unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        *const u16,
+                    ) -> i32 = std::mem::transmute(*c_vtbl.add(5));
+                    let set_control_state: unsafe extern "system" fn(
+                        *mut c_void,
+                        u32,
+                        u32,
+                    ) -> i32 = std::mem::transmute(*c_vtbl.add(14));
+                    let label_w = to_wide_nul(MEDIA_IMPORT_FOLDER_BUTTON_LABEL);
+                    let _ = add_push_button(pfdc, MEDIA_IMPORT_FOLDER_BUTTON_ID, label_w.as_ptr());
+                    let _ = set_control_state(pfdc, MEDIA_IMPORT_FOLDER_BUTTON_ID, CDCS_VISIBLE);
+                    com_release(pfdc);
+                }
+            }
 
             let wide_pairs: Vec<(Vec<u16>, Vec<u16>)> = filters
                 .iter()
@@ -1076,7 +1721,11 @@ mod win_dialog {
                 .collect();
             if !specs.is_empty() {
                 let _ = set_file_types(p_dlg, specs.len() as u32, specs.as_ptr());
+                let _ = set_file_type_index(p_dlg, 1);
             }
+
+            let title_w = to_wide_nul(title);
+            let _ = set_title(p_dlg, title_w.as_ptr());
             Some(p_dlg)
         }
     }
@@ -1096,16 +1745,14 @@ mod win_dialog {
             );
             let must_uninit = co_hr == 0 || co_hr == 1;
             let mut out = Vec::new();
-            if let Some(p_dlg) = create_configured_dialog(title, filters, client_guid) {
+            if let Some(p_dlg) = create_configured_dialog(title, filters, client_guid, false) {
                 let vtbl = *(p_dlg as *const *const *const c_void);
-                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                    std::mem::transmute(*vtbl.add(2));
                 let show: unsafe extern "system" fn(*mut c_void, isize) -> i32 =
                     std::mem::transmute(*vtbl.add(3));
                 if show(p_dlg, owner_hwnd) >= 0 {
                     out = read_dialog_results(p_dlg);
                 }
-                release(p_dlg);
+                com_release(p_dlg);
             }
             if must_uninit {
                 CoUninitialize();
@@ -1336,7 +1983,7 @@ mod win_dialog {
                         TL_ORIG_WNDPROC.set(orig);
 
                         // Publish the mounted HWND and immediately queue reveal if the user
-                        // already clicked "From device" while pre-warming was in flight.
+                        // already clicked Import while pre-warming was in flight.
                         let mut early_owner: Option<isize> = None;
                         let mut should_close = false;
                         if let Ok(mut guard) = standby_slot().state.lock() {
@@ -1512,15 +2159,23 @@ mod win_dialog {
                 MEDIA_DIALOG_TITLE,
                 MEDIA_DIALOG_FILTERS,
                 Some(&GUID_ALUR_MEDIA_OPEN_DIALOG),
+                true,
             ) else {
                 return Vec::new();
             };
 
             let vtbl = *(p_dlg as *const *const *const c_void);
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                std::mem::transmute(*vtbl.add(2));
             let show: unsafe extern "system" fn(*mut c_void, isize) -> i32 =
                 std::mem::transmute(*vtbl.add(3));
+            let advise: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(*vtbl.add(7));
+            let unadvise: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                std::mem::transmute(*vtbl.add(8));
+
+            let captured_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+            let handler = ImportDialogEventHandler::new_raw(Arc::clone(&captured_paths));
+            let mut advise_cookie = 0_u32;
+            let advised = advise(p_dlg, handler.cast(), &mut advise_cookie) >= 0;
 
             let mut hook: isize = 0;
             if standby_mode {
@@ -1534,7 +2189,15 @@ mod win_dialog {
 
             let hr = show(p_dlg, owner_hwnd);
             let paths = if hr >= 0 {
-                read_dialog_results(p_dlg)
+                let folder_paths = captured_paths
+                    .lock()
+                    .map(|mut guard| std::mem::take(&mut *guard))
+                    .unwrap_or_default();
+                if !folder_paths.is_empty() {
+                    folder_paths
+                } else {
+                    read_dialog_results(p_dlg)
+                }
             } else {
                 Vec::new()
             };
@@ -1549,7 +2212,11 @@ mod win_dialog {
                     UnhookWindowsHookEx(hook);
                 }
             }
-            release(p_dlg);
+            if advised && advise_cookie != 0 {
+                let _ = unadvise(p_dlg, advise_cookie);
+            }
+            com_release(p_dlg);
+            handler_events_release(handler.cast());
             paths
         }
     }
@@ -1620,6 +2287,45 @@ mod win_dialog {
             unsafe {
                 PostMessageW(close_hwnd, WM_CLOSE, 0, 0);
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_create_event_handler(
+        captured_paths: Arc<Mutex<Vec<PathBuf>>>,
+    ) -> *mut c_void {
+        ImportDialogEventHandler::new_raw(captured_paths).cast()
+    }
+
+    #[cfg(test)]
+    pub(super) unsafe fn test_verify_event_handler_qi_and_release(events_ptr: *mut c_void) {
+        unsafe {
+            let mut ctrl_ptr: *mut c_void = std::ptr::null_mut();
+            let hr_ctrl =
+                handler_events_qi(events_ptr, &IID_IFILE_DIALOG_CONTROL_EVENTS, &mut ctrl_ptr);
+            assert_eq!(hr_ctrl, S_OK);
+            assert!(!ctrl_ptr.is_null());
+            assert_eq!(
+                (ctrl_ptr as usize) - (events_ptr as usize),
+                std::mem::offset_of!(ImportDialogEventHandler, control_events_vtbl)
+            );
+
+            // Round-trip QI from the secondary `IFileDialogControlEvents` interface back to
+            // `IFileDialogEvents` and verify unknown IIDs return `E_NOINTERFACE`.
+            let mut back_ptr: *mut c_void = std::ptr::null_mut();
+            let hr_back = handler_ctrl_qi(ctrl_ptr, &IID_IFILE_DIALOG_EVENTS, &mut back_ptr);
+            assert_eq!(hr_back, S_OK);
+            assert_eq!(back_ptr, events_ptr);
+
+            let mut unknown_ptr: *mut c_void = std::ptr::null_mut();
+            let hr_unk = handler_ctrl_qi(ctrl_ptr, &CLSID_FILE_OPEN_DIALOG, &mut unknown_ptr);
+            assert_eq!(hr_unk, E_NOINTERFACE);
+            assert!(unknown_ptr.is_null());
+
+            // Release all 3 references cleanly (`back_ptr`, `ctrl_ptr`, initial `events_ptr`).
+            assert_eq!(handler_events_release(back_ptr), 2);
+            assert_eq!(handler_ctrl_release(ctrl_ptr), 1);
+            assert_eq!(handler_events_release(events_ptr), 0);
         }
     }
 }
@@ -1881,6 +2587,94 @@ mod win_wic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn capcut_10_1_media_dialog_filter_matches_rea_specification() {
+        assert_eq!(MEDIA_DIALOG_TITLE, "Select a media resource");
+        assert_eq!(MEDIA_IMPORT_FOLDER_BUTTON_ID, 0x259);
+        assert_eq!(MEDIA_IMPORT_FOLDER_BUTTON_LABEL, "Import folder");
+        assert_eq!(
+            MEDIA_DIALOG_FILTERS.len(),
+            1,
+            "CapCut 10.1 SetFileTypes passes a single Media files filter entry"
+        );
+        assert!(
+            MEDIA_DIALOG_FILTER_NAME.starts_with("Media files (*.mpg;*.f4v;*.mov;"),
+            "unexpected filter prefix: {MEDIA_DIALOG_FILTER_NAME}"
+        );
+        assert_eq!(
+            MEDIA_DIALOG_FILTER_NAME,
+            format!("Media files ({MEDIA_DIALOG_FILTER_SPEC})")
+        );
+        let expected_spec = CAPCUT_MEDIA_EXTENSIONS
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        assert_eq!(MEDIA_DIALOG_FILTER_SPEC, expected_spec);
+    }
+
+    #[test]
+    fn expand_import_paths_walks_folders_recursively_and_filters_media() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("alur_import_folder_test_{nanos}"));
+        let nested = root.join("SubFolder");
+        let hidden_dir = root.join(".hidden");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+        std::fs::create_dir_all(&hidden_dir).expect("create hidden dir");
+
+        let direct_file = root.join("01_clip.MP4");
+        let nested_photo = nested.join("02_still.heic");
+        let nested_audio = nested.join("03_voice.opus");
+        let unsupported_txt = nested.join("notes.txt");
+        let hidden_dotfile = root.join(".secret.mp4");
+        let hidden_subdir_video = hidden_dir.join("ignored.mp4");
+        for p in [
+            &direct_file,
+            &nested_photo,
+            &nested_audio,
+            &unsupported_txt,
+            &hidden_dotfile,
+            &hidden_subdir_video,
+        ] {
+            std::fs::write(p, b"test").expect("write test fixture");
+        }
+
+        // Expanding the folder recursively collects only supported, non-hidden media files.
+        let from_folder = expand_import_paths(vec![root.clone()]);
+        assert_eq!(
+            from_folder,
+            vec![
+                direct_file.clone(),
+                nested_photo.clone(),
+                nested_audio.clone()
+            ]
+        );
+
+        // Directly selecting a single file keeps it intact without altering it.
+        let from_direct = expand_import_paths(vec![direct_file.clone()]);
+        assert_eq!(from_direct, vec![direct_file]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn com_import_dialog_event_handler_qi_and_refcount_are_sound() {
+        use std::sync::{Arc, Mutex};
+
+        let captured = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        // SAFETY: Exercising our own COM vtable QI/AddRef/Release lifecycle on a stack test.
+        unsafe {
+            let raw = win_dialog::test_create_event_handler(Arc::clone(&captured));
+            assert!(!raw.is_null());
+            win_dialog::test_verify_event_handler_qi_and_release(raw);
+        }
+    }
 
     #[cfg(target_os = "windows")]
     #[test]
