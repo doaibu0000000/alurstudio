@@ -124,6 +124,9 @@ pub(super) fn poll_media_imports_and_playback(
                 if is_new {
                     ui_state.media_import_jobs.insert(job_id, id);
                     if let Some(img) = item.preview_image {
+                        if item.kind == MediaAssetKind::Photo {
+                            ui_state.media_photo_images.insert(id, Arc::new(img.clone()));
+                        }
                         let tex = ui.ctx().load_texture(
                             format!("ed_media_thumb_{id}"),
                             img,
@@ -186,6 +189,14 @@ pub(super) fn poll_media_imports_and_playback(
             }
             MediaImportEvent::PreviewFrame { job_id, image } => {
                 if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    if state
+                        .media_by_id(id)
+                        .is_some_and(|a| a.kind == MediaAssetKind::Photo)
+                    {
+                        ui_state
+                            .media_photo_images
+                            .insert(id, Arc::new(image.clone()));
+                    }
                     let tex = ui.ctx().load_texture(
                         format!("ed_media_thumb_{id}"),
                         image,

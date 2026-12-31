@@ -216,9 +216,9 @@ pub fn render_adjust_inspector_tab(
             let mut y = (scroll_rect.min.y - scroll_y).round();
 
             // 2. Top 3 Pro rows: `Auto adjust` (expandable with `Intensity`), `Color match`, `Color correction`.
-            let clip_auto_adjust = state
-                .selected_timeline_clip()
-                .map(|c| (c.quick_tools.auto_adjust, c.quick_tools.auto_adjust_intensity));
+            let clip_auto_adjust = state.auto_adjust_inspector_summary().map(|(s, int, _)| {
+                (s == timeline::UniformScaleCheckState::Checked, int)
+            });
             if let Some((aa_on, aa_int)) = clip_auto_adjust {
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(egui::Id::NULL.with(("ed_adj_top_chk", 0usize)), aa_on);
@@ -234,7 +234,7 @@ pub fn render_adjust_inspector_tab(
                 paint_checkbox_hit(ui, &format!("ed_adj_tc_{idx}"), cr, scroll_rect, &mut checked);
                 ui.ctx().data_mut(|d| d.insert_temp(cid, checked));
                 if idx == 0 && checked != was_checked {
-                    let _ = state.mutate_selected_clip_quick_tools(true, |q| q.auto_adjust = checked);
+                    let _ = state.set_auto_adjust_enabled(checked);
                     if checked {
                         ui.ctx().data_mut(|d| d.insert_temp(auto_exp_id, true));
                     }
@@ -354,9 +354,8 @@ pub fn render_adjust_inspector_tab(
                         .round()
                         .clamp(0.0, 100.0) as u8;
                     if (f32::from(next_aa_int) - prev_aa_int).abs() > 0.5 {
-                        let _ = state.mutate_selected_clip_quick_tools(false, |q| {
-                            q.auto_adjust_intensity = next_aa_int;
-                        });
+                        let record_undo = !ui.input(|i| i.pointer.primary_down());
+                        let _ = state.set_auto_adjust_intensity(next_aa_int, record_undo);
                     }
                     y += 4.0;
                 } else if idx == 1 && is_exp {

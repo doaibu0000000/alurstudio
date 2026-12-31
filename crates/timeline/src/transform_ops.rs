@@ -848,6 +848,106 @@ impl EditorWorkspaceState {
         changed
     }
 
+    /// Computes CapCut `10.1.0.4336` `AdjustSettingHandleViewModel` (`smartColorData`) state across
+    /// selected timeline clips: `(enable_state, intensity, intensity_is_mix)`.
+    #[must_use]
+    pub fn auto_adjust_inspector_summary(&self) -> Option<(UniformScaleCheckState, u8, bool)> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_int = first.quick_tools.auto_adjust_intensity;
+        let mut int_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.auto_adjust {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.auto_adjust_intensity != first_int {
+                int_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some((enabled_state, first_int, int_is_mix))
+    }
+
+    /// Toggles CapCut `10.1.0.4336` `Auto adjust` across selected unlocked timeline clips in one
+    /// atomic undo step: turns all selected unlocked clips ON when any is OFF (including mixed
+    /// multi-select), or turns all OFF when every selected unlocked clip is already ON.
+    pub fn toggle_auto_adjust_group(&mut self) -> Option<bool> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let targets: Vec<usize> = sel_ids
+            .iter()
+            .filter_map(|id| {
+                let pos = self.timeline_clips.iter().position(|c| c.id == *id)?;
+                (!self.is_track_locked(self.timeline_clips[pos].track_index)).then_some(pos)
+            })
+            .collect();
+        if targets.is_empty() {
+            return None;
+        }
+        let all_on = targets
+            .iter()
+            .all(|&pos| self.timeline_clips[pos].quick_tools.auto_adjust);
+        let next = !all_on;
+        if self.set_auto_adjust_enabled(next) {
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    /// Sets `Auto adjust` enabled state across selected unlocked clips with atomic Undo.
+    pub fn set_auto_adjust_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.auto_adjust = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Auto adjust > Intensity` (`0..=100`) across selected unlocked clips.
+    pub fn set_auto_adjust_intensity(&mut self, intensity: u8, record_undo: bool) -> bool {
+        let clamped = intensity.min(100);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let mut changed = false;
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track)
+                    && self.timeline_clips[pos].quick_tools.auto_adjust_intensity != clamped
+                {
+                    self.timeline_clips[pos].quick_tools.auto_adjust_intensity = clamped;
+                    changed = true;
+                }
+            }
+        }
+        if changed && let Some(prev_clips) = prev {
+            self.record_timeline_undo_snapshot(prev_clips);
+        }
+        changed
+    }
+
     /// Computes CapCut 10.0 `Video > Basic > Enhance quality` state across selected timeline clips.
     #[must_use]
     pub fn enhance_quality_inspector_summary(&self) -> Option<(UniformScaleCheckState, VideoEnhanceQualityLevel, bool)> {
