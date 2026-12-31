@@ -37832,28 +37832,35 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
     let _ = std::fs::create_dir_all(&tmp_dir);
     let photo_path = tmp_dir.join("avatar_subject.png");
 
-    // Build a synthetic 240x240 portrait-style Photo: dark purple backdrop + bright orange torso/head subject.
+    // Build a synthetic 240x240 portrait-style Photo with a DARK charcoal hoodie on a flat purple
+    // `#6F5A7B` backdrop (matching CapCut 10.1's pixel-art hoodie regression where u2netp failed).
     let (pw, ph) = (240usize, 240usize);
     let mut src_rgba = vec![0u8; pw * ph * 4];
     for y in 0..ph {
         for x in 0..pw {
             let p = (y * pw + x) * 4;
             let dx = x as f32 - 120.0;
-            let dy_head = y as f32 - 72.0;
-            let in_head = dx * dx + dy_head * dy_head <= 38.0 * 38.0;
-            let in_body = y >= 110 && (dx.abs() <= 72.0);
-            if in_head {
-                src_rgba[p] = 232;
-                src_rgba[p + 1] = 186;
-                src_rgba[p + 2] = 152;
-            } else if in_body {
-                src_rgba[p] = 240;
-                src_rgba[p + 1] = 104;
-                src_rgba[p + 2] = 36;
+            let dy_head = y as f32 - 74.0;
+            let in_hair = dx * dx + (y as f32 - 54.0).powi(2) <= 44.0 * 44.0 && y <= 76;
+            let in_head = dx * dx + dy_head * dy_head <= 36.0 * 36.0;
+            let in_neck = y >= 106 && y < 134 && dx.abs() <= 16.0;
+            let in_hoodie = y >= 134 && (dx.abs() <= 84.0);
+            if in_hair {
+                src_rgba[p] = 16;
+                src_rgba[p + 1] = 16;
+                src_rgba[p + 2] = 20;
+            } else if in_head || in_neck {
+                src_rgba[p] = 236;
+                src_rgba[p + 1] = 198;
+                src_rgba[p + 2] = 172;
+            } else if in_hoodie {
+                src_rgba[p] = 36;
+                src_rgba[p + 1] = 36;
+                src_rgba[p + 2] = 42;
             } else {
-                src_rgba[p] = 26;
-                src_rgba[p + 1] = 20;
-                src_rgba[p + 2] = 44;
+                src_rgba[p] = 111;
+                src_rgba[p + 1] = 90;
+                src_rgba[p + 2] = 123;
             }
             src_rgba[p + 3] = 255;
         }
@@ -37869,7 +37876,8 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
     let _ = std::fs::remove_file(&mask_gray);
     let _ = std::fs::remove_file(&mask_meta);
 
-    // 1. Photo cache path uses versioned `rmbg_p2_<sig>.png`, distinct from legacy RVM PNGs.
+    // 1. Photo cache path uses versioned `rmbg_p3_<sig>.png` (`BiRefNet_lite` 1024×1024),
+    //    invalidating stale `rmbg_p2_` `u2netp` cutouts automatically.
     let mut st = ::timeline::EditorWorkspaceState::new_project(
         "PhotoRmbgRea101Test",
         tmp_dir.to_string_lossy(),
@@ -37898,13 +37906,13 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
         png_plain
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(|n| n.starts_with("rmbg_p2_") && n.ends_with(".png")),
-        "Photo Remove background cache path must use rmbg_p2_*.png, got {png_plain:?}"
+            .is_some_and(|n| n.starts_with("rmbg_p3_") && n.ends_with(".png")),
+        "Photo Remove background cache path must use rmbg_p3_*.png, got {png_plain:?}"
     );
     let _ = std::fs::remove_file(&png_plain);
 
     // 2. Run Photo matting engine directly: verifies pure-Rust PNG output, direct `photo_rgba`
-    //    handoff, and reusable `320x320` `.gray` mask persistence for instant Stroke re-composite.
+    //    handoff, full dark-hoodie preservation, and reusable `1024×1024` `.gray` mask cache.
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let spec = super::auto_removal_engine::AutoRemovalJobSpec {
         source_path: photo_path.clone(),
@@ -37933,17 +37941,17 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
     assert_eq!((rw, rh), (pw as u32, ph as u32));
     assert_eq!(rgba.len(), pw * ph * 4);
     assert_eq!(rgba[3], 0, "Top-left background corner must be transparent alpha=0");
-    let head_a = rgba[(72 * pw + 120) * 4 + 3];
-    let body_a = rgba[(160 * pw + 120) * 4 + 3];
+    let head_a = rgba[(80 * pw + 120) * 4 + 3];
+    let hoodie_a = rgba[(190 * pw + 120) * 4 + 3];
     assert!(head_a >= 180, "Head center must stay opaque foreground, got alpha={head_a}");
-    assert!(body_a >= 180, "Orange torso must stay opaque foreground, got alpha={body_a}");
+    assert!(hoodie_a >= 180, "Dark charcoal hoodie torso must stay opaque foreground, got alpha={hoodie_a}");
 
-    if super::onnx_rvm::is_u2netp_runtime_installed() {
+    if super::onnx_rvm::is_birefnet_lite_runtime_installed() {
         let (mw, mh, cached_mask) =
             super::auto_removal_engine::load_valid_photo_auto_removal_mask(&photo_path)
-                .expect("u2netp run must persist reusable 320x320 .gray photo mask");
-        assert_eq!((mw, mh), (320, 320));
-        assert_eq!(cached_mask.len(), 320 * 320);
+                .expect("BiRefNet_lite run must persist reusable 1024x1024 .gray photo mask");
+        assert_eq!((mw, mh), (1024, 1024));
+        assert_eq!(cached_mask.len(), 1024 * 1024);
 
         // Re-composite with an active Stroke preset using the cached mask!
         let stroke_on = ::timeline::AutoRemovalStrokeStyle {
@@ -37985,7 +37993,7 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
     assert!(ui_st.auto_removal_photo_textures.contains_key(&(cid, sig_plain)));
     assert!(ui_st.auto_removal_photo_images.contains_key(&(cid, sig_plain)));
 
-    // 4. Export snapshot resolves the exact cached `rmbg_p2_*.png` for Photo clips AND
+    // 4. Export snapshot resolves the exact cached `rmbg_p3_*.png` for Photo clips AND
     //    synchronously materializes it if absent on disk.
     let snap_cached = crate::export_dialog::build_timeline_export_snapshot(&st);
     assert_eq!(snap_cached.clips.len(), 1);

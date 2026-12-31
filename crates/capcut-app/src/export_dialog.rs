@@ -2101,8 +2101,8 @@ pub fn build_timeline_export_snapshot_for_clips(
                 ) {
                     resolved_path = rmbg_cached;
                 } else if is_photo && Path::new(&asset.path).is_file() {
-                    // Synchronously materialize fast CapCut 10.1 Photo saliency cutout (~0.15s)
-                    // if Export starts before the background worker finished writing the PNG.
+                    // Synchronously materialize CapCut 10.1 Photo BiRefNet cutout if Export
+                    // starts before the background worker finished writing the PNG.
                     let cancel = std::sync::atomic::AtomicBool::new(false);
                     let spec = crate::editor::auto_removal_engine::AutoRemovalJobSpec {
                         source_path: PathBuf::from(&asset.path),

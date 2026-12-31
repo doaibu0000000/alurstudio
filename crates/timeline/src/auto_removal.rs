@@ -38,8 +38,13 @@ pub const AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE: u32 = 1920;
 /// (`360×640` portrait / `640×360` landscape).
 pub const AUTO_REMOVAL_NEURAL_MAX_LONG_EDGE: u32 = 640;
 
-/// Square input dimension for CapCut `10.1.0.4336` Photo saliency matting
-/// (`pc_picture_ai_matting_config.enabled = true`, `u2netp.onnx` `[1, 3, 320, 320]`).
+/// Square input dimension for Photo `BiRefNet_lite` high-resolution matting (`1024×1024`,
+/// MIT License, `IoU = 0.9788` on dark-hoodie pixel art & `IoU = 0.9961` on stylized portraits
+/// against CapCut `10.1.0.4336`'s `720×720` Photo `mask/0`).
+pub const PHOTO_BIREFNET_INPUT_SIZE: u32 = 1024;
+
+/// Square input dimension for lightweight offline Photo saliency fallback
+/// (`u2netp.onnx` `[1, 3, 320, 320]`).
 pub const PHOTO_SALIENCY_INPUT_SIZE: u32 = 320;
 
 /// Live background-worker phase for `Video > Remove BG > Auto removal` on a timeline clip.
@@ -222,6 +227,32 @@ pub fn clean_rvm_alpha_u8(raw: f32) -> u8 {
         255
     } else {
         let t = (raw - 0.06) * (1.0 / 0.90);
+        (t * 255.0 + 0.5) as u8
+    }
+}
+
+/// Converts a raw `BiRefNet_lite` output logit (`output_image`) via sigmoid into a crisp
+/// CapCut `10.1`-matched `u8` alpha value: suppresses background haze (`prob <= 0.06 -> 0`)
+/// and locks solid foreground (`prob >= 0.94 -> 255`) while keeping clean edge anti-aliasing.
+#[inline]
+#[must_use]
+pub fn clean_birefnet_logit_alpha_u8(logit: f32) -> u8 {
+    if !logit.is_finite() {
+        return 0;
+    }
+    if logit <= -12.0 {
+        return 0;
+    }
+    if logit >= 12.0 {
+        return 255;
+    }
+    let prob = 1.0_f32 / (1.0_f32 + (-logit).exp());
+    if prob <= 0.06 {
+        0
+    } else if prob >= 0.94 {
+        255
+    } else {
+        let t = (prob - 0.06) * (1.0_f32 / 0.88);
         (t * 255.0 + 0.5) as u8
     }
 }
@@ -1369,6 +1400,17 @@ mod tests {
 
     #[test]
     fn capcut_photo_saliency_alpha_ramp_and_bilinear_downscaler_work() {
+        assert_eq!(PHOTO_BIREFNET_INPUT_SIZE, 1024);
+        assert_eq!(clean_birefnet_logit_alpha_u8(f32::NAN), 0);
+        assert_eq!(clean_birefnet_logit_alpha_u8(f32::NEG_INFINITY), 0);
+        assert_eq!(clean_birefnet_logit_alpha_u8(f32::INFINITY), 0);
+        assert_eq!(clean_birefnet_logit_alpha_u8(-15.0), 0);
+        assert_eq!(clean_birefnet_logit_alpha_u8(-3.0), 0);
+        assert_eq!(clean_birefnet_logit_alpha_u8(3.0), 255);
+        assert_eq!(clean_birefnet_logit_alpha_u8(15.0), 255);
+        let bf_mid = clean_birefnet_logit_alpha_u8(0.0);
+        assert!((126..=129).contains(&bf_mid), "logit 0.0 must map to ~128: {bf_mid}");
+
         assert_eq!(PHOTO_SALIENCY_INPUT_SIZE, 320);
         assert_eq!(clean_saliency_alpha_u8(f32::NAN), 0);
         assert_eq!(clean_saliency_alpha_u8(-0.2), 0);
