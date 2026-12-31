@@ -1957,34 +1957,35 @@ pub(super) fn paint_vertical_gradient_rounded_rect(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
-/// + `FusionUI.dll` exact metrics and colors for the empty Media panel (`Import` dropzone,
-/// `"No media? Create with this tool"` divider with `2px` `CutLine`, and the `Record` card).
-pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 80.0;
-pub(super) const EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN: f32 = 15.0;
+/// Exact metrics and colors for the empty Media panel (`Import` dropzone, symmetrical `"Or"`
+/// hairline divider, and compact `44px` horizontal `Record screen` secondary CTA button).
+pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 44.0;
+pub(super) const EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN: f32 = 10.0;
 pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT: f32 = 14.0;
-pub(super) const EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN: f32 = 12.0;
-pub(super) const EMPTY_MEDIA_CUTLINE_HEIGHT: f32 = 2.0;
+pub(super) const EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN: f32 = 10.0;
+pub(super) const EMPTY_MEDIA_CUTLINE_HEIGHT: f32 = 1.0;
 pub(super) const EMPTY_MEDIA_IMPORT_ROW_VOFFSET: f32 = -12.0;
 pub(super) const EMPTY_MEDIA_IMPORT_PLUS_GAP: f32 = 9.0;
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_PX: f32 = 14.0;
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_PX: f32 = 11.0;
-pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_PX: f32 = 12.0;
+pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_PX: f32 = 11.5;
+pub(super) const EMPTY_MEDIA_RECORD_ICON_GAP: f32 = 8.0;
+pub(super) const EMPTY_MEDIA_RECORD_LABEL_PX: f32 = 12.5;
 /// `FusionUI.dll`: `LVColor.Text_Primary` `#E0E0E0`.
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
 /// `FusionUI.dll`: `LVColor.Text_Tertiary` `#949494`.
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
 /// `FusionUI.dll`: `LVColor.Text_Placeholder` `#7A7A7A`.
 pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_FG: Color32 = Color32::from_rgb(0x7A, 0x7A, 0x7A);
-/// `FusionUI.dll`: `LVColor.Line_Level2` `#14FFFFFF` composited over `#262626` (`#373737`).
-pub(super) const EMPTY_MEDIA_CUTLINE_COLOR: Color32 = Color32::from_rgb(0x37, 0x37, 0x37);
+/// Subtle 1px divider hairline (`#333333` over `#1E1E20` / `#262626`).
+pub(super) const EMPTY_MEDIA_CUTLINE_COLOR: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 /// `FusionUI.dll`: `LVColor.Fill_Button_Level3` `#4F4F4F` (`SubtitlesImportItem.qml:87` hover).
 pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
-/// `GenAiButton.qml:67` hover fill (`#333337`) and `LVColor.Text_Secondary` (`#CCCCCC`).
+/// Secondary horizontal `Record screen` CTA surface states & label foreground.
 pub(super) const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
-pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
-/// `LocalMediaImport2.qml:3443` `Record` `buttonTextTopMargin: 3`.
-pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
+pub(super) const GENAI_CARD_PRESS_BG: Color32 = Color32::from_rgb(0x1F, 0x1F, 0x22);
+pub(super) const GENAI_CARD_HOVER_BORDER: Color32 = Color32::from_rgb(0x4E, 0x4E, 0x54);
+pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD8);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
@@ -1994,12 +1995,12 @@ pub(super) struct EmptyMediaImportLayout {
 }
 
 /// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
-/// full-width `80px` bottom `Record` card flush with `import_rect` (`Generate` and `AI avatars`
-/// removed per user preference), `41px` divider band (`12 + 14 + 15`), and remaining top height
-/// (`138px` at `1268×650`) for `barImportViewBtn2`.
+/// compact full-width `44px` horizontal `Record screen` CTA flush with `import_rect`, symmetrical
+/// `34px` `"Or"` divider band (`10 + 14 + 10`), and generous top height (`181px` at `1268×650`)
+/// for the primary `Import` dropzone.
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
     let card_h = EMPTY_MEDIA_CARD_HEIGHT
-        .min((inner.height() * 0.35).max(58.0))
+        .min((inner.height() * 0.24).max(36.0))
         .round();
     let cards_top = (inner.max.y - card_h).round();
     let divider_text_bottom = cards_top - EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN;
@@ -5224,10 +5225,9 @@ pub(super) fn show_media_panel(
             );
         }
 
-        // Divider row (`LocalMediaImport2.qml:3261-3335`): `NoMaterialText` (`12px` Regular `#7A7A7A`,
-        // `bottomMargin: 15`) + `2px` `CutLine` (`#373737` = `Line_Level2` over `#262626`, `8px` gaps).
+        // Symmetrical `"Or"` hairline divider (`1px` `#333333` with `10px` side gaps).
         let div_cy = empty_layout.divider_cy;
-        let div_label = "No media? Create with this tool";
+        let div_label = "Or";
         let div_tw = cleartype_text.measure_width(
             ui,
             div_label,
@@ -5245,7 +5245,7 @@ pub(super) fn show_media_panel(
             EMPTY_MEDIA_DIVIDER_TEXT_FG,
             panel_bg,
         );
-        let line_gap = 8.0;
+        let line_gap = 10.0;
         let left_line_end = (inner.center().x - div_tw * 0.5 - line_gap).round();
         let right_line_start = (inner.center().x + div_tw * 0.5 + line_gap).round();
         let line_top = (div_cy - EMPTY_MEDIA_CUTLINE_HEIGHT * 0.5).round();
@@ -5270,41 +5270,60 @@ pub(super) fn show_media_panel(
             );
         }
 
-        // Single full-width `Record` card flush with `import_rect` (`Generate` and `AI avatars` removed).
+        // Compact full-width `44px` horizontal `Record screen` CTA flush with `import_rect`,
+        // optically mirroring the horizontal `[+] Import` lockup above it.
         let crect = empty_layout.record_card_rect;
-        let card_h = crect.height();
         let cresp = ui.interact(crect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
-        let cbg = if cresp.hovered() {
+        let pressed = cresp.is_pointer_button_down_on();
+        let hovered = cresp.hovered();
+        if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            GENAI_CARD_HOVER_BG
+        }
+        let (cbg, cborder, label_fg, icon_tint) = if pressed {
+            (GENAI_CARD_PRESS_BG, GENAI_CARD_HOVER_BORDER, Color32::WHITE, Color32::WHITE)
+        } else if hovered {
+            (GENAI_CARD_HOVER_BG, GENAI_CARD_HOVER_BORDER, Color32::WHITE, Color32::WHITE)
         } else {
-            rgb(EditorPalette::PANEL_HEADER_BG)
+            (
+                rgb(EditorPalette::PANEL_HEADER_BG),
+                rgb(EditorPalette::CARD_BORDER),
+                GENAI_CARD_LABEL_FG,
+                Color32::from_rgb(0xE0, 0xE0, 0xE4),
+            )
         };
         ui.painter().rect(
             crect,
             CornerRadius::same(8),
             cbg,
-            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
+            Stroke::new(1.0, cborder),
             StrokeKind::Inside,
         );
-        let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();
+        let rec_label = "Record screen";
+        let rec_tw = cleartype_text.measure_width(
+            ui,
+            rec_label,
+            EMPTY_MEDIA_RECORD_LABEL_PX,
+            CtWeight::Medium,
+            label_fg,
+            cbg,
+        );
+        let icon_sz = 18.0;
+        let lockup_w = icon_sz + EMPTY_MEDIA_RECORD_ICON_GAP + rec_tw;
+        let start_x = (crect.center().x - lockup_w * 0.5).round();
+        let cy = crect.center().y.round();
         ui.painter().image(
             editor_icons.record.id(),
-            Rect::from_min_size(
-                Pos2::new((crect.center().x - 9.0).round(), icon_y),
-                Vec2::splat(18.0),
-            ),
+            Rect::from_min_size(Pos2::new(start_x, (cy - icon_sz * 0.5).round()), Vec2::splat(icon_sz)),
             uv,
-            Color32::WHITE,
+            icon_tint,
         );
-        let label_cy = (icon_y + 18.0 + GENAI_CARD_TEXT_TOP_MARGIN_RECORD + 8.0).round();
-        cleartype_text.paint_center_w(
+        cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(crect.center().x.round(), label_cy),
-            "Record",
-            12.0,
-            CtWeight::Regular,
-            GENAI_CARD_LABEL_FG,
+            Pos2::new((start_x + icon_sz + EMPTY_MEDIA_RECORD_ICON_GAP).round(), cy),
+            rec_label,
+            EMPTY_MEDIA_RECORD_LABEL_PX,
+            CtWeight::Medium,
+            label_fg,
             cbg,
         );
         if cresp.clicked() {

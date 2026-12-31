@@ -2096,31 +2096,32 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
-    // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
-    // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`), with
-    // `Generate`, `AI avatars`, and the top `AI avatar` tab removed per user preference.
+    // Empty Media panel inside `470×325` (`body 283px`, `12px` inset -> `inner 325×259px`):
+    // spacious `181px` Import dropzone, symmetrical `34px` `"Or"` divider (`10 + 14 + 10`),
+    // and compact full-width `44px` horizontal `Record screen` secondary CTA button.
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    // `barImportViewBtn2`: `325×138px`, `41px` divider band (`12 + 14 + 15`), full-width `80px` `Record` card.
     assert_eq!(layout.import_rect.width(), 325.0);
-    assert_eq!(layout.import_rect.height(), 138.0);
-    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.max.y, 41.0);
-    assert_eq!(layout.record_card_rect.height(), 80.0);
-    assert_eq!(layout.divider_cy - layout.import_rect.max.y, 19.0);
-    assert_eq!(layout.record_card_rect.min.y - layout.divider_cy, 22.0);
+    assert_eq!(layout.import_rect.height(), 181.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.max.y, 34.0);
+    assert_eq!(layout.record_card_rect.height(), 44.0);
+    assert_eq!(layout.divider_cy - layout.import_rect.max.y, 17.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.divider_cy, 17.0);
     assert_eq!(layout.record_card_rect.min.x, inner.min.x);
     assert_eq!(layout.record_card_rect.max.x, inner.max.x);
 
-    // Exact QML & `FusionUI.dll` tokens (`CutLine height: 2`, `Record buttonTextTopMargin: 3`).
-    assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 2.0);
-    assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x37, 0x37, 0x37));
+    assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 1.0);
+    assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x33, 0x33, 0x33));
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
     assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
     assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
     assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
-    assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
-    assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
+    assert_eq!(GENAI_CARD_PRESS_BG, Color32::from_rgb(0x1F, 0x1F, 0x22));
+    assert_eq!(GENAI_CARD_HOVER_BORDER, Color32::from_rgb(0x4E, 0x4E, 0x54));
+    assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xD4, 0xD4, 0xD8));
+    assert_eq!(EMPTY_MEDIA_RECORD_ICON_GAP, 8.0);
+    assert_eq!(EMPTY_MEDIA_RECORD_LABEL_PX, 12.5);
 
     // Verify rendered Media panel exposes only the 10 visible top tabs (no `AI avatar` tab at index 10)
     // and only the single `Record` card in the empty Media state (no `Generate` / `AI avatars` cards).
