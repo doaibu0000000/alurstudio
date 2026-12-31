@@ -2013,6 +2013,30 @@ pub fn build_timeline_export_snapshot_for_clips(
     let mut min_start = f64::INFINITY;
     let mut max_end = 0.0_f64;
     let fx_cache_dir = crate::editor::video_basic_workers::video_basic_cache_dir();
+    let export_color_match_ref: Option<(u64, ::timeline::ColorMatchFeature)> = state
+        .color_match_reference_path
+        .as_deref()
+        .filter(|_| {
+            state.timeline_clips.iter().any(|c| {
+                !c.disabled
+                    && c.quick_tools.color_match
+                    && c.quick_tools.color_match_intensity > 0
+            })
+        })
+        .and_then(|ref_path| {
+            let p = Path::new(ref_path);
+            let sig = crate::editor::video_basic_render::file_content_signature(p);
+            media::decode_video_frame_at(p, 0.0, None).map(|frame| {
+                (
+                    sig,
+                    ::timeline::extract_color_match_feature(
+                        &frame.rgba,
+                        frame.width as usize,
+                        frame.height as usize,
+                    ),
+                )
+            })
+        });
     for clip in &state.timeline_clips {
         if let Some(allowed) = filter_clip_ids
             && !allowed.contains(&clip.id)
@@ -2325,6 +2349,98 @@ pub fn build_timeline_export_snapshot_for_clips(
                 ::timeline::build_auto_adjust_ffmpeg_filter(clip.quick_tools.auto_adjust_intensity)
         {
             inline_vf_filters.push(aa_vf);
+        }
+
+        if include_video
+            && clip.quick_tools.color_match
+            && clip.quick_tools.color_match_intensity > 0
+            && resolved_path.is_file()
+            && let Some((ref_sig, ref ref_feat)) = export_color_match_ref
+        {
+            let cm_intensity = clip.quick_tools.color_match_intensity;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&resolved_path.to_string_lossy().as_ref(), &mut hasher);
+            std::hash::Hash::hash(
+                &crate::editor::video_basic_render::file_content_signature(&resolved_path),
+                &mut hasher,
+            );
+            std::hash::Hash::hash(&ref_sig, &mut hasher);
+            std::hash::Hash::hash(&cm_intensity, &mut hasher);
+            if !is_photo {
+                std::hash::Hash::hash(&clip.trim_in_secs.to_bits(), &mut hasher);
+                std::hash::Hash::hash(&d.to_bits(), &mut hasher);
+                std::hash::Hash::hash(&clip.quick_tools.auto_adjust, &mut hasher);
+                std::hash::Hash::hash(&clip.quick_tools.auto_adjust_intensity, &mut hasher);
+            }
+            std::hash::Hash::hash(&0x4C45_4E53_4949_434D_u64, &mut hasher);
+            let cm_sig = std::hash::Hasher::finish(&hasher);
+
+            if is_photo {
+                let cm_png = fx_cache_dir.join(format!("cm_{cm_sig:016x}.png"));
+                let cache_ready = cm_png.is_file()
+                    && std::fs::metadata(&cm_png).is_ok_and(|m| m.len() > 256);
+                if cache_ready {
+                    resolved_path = cm_png;
+                } else if let Some(frame) = media::decode_video_frame_at(&resolved_path, 0.0, None) {
+                    let (fw, fh) = (frame.width as usize, frame.height as usize);
+                    let src_feat = ::timeline::extract_color_match_feature(&frame.rgba, fw, fh);
+                    let lut = ::timeline::build_color_match_lut(&src_feat, ref_feat);
+                    let mut out_rgba = vec![0u8; frame.rgba.len()];
+                    ::timeline::apply_color_match_rgba_frame(
+                        &frame.rgba,
+                        fw,
+                        fh,
+                        &lut,
+                        cm_intensity,
+                        &mut out_rgba,
+                    );
+                    let _ = std::fs::create_dir_all(&fx_cache_dir);
+                    if crate::editor::write_rgba_png(&cm_png, frame.width, frame.height, &out_rgba) {
+                        resolved_path = cm_png;
+                    }
+                }
+            } else {
+                let cm_cube = fx_cache_dir.join(format!("cm_{cm_sig:016x}.cube"));
+                let cube_ready = cm_cube.is_file()
+                    && std::fs::metadata(&cm_cube).is_ok_and(|m| m.len() > 1024);
+                let have_cube = if cube_ready {
+                    true
+                } else {
+                    let sample_t = (clip.trim_in_secs + d * 0.5)
+                        .clamp(0.0, asset.duration_secs.max(0.05));
+                    media::decode_video_frame_at(&resolved_path, sample_t, None)
+                        .or_else(|| media::decode_video_frame_at(&resolved_path, 0.0, None))
+                        .is_some_and(|frame| {
+                            let (fw, fh) = (frame.width as usize, frame.height as usize);
+                            let sample_rgba = if clip.quick_tools.auto_adjust
+                                && clip.quick_tools.auto_adjust_intensity > 0
+                            {
+                                let mut aa_buf = vec![0u8; frame.rgba.len()];
+                                ::timeline::apply_auto_adjust_rgba_frame(
+                                    &frame.rgba,
+                                    fw,
+                                    fh,
+                                    clip.quick_tools.auto_adjust_intensity,
+                                    &mut aa_buf,
+                                );
+                                aa_buf
+                            } else {
+                                frame.rgba
+                            };
+                            let src_feat =
+                                ::timeline::extract_color_match_feature(&sample_rgba, fw, fh);
+                            let lut = ::timeline::build_color_match_lut(&src_feat, ref_feat);
+                            ::timeline::write_color_match_cube_lut(&cm_cube, &lut, cm_intensity)
+                                .is_ok()
+                        })
+                };
+                if have_cube
+                    && let Some(cm_vf) =
+                        ::timeline::build_color_match_ffmpeg_filter(&cm_cube, cm_intensity)
+                {
+                    inline_vf_filters.push(cm_vf);
+                }
+            }
         }
 
         let eff_blend = clip.effective_blend_at(clip.start_secs);

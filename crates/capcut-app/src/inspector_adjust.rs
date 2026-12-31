@@ -225,6 +225,17 @@ pub fn render_adjust_inspector_tab(
                     d.insert_temp(egui::Id::NULL.with("ed_adj_auto_int"), f32::from(aa_int));
                 });
             }
+            let clip_color_match = state.color_match_inspector_summary().map(|(s, int, _)| {
+                (s == timeline::UniformScaleCheckState::Checked, int)
+            });
+            if let Some((cm_on, cm_int)) = clip_color_match {
+                let has_ref = state.color_match_reference_path.is_some();
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::NULL.with(("ed_adj_top_chk", 1usize)), cm_on);
+                    d.insert_temp(egui::Id::NULL.with("ed_adj_match_int"), f32::from(cm_int));
+                    d.insert_temp(match_ref_id, has_ref);
+                });
+            }
             for (idx, &label) in ADJUST_TOP_ROWS.iter().enumerate() {
                 let row_cy = (y + 22.0).round();
                 let cid = egui::Id::NULL.with(("ed_adj_top_chk", idx));
@@ -238,8 +249,21 @@ pub fn render_adjust_inspector_tab(
                     if checked {
                         ui.ctx().data_mut(|d| d.insert_temp(auto_exp_id, true));
                     }
-                } else if idx == 1 && !was_checked && checked {
-                    ui.ctx().data_mut(|d| d.insert_temp(match_exp_id, true));
+                } else if idx == 1 && checked != was_checked {
+                    if checked {
+                        ui.ctx().data_mut(|d| d.insert_temp(match_exp_id, true));
+                        if state.color_match_reference_path.is_some() {
+                            let _ = state.set_color_match_enabled(true);
+                        } else {
+                            crate::project_inspector::open_select_source_frame_modal(
+                                ui.ctx(),
+                                state,
+                                true,
+                            );
+                        }
+                    } else {
+                        let _ = state.set_color_match_enabled(false);
+                    }
                 } else if idx == 2 && !was_checked && checked {
                     ui.ctx().data_mut(|d| d.insert_temp(corr_exp_id, true));
                 }
@@ -300,8 +324,11 @@ pub fn render_adjust_inspector_tab(
                                     );
                                 }
                                 1 => {
-                                    d.insert_temp(egui::Id::NULL.with("ed_adj_match_int"), 80.0_f32);
-                                    d.insert_temp(match_ref_id, false);
+                                    d.insert_temp(
+                                        egui::Id::NULL.with("ed_adj_match_int"),
+                                        f32::from(timeline::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY),
+                                    );
+                                    d.insert_temp(match_ref_id, state.color_match_reference_path.is_some());
                                 }
                                 _ => {
                                     d.insert_temp(egui::Id::NULL.with("ed_adj_corr_int"), 80.0_f32);
@@ -314,6 +341,15 @@ pub fn render_adjust_inspector_tab(
                                 q.auto_adjust = false;
                                 q.auto_adjust_intensity = timeline::AUTO_ADJUST_DEFAULT_INTENSITY;
                             });
+                        } else if idx == 1 {
+                            let _ = state.mutate_selected_clip_quick_tools(true, |q| {
+                                q.color_match = false;
+                                q.color_match_intensity =
+                                    timeline::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY;
+                            });
+                            if state.global_color_match_summary().enabled_clip_count == 0 {
+                                state.global_edits[1] = false;
+                            }
                         }
                         checked = false;
                     }
@@ -370,7 +406,7 @@ pub fn render_adjust_inspector_tab(
                     );
                     y += 22.0;
 
-                    let mut has_ref = ui.ctx().data(|d| d.get_temp::<bool>(match_ref_id)).unwrap_or(false);
+                    let has_ref = state.color_match_reference_path.is_some();
                     let plus_r = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::splat(54.0));
                     let plus_hit = plus_r.intersect(scroll_rect);
                     let plus_hov = if plus_hit.is_positive() {
@@ -379,8 +415,11 @@ pub fn render_adjust_inspector_tab(
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if p_resp.clicked() {
-                            has_ref = !has_ref;
-                            ui.ctx().data_mut(|d| d.insert_temp(match_ref_id, has_ref));
+                            crate::project_inspector::open_select_source_frame_modal(
+                                ui.ctx(),
+                                state,
+                                true,
+                            );
                         }
                         p_resp.hovered()
                     } else {
@@ -392,27 +431,45 @@ pub fn render_adjust_inspector_tab(
                         Color32::from_rgb(0x3E, 0x3E, 0x43)
                     };
                     ui.painter().rect_filled(plus_r, CornerRadius::same(8), plus_bg);
-                    if has_ref {
+                    let ref_thumb = state
+                        .color_match_reference_path
+                        .as_deref()
+                        .and_then(|p| crate::project_inspector::resolve_color_match_ref_thumbnail(ui.ctx(), p));
+                    if let Some(ref thumb) = ref_thumb {
+                        ui.painter().image(thumb.id(), plus_r.shrink(1.0), uv, Color32::WHITE);
                         ui.painter().rect_stroke(
                             plus_r,
                             CornerRadius::same(8),
                             Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                             egui::StrokeKind::Inside,
                         );
+                    } else {
+                        if has_ref {
+                            ui.painter().rect_stroke(
+                                plus_r,
+                                CornerRadius::same(8),
+                                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let pc = plus_r.center();
+                        let p_st = Stroke::new(2.2, Color32::from_rgb(0xB8, 0xB8, 0xC0));
+                        ui.painter().line_segment([Pos2::new(pc.x - 8.5, pc.y), Pos2::new(pc.x + 8.5, pc.y)], p_st);
+                        ui.painter().line_segment([Pos2::new(pc.x, pc.y - 8.5), Pos2::new(pc.x, pc.y + 8.5)], p_st);
                     }
-                    let pc = plus_r.center();
-                    let p_st = Stroke::new(2.2, Color32::from_rgb(0xB8, 0xB8, 0xC0));
-                    ui.painter().line_segment([Pos2::new(pc.x - 8.5, pc.y), Pos2::new(pc.x + 8.5, pc.y)], p_st);
-                    ui.painter().line_segment([Pos2::new(pc.x, pc.y - 8.5), Pos2::new(pc.x, pc.y + 8.5)], p_st);
                     y += 66.0;
 
+                    let prev_cm_int = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_adj_match_int")))
+                        .unwrap_or(f32::from(timeline::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY));
                     paint_adjust_slider(
                         ui,
                         "ed_adj_match_int",
                         "Intensity",
                         0.0,
                         100.0,
-                        80.0,
+                        f32::from(timeline::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY),
                         None,
                         checked && has_ref,
                         left_x,
@@ -422,6 +479,16 @@ pub fn render_adjust_inspector_tab(
                         panel_bg,
                         cleartype_text,
                     );
+                    let next_cm_int = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_adj_match_int")))
+                        .unwrap_or(prev_cm_int)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
+                    if (f32::from(next_cm_int) - prev_cm_int).abs() > 0.5 {
+                        let record_undo = !ui.input(|i| i.pointer.primary_down());
+                        let _ = state.set_color_match_intensity(next_cm_int, record_undo);
+                    }
                     y += 4.0;
                 } else if idx == 2 && is_exp {
                     paint_adjust_slider(

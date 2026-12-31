@@ -38866,3 +38866,367 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
     assert!(st.undo_timeline());
     assert!(st.global_auto_adjust_summary().is_checked);
 }
+
+#[test]
+fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_guide_e2e_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("GlobalColorMatchE2E", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+
+    let (mid, _) = st.upsert_imported_media(
+        "C:/Media/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1280,
+        720,
+        30.0,
+        "17:10:00".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(mid, 0.0, 5.0, "17:10:00".to_owned())
+        .expect("add clip 1");
+    st.clear_timeline_selection();
+    st.project_inspector_tab = ProjectInspectorTab::Project;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(420.0, 48.0), Vec2::new(360.0, 540.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            let _ = crate::project_inspector::show_select_source_frame_dialog(
+                ui,
+                screen,
+                st,
+                ui_st,
+                ct,
+            );
+            crate::project_inspector::show_global_color_match_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let read_rect = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            let _ = crate::project_inspector::show_select_source_frame_dialog(
+                ui,
+                screen,
+                st,
+                ui_st,
+                ct,
+            );
+            crate::project_inspector::show_global_color_match_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.04,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Hovering Make colors consistent icon+label >= 300ms opens FunctionAssistantGuideWindow.
+    let guide_zone = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        egui::Id::NULL.with("ed_proj_ge_cm_guide_zone"),
+    )
+    .expect("Make colors consistent guide hover zone must register");
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.10,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.memory(|m| {
+            m.area_rect(egui::Id::NULL.with("ed_proj_color_match_guide_window"))
+                .is_none()
+        }),
+        "Guide window must NOT appear before 300ms hover delay"
+    );
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.45,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.memory(|m| {
+            m.area_rect(egui::Id::NULL.with("ed_proj_color_match_guide_window"))
+                .is_some()
+        }),
+        "Color match guide window must appear after >= 300ms hover"
+    );
+
+    // 2. Clicking unchecked checkbox opens `Select source frame` modal.
+    let chk_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.6,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 1usize)),
+    )
+    .expect("Make colors consistent checkbox must register");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.65, chk_rect.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.75, vec![]);
+
+    // Clicking OK saves `color_match_<ts>.png`, enables Color Match at default 50, and expands card.
+    let ok_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.8,
+        egui::Id::NULL.with("ed_src_frame_ok"),
+    )
+    .expect("Select source frame OK button must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.85, ok_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    let ref_path = st
+        .color_match_reference_path
+        .clone()
+        .expect("Reference PNG path must be saved");
+    assert!(
+        std::path::Path::new(&ref_path).is_file(),
+        "Reference PNG must exist on disk: {ref_path}"
+    );
+    assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.color_match);
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.color_match_intensity,
+        ::timeline::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY
+    );
+
+    // Verify 22x22 reference thumbnail (`leftMargin: 44`) and slider (`leftMargin: 44 + 22 + 8 = 74`).
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.95, vec![]);
+    let thumb_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.0,
+        egui::Id::NULL.with("ed_proj_ge_cm_ref_thumb"),
+    )
+    .expect("22x22 color match reference thumbnail must render");
+    assert!(
+        (thumb_rect.min.x - (panel_rect.min.x + 12.0 + 44.0)).abs() <= 2.0
+            && (thumb_rect.width() - 22.0).abs() <= 1.0
+            && (thumb_rect.height() - 22.0).abs() <= 1.0,
+        "targetImage must be 22x22 at CapCut leftMargin: 44, got {:?}",
+        thumb_rect
+    );
+    let slider_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.05,
+        egui::Id::NULL.with(("ed_proj_ge_cm", "sl")),
+    )
+    .expect("Expanded color match intensity slider must render");
+    assert!(
+        (slider_rect.min.x - (thumb_rect.max.x + 8.0 - 2.0)).abs() <= 2.5,
+        "Slider must align 8px to the right of targetImage: thumb={:?} slider={:?}",
+        thumb_rect,
+        slider_rect
+    );
+
+    // 3. Stepping spinbox updates intensity (`50 -> 51`), and double-clicking slider resets to `50`.
+    let spin_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.1,
+        egui::Id::NULL.with(("ed_proj_ge_cm", "spin")),
+    )
+    .expect("Color match spinbox stepper must render");
+    click_at(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.15,
+        Pos2::new(spin_rect.center().x, spin_rect.min.y + 4.0),
+    );
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.color_match_intensity,
+        51
+    );
+    let mid_sl = slider_rect.center();
+    click_at(&mut st, &mut ui_st, &mut ct, 2.3, mid_sl);
+    click_at(&mut st, &mut ui_st, &mut ct, 2.4, mid_sl);
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.color_match_intensity,
+        50
+    );
+
+    // 4. Clicking 22x22 reference thumbnail reopens `Select source frame` (`Change reference frame`);
+    //    clicking Cancel keeps the current reference and color match active.
+    click_at(&mut st, &mut ui_st, &mut ct, 2.55, thumb_rect.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.65, vec![]);
+    let src_cancel = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.7,
+        egui::Id::NULL.with("ed_src_frame_cancel"),
+    )
+    .expect("Select source frame Cancel button must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.75, src_cancel.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(st.global_color_match_summary().is_checked);
+
+    // 5. Adding a 2nd visual clip triggers `"Project has been modified. Apply"` banner;
+    //    clicking `"Apply"` enables clip 2 and clears modified state.
+    let c2 = st
+        .add_media_to_timeline(mid, 5.0, 5.0, "17:10:05".to_owned())
+        .expect("add clip 2");
+    assert!(st.global_color_match_summary().show_modified());
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.9, vec![]);
+    let apply_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.95,
+        egui::Id::NULL.with("ed_proj_ge_cm_apply_link"),
+    )
+    .expect("Color match modified Apply link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.0, apply_link.center());
+    assert!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.color_match);
+    assert!(!st.global_color_match_summary().show_modified());
+
+    // 6. Clicking checked checkbox opens `"Remove color adjustments?"` modal;
+    //    Cancel keeps state, Remove disables both clips & collapses card, Undo restores!
+    let chk_rect2 = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.2,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 1usize)),
+    )
+    .expect("Color match checkbox must remain visible");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.25, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 3.35, vec![]);
+
+    let cancel_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.4,
+        egui::Id::NULL.with("ed_proj_cm_remove_cancel_btn"),
+    )
+    .expect("Cancel button in Remove color adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.45, cancel_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(st.global_color_match_summary().is_checked);
+
+    run_frame(&mut st, &mut ui_st, &mut ct, 3.6, vec![]);
+    click_at(&mut st, &mut ui_st, &mut ct, 3.65, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 3.75, vec![]);
+    let remove_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.8,
+        egui::Id::NULL.with("ed_proj_cm_remove_confirm_btn"),
+    )
+    .expect("Remove button in Remove color adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.85, remove_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(!st.global_color_match_summary().is_checked);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.color_match);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.color_match);
+    assert!(st.undo_timeline());
+    assert!(st.global_color_match_summary().is_checked);
+
+    let _ = std::fs::remove_file(&ref_path);
+}

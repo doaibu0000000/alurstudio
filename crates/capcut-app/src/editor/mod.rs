@@ -109,7 +109,7 @@ mod titlebar;
 mod transcript_panel_ui;
 mod transcript_worker;
 mod transitions_panel_ui;
-mod video_basic_render;
+pub(crate) mod video_basic_render;
 pub(crate) mod video_basic_workers;
 #[cfg(test)]
 mod tests;
@@ -1382,6 +1382,12 @@ pub struct EditorUiState {
     pub canvas_brand_textures: HashMap<String, egui::TextureHandle>,
     pub blend_composite_cache: Option<(u64, (u64, u64), egui::TextureHandle)>,
     pub auto_adjust_textures: HashMap<u64, (u64, u8, egui::TextureHandle)>,
+    /// Cached `LensIIColorMatch` reference feature keyed by `(ref_path, file_sig)`.
+    pub color_match_ref_feature: Option<(String, u64, Option<::timeline::ColorMatchFeature>)>,
+    /// Per-clip cached dual-strength `33x33x33` `ColorMatchLut` keyed by `(media_id, ref_sig, auto_adj_key)`.
+    pub color_match_luts: HashMap<u64, (u64, u64, u16, ::timeline::ColorMatchLut)>,
+    /// Per-clip cached RGBA texture after `Auto adjust` + `Color match` keyed by combined signature.
+    pub color_match_textures: HashMap<u64, (u64, egui::TextureHandle)>,
     pub auto_removal_alpha_textures: HashMap<u64, (u64, egui::TextureHandle)>,
     pub auto_removal_mask_cache:
         HashMap<String, Option<(auto_removal_engine::AutoRemovalMaskMeta, std::path::PathBuf)>>,
@@ -3115,6 +3121,13 @@ pub fn show_editor_workspace(
         ui_state.show_toast(msg, ui.input(|i| i.time));
     }
     project_inspector::show_global_auto_adjust_remove_modal(
+        ui,
+        full,
+        state,
+        editor_icons,
+        cleartype_text,
+    );
+    project_inspector::show_global_color_match_remove_modal(
         ui,
         full,
         state,

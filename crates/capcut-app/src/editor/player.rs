@@ -6839,8 +6839,19 @@ fn paint_timeline_composited_layers(
                 };
 
             if let Some(ref tex) = preview_tex {
-                let needs_auto_adjust =
-                    clip.quick_tools.auto_adjust && clip.quick_tools.auto_adjust_intensity > 0;
+                let auto_adj_int = (clip.quick_tools.auto_adjust
+                    && clip.quick_tools.auto_adjust_intensity > 0)
+                    .then_some(clip.quick_tools.auto_adjust_intensity);
+                let color_match_ref = if clip.quick_tools.color_match
+                    && clip.quick_tools.color_match_intensity > 0
+                    && let Some(ref ref_path) = state.color_match_reference_path
+                {
+                    resolve_color_match_ref_feature(ui_state, ref_path)
+                        .map(|(rsig, feat)| (rsig, feat, clip.quick_tools.color_match_intensity))
+                } else {
+                    None
+                };
+                let needs_color_grade = auto_adj_int.is_some() || color_match_ref.is_some();
                 let has_visible_canvas = clip.meta.basic_fx.canvas_enabled
                     && clip.meta.basic_fx.canvas_mode_idx > 0;
                 let needs_custom_rmbg_alpha = custom_rmbg_sig.is_some()
@@ -6852,15 +6863,25 @@ fn paint_timeline_composited_layers(
                 let (paint_tex_id, paint_tint) = if eff_mode != capcut_core::editor::VideoBlendMode::Default
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                 {
-                    let adj_owned = needs_auto_adjust.then(|| {
-                        build_auto_adjusted_color_image(src_ci, clip.quick_tools.auto_adjust_intensity)
+                    let graded_owned = needs_color_grade.then(|| {
+                        let cm_arg = color_match_ref
+                            .as_ref()
+                            .map(|(rsig, feat, ci)| (*rsig, feat, *ci));
+                        build_color_graded_color_image(
+                            ui_state,
+                            clip.id,
+                            asset.id,
+                            src_ci,
+                            auto_adj_int,
+                            cm_arg,
+                        )
                     });
-                    let blend_src = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
-                    let blend_sig = if needs_auto_adjust {
-                        fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
-                    } else {
-                        fgen
-                    };
+                    let blend_src = graded_owned.as_ref().unwrap_or(src_ci.as_ref());
+                    let blend_sig = color_grade_cache_sig(
+                        fgen,
+                        auto_adj_int,
+                        color_match_ref.as_ref().map(|(rsig, _, ci)| (*rsig, *ci)),
+                    );
                     let blended_id = resolve_blended_clip_texture(
                         ui.ctx(),
                         ui_state,
@@ -6876,18 +6897,25 @@ fn paint_timeline_composited_layers(
                 } else if needs_custom_rmbg_alpha
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                     && let Some(alpha_id) = {
-                        let adj_owned = needs_auto_adjust.then(|| {
-                            build_auto_adjusted_color_image(
+                        let graded_owned = needs_color_grade.then(|| {
+                            let cm_arg = color_match_ref
+                                .as_ref()
+                                .map(|(rsig, feat, ci)| (*rsig, feat, *ci));
+                            build_color_graded_color_image(
+                                ui_state,
+                                clip.id,
+                                asset.id,
                                 src_ci,
-                                clip.quick_tools.auto_adjust_intensity,
+                                auto_adj_int,
+                                cm_arg,
                             )
                         });
-                        let src_ref = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
-                        let adj_sig = if needs_auto_adjust {
-                            fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
-                        } else {
-                            fgen
-                        };
+                        let src_ref = graded_owned.as_ref().unwrap_or(src_ci.as_ref());
+                        let adj_sig = color_grade_cache_sig(
+                            fgen,
+                            auto_adj_int,
+                            color_match_ref.as_ref().map(|(rsig, _, ci)| (*rsig, *ci)),
+                        );
                         resolve_custom_removal_alpha_texture(
                             ui.ctx(),
                             ui_state,
@@ -6906,18 +6934,25 @@ fn paint_timeline_composited_layers(
                 } else if needs_rmbg_alpha
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                     && let Some(alpha_id) = {
-                        let adj_owned = needs_auto_adjust.then(|| {
-                            build_auto_adjusted_color_image(
+                        let graded_owned = needs_color_grade.then(|| {
+                            let cm_arg = color_match_ref
+                                .as_ref()
+                                .map(|(rsig, feat, ci)| (*rsig, feat, *ci));
+                            build_color_graded_color_image(
+                                ui_state,
+                                clip.id,
+                                asset.id,
                                 src_ci,
-                                clip.quick_tools.auto_adjust_intensity,
+                                auto_adj_int,
+                                cm_arg,
                             )
                         });
-                        let src_ref = adj_owned.as_ref().unwrap_or(src_ci.as_ref());
-                        let adj_sig = if needs_auto_adjust {
-                            fgen ^ (u64::from(clip.quick_tools.auto_adjust_intensity) << 40)
-                        } else {
-                            fgen
-                        };
+                        let src_ref = graded_owned.as_ref().unwrap_or(src_ci.as_ref());
+                        let adj_sig = color_grade_cache_sig(
+                            fgen,
+                            auto_adj_int,
+                            color_match_ref.as_ref().map(|(rsig, _, ci)| (*rsig, *ci)),
+                        );
                         resolve_auto_removal_alpha_texture(
                             ui.ctx(),
                             ui_state,
@@ -6933,7 +6968,26 @@ fn paint_timeline_composited_layers(
                         alpha_id,
                         Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
                     )
-                } else if needs_auto_adjust
+                } else if let Some((rsig, ref ref_feat, cm_int)) = color_match_ref
+                    && let Some((fgen, ref src_ci)) = cur_layer_img
+                {
+                    let cm_id = resolve_color_match_clip_texture(
+                        ui.ctx(),
+                        ui_state,
+                        clip.id,
+                        asset.id,
+                        src_ci,
+                        fgen,
+                        auto_adj_int,
+                        rsig,
+                        ref_feat,
+                        cm_int,
+                    );
+                    (
+                        cm_id,
+                        Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
+                    )
+                } else if let Some(aa_int) = auto_adj_int
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                 {
                     let adj_id = resolve_auto_adjust_clip_texture(
@@ -6942,7 +6996,7 @@ fn paint_timeline_composited_layers(
                         clip.id,
                         src_ci,
                         fgen,
-                        clip.quick_tools.auto_adjust_intensity,
+                        aa_int,
                     );
                     (
                         adj_id,

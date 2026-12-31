@@ -511,6 +511,7 @@ impl EditorWorkspaceState {
         for flag in self.global_edits {
             h.bool(flag);
         }
+        h.opt_str(self.color_match_reference_path.as_deref());
         h.u64(self.timelines.active_timeline_id);
         h.usize(self.timelines.entries.len());
         for entry in &self.timelines.entries {
@@ -523,6 +524,7 @@ impl EditorWorkspaceState {
                 for flag in snap.global_edits {
                     h.bool(flag);
                 }
+                h.opt_str(snap.color_match_reference_path.as_deref());
                 h.usize(snap.timeline_clips.len());
                 for c in &snap.timeline_clips {
                     hash_clip(&mut h, c);
@@ -704,6 +706,8 @@ fn hash_clip(h: &mut Fnv1a, c: &TimelineClip) {
     h.i8(qt.auto_removal_expand);
     h.bool(qt.auto_adjust);
     h.u8(qt.auto_adjust_intensity);
+    h.bool(qt.color_match);
+    h.u8(qt.color_match_intensity);
     h.bool(qt.stabilize);
     h.u8(qt.stabilize_level as u8);
     h.bool(qt.enhance_quality);
@@ -1771,6 +1775,9 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
         }
         w.end_arr();
     }
+    if let Some(ref ref_path) = state.color_match_reference_path {
+        w.field_str("color_match_reference_path", ref_path);
+    }
 
     // 11. Multi-timeline tab registry (`MainTimelineManagerModel`)
     w.key("multi_timelines");
@@ -1894,6 +1901,9 @@ fn write_timeline_tab_snapshot(w: &mut JsonWriter, snap: &TimelineTabSnapshot) {
             w.bool_val(flag);
         }
         w.end_arr();
+    }
+    if let Some(ref ref_path) = snap.color_match_reference_path {
+        w.field_str("color_match_reference_path", ref_path);
     }
     w.end_obj();
 }
@@ -2026,6 +2036,8 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
     w.field_i64("auto_removal_expand", i64::from(qt.auto_removal_expand));
     w.field_bool("auto_adjust", qt.auto_adjust);
     w.field_u64("auto_adjust_intensity", u64::from(qt.auto_adjust_intensity));
+    w.field_bool("color_match", qt.color_match);
+    w.field_u64("color_match_intensity", u64::from(qt.color_match_intensity));
     w.field_bool("stabilize", qt.stabilize);
     w.field_u64("stabilize_level", u64::from(qt.stabilize_level as u8));
     w.field_bool("enhance_quality", qt.enhance_quality);
@@ -2809,6 +2821,9 @@ pub fn deserialize_workspace_json(
             }
         }
     }
+    state.color_match_reference_path = obj_str(v, "color_match_reference_path")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     // Restore multi-timeline tab registry (backward compatible with legacy single-timeline drafts).
     if let Some(mt) = obj_get(v, "multi_timelines") {
@@ -2932,6 +2947,9 @@ fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
             }
         }
     }
+    snap.color_match_reference_path = obj_str(v, "color_match_reference_path")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let max_clip = snap.timeline_clips.iter().map(|c| c.id).max().unwrap_or(0);
     snap.next_timeline_clip_id = snap.next_timeline_clip_id.max(max_clip + 1);
     let max_cap = snap.caption_clips.iter().map(|c| c.id).max().unwrap_or(0);
@@ -3073,6 +3091,10 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
         qt.auto_adjust = obj_bool(q, "auto_adjust").unwrap_or(false);
         qt.auto_adjust_intensity = obj_u64(q, "auto_adjust_intensity")
             .unwrap_or(u64::from(crate::clip::AUTO_ADJUST_DEFAULT_INTENSITY)) as u8;
+        qt.color_match = obj_bool(q, "color_match").unwrap_or(false);
+        qt.color_match_intensity = obj_u64(q, "color_match_intensity")
+            .unwrap_or(u64::from(crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY))
+            as u8;
         qt.stabilize = obj_bool(q, "stabilize").unwrap_or(false);
         qt.stabilize_level =
             stabilize_level_from_u8(obj_u64(q, "stabilize_level").unwrap_or(0) as u8);
@@ -4726,6 +4748,47 @@ mod tests {
         assert!(sum.is_mix);
         assert!(sum.is_modified);
         assert_eq!(sum.intensity, 68);
+        assert_eq!(loaded.persistence_fingerprint(), fp1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn global_make_colors_consistent_persists_reference_and_modified_state_across_save_reload() {
+        let root = temp_projects_root("global_color_match_rt");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws = EditorWorkspaceState::new_project("GlobalColorMatchProj", &root_str);
+        let (mid, _) = ws.upsert_imported_media(
+            "C:/Media/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            4.0,
+            1280,
+            720,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        let _ = ws.add_media_to_timeline(mid, 0.0, 4.0, "12:00:00".to_owned());
+        assert!(ws.apply_global_color_match(Some("C:/Projects/color_match_999.png".to_owned())));
+        assert!(ws.set_global_color_match_intensity(74, true));
+        // Add a second clip so `is_modified` (`global_edits[1] == true` + partial) persists cleanly.
+        let _ = ws.add_media_to_timeline(mid, 4.0, 4.0, "12:00:01".to_owned());
+        assert!(ws.global_color_match_summary().is_modified);
+
+        let fp1 = ws.persistence_fingerprint();
+        let raw = serialize_workspace_json(&ws);
+        let parsed = parse_json(&raw).expect("parse global color match json");
+        let loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize");
+        assert!(loaded.global_edits[1]);
+        assert_eq!(
+            loaded.color_match_reference_path.as_deref(),
+            Some("C:/Projects/color_match_999.png")
+        );
+        let sum = loaded.global_color_match_summary();
+        assert!(sum.is_checked);
+        assert!(sum.is_mix);
+        assert!(sum.is_modified);
+        assert_eq!(sum.intensity, 74);
         assert_eq!(loaded.persistence_fingerprint(), fp1);
 
         let _ = fs::remove_dir_all(&root);

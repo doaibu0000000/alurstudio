@@ -133,6 +133,8 @@ pub struct SavedClipPreset {
     pub volume_db: f32,
     pub auto_adjust: bool,
     pub auto_adjust_intensity: u8,
+    pub color_match: bool,
+    pub color_match_intensity: u8,
     pub enhance_quality: bool,
     pub stabilize: bool,
     pub reduce_image_noise: bool,
@@ -169,6 +171,8 @@ impl SavedClipPreset {
             volume_db: clip.volume_db,
             auto_adjust: clip.quick_tools.auto_adjust,
             auto_adjust_intensity: clip.quick_tools.auto_adjust_intensity,
+            color_match: clip.quick_tools.color_match,
+            color_match_intensity: clip.quick_tools.color_match_intensity,
             enhance_quality: clip.quick_tools.enhance_quality,
             stabilize: clip.quick_tools.stabilize,
             reduce_image_noise: clip.quick_tools.reduce_image_noise,
@@ -209,7 +213,7 @@ pub fn serialize_clip_presets_json(presets: &[SavedClipPreset]) -> String {
             None => "null".to_owned(),
         };
         out.push_str(&format!(
-            "  {{\n    \"name\": \"{}\",\n    \"include_transform\": {},\n    \"include_blend\": {},\n    \"include_effects\": {},\n    \"include_audio\": {},\n    \"scale_x\": {:.4},\n    \"scale_y\": {:.4},\n    \"pos_x\": {:.4},\n    \"pos_y\": {:.4},\n    \"rotation_deg\": {:.4},\n    \"uniform_scale\": {},\n    \"blend_opacity\": {:.4},\n    \"volume_db\": {:.4},\n    \"auto_adjust\": {},\n    \"auto_adjust_intensity\": {},\n    \"enhance_quality\": {},\n    \"stabilize\": {},\n    \"reduce_image_noise\": {},\n    \"reduce_noise\": {},\n    \"enhance_voice\": {},\n    \"normalize_loudness\": {},\n    \"mirror_h\": {},\n    \"restore_lut\": {}\n  }}",
+            "  {{\n    \"name\": \"{}\",\n    \"include_transform\": {},\n    \"include_blend\": {},\n    \"include_effects\": {},\n    \"include_audio\": {},\n    \"scale_x\": {:.4},\n    \"scale_y\": {:.4},\n    \"pos_x\": {:.4},\n    \"pos_y\": {:.4},\n    \"rotation_deg\": {:.4},\n    \"uniform_scale\": {},\n    \"blend_opacity\": {:.4},\n    \"volume_db\": {:.4},\n    \"auto_adjust\": {},\n    \"auto_adjust_intensity\": {},\n    \"color_match\": {},\n    \"color_match_intensity\": {},\n    \"enhance_quality\": {},\n    \"stabilize\": {},\n    \"reduce_image_noise\": {},\n    \"reduce_noise\": {},\n    \"enhance_voice\": {},\n    \"normalize_loudness\": {},\n    \"mirror_h\": {},\n    \"restore_lut\": {}\n  }}",
             escape_json_str(&p.name),
             p.include_transform,
             p.include_blend,
@@ -225,6 +229,8 @@ pub fn serialize_clip_presets_json(presets: &[SavedClipPreset]) -> String {
             p.volume_db,
             p.auto_adjust,
             p.auto_adjust_intensity,
+            p.color_match,
+            p.color_match_intensity,
             p.enhance_quality,
             p.stabilize,
             p.reduce_image_noise,
@@ -294,6 +300,8 @@ pub fn parse_clip_presets_json(raw: &str) -> Vec<SavedClipPreset> {
             volume_db: get_f32("volume_db", 0.0),
             auto_adjust: get_bool("auto_adjust", false),
             auto_adjust_intensity: get_u8("auto_adjust_intensity", crate::clip::AUTO_ADJUST_DEFAULT_INTENSITY),
+            color_match: get_bool("color_match", false),
+            color_match_intensity: get_u8("color_match_intensity", crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY),
             enhance_quality: get_bool("enhance_quality", false),
             stabilize: get_bool("stabilize", false),
             reduce_image_noise: get_bool("reduce_image_noise", false),
@@ -539,6 +547,8 @@ impl EditorWorkspaceState {
                 clip.quick_tools.auto_removal_expand = attrs.quick_tools.auto_removal_expand;
                 clip.quick_tools.auto_adjust = attrs.quick_tools.auto_adjust;
                 clip.quick_tools.auto_adjust_intensity = attrs.quick_tools.auto_adjust_intensity;
+                clip.quick_tools.color_match = attrs.quick_tools.color_match;
+                clip.quick_tools.color_match_intensity = attrs.quick_tools.color_match_intensity;
                 clip.quick_tools.stabilize = attrs.quick_tools.stabilize;
                 clip.quick_tools.stabilize_level = attrs.quick_tools.stabilize_level;
                 clip.quick_tools.enhance_quality = attrs.quick_tools.enhance_quality;
@@ -1362,6 +1372,8 @@ impl EditorWorkspaceState {
             if preset.include_effects {
                 c.quick_tools.auto_adjust = preset.auto_adjust;
                 c.quick_tools.auto_adjust_intensity = preset.auto_adjust_intensity;
+                c.quick_tools.color_match = preset.color_match;
+                c.quick_tools.color_match_intensity = preset.color_match_intensity;
                 c.quick_tools.enhance_quality = preset.enhance_quality;
                 c.quick_tools.stabilize = preset.stabilize;
                 c.quick_tools.reduce_image_noise = preset.reduce_image_noise;
