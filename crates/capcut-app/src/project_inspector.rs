@@ -1,6 +1,7 @@
-//! CapCut 9.9-matched `Project | Details` Inspector (`FunctionAssistantIndependentView.qml`,
+//! CapCut `10.2.0.4372`-matched `Project | Details` Inspector (`FunctionAssistantIndependentView.qml`,
 //! `FunctionAssistantAIRecommendWelcomeView.qml`, `FunctionAssistantFixedRecommendView.qml`,
-//! and `FixedFunctionAssistantItem.qml`).
+//! `FunctionAssistantPanelGroup.qml`, `FunctionAssistantAutoAdjustPanel.qml`, and
+//! `FunctionAssistantGuideWindow.qml`).
 //!
 //! Shown in Panel 2 whenever the Timeline contains clips and no clip is currently selected.
 
@@ -8,7 +9,13 @@ use capcut_core::editor::{
     EditorLayoutMetrics, EditorPalette, MediaAssetKind, ProjectInspectorTab, VideoBasicSubTab,
     VideoInspectorTab,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    EditorWorkspaceState, GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY, GLOBAL_AUTO_ADJUST_HOVERTIP,
+    GLOBAL_AUTO_ADJUST_MODIFIED_APPLY, GLOBAL_AUTO_ADJUST_MODIFIED_PREFIX,
+    GLOBAL_AUTO_ADJUST_TITLE, GLOBAL_AUTO_ADJUST_UNDO_BODY, GLOBAL_AUTO_ADJUST_UNDO_CANCEL,
+    GLOBAL_AUTO_ADJUST_UNDO_CONFIRM, GLOBAL_AUTO_ADJUST_UNDO_TITLE, GlobalAutoAdjustSummary,
+    TimelineClip,
+};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
@@ -16,6 +23,45 @@ use eframe::egui::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+
+const GLOBAL_AUTO_ADJUST_REMOVE_MODAL_ID: &str = "ed_proj_auto_adj_remove_confirm_open";
+const GLOBAL_AUTO_ADJUST_GUIDE_HOVER_ID: &str = "ed_proj_auto_adj_guide_hover_since";
+const GLOBAL_AUTO_ADJUST_GUIDE_TEX_ID: &str = "ed_proj_auto_adj_guide_textures";
+const GLOBAL_AUTO_ADJUST_DRAG_PREV_ID: &str = "ed_proj_ge_colors_drag_prev";
+const GLOBAL_AUTO_ADJUST_EDIT_ID: &str = "ed_proj_ge_colors_spinbox_edit";
+
+/// Exact CapCut `FunctionAssistantPanelGroup.qml:172` guide popup hover delay (`interval: 300`).
+pub(crate) const GLOBAL_AUTO_ADJUST_GUIDE_DELAY_SECS: f64 = 0.30;
+
+/// Returns `true` when any modal owned by `Project > Global edits` is open
+/// (`"Remove color adjustments?"` or `Select source frame`).
+pub fn is_project_inspector_modal_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_REMOVE_MODAL_ID))
+            .unwrap_or(false)
+            || d.get_temp::<bool>(egui::Id::NULL.with("ed_proj_src_frame_open"))
+                .unwrap_or(false)
+    })
+}
+
+/// Closes the `FunctionAssistantGuideWindow` hover popup timer cleanly.
+fn clear_auto_adjust_guide_hover(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.insert_temp::<Option<(f64, f64)>>(egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_GUIDE_HOVER_ID), None);
+    });
+}
+
+#[derive(Clone)]
+struct GlobalAutoAdjustSpinBoxEdit {
+    buffer: String,
+    just_focused: bool,
+}
+
+#[derive(Clone)]
+struct GlobalAutoAdjustGuideTextures {
+    before: egui::TextureHandle,
+    after: egui::TextureHandle,
+}
 
 /// Renders the `Project | Details` header tab strip and, when `Project` is active, CapCut's
 /// `Smart suggestions` + `Global edits` body (`FunctionAssistantIndependentView.qml`).
@@ -115,10 +161,16 @@ pub fn show_project_inspector_panel(
     }
 
     if !is_project_tab {
+        clear_auto_adjust_guide_hover(ui.ctx());
         return Some(body_rect);
     }
 
     // --- `Project` Tab: `FunctionAssistantIndependentView.qml` ---
+    let mut auto_adj_summary = state.global_auto_adjust_summary();
+    if auto_adj_summary.enabled_clip_count == 0 && state.global_edits[0] {
+        state.global_edits[0] = false;
+        auto_adj_summary = state.global_auto_adjust_summary();
+    }
 
     let items: [(&str, &egui::TextureHandle, bool); 6] = [
         (GLOBAL_EDIT_ROWS[0].0, &editor_icons.proj_auto_adjust, GLOBAL_EDIT_ROWS[0].1),
@@ -129,8 +181,55 @@ pub fn show_project_inspector_panel(
         (GLOBAL_EDIT_ROWS[5].0, &editor_icons.proj_retouch, GLOBAL_EDIT_ROWS[5].1),
     ];
 
-    let extra_h = [0usize, 3].into_iter().filter(|&i| state.global_edits[i]).count() as f32 * 38.0;
-    let total_h = 34.0 + 24.0 + 34.0 + 58.0 + 20.0 + 26.0 + (items.len() as f32) * 44.0 + extra_h + 12.0;
+    let left_x = (body_rect.min.x + 12.0).round();
+    let right_x = (body_rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let settings_w = (content_w - 44.0 - 12.0).max(80.0);
+    let modified_banner_lines = if auto_adj_summary.show_modified() {
+        let muted_fg = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 128);
+        let apply_fg = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xD9);
+        let blend = Color32::from_rgb(0x2E, 0x31, 0x33);
+        let pw = cleartype_text.measure_width(
+            ui,
+            GLOBAL_AUTO_ADJUST_MODIFIED_PREFIX,
+            11.0,
+            CtWeight::Regular,
+            muted_fg,
+            blend,
+        );
+        let aw = cleartype_text.measure_width(
+            ui,
+            GLOBAL_AUTO_ADJUST_MODIFIED_APPLY,
+            11.0,
+            CtWeight::Medium,
+            apply_fg,
+            blend,
+        );
+        if pw + aw <= settings_w { 1usize } else { 2usize }
+    } else {
+        0usize
+    };
+    let auto_adj_extra_h = if auto_adj_summary.show_settings() {
+        if auto_adj_summary.show_modified() {
+            20.0 + (modified_banner_lines as f32) * 15.0 + 22.0 + 8.0
+        } else {
+            // `FunctionAssistantPanelGroup.qml:325-336`: `20 + 22 = 42px` -> `82px` total card height.
+            42.0
+        }
+    } else {
+        0.0
+    };
+    let voice_extra_h = if state.global_edits[3] { 38.0 } else { 0.0 };
+    let total_h = 34.0
+        + 24.0
+        + 34.0
+        + 58.0
+        + 20.0
+        + 26.0
+        + (items.len() as f32) * 44.0
+        + auto_adj_extra_h
+        + voice_extra_h
+        + 12.0;
     let max_scroll = (total_h - body_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| body_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -141,10 +240,10 @@ pub fn show_project_inspector_panel(
         *scroll_y = scroll_y.clamp(0.0, max_scroll);
     }
 
-    let left_x = (body_rect.min.x + 12.0).round();
-    let right_x = (body_rect.max.x - 12.0).round();
-    let content_w = (right_x - left_x).max(120.0);
     let glow_blend_bg = Color32::from_rgb(0x21, 0x33, 0x39);
+    let modal_open = is_project_inspector_modal_open(ui.ctx());
+    let mut guide_hover_anchor: Option<Rect> = None;
+    let mut instant_tooltip: Option<(Pos2, &'static str)> = None;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
         ui.set_clip_rect(body_rect);
@@ -259,10 +358,143 @@ pub fn show_project_inspector_panel(
         );
         y += 26.0;
 
-        // 6. Global edits cards (`FixedFunctionAssistantItem.qml`: `height: 40`, `radius: 8`, `spacing: 4`,
+        // 6. Global edits cards (`FunctionAssistantPanelGroup.qml`: `height: 40`, `radius: 8`, `spacing: 4`,
         //    translucent `rgba(255,255,255,11)` fill + crisp `1px` `rgba(255,255,255,21)` border).
         for (idx, &(label, icon_tex, has_chevron)) in items.iter().enumerate() {
-            let expanded = matches!(idx, 0 | 3) && state.global_edits[idx];
+            if idx == 0 {
+                // CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustPanel.qml` (`Make colors better`)
+                let card_h = 40.0 + auto_adj_extra_h;
+                let card_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, card_h));
+                let header_rect_row = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 40.0));
+                let chk_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (header_rect_row.max.x - 12.0 - 12.0).round(),
+                        (header_rect_row.center().y - 6.0).round(),
+                    ),
+                    Vec2::splat(12.0),
+                );
+                let chk_hit = chk_rect.expand(5.0).intersect(body_rect);
+                let chk_resp = if chk_hit.is_positive() {
+                    ui.interact(chk_hit, egui::Id::NULL.with(("ed_proj_ge_chk", idx)), Sense::click())
+                } else {
+                    ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_proj_ge_chk", idx)), Sense::hover())
+                };
+
+                let text_fg = if auto_adj_summary.is_disabled {
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 110)
+                } else {
+                    rgb(EditorPalette::TEXT_PRIMARY)
+                };
+                let label_w = cleartype_text.measure_width(
+                    ui,
+                    label,
+                    12.0,
+                    CtWeight::Medium,
+                    text_fg,
+                    Color32::from_rgb(0x2E, 0x31, 0x33),
+                );
+                let guide_zone = Rect::from_min_max(
+                    Pos2::new((header_rect_row.min.x + 12.0).round(), header_rect_row.min.y),
+                    Pos2::new(
+                        (header_rect_row.min.x + 44.0 + label_w)
+                            .min(chk_rect.min.x - 8.0)
+                            .round(),
+                        header_rect_row.max.y,
+                    ),
+                )
+                .intersect(body_rect);
+                let guide_resp = if guide_zone.is_positive() {
+                    ui.interact(guide_zone, egui::Id::NULL.with("ed_proj_ge_auto_guide_zone"), Sense::hover())
+                } else {
+                    ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_proj_ge_auto_guide_zone"), Sense::hover())
+                };
+
+                let card_fill = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 11);
+                let text_blend_bg = Color32::from_rgb(0x2E, 0x31, 0x33);
+                ui.painter().rect(
+                    card_rect,
+                    CornerRadius::same(8),
+                    card_fill,
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 21)),
+                    StrokeKind::Inside,
+                );
+                let icon_tint = if auto_adj_summary.is_disabled {
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 110)
+                } else {
+                    Color32::WHITE
+                };
+                ui.painter().image(
+                    icon_tex.id(),
+                    Rect::from_min_size(
+                        Pos2::new((header_rect_row.min.x + 12.0).round(), (header_rect_row.center().y - 12.0).round()),
+                        Vec2::splat(24.0),
+                    ),
+                    uv,
+                    icon_tint,
+                );
+                // `FunctionAssistantPanelGroup.qml:120-124`: `left: funImage.right; leftMargin: 8` -> `x = 12 + 24 + 8 = 44`.
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((header_rect_row.min.x + 44.0).round(), header_rect_row.center().y.round()),
+                    label,
+                    12.0,
+                    CtWeight::Medium,
+                    text_fg,
+                    text_blend_bg,
+                );
+
+                paint_global_auto_adjust_checkbox(ui.painter(), chk_rect, auto_adj_summary);
+
+                if chk_resp.hovered() && !modal_open {
+                    if !auto_adj_summary.is_disabled {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    instant_tooltip = Some((
+                        Pos2::new(chk_rect.center().x, chk_rect.max.y),
+                        auto_adj_summary.checkbox_tooltip(),
+                    ));
+                }
+                if guide_resp.hovered() && !chk_resp.hovered() && !modal_open {
+                    guide_hover_anchor = Some(header_rect_row);
+                }
+
+                if chk_resp.clicked() && !auto_adj_summary.is_disabled {
+                    clear_auto_adjust_guide_hover(ui.ctx());
+                    if auto_adj_summary.is_mix {
+                        if state.apply_global_auto_adjust() {
+                            ui.ctx().request_repaint();
+                        }
+                    } else if auto_adj_summary.needs_remove_confirmation() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_REMOVE_MODAL_ID),
+                                true,
+                            );
+                        });
+                        ui.ctx().request_repaint();
+                    } else if state.apply_global_auto_adjust() {
+                        ui.ctx().request_repaint();
+                    }
+                    auto_adj_summary = state.global_auto_adjust_summary();
+                }
+
+                if auto_adj_summary.show_settings() {
+                    paint_global_auto_adjust_settings(
+                        ui,
+                        card_rect,
+                        body_rect,
+                        state,
+                        auto_adj_summary,
+                        modified_banner_lines,
+                        cleartype_text,
+                    );
+                }
+
+                y += card_h + 4.0;
+                continue;
+            }
+
+            let expanded = idx == 3 && state.global_edits[idx];
             let card_h = if expanded { 78.0 } else { 40.0 };
             let card_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, card_h));
             let header_rect_row = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 40.0));
@@ -301,7 +533,7 @@ pub fn show_project_inspector_panel(
             );
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new((header_rect_row.min.x + 48.0).round(), header_rect_row.center().y.round()),
+                Pos2::new((header_rect_row.min.x + 44.0).round(), header_rect_row.center().y.round()),
                 label,
                 12.0,
                 CtWeight::Medium,
@@ -410,18 +642,13 @@ pub fn show_project_inspector_panel(
             }
 
             if expanded {
-                let (key_prefix, default_val, tick_count) = if idx == 3 {
-                    ("ed_proj_ge_voice", 75.0_f32, 5usize)
-                } else {
-                    ("ed_proj_ge_colors", 52.0_f32, 1usize)
-                };
                 paint_global_edit_expanded_slider(
                     ui,
                     card_rect,
                     body_rect,
-                    key_prefix,
-                    default_val,
-                    tick_count,
+                    "ed_proj_ge_voice",
+                    75.0_f32,
+                    5usize,
                     cleartype_text,
                 );
             }
@@ -430,7 +657,872 @@ pub fn show_project_inspector_panel(
         }
     });
 
+    if let Some((anchor, tip_text)) = instant_tooltip {
+        crate::editor::paint_instant_lv_tooltip(
+            ui,
+            anchor,
+            ui.ctx().content_rect(),
+            tip_text,
+            cleartype_text,
+        );
+    }
+
+    // CapCut `FunctionAssistantGuideWindow.qml` (`300ms` delayed hover preview card).
+    if let Some(anchor_row) = guide_hover_anchor {
+        let now = ui.input(|i| i.time);
+        let since = ui.ctx().data_mut(|d| {
+            let id = egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_GUIDE_HOVER_ID);
+            let next_pair = match d.get_temp::<Option<(f64, f64)>>(id).flatten() {
+                Some((first, last)) if (now - last) <= 0.45 && now >= first => (first, now),
+                _ => (now, now),
+            };
+            d.insert_temp(id, Some(next_pair));
+            next_pair.0
+        });
+        let elapsed = (now - since).max(0.0);
+        if elapsed >= GLOBAL_AUTO_ADJUST_GUIDE_DELAY_SECS {
+            paint_global_auto_adjust_guide_window(
+                ui,
+                rect,
+                anchor_row,
+                elapsed - GLOBAL_AUTO_ADJUST_GUIDE_DELAY_SECS,
+                cleartype_text,
+            );
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    } else {
+        clear_auto_adjust_guide_hover(ui.ctx());
+    }
+
     None
+}
+
+/// Paints CapCut `10.2.0.4372` `FunctionAssistantPanelGroup.qml:142-151` 4-state `12×12` checkbox
+/// (`disabled`, `CheckButtonMix.svg`, `CheckButtonOn.svg`, `new_color_table_CheckButtonOff.svg`).
+fn paint_global_auto_adjust_checkbox(
+    painter: &egui::Painter,
+    chk_rect: Rect,
+    summary: GlobalAutoAdjustSummary,
+) {
+    if summary.is_disabled {
+        painter.rect_filled(
+            chk_rect,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28),
+        );
+        return;
+    }
+    if summary.is_mix {
+        painter.rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+        let c = chk_rect.center();
+        painter.line_segment(
+            [Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)],
+            Stroke::new(1.5, Color32::WHITE),
+        );
+    } else if summary.is_checked {
+        painter.rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+        let c = chk_rect.center();
+        painter.line_segment(
+            [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
+            Stroke::new(1.4, Color32::WHITE),
+        );
+        painter.line_segment(
+            [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
+            Stroke::new(1.4, Color32::WHITE),
+        );
+    } else {
+        painter.rect_filled(
+            chk_rect,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58),
+        );
+    }
+}
+
+/// Paints CapCut `10.2.0.4372` `FunctionAssistantPanelGroup.qml:315-383` expanded `settingsItem`
+/// (`leftMargin: 44, rightMargin: 12`), optional `"Project has been modified. Apply"` banner,
+/// and `ParamSettingSliderViewEx` (`0..=100`, default `50`, mixed `"-"`, double-click reset).
+#[allow(clippy::too_many_arguments)]
+fn paint_global_auto_adjust_settings(
+    ui: &mut egui::Ui,
+    card_rect: Rect,
+    body_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    summary: GlobalAutoAdjustSummary,
+    modified_banner_lines: usize,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let settings_left = (card_rect.min.x + 44.0).round();
+    let settings_right = (card_rect.max.x - 12.0).round();
+    let settings_w = (settings_right - settings_left).max(60.0);
+    let blend_bg = Color32::from_rgb(0x2E, 0x31, 0x33);
+
+    // `1px` `LVColor.Line_Level2` top divider anchored at `leftMargin: 44, rightMargin: 12`.
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(settings_left, (card_rect.min.y + 40.0).round()),
+            Vec2::new(settings_w, 1.0),
+        ),
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 21),
+    );
+
+    let mut slider_top = (card_rect.min.y + 49.0).round();
+    if summary.show_modified() {
+        let muted_fg = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 128);
+        let apply_base_fg = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xD9);
+        let prefix_w = cleartype_text.measure_width(
+            ui,
+            GLOBAL_AUTO_ADJUST_MODIFIED_PREFIX,
+            11.0,
+            CtWeight::Regular,
+            muted_fg,
+            blend_bg,
+        );
+        let apply_w = cleartype_text.measure_width(
+            ui,
+            GLOBAL_AUTO_ADJUST_MODIFIED_APPLY,
+            11.0,
+            CtWeight::Medium,
+            apply_base_fg,
+            blend_bg,
+        );
+        let line1_cy = (slider_top + 7.5).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(settings_left, line1_cy),
+            GLOBAL_AUTO_ADJUST_MODIFIED_PREFIX,
+            11.0,
+            CtWeight::Regular,
+            muted_fg,
+            blend_bg,
+        );
+        let (apply_x, apply_cy) = if modified_banner_lines <= 1 {
+            ((settings_left + prefix_w).round(), line1_cy)
+        } else {
+            (settings_left, (line1_cy + 15.0).round())
+        };
+        let apply_rect = Rect::from_min_size(
+            Pos2::new(apply_x - 2.0, apply_cy - 8.0),
+            Vec2::new((apply_w + 4.0).round(), 16.0),
+        );
+        let apply_hit = apply_rect.intersect(body_rect);
+        let apply_resp = if apply_hit.is_positive() {
+            ui.interact(apply_hit, egui::Id::NULL.with("ed_proj_ge_colors_apply_link"), Sense::click())
+        } else {
+            ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_proj_ge_colors_apply_link"), Sense::hover())
+        };
+        let apply_fg = if apply_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::WHITE
+        } else {
+            apply_base_fg
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(apply_x, apply_cy),
+            GLOBAL_AUTO_ADJUST_MODIFIED_APPLY,
+            11.0,
+            CtWeight::Medium,
+            apply_fg,
+            blend_bg,
+        );
+        if apply_resp.clicked() && state.apply_global_auto_adjust() {
+            ui.ctx().request_repaint();
+        }
+        slider_top += (modified_banner_lines as f32) * 15.0 + 12.0;
+    }
+
+    // `ParamSettingSliderViewEx` (`height: 22`, `0..=100`, default `50`).
+    let sy = (slider_top + 11.0).round();
+    let box_h = 22.0;
+    let btn_w = 14.0;
+    let gap = 3.0;
+    let val_w = 40.0;
+    let total_spin_w = val_w + gap + btn_w;
+    let spin_left = (settings_right - total_spin_w).round();
+    let val_r = Rect::from_min_size(
+        Pos2::new(spin_left, (sy - box_h * 0.5).round()),
+        Vec2::new(val_w, box_h),
+    );
+    let btn_r = Rect::from_min_size(
+        Pos2::new((val_r.max.x + gap).round(), (sy - box_h * 0.5).round()),
+        Vec2::new(btn_w, box_h),
+    );
+    let track_min = settings_left;
+    let track_max = (spin_left - 10.0).max(track_min + 28.0);
+    let knob_min_x = track_min + 4.0;
+    let knob_max_x = (track_max - 4.0).max(knob_min_x + 1.0);
+
+    let mut display_intensity = summary.intensity.min(100);
+    let mut display_is_mix = summary.intensity_is_mix;
+    let drag_prev_id = egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_DRAG_PREV_ID);
+
+    let sl_hit = Rect::from_min_max(
+        Pos2::new(track_min - 2.0, sy - 9.0),
+        Pos2::new(track_max + 2.0, sy + 9.0),
+    )
+    .intersect(body_rect);
+    if sl_hit.is_positive() {
+        let s_resp = ui.interact(
+            sl_hit,
+            egui::Id::NULL.with(("ed_proj_ge_colors", "sl")),
+            Sense::click_and_drag(),
+        );
+        if s_resp.hovered() || s_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if s_resp.double_clicked() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp::<Option<Vec<TimelineClip>>>(drag_prev_id, None);
+            });
+            if state.reset_global_auto_adjust_intensity() {
+                ui.ctx().request_repaint();
+            }
+            display_intensity = GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY;
+            display_is_mix = false;
+        } else {
+            if s_resp.drag_started() {
+                let snap = state.timeline_clips.clone();
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp::<Option<Vec<TimelineClip>>>(drag_prev_id, Some(snap));
+                });
+            }
+            if let Some(p) = s_resp
+                .interact_pointer_pos()
+                .filter(|_| s_resp.clicked() || s_resp.dragged())
+            {
+                let t = ((p.x - knob_min_x) / (knob_max_x - knob_min_x).max(1.0)).clamp(0.0, 1.0);
+                let next_val = (t * 100.0).round().clamp(0.0, 100.0) as u8;
+                let record_undo = s_resp.clicked() && !s_resp.dragged();
+                if state.set_global_auto_adjust_intensity(next_val, record_undo) {
+                    ui.ctx().request_repaint();
+                }
+                display_intensity = next_val;
+                display_is_mix = false;
+            }
+            if s_resp.drag_stopped() {
+                let prev = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<Option<Vec<TimelineClip>>>(drag_prev_id).flatten());
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp::<Option<Vec<TimelineClip>>>(drag_prev_id, None);
+                });
+                if let Some(prev_clips) = prev
+                    && state.timeline_clips != prev_clips
+                {
+                    state.record_timeline_undo_snapshot(prev_clips);
+                }
+            }
+        }
+    }
+
+    let knob_val = if display_is_mix {
+        GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY
+    } else {
+        display_intensity
+    };
+    let frac = (f32::from(knob_val) / 100.0).clamp(0.0, 1.0);
+    let kx = (knob_min_x + frac * (knob_max_x - knob_min_x)).round();
+    ui.painter().rect_filled(
+        Rect::from_min_max(Pos2::new(track_min, sy - 1.0), Pos2::new(track_max, sy + 1.0)),
+        CornerRadius::same(1),
+        Color32::from_rgb(0x40, 0x40, 0x40),
+    );
+    if !display_is_mix && kx > track_min + 4.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(Pos2::new(track_min, sy - 1.0), Pos2::new(kx, sy + 1.0)),
+            CornerRadius::same(1),
+            Color32::from_rgb(0xFA, 0xFA, 0xFA),
+        );
+    }
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(8.0, 12.0)),
+        CornerRadius::same(3),
+        Color32::WHITE,
+    );
+
+    // Editable `#1A1A1C` value box (`"-"` when mixed) + `#3B3B3E` stepper pill.
+    let val_bg = Color32::from_rgb(0x1A, 0x1A, 0x1C);
+    let btn_bg = Color32::from_rgb(0x3B, 0x3B, 0x3E);
+    let val_fg = Color32::from_rgb(0xF0, 0xF0, 0xF4);
+    let edit_key = egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_EDIT_ID);
+    let mut active_edit = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<Option<GlobalAutoAdjustSpinBoxEdit>>(edit_key).flatten());
+
+    if let Some(mut edit) = active_edit.take() {
+        let edit_bg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+        ui.painter().rect(
+            val_r,
+            CornerRadius::same(4),
+            edit_bg,
+            Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+            StrokeKind::Inside,
+        );
+        let te_rect = Rect::from_min_max(
+            Pos2::new(val_r.min.x + 3.0, val_r.min.y + 2.0),
+            Pos2::new((val_r.max.x - 3.0).max(val_r.min.x + 12.0), val_r.max.y - 2.0),
+        );
+        let te_id = egui::Id::NULL.with(("ed_proj_ge_colors", "val_te"));
+        if edit.just_focused {
+            ui.memory_mut(|m| m.request_focus(te_id));
+            let mut state_te = egui::TextEdit::load_state(ui.ctx(), te_id).unwrap_or_default();
+            let ccr = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(edit.buffer.chars().count()),
+            );
+            state_te.cursor.set_char_range(Some(ccr));
+            state_te.store(ui.ctx(), te_id);
+            edit.just_focused = false;
+        }
+        let te_resp = ui.put(
+            te_rect,
+            egui::TextEdit::singleline(&mut edit.buffer)
+                .id(te_id)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::proportional(11.0))
+                .text_color(val_fg),
+        );
+        let (enter, esc) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if esc {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp::<Option<GlobalAutoAdjustSpinBoxEdit>>(edit_key, None);
+            });
+        } else if enter || te_resp.lost_focus() {
+            if let Ok(parsed) = edit.buffer.trim().parse::<i32>() {
+                let clamped = parsed.clamp(0, 100) as u8;
+                if state.set_global_auto_adjust_intensity(clamped, true) {
+                    ui.ctx().request_repaint();
+                }
+            }
+            ui.ctx().data_mut(|d| {
+                d.insert_temp::<Option<GlobalAutoAdjustSpinBoxEdit>>(edit_key, None);
+            });
+        } else {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp::<Option<GlobalAutoAdjustSpinBoxEdit>>(edit_key, Some(edit));
+            });
+        }
+    } else {
+        ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
+        let val_hit = val_r.intersect(body_rect);
+        if val_hit.is_positive() {
+            let v_resp = ui.interact(
+                val_hit,
+                egui::Id::NULL.with(("ed_proj_ge_colors", "valbox")),
+                Sense::click(),
+            );
+            if v_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Text);
+            }
+            if v_resp.clicked() {
+                let init_buf = if display_is_mix {
+                    String::new()
+                } else {
+                    display_intensity.to_string()
+                };
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        edit_key,
+                        Some(GlobalAutoAdjustSpinBoxEdit {
+                            buffer: init_buf,
+                            just_focused: true,
+                        }),
+                    );
+                });
+            }
+        }
+        let txt = if display_is_mix {
+            "-".to_owned()
+        } else {
+            display_intensity.to_string()
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            val_r.center().round(),
+            &txt,
+            10.5,
+            CtWeight::Regular,
+            val_fg,
+            val_bg,
+        );
+    }
+
+    ui.painter().rect_filled(btn_r, CornerRadius::same(4), btn_bg);
+    let btn_hit = btn_r.intersect(body_rect);
+    if btn_hit.is_positive() {
+        let b_resp = ui.interact(
+            btn_hit,
+            egui::Id::NULL.with(("ed_proj_ge_colors", "spin")),
+            Sense::click_and_drag(),
+        );
+        if b_resp.hovered() || b_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if b_resp.clicked() {
+            let cy = btn_r.center().y;
+            let py = b_resp.interact_pointer_pos().map_or(cy, |p| p.y);
+            let step = if ui.input(|i| i.modifiers.shift) { 10 } else { 1 };
+            let base = if display_is_mix {
+                GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY
+            } else {
+                display_intensity
+            };
+            let next = if py < cy {
+                base.saturating_add(step).min(100)
+            } else {
+                base.saturating_sub(step)
+            };
+            if state.set_global_auto_adjust_intensity(next, true) {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            if b_resp.drag_started() {
+                let snap = state.timeline_clips.clone();
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp::<Option<Vec<TimelineClip>>>(drag_prev_id, Some(snap));
+                });
+            }
+            if b_resp.dragged() {
+                let dy = b_resp.drag_delta().y;
+                if dy.abs() > 0.5 {
+                    let base = if display_is_mix {
+                        f32::from(GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY)
+                    } else {
+                        f32::from(display_intensity)
+                    };
+                    let next = (base - dy * 0.5).round().clamp(0.0, 100.0) as u8;
+                    if state.set_global_auto_adjust_intensity(next, false) {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            if b_resp.drag_stopped() {
+                let prev = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<Option<Vec<TimelineClip>>>(drag_prev_id).flatten());
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp::<Option<Vec<TimelineClip>>>(drag_prev_id, None);
+                });
+                if let Some(prev_clips) = prev
+                    && state.timeline_clips != prev_clips
+                {
+                    state.record_timeline_undo_snapshot(prev_clips);
+                }
+            }
+        }
+    }
+    let ax = btn_r.center().x;
+    let ay = btn_r.center().y;
+    let st = Stroke::new(1.35, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay - 2.2), Pos2::new(ax, ay - 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay - 4.4), Pos2::new(ax + 2.3, ay - 2.2)], st);
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay + 2.2), Pos2::new(ax, ay + 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay + 4.4), Pos2::new(ax + 2.3, ay + 2.2)], st);
+}
+
+/// Generates a crisp `172×96` scenic landscape RGBA image and its real `apply_auto_adjust_rgba_frame`
+/// enhanced counterpart with antialiased `radius: 8` corner alpha masking for
+/// `FunctionAssistantGuideWindow.qml`.
+fn resolve_global_auto_adjust_guide_textures(ctx: &egui::Context) -> GlobalAutoAdjustGuideTextures {
+    let key = egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_GUIDE_TEX_ID);
+    if let Some(cached) = ctx.data(|d| d.get_temp::<GlobalAutoAdjustGuideTextures>(key)) {
+        return cached;
+    }
+
+    let (w, h) = (172usize, 96usize);
+    let mut before_rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let fy = y as f32 / (h as f32 - 1.0);
+        for x in 0..w {
+            let fx = x as f32 / (w as f32 - 1.0);
+            // Muted overcast landscape (sky, distant hill ridge, warm cottage + roof, meadow road)
+            let hill_y = 0.56 + 0.05 * (fx * 5.2).sin() + 0.03 * (fx * 11.0).cos();
+            let (mut r, mut g, mut b) = if fy < hill_y {
+                // Pale overcast sky with soft cloud gradient
+                let sky_t = (fy / hill_y.max(0.01)).clamp(0.0, 1.0);
+                let cloud = ((fx * 7.5).sin() * (fy * 9.0).cos()).max(0.0) * 14.0;
+                (
+                    72.0 + sky_t * 58.0 + cloud,
+                    88.0 + sky_t * 56.0 + cloud,
+                    104.0 + sky_t * 52.0 + cloud,
+                )
+            } else {
+                // Muted meadow + sunlit path
+                let ground_t = ((fy - hill_y) / (1.0 - hill_y).max(0.01)).clamp(0.0, 1.0);
+                let tex = (((x * 17 + y * 31) % 13) as f32 - 6.0) * 1.4;
+                (
+                    58.0 + ground_t * 24.0 + tex,
+                    74.0 + ground_t * 26.0 + tex,
+                    56.0 + ground_t * 14.0 + tex,
+                )
+            };
+
+            // Scenic house silhouette (center-left) so auto-adjust lift + saturation pops visibly
+            let in_wall = fx >= 0.34 && fx <= 0.60 && fy >= 0.45 && fy <= 0.72;
+            let roof_dx = (fx - 0.47).abs();
+            let in_roof = fy >= 0.32 && fy < 0.46 && roof_dx <= (fy - 0.31) * 1.15;
+            if in_wall {
+                let shade = if fx > 0.50 { 0.84 } else { 1.0 };
+                r = 148.0 * shade;
+                g = 142.0 * shade;
+                b = 132.0 * shade;
+                // Warm lit window
+                if fx >= 0.39 && fx <= 0.45 && fy >= 0.53 && fy <= 0.62 {
+                    r = 178.0;
+                    g = 152.0;
+                    b = 98.0;
+                }
+            } else if in_roof {
+                r = 122.0;
+                g = 76.0;
+                b = 64.0;
+            }
+
+            let p = (y * w + x) * 4;
+            before_rgba[p] = r.clamp(0.0, 255.0) as u8;
+            before_rgba[p + 1] = g.clamp(0.0, 255.0) as u8;
+            before_rgba[p + 2] = b.clamp(0.0, 255.0) as u8;
+            before_rgba[p + 3] = 255;
+        }
+    }
+
+    let mut after_rgba = vec![0u8; before_rgba.len()];
+    timeline::apply_auto_adjust_rgba_frame(&before_rgba, w, h, 100, &mut after_rgba);
+
+    // Apply crisp antialiased `radius: 8` rounded-rect alpha mask to both preview images.
+    let rad = 8.0_f32;
+    let hw = w as f32 * 0.5;
+    let hh = h as f32 * 0.5;
+    for y in 0..h {
+        let py = (y as f32 + 0.5 - hh).abs() - (hh - rad);
+        for x in 0..w {
+            let px = (x as f32 + 0.5 - hw).abs() - (hw - rad);
+            let dist = px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad;
+            let alpha = ((0.5 - dist).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let p = (y * w + x) * 4 + 3;
+            before_rgba[p] = alpha;
+            after_rgba[p] = alpha;
+        }
+    }
+
+    let before = ctx.load_texture(
+        "ed_proj_auto_adj_guide_before",
+        egui::ColorImage::from_rgba_unmultiplied([w, h], &before_rgba),
+        egui::TextureOptions::LINEAR,
+    );
+    let after = ctx.load_texture(
+        "ed_proj_auto_adj_guide_after",
+        egui::ColorImage::from_rgba_unmultiplied([w, h], &after_rgba),
+        egui::TextureOptions::LINEAR,
+    );
+    let bundle = GlobalAutoAdjustGuideTextures { before, after };
+    ctx.data_mut(|d| d.insert_temp(key, bundle.clone()));
+    bundle
+}
+
+/// Renders CapCut `10.2.0.4372` `FunctionAssistantGuideWindow.qml` (`182px` total = `176px`
+/// `#3B3B3B` rounded-8 card + `6×12` right-pointing `polygon.svg` pointer, `172×96` rounded-8
+/// animated Before/After preview + `"Enhance colors for all clips in one click"`).
+fn paint_global_auto_adjust_guide_window(
+    ui: &egui::Ui,
+    panel_rect: Rect,
+    anchor_row: Rect,
+    anim_secs: f64,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let textures = resolve_global_auto_adjust_guide_textures(ui.ctx());
+    let total_w = 182.0_f32;
+    let card_w = 176.0_f32;
+    let preview_w = 172.0_f32;
+    let preview_h = 96.0_f32;
+    let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+    let text_fg = rgb(EditorPalette::TEXT_PRIMARY);
+    let text_lines = ["Enhance colors for all clips", "in one click"];
+    let text_h = (text_lines.len() as f32) * 16.0;
+    let card_h = preview_h + text_h + 18.0;
+
+    let bounds = ui.ctx().content_rect();
+    let x = (panel_rect.min.x - total_w - 6.0)
+        .clamp(bounds.min.x + 4.0, (bounds.max.x - total_w - 4.0).max(bounds.min.x + 4.0))
+        .round();
+    let y = (anchor_row.center().y - card_h * 0.5)
+        .clamp(bounds.min.y + 4.0, (bounds.max.y - card_h - 4.0).max(bounds.min.y + 4.0))
+        .round();
+
+    egui::Area::new(egui::Id::NULL.with("ed_proj_auto_adj_guide_window"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(Pos2::new(x, y))
+        .movable(false)
+        .constrain(false)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (full_r, _) = ui.allocate_exact_size(Vec2::new(total_w, card_h), Sense::hover());
+            let card_r = Rect::from_min_size(full_r.min, Vec2::new(card_w, card_h));
+            let shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+            };
+            ui.painter().add(shadow.as_shape(card_r, CornerRadius::same(8)));
+            ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+
+            // Right-pointing `6×12` pointer (`polygon.svg`) vertically centered on the card.
+            let py = card_r.center().y.round();
+            let px = card_r.max.x;
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(px, py - 6.0),
+                    Pos2::new(px + 6.0, py),
+                    Pos2::new(px, py + 6.0),
+                ],
+                card_bg,
+                Stroke::NONE,
+            ));
+
+            // `172×96` animated Before/After wipe preview (`topMargin: 2, leftMargin: 2`).
+            let img_r = Rect::from_min_size(
+                Pos2::new((card_r.min.x + 2.0).round(), (card_r.min.y + 2.0).round()),
+                Vec2::new(preview_w, preview_h),
+            );
+            let split_t = (0.5 + 0.36 * (anim_secs * 1.6).sin() as f32).clamp(0.12, 0.88);
+            let split_x = (img_r.min.x + img_r.width() * split_t).round();
+            let left_r = Rect::from_min_max(img_r.min, Pos2::new(split_x, img_r.max.y));
+            let right_r = Rect::from_min_max(Pos2::new(split_x, img_r.min.y), img_r.max);
+            ui.painter().image(
+                textures.before.id(),
+                left_r,
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(split_t, 1.0)),
+                Color32::WHITE,
+            );
+            ui.painter().image(
+                textures.after.id(),
+                right_r,
+                Rect::from_min_max(Pos2::new(split_t, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            ui.painter().line_segment(
+                [Pos2::new(split_x, img_r.min.y + 2.0), Pos2::new(split_x, img_r.max.y - 2.0)],
+                Stroke::new(1.2, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 220)),
+            );
+
+            // `guideText`: `LVFont.SubtitleMedium12`, `White0_Text_Primary`, `top: player_image.bottom + 8`.
+            debug_assert_eq!(GLOBAL_AUTO_ADJUST_HOVERTIP, "Enhance colors for all clips in one click");
+            for (li, line) in text_lines.iter().enumerate() {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(
+                        (card_r.min.x + 8.0).round(),
+                        (img_r.max.y + 16.0 + (li as f32) * 16.0).round(),
+                    ),
+                    line,
+                    12.0,
+                    CtWeight::Medium,
+                    text_fg,
+                    card_bg,
+                );
+            }
+        });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+/// Renders CapCut `10.2.0.4372`'s `"Remove color adjustments?"` confirmation dialog
+/// (`VECreator.dll @ 0x183e92726..0x183e92908`: `pc_recommend_undo_auto_adjust_title`,
+/// `pc_recommend_undo_auto_adjust_info`, `pc_recommend_undo_auto_adjust_btn`,
+/// `pc_recommend_undo_auto_adjust_cancel`).
+pub fn show_global_auto_adjust_remove_modal(
+    ui: &egui::Ui,
+    full: Rect,
+    state: &mut EditorWorkspaceState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let open_id = egui::Id::NULL.with(GLOBAL_AUTO_ADJUST_REMOVE_MODAL_ID);
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+
+    let mut confirm = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+    egui::Area::new(egui::Id::NULL.with("ed_proj_auto_adj_remove_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(full.min)
+        .movable(false)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (brect, _) = ui.allocate_exact_size(full.size(), Sense::click());
+            ui.painter().rect_filled(
+                brect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+            );
+        });
+
+    let modal_w = 280.0_f32;
+    let modal_h = 202.0_f32;
+    let modal_pos = Pos2::new(
+        (full.center().x - modal_w * 0.5).round(),
+        (full.center().y - modal_h * 0.5).round(),
+    );
+    let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
+    let modal_border = Color32::from_rgb(0x32, 0x33, 0x33);
+    let sub_fg = Color32::from_rgb(0x9E, 0x9E, 0x9E);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    egui::Area::new(egui::Id::NULL.with("ed_proj_auto_adj_remove_dialog"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(modal_pos)
+        .movable(false)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
+            let shadow = egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
+            ui.painter().rect_filled(rect, CornerRadius::same(8), modal_bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, modal_border),
+                StrokeKind::Inside,
+            );
+
+            let cx = rect.center().x.round();
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((cx - 32.0).round(), (rect.min.y + 16.0).round()),
+                Vec2::splat(64.0),
+            );
+            ui.painter().image(
+                editor_icons.export_warning_badge.id(),
+                icon_rect,
+                uv,
+                Color32::WHITE,
+            );
+
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 20.0).round()),
+                GLOBAL_AUTO_ADJUST_UNDO_TITLE,
+                15.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                modal_bg,
+            );
+
+            debug_assert_eq!(
+                GLOBAL_AUTO_ADJUST_UNDO_BODY,
+                "Color adjustments that were applied automatically will be removed."
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 44.0).round()),
+                "Color adjustments that were applied",
+                11.0,
+                CtWeight::Regular,
+                sub_fg,
+                modal_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 58.0).round()),
+                "automatically will be removed.",
+                11.0,
+                CtWeight::Regular,
+                sub_fg,
+                modal_bg,
+            );
+
+            let btn_w = 120.0_f32;
+            let btn_h = 24.0_f32;
+            let btn_y = (rect.max.y - 16.0 - btn_h).round();
+            let ok_rect = Rect::from_min_size(
+                Pos2::new((rect.min.x + 16.0).round(), btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+            let can_rect = Rect::from_min_size(
+                Pos2::new((ok_rect.max.x + 8.0).round(), btn_y),
+                Vec2::new(btn_w, btn_h),
+            );
+
+            let ok_resp = ui.interact(
+                ok_rect,
+                egui::Id::NULL.with("ed_proj_auto_adj_remove_confirm_btn"),
+                Sense::click(),
+            );
+            let ok_bg = if ok_resp.is_pointer_button_down_on() {
+                rgb(EditorPalette::BRAND_CYAN_PRESSED)
+            } else if ok_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(ok_rect, CornerRadius::same(4), ok_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(ok_rect.center().x.round(), (ok_rect.center().y - 0.5).round()),
+                GLOBAL_AUTO_ADJUST_UNDO_CONFIRM,
+                11.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                ok_bg,
+            );
+            if ok_resp.clicked() {
+                confirm = true;
+            }
+
+            let can_resp = ui.interact(
+                can_rect,
+                egui::Id::NULL.with("ed_proj_auto_adj_remove_cancel_btn"),
+                Sense::click(),
+            );
+            let can_bg = if can_resp.is_pointer_button_down_on() {
+                Color32::from_rgb(0x3D, 0x3D, 0x3D)
+            } else if can_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x62, 0x62, 0x62)
+            } else {
+                Color32::from_rgb(0x4F, 0x4F, 0x4F)
+            };
+            ui.painter().rect_filled(can_rect, CornerRadius::same(4), can_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(can_rect.center().x.round(), (can_rect.center().y - 0.5).round()),
+                GLOBAL_AUTO_ADJUST_UNDO_CANCEL,
+                11.5,
+                CtWeight::Medium,
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                can_bg,
+            );
+            if can_resp.clicked() {
+                cancel = true;
+            }
+        });
+
+    if confirm {
+        let _ = state.remove_global_auto_adjust();
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        ui.ctx().request_repaint();
+    } else if cancel {
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Paints the expanded divider + `0..=100` intensity slider + split spinbox inside a checked Global edits card.
@@ -1293,9 +2385,9 @@ fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: Rect, r: f32, color:
     }
 }
 
-/// Exact CapCut 9.9 `Global edits` row order and right-side affordance (`false` = checkbox, `true` = `>` chevron).
+/// Exact CapCut `10.2.0.4372` `Global edits` row order and right-side affordance (`false` = checkbox, `true` = `>` chevron).
 const GLOBAL_EDIT_ROWS: [(&str, bool); 6] = [
-    ("Make colors better", false),
+    (GLOBAL_AUTO_ADJUST_TITLE, false),
     ("Make colors consistent", false),
     ("Make volume consistent", false),
     ("Make voice clearer", false),
