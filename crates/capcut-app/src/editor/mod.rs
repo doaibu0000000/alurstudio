@@ -951,6 +951,8 @@ pub struct EditorUiState {
     pub media_delete_confirm: MediaDeleteConfirmState,
     /// CapCut 10.1 Multi-Timeline tab bar, 5-item context menu, Rename modal & Delete confirm modal.
     pub timeline_tabs: timeline_tabs::TimelineTabUiState,
+    /// CapCut 10.1 Unified 2-Step Cover Editor (`Select a cover` -> `Cover design`), Delete modal & Player hover preview.
+    pub cover_editor: crate::cover_designer::CoverEditorController,
     /// Active `Restore LUT` name bound per Media bin asset ID (`None` = unapplied).
     pub media_restore_luts: HashMap<u64, String>,
     /// Imported LUT history `(display_name, file_path)` shown under `Restore LUT` submenu.
@@ -2246,6 +2248,7 @@ pub fn show_editor_workspace(
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
         || ui_state.timeline_tabs.has_open_popup_or_modal()
+        || ui_state.cover_editor.is_modal_open()
         || ui_state.auto_caption_job.is_some()
         || ui_state.transcript_ui.has_modal_or_menu_open()
         || ui_state.split_scenes_job.is_some()
@@ -3019,6 +3022,47 @@ pub fn show_editor_workspace(
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     timeline_tabs::show_timeline_tab_overlays(ui, full, state, ui_state, editor_icons, cleartype_text);
+    let cover_fallback_tex = ui_state
+        .player_live_texture
+        .as_ref()
+        .map(|(_, t)| t.clone())
+        .or_else(|| {
+            state
+                .timeline_clips
+                .iter()
+                .find_map(|c| ui_state.media_textures.get(&c.media_id).cloned())
+        });
+    if let Some(cover_outcome) = crate::cover_designer::show_cover_editor_overlays(
+        ui,
+        full,
+        state,
+        &mut ui_state.cover_editor,
+        cover_fallback_tex.as_ref(),
+        editor_icons,
+        cleartype_text,
+    ) {
+        let now_cov = ui.input(|i| i.time);
+        match cover_outcome {
+            crate::cover_designer::CoverEditorOutcome::Committed { image } => {
+                if ui_state.export_dialog.open {
+                    ui_state.export_dialog.cover_texture = Some(ui.ctx().load_texture(
+                        "ed_export_cover_frame",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    ui_state.export_dialog.custom_cover_path = state
+                        .project_cover
+                        .as_ref()
+                        .and_then(|c| c.rendered_cover_path.clone());
+                }
+            }
+            crate::cover_designer::CoverEditorOutcome::Deleted => {
+                ui_state.export_dialog.cover_texture = None;
+                ui_state.export_dialog.custom_cover_path = None;
+                ui_state.show_toast(::timeline::COVER_DELETED_TOAST, now_cov);
+            }
+        }
+    }
     // Exact CapCut `10.1.0.4336` `VideoAlgController::removeSegment`: if any context menu,
     // modal, or delete dialog removed a clip this frame, immediately cancel & kill its active
     // or queued tasks and repaint so Player returns to `"Player-Timeline 01"` immediately.

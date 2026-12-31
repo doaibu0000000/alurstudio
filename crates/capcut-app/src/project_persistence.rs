@@ -295,6 +295,20 @@ impl ProjectAutoSaveManager {
 /// first visible video/photo clip on the Timeline (earliest `start_secs`, preferring Main Track
 /// on ties), falling back to the first imported video/photo asset in the Media bin.
 fn resolve_cover_source(state: &EditorWorkspaceState) -> Option<CoverSourceSpec> {
+    if let Some(ref custom) = state.project_cover {
+        if let Some(ref rp) = custom.rendered_cover_path {
+            if Path::new(rp).is_file() {
+                return Some(CoverSourceSpec {
+                    key: format!("custom:{rp}@{}", custom.updated_at_ms),
+                    path: rp.clone(),
+                    kind: MediaAssetKind::Photo,
+                    time_secs: 0.0,
+                    src_w: COVER_TARGET_PX,
+                    src_h: COVER_TARGET_PX,
+                });
+            }
+        }
+    }
     let mut best_clip: Option<(&timeline::TimelineClip, &capcut_core::editor::ImportedMediaAsset)> =
         None;
     for clip in &state.timeline_clips {

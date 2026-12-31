@@ -38326,3 +38326,270 @@ fn capcut_10_1_multi_timeline_plus_button_tabs_context_menu_rename_and_delete_ui
         "toolbar should shift back up when tab bar hides"
     );
 }
+
+#[test]
+fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_modal() {
+    let tmp_root = std::env::temp_dir().join(format!(
+        "alur_cover_ui_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    let _ = std::fs::create_dir_all(&tmp_root);
+    let root_str = tmp_root.to_string_lossy().replace('\\', "/");
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CoverUI", &root_str);
+    let mut ui_st = EditorUiState::default();
+
+    let (mid, _) = st.upsert_imported_media(
+        "C:/media/road.mp4".to_owned(),
+        "road.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "16:00:00".to_owned(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "16:00:01".to_owned())
+        .expect("add video clip");
+    assert!(!st.has_custom_cover());
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 400.0), Vec2::new(1040.0, 340.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>|
+     -> Option<crate::cover_designer::CoverEditorOutcome> {
+        let mut outcome = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, ct);
+            outcome = crate::cover_designer::show_cover_editor_overlays(
+                ui,
+                screen,
+                st,
+                &mut ui_st.cover_editor,
+                None,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+        outcome
+    };
+    let read_rect = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, ct);
+            let _ = crate::cover_designer::show_cover_editor_overlays(
+                ui,
+                screen,
+                st,
+                &mut ui_st.cover_editor,
+                None,
+                &icons,
+                ct,
+            );
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2|
+     -> Option<crate::cover_designer::CoverEditorOutcome> {
+        let _ = run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.05,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    // 1. Click Timeline `Cover` tile (`ed_tl_cover`) -> opens Step 1 (`Select a cover`).
+    let cover_rect = read_rect(&mut st, &mut ui_st, &mut ct, 1.0, egui::Id::NULL.with("ed_tl_cover"))
+        .expect("Cover tile must render");
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.1, cover_rect.center());
+    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::SelectCover);
+    assert!(ui_st.cover_editor.selector.open);
+
+    // 2. Click `"Edit cover"` (`ed_cover_confirm_edit_btn`) -> advances to Step 2 (`Cover design`).
+    let edit_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.25,
+        egui::Id::NULL.with("ed_cover_confirm_edit_btn"),
+    )
+    .expect("Edit cover button in Select a cover must render");
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.3, edit_btn.center());
+    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::DesignCover);
+
+    // Seed deterministic solid dark-blue base source frame and apply a curated cover template.
+    let base = egui::ColorImage::new([640, 360], vec![Color32::from_rgb(16, 28, 48); 640 * 360]);
+    ui_st.cover_editor.source_image = Some(base.clone());
+    ui_st.cover_editor.draft_config.apply_template("tpl_vlog_bold");
+    assert_eq!(ui_st.cover_editor.draft_config.text_layers.len(), 2);
+
+    // Verify high-res cover baker actually paints crisp contrasting text pixels onto the canvas.
+    let baked_check = crate::cover_designer::bake_cover_image(
+        &base,
+        &ui_st.cover_editor.draft_config,
+        16.0 / 9.0,
+    );
+    let non_bg_pixels = baked_check
+        .pixels()
+        .iter()
+        .filter(|c| c.r() > 180 || c.g() > 180)
+        .count();
+    assert!(
+        non_bg_pixels > 200,
+        "bake_cover_image must composite bright cover text onto base image (got {non_bg_pixels})"
+    );
+
+    // 3. Test inline Crop mode (`cutting.svg` -> `"Cropped"`).
+    // Settle Frame 1 sizing pass of newly opened `ed_cover_design_modal` before clicking.
+    let _ = run_frame(&mut st, &mut ui_st, &mut ct, 1.45, vec![]);
+    let crop_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        egui::Id::NULL.with("ed_cover_op_crop"),
+    )
+    .expect("Crop button in Cover design must render");
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.55, crop_btn.center());
+    assert!(ui_st.cover_editor.is_cropping);
+    let finish_crop_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.7,
+        egui::Id::NULL.with("ed_cover_finish_crop_btn"),
+    )
+    .expect("Cropped button must render in inline crop mode");
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.75, finish_crop_btn.center());
+    assert!(!ui_st.cover_editor.is_cropping);
+
+    // 4. Click `"Complete"` -> commits `st.project_cover`, writes PNG to disk, caches texture, closes modal.
+    let complete_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.9,
+        egui::Id::NULL.with("ed_cover_design_complete_btn"),
+    )
+    .expect("Complete button in Cover design must render");
+    let commit_out = click_at(&mut st, &mut ui_st, &mut ct, 1.95, complete_btn.center());
+    assert!(matches!(
+        commit_out,
+        Some(crate::cover_designer::CoverEditorOutcome::Committed { .. })
+    ));
+    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::Closed);
+    assert!(st.has_custom_cover());
+    assert!(ui_st.cover_editor.committed_cover_tex.is_some());
+    let saved_png = st
+        .project_cover
+        .as_ref()
+        .and_then(|c| c.rendered_cover_path.clone())
+        .expect("rendered_cover_path saved");
+    assert!(std::path::Path::new(&saved_png).is_file());
+
+    // 5. Hovering `Cover` tile activates live Player Cover Preview (`showCoverPreview`) & shows `×` button.
+    let _ = run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.1,
+        vec![egui::Event::PointerMoved(cover_rect.center())],
+    );
+    let _ = run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.15,
+        vec![egui::Event::PointerMoved(cover_rect.center())],
+    );
+    assert!(
+        ui_st.cover_editor.hover_preview_active,
+        "Hovering customized Cover tile must activate live Player Cover Preview"
+    );
+    let del_x_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.2,
+        egui::Id::NULL.with("ed_tl_cover_del"),
+    )
+    .expect("12x12 btncoverDel × button must register when custom cover is active");
+
+    // 6. Clicking `×` opens `"Delete current cover?"` modal; clicking `"Confirm"` removes cover & file.
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 2.25, del_x_rect.center());
+    assert!(ui_st.cover_editor.delete_confirm_open);
+    let _ = run_frame(&mut st, &mut ui_st, &mut ct, 2.35, vec![]);
+    let confirm_del_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.4,
+        egui::Id::NULL.with("ed_cover_del_confirm_btn"),
+    )
+    .expect("Confirm button in Delete current cover? modal must render");
+    let del_out = click_at(&mut st, &mut ui_st, &mut ct, 2.45, confirm_del_btn.center());
+    assert!(matches!(
+        del_out,
+        Some(crate::cover_designer::CoverEditorOutcome::Deleted)
+    ));
+    assert!(!ui_st.cover_editor.delete_confirm_open);
+    assert!(!st.has_custom_cover());
+    assert!(ui_st.cover_editor.committed_cover_tex.is_none());
+    assert!(!std::path::Path::new(&saved_png).exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

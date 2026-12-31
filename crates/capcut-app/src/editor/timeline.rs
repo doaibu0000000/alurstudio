@@ -1604,6 +1604,7 @@ pub(super) fn show_timeline_panel(
     let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
     let scrub_blocked = ui_state.media_click_over_popup
         || ui_state.timeline_tabs.has_open_popup_or_modal()
+        || ui_state.cover_editor.is_modal_open()
         || pointer_over_marker
         || ui_state.marker_ui.is_modal_open()
         || fold_hovered
@@ -1696,6 +1697,7 @@ pub(super) fn show_timeline_panel(
     let marker_drag_preview = ui_state.marker_ui.active_drag_preview_secs();
     let preview_axis_blocked_for_non_marker = ui_state.media_click_over_popup
         || ui_state.timeline_tabs.has_open_popup_or_modal()
+        || ui_state.cover_editor.is_modal_open()
         || ui_state.marker_ui.is_modal_open()
         || fold_hovered
         || ui_state.trimming_clip.is_some()
@@ -3915,30 +3917,67 @@ pub(super) fn show_main_track_content(
         }
     }
 
-    // `Cover` tile (`MainTimeLineMainTrackInnerHeader.qml` L355-455): `38×38`, `#3B3B3B` (`Fill_Background_Level5`),
+    // `Cover` tile (`MainTimeLineMainTrackInnerHeader.qml` L355-568): `38×38`, `#3B3B3B` (`Fill_Background_Level5`),
     // `radius: 4`, dashed `Alpha10W_White_01` (`dashPattern: [1, 3]`), `btncoverEdit.svg` (`14×14`, `topMargin: 5`),
-    // and `"Cover"` (`OverlineRegular10`, `bottomMargin: 5`).
+    // `"Cover"` (`OverlineRegular10`, `bottomMargin: 5`). When a custom Cover is active (`viewModel.hasCover`),
+    // paints `PreserveAspectCrop` rounded-4 thumbnail, shows `12×12` `btncoverDel.svg` (`topMargin: -6, rightMargin: -4`)
+    // on hover with `"Remove cover"` tooltip, drives live Player cover preview (`showCoverPreview` / `hideCoverPreview`),
+    // and opens the 2-step CapCut `10.1.0.4336` Cover Editor (`Select a cover` -> `Cover design`) on click.
+    ui_state.cover_editor.sync_committed_cover_texture(state, ui.ctx());
     let mut cover_clicked = false;
+    let mut cover_hover_active = false;
     let cover_hit = layout.cover.intersect(canvas_clip);
     if cover_hit.is_positive() {
+        let has_custom_cover = state.has_custom_cover();
         let cresp = ui.interact(cover_hit, egui::Id::NULL.with("ed_tl_cover"), Sense::click());
-        let cover_bg = if cresp.hovered() && has_clips {
+        // `coverDelBtnMouseArea` (`MainTimeLineMainTrackInnerHeader.qml:518-568`): `12×12`,
+        // `topMargin: -6`, `rightMargin: -4` -> registered AFTER `ed_tl_cover` for hit-test priority.
+        let del_rect = Rect::from_min_size(
+            Pos2::new((layout.cover.max.x - 12.0 + 4.0).round(), (layout.cover.min.y - 6.0).round()),
+            Vec2::splat(12.0),
+        );
+        let del_resp = if has_custom_cover && has_clips {
+            Some(ui.interact(del_rect, egui::Id::NULL.with("ed_tl_cover_del"), Sense::click()))
+        } else {
+            None
+        };
+        let del_hovered = del_resp.as_ref().is_some_and(egui::Response::hovered);
+        let tile_hovered = (cresp.hovered() || del_hovered) && has_clips;
+        let can_show_tip = !ui_state.track_more_menu_open
+            && !ui_state.track_fold_menu_open
+            && ui_state.trimming_clip.is_none()
+            && ui_state.trimming_caption.is_none()
+            && ui_state.dragging_timeline_clip.is_none()
+            && !ui_state.playhead_scrubbing
+            && !ui_state.cover_editor.is_modal_open();
+
+        if tile_hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            if !ui_state.track_more_menu_open
-                && !ui_state.track_fold_menu_open
-                && ui_state.trimming_clip.is_none()
-                && ui_state.trimming_caption.is_none()
-                && ui_state.dragging_timeline_clip.is_none()
-                && !ui_state.playhead_scrubbing
-            {
-                header_tip = Some((
-                    Pos2::new(
-                        layout.cover.center().x,
-                        layout.cover.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
-                    ),
-                    "Click to edit cover",
-                ));
+            if has_custom_cover && can_show_tip {
+                cover_hover_active = true;
             }
+            if can_show_tip {
+                if del_hovered {
+                    header_tip = Some((
+                        Pos2::new(
+                            del_rect.center().x,
+                            del_rect.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                        ),
+                        ::timeline::COVER_REMOVE_TOOLTIP,
+                    ));
+                } else {
+                    header_tip = Some((
+                        Pos2::new(
+                            layout.cover.center().x,
+                            layout.cover.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                        ),
+                        ::timeline::COVER_CLICK_EDIT_TOOLTIP,
+                    ));
+                }
+            }
+        }
+
+        let cover_bg = if tile_hovered {
             Color32::from_rgb(0x45, 0x45, 0x45)
         } else {
             Color32::from_rgb(0x3B, 0x3B, 0x3B)
@@ -3946,16 +3985,44 @@ pub(super) fn show_main_track_content(
         let cover_inner = compute_cover_inner_layout(layout.cover);
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
             ui.set_clip_rect(canvas_clip);
-            ui.painter().rect_filled(layout.cover, CornerRadius::same(4), cover_bg);
-            paint_dashed_rounded_rect(
-                ui.painter(),
-                layout.cover.shrink(0.5),
-                3.5,
-                1.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
-                1.0,
-                3.0,
-            );
+            if has_custom_cover {
+                if let Some(ref ctex) = ui_state.cover_editor.committed_cover_tex {
+                    let ts = ctex.resolution_vec2();
+                    let crop_uv = crate::cover_designer::compute_cover_tile_aspect_crop_uv(
+                        ts.x,
+                        ts.y,
+                        layout.cover.width(),
+                        layout.cover.height(),
+                    );
+                    ui.painter().add(egui::Shape::Rect(
+                        egui::epaint::RectShape::filled(
+                            layout.cover,
+                            CornerRadius::same(4),
+                            Color32::WHITE,
+                        )
+                        .with_texture(ctex.id(), crop_uv),
+                    ));
+                    // Subtle scrim matching CapCut's readable icon+label overlay over cover thumbnails.
+                    ui.painter().rect_filled(
+                        layout.cover,
+                        CornerRadius::same(4),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, if tile_hovered { 104 } else { 72 }),
+                    );
+                } else {
+                    ui.painter().rect_filled(layout.cover, CornerRadius::same(4), cover_bg);
+                }
+            } else {
+                ui.painter().rect_filled(layout.cover, CornerRadius::same(4), cover_bg);
+                paint_dashed_rounded_rect(
+                    ui.painter(),
+                    layout.cover.shrink(0.5),
+                    3.5,
+                    1.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                    1.0,
+                    3.0,
+                );
+            }
             ui.painter().image(
                 editor_icons.th_cover_edit.id(),
                 cover_inner.icon_rect,
@@ -3968,15 +4035,37 @@ pub(super) fn show_main_track_content(
                 "Cover",
                 10.0,
                 CtWeight::Regular,
-                Color32::from_rgb(0xD4, 0xD4, 0xD4),
-                cover_bg,
+                Color32::from_rgb(0xE8, 0xE8, 0xEC),
+                if has_custom_cover {
+                    Color32::from_rgb(0x28, 0x28, 0x2C)
+                } else {
+                    cover_bg
+                },
             );
         });
-        if cresp.clicked() && has_clips {
+
+        // Paint `12×12` `btncoverDel.svg` outside `canvas_clip` so top-right `(-6, -4)` protrusion is crisp.
+        if has_custom_cover && tile_hovered && !ui_state.cover_editor.is_modal_open() {
+            ui.painter().image(
+                editor_icons.th_cover_del.id(),
+                del_rect,
+                uv,
+                Color32::WHITE,
+            );
+        }
+
+        if del_resp.as_ref().is_some_and(egui::Response::clicked) {
             cover_clicked = true;
-            ui_state.show_toast("Cover editor ready", now);
+            ui_state.cover_editor.delete_confirm_open = true;
+            ui_state.cover_editor.hover_preview_active = false;
+        } else if cresp.clicked() && has_clips {
+            cover_clicked = true;
+            ui_state
+                .cover_editor
+                .open_from_workspace(state, false, Some(ui.ctx()));
         }
     }
+    ui_state.cover_editor.hover_preview_active = cover_hover_active;
 
     // Main track clips (`track_index == 0`) or CapCut's `MainTimeLineTrackBase.qml` empty Main Track
     // `trackPlaceHolder` (`#2D2D2D`, `r=8`, `32×32` filmstrip icon at `leftMargin: 16`) when only

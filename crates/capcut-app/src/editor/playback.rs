@@ -317,6 +317,7 @@ pub(super) fn poll_media_imports_and_playback(
         && !ui_state.media_rename_dialog.open
         && !ui_state.media_delete_confirm.open
         && !ui_state.timeline_tabs.is_modal_open()
+        && !ui_state.cover_editor.is_modal_open()
         && !ui_state.voiceover_dialog.open
         && !ui_state.screen_recorder.is_active()
         && !ui.ctx().egui_wants_keyboard_input()

@@ -346,6 +346,7 @@ impl EditorWorkspaceState {
             || !self.timeline_clips.is_empty()
             || !self.caption_clips.is_empty()
             || !self.timeline_markers.is_empty()
+            || self.project_cover.is_some()
             || self.timelines.entries.len() > 1
             || self
                 .timelines
@@ -506,6 +507,7 @@ impl EditorWorkspaceState {
             hash_caption_style(&mut h, &pr.style);
         }
 
+        hash_project_cover(&mut h, self.project_cover.as_ref());
         h.u64(self.timelines.active_timeline_id);
         h.usize(self.timelines.entries.len());
         for entry in &self.timelines.entries {
@@ -514,6 +516,7 @@ impl EditorWorkspaceState {
             h.bool(entry.is_main);
             if let Some(ref snap) = entry.snapshot {
                 h.u8(1);
+                hash_project_cover(&mut h, snap.project_cover.as_ref());
                 h.usize(snap.timeline_clips.len());
                 for c in &snap.timeline_clips {
                     hash_clip(&mut h, c);
@@ -619,6 +622,65 @@ impl Fnv1a {
     }
     fn finish(self) -> u64 {
         self.0
+    }
+}
+
+fn hash_project_cover(h: &mut Fnv1a, cover: Option<&crate::cover::ProjectCoverConfig>) {
+    let Some(c) = cover else {
+        h.u8(0);
+        return;
+    };
+    h.u8(1);
+    match &c.source {
+        crate::cover::CoverSourceKind::VideoFrame { time_secs } => {
+            h.u8(0);
+            h.f64(*time_secs);
+        }
+        crate::cover::CoverSourceKind::LocalImage { path } => {
+            h.u8(1);
+            h.str(path);
+        }
+        crate::cover::CoverSourceKind::BlankCanvas => {
+            h.u8(2);
+        }
+    }
+    h.f32(c.crop.left);
+    h.f32(c.crop.top);
+    h.f32(c.crop.right);
+    h.f32(c.crop.bottom);
+    h.opt_str(c.rendered_cover_path.as_deref());
+    h.u64(c.updated_at_ms);
+    h.usize(c.text_layers.len());
+    for l in &c.text_layers {
+        h.u64(l.id);
+        h.str(&l.text);
+        h.str(&l.font_family);
+        h.f32(l.font_size);
+        h.bool(l.bold);
+        h.bool(l.italic);
+        h.bool(l.underline);
+        h.bytes(&l.text_color);
+        h.bool(l.stroke_enabled);
+        h.bytes(&l.stroke_color);
+        h.f32(l.stroke_width);
+        h.bool(l.shadow_enabled);
+        h.bytes(&l.shadow_color);
+        h.f32(l.shadow_blur);
+        h.f32(l.shadow_distance);
+        h.f32(l.shadow_angle_deg);
+        h.bool(l.bg_enabled);
+        h.bytes(&l.bg_color);
+        h.f32(l.bg_radius);
+        h.f32(l.bg_pad_x);
+        h.f32(l.bg_pad_y);
+        h.f32(l.letter_spacing);
+        h.f32(l.line_spacing);
+        h.u8(l.align.to_u8());
+        h.f32(l.norm_x);
+        h.f32(l.norm_y);
+        h.f32(l.scale);
+        h.f32(l.rotation_deg);
+        h.opt_str(l.preset_id.as_deref());
     }
 }
 
@@ -1722,7 +1784,13 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
     write_str_set_field(&mut w, "templates", &state.saved_template_ids);
     w.end_obj();
 
-    // 10. Multi-timeline tab registry (`MainTimelineManagerModel`)
+    // 10. Custom Project Cover (`CoverEditorView.qml`)
+    if let Some(ref cover) = state.project_cover {
+        w.key("project_cover");
+        write_project_cover(&mut w, cover);
+    }
+
+    // 11. Multi-timeline tab registry (`MainTimelineManagerModel`)
     w.key("multi_timelines");
     w.begin_obj();
     w.field_u64("active_timeline_id", state.timelines.active_timeline_id);
@@ -1829,6 +1897,76 @@ fn write_timeline_tab_snapshot(w: &mut JsonWriter, snap: &TimelineTabSnapshot) {
         w.field_u64("color_idx", u64::from(mk.color_idx));
         w.field_str("title", &mk.title);
         w.field_bool("edited_title", mk.edited_title);
+        w.end_obj();
+    }
+    w.end_arr();
+    if let Some(ref cover) = snap.project_cover {
+        w.key("project_cover");
+        write_project_cover(w, cover);
+    }
+    w.end_obj();
+}
+
+fn write_project_cover(w: &mut JsonWriter, c: &crate::cover::ProjectCoverConfig) {
+    w.begin_obj();
+    match &c.source {
+        crate::cover::CoverSourceKind::VideoFrame { time_secs } => {
+            w.field_str("source_kind", "video_frame");
+            w.field_f64("source_time_secs", *time_secs);
+        }
+        crate::cover::CoverSourceKind::LocalImage { path } => {
+            w.field_str("source_kind", "local_image");
+            w.field_str("source_path", path);
+        }
+        crate::cover::CoverSourceKind::BlankCanvas => {
+            w.field_str("source_kind", "blank_canvas");
+        }
+    }
+    w.field_f64("crop_left", f64::from(c.crop.left));
+    w.field_f64("crop_top", f64::from(c.crop.top));
+    w.field_f64("crop_right", f64::from(c.crop.right));
+    w.field_f64("crop_bottom", f64::from(c.crop.bottom));
+    w.field_u64("next_layer_id", c.next_layer_id);
+    if let Some(ref rp) = c.rendered_cover_path {
+        w.field_str("rendered_cover_path", rp);
+    }
+    w.field_u64("updated_at_ms", c.updated_at_ms);
+    w.key("text_layers");
+    w.begin_arr();
+    for l in &c.text_layers {
+        w.arr_sep();
+        w.begin_obj();
+        w.field_u64("id", l.id);
+        w.field_str("text", &l.text);
+        w.field_str("font_family", &l.font_family);
+        w.field_f64("font_size", f64::from(l.font_size));
+        w.field_bool("bold", l.bold);
+        w.field_bool("italic", l.italic);
+        w.field_bool("underline", l.underline);
+        w.field_u64("text_rgba", u64::from(u32::from_be_bytes(l.text_color)));
+        w.field_bool("stroke_enabled", l.stroke_enabled);
+        w.field_u64("stroke_rgba", u64::from(u32::from_be_bytes(l.stroke_color)));
+        w.field_f64("stroke_width", f64::from(l.stroke_width));
+        w.field_bool("shadow_enabled", l.shadow_enabled);
+        w.field_u64("shadow_rgba", u64::from(u32::from_be_bytes(l.shadow_color)));
+        w.field_f64("shadow_blur", f64::from(l.shadow_blur));
+        w.field_f64("shadow_distance", f64::from(l.shadow_distance));
+        w.field_f64("shadow_angle_deg", f64::from(l.shadow_angle_deg));
+        w.field_bool("bg_enabled", l.bg_enabled);
+        w.field_u64("bg_rgba", u64::from(u32::from_be_bytes(l.bg_color)));
+        w.field_f64("bg_radius", f64::from(l.bg_radius));
+        w.field_f64("bg_pad_x", f64::from(l.bg_pad_x));
+        w.field_f64("bg_pad_y", f64::from(l.bg_pad_y));
+        w.field_f64("letter_spacing", f64::from(l.letter_spacing));
+        w.field_f64("line_spacing", f64::from(l.line_spacing));
+        w.field_u64("align", u64::from(l.align.to_u8()));
+        w.field_f64("norm_x", f64::from(l.norm_x));
+        w.field_f64("norm_y", f64::from(l.norm_y));
+        w.field_f64("scale", f64::from(l.scale));
+        w.field_f64("rotation_deg", f64::from(l.rotation_deg));
+        if let Some(ref pid) = l.preset_id {
+            w.field_str("preset_id", pid);
+        }
         w.end_obj();
     }
     w.end_arr();
@@ -2714,6 +2852,9 @@ pub fn deserialize_workspace_json(
     let max_mk = state.timeline_markers.iter().map(|m| m.id).max().unwrap_or(0);
     state.next_marker_id = state.next_marker_id.max(max_mk + 1);
 
+    // Restore custom project cover (backward compatible with legacy drafts without custom cover).
+    state.project_cover = obj_get(v, "project_cover").map(parse_project_cover);
+
     // Restore multi-timeline tab registry (backward compatible with legacy single-timeline drafts).
     if let Some(mt) = obj_get(v, "multi_timelines") {
         let active_id = obj_u64(mt, "active_timeline_id").unwrap_or(1);
@@ -2828,6 +2969,7 @@ fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
             });
         }
     }
+    snap.project_cover = obj_get(v, "project_cover").map(parse_project_cover);
     let max_clip = snap.timeline_clips.iter().map(|c| c.id).max().unwrap_or(0);
     snap.next_timeline_clip_id = snap.next_timeline_clip_id.max(max_clip + 1);
     let max_cap = snap.caption_clips.iter().map(|c| c.id).max().unwrap_or(0);
@@ -2835,6 +2977,94 @@ fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
     let max_mk = snap.timeline_markers.iter().map(|m| m.id).max().unwrap_or(0);
     snap.next_marker_id = snap.next_marker_id.max(max_mk + 1);
     snap
+}
+
+fn parse_project_cover(v: &JsonVal) -> crate::cover::ProjectCoverConfig {
+    let source = match obj_str(v, "source_kind").unwrap_or("video_frame") {
+        "local_image" => crate::cover::CoverSourceKind::LocalImage {
+            path: obj_str(v, "source_path").unwrap_or("").to_owned(),
+        },
+        "blank_canvas" => crate::cover::CoverSourceKind::BlankCanvas,
+        _ => crate::cover::CoverSourceKind::VideoFrame {
+            time_secs: obj_f64(v, "source_time_secs").unwrap_or(0.0).max(0.0),
+        },
+    };
+    let crop = crate::cover::CoverCropRect {
+        left: obj_f32(v, "crop_left").unwrap_or(0.0),
+        top: obj_f32(v, "crop_top").unwrap_or(0.0),
+        right: obj_f32(v, "crop_right").unwrap_or(1.0),
+        bottom: obj_f32(v, "crop_bottom").unwrap_or(1.0),
+    }
+    .clamped();
+    let mut text_layers = Vec::new();
+    if let Some(arr) = obj_arr(v, "text_layers") {
+        for item in arr {
+            let id = obj_u64(item, "id").unwrap_or(0);
+            if id == 0 {
+                continue;
+            }
+            let mut layer = crate::cover::CoverTextLayer::new_default(id);
+            layer.text = crate::cover::sanitize_cover_text_input(
+                obj_str(item, "text").unwrap_or("Default text"),
+            );
+            if let Some(ff) = obj_str(item, "font_family") {
+                if !ff.trim().is_empty() {
+                    layer.font_family = ff.to_owned();
+                }
+            }
+            layer.font_size = obj_f32(item, "font_size").unwrap_or(48.0).clamp(12.0, 200.0);
+            layer.bold = obj_bool(item, "bold").unwrap_or(true);
+            layer.italic = obj_bool(item, "italic").unwrap_or(false);
+            layer.underline = obj_bool(item, "underline").unwrap_or(false);
+            if let Some(c) = obj_u64(item, "text_rgba") {
+                layer.text_color = (c as u32).to_be_bytes();
+            }
+            layer.stroke_enabled = obj_bool(item, "stroke_enabled").unwrap_or(false);
+            if let Some(c) = obj_u64(item, "stroke_rgba") {
+                layer.stroke_color = (c as u32).to_be_bytes();
+            }
+            layer.stroke_width = obj_f32(item, "stroke_width").unwrap_or(40.0).clamp(0.0, 100.0);
+            layer.shadow_enabled = obj_bool(item, "shadow_enabled").unwrap_or(true);
+            if let Some(c) = obj_u64(item, "shadow_rgba") {
+                layer.shadow_color = (c as u32).to_be_bytes();
+            }
+            layer.shadow_blur = obj_f32(item, "shadow_blur").unwrap_or(30.0).clamp(0.0, 100.0);
+            layer.shadow_distance = obj_f32(item, "shadow_distance").unwrap_or(28.0).clamp(0.0, 100.0);
+            layer.shadow_angle_deg = obj_f32(item, "shadow_angle_deg").unwrap_or(-45.0).clamp(-180.0, 180.0);
+            layer.bg_enabled = obj_bool(item, "bg_enabled").unwrap_or(false);
+            if let Some(c) = obj_u64(item, "bg_rgba") {
+                layer.bg_color = (c as u32).to_be_bytes();
+            }
+            layer.bg_radius = obj_f32(item, "bg_radius").unwrap_or(20.0).clamp(0.0, 100.0);
+            layer.bg_pad_x = obj_f32(item, "bg_pad_x").unwrap_or(45.0).clamp(0.0, 100.0);
+            layer.bg_pad_y = obj_f32(item, "bg_pad_y").unwrap_or(35.0).clamp(0.0, 100.0);
+            layer.letter_spacing = obj_f32(item, "letter_spacing").unwrap_or(0.0).clamp(-10.0, 100.0);
+            layer.line_spacing = obj_f32(item, "line_spacing").unwrap_or(2.0).clamp(-10.0, 100.0);
+            layer.align = crate::cover::CoverTextAlign::from_u8(
+                obj_u64(item, "align").unwrap_or(1) as u8,
+            );
+            layer.norm_x = obj_f32(item, "norm_x").unwrap_or(0.5).clamp(0.0, 1.0);
+            layer.norm_y = obj_f32(item, "norm_y").unwrap_or(0.5).clamp(0.0, 1.0);
+            layer.scale = obj_f32(item, "scale").unwrap_or(1.0).clamp(0.25, 4.0);
+            layer.rotation_deg = obj_f32(item, "rotation_deg").unwrap_or(0.0).clamp(-180.0, 180.0);
+            layer.preset_id = obj_str(item, "preset_id")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            text_layers.push(layer);
+        }
+    }
+    let max_id = text_layers.iter().map(|l| l.id).max().unwrap_or(0);
+    let next_layer_id = obj_u64(v, "next_layer_id").unwrap_or(1).max(max_id + 1);
+    crate::cover::ProjectCoverConfig {
+        source,
+        crop,
+        text_layers,
+        next_layer_id,
+        rendered_cover_path: obj_str(v, "rendered_cover_path")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        updated_at_ms: obj_u64(v, "updated_at_ms").unwrap_or(0),
+    }
 }
 
 fn read_str_set(v: &JsonVal, key: &str) -> HashSet<String> {
@@ -4519,6 +4749,47 @@ mod tests {
         assert!(loaded.switch_to_timeline(1));
         assert_eq!(loaded.active_timeline_name(), "Timeline 01");
         assert_eq!(loaded.timeline_clips.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_cover_round_trips_losslessly_through_project_store() {
+        let root = temp_projects_root("project_cover_rt");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws = EditorWorkspaceState::new_project("CoverProj", &root_str);
+        let mut cover = crate::cover::ProjectCoverConfig::from_local_image(
+            "C:/images/thumb.png".to_owned(),
+            crate::cover::CoverCropRect {
+                left: 0.1,
+                top: 0.05,
+                right: 0.9,
+                bottom: 0.95,
+            },
+        );
+        let lid = cover.add_effect_text_layer(&crate::cover::COVER_TEXT_EFFECT_PRESETS[0]);
+        cover.text_layers[0].text = "HELLO CAPCUT".to_owned();
+        cover.text_layers[0].rotation_deg = -6.5;
+        cover.rendered_cover_path = Some("C:/Projects/CoverProj/draft_custom_cover.png".to_owned());
+        cover.updated_at_ms = 123_456;
+        ws.set_project_cover(cover);
+        assert!(ws.has_persistable_content());
+
+        let fp1 = ws.persistence_fingerprint();
+        let raw = serialize_workspace_json(&ws);
+        let parsed = parse_json(&raw).expect("parse cover json");
+        let loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize cover");
+        let lc = loaded.project_cover.as_ref().expect("cover restored");
+        assert_eq!(lc.text_layers.len(), 1);
+        assert_eq!(lc.text_layers[0].id, lid);
+        assert_eq!(lc.text_layers[0].text, "HELLO CAPCUT");
+        assert!((lc.text_layers[0].rotation_deg + 6.5).abs() < 1e-3);
+        assert!((lc.crop.left - 0.1).abs() < 1e-4);
+        assert_eq!(
+            lc.rendered_cover_path.as_deref(),
+            Some("C:/Projects/CoverProj/draft_custom_cover.png")
+        );
+        assert_eq!(loaded.persistence_fingerprint(), fp1);
 
         let _ = fs::remove_dir_all(&root);
     }

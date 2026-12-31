@@ -61,6 +61,8 @@ pub struct EditorWorkspaceState {
     pub timeline: TimelineToolState,
     /// Multi-timeline tab registry (`MainTimelineManagerModel`: `"Timeline 01"`, `"Timeline 02"`, ...).
     pub timelines: crate::multi_timeline::MultiTimelineState,
+    /// Customized project cover for the active timeline (`CoverEditorView.qml` / `draft_custom_cover.png`).
+    pub project_cover: Option<crate::cover::ProjectCoverConfig>,
     pub imported_media: Vec<ImportedMediaAsset>,
     /// Single active Media bin asset shown in the Player preview (`None` while marquee/multi-selected
     /// so the Player remains on `"Player-Timeline 01"`, matching CapCut 10.0).
@@ -346,6 +348,7 @@ impl EditorWorkspaceState {
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             timelines: crate::multi_timeline::MultiTimelineState::default(),
+            project_cover: None,
             imported_media: Vec::new(),
             selected_media_id: None,
             selected_media_ids: Vec::new(),
