@@ -127,12 +127,16 @@ pub enum MediaAssetKind {
 }
 
 impl MediaAssetKind {
-    /// Classifies a media file by its lowercase extension (without leading dot).
+    /// Classifies a media file by its lowercase extension (without leading dot),
+    /// aligned with CapCut 10.1 (`videoeditor.dll` `lvve::supported{Image,Audio,Video}Suffix`).
     #[must_use]
     pub fn from_extension(ext: &str) -> Self {
         match ext.to_ascii_lowercase().as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" => Self::Photo,
-            "mp3" | "wav" | "aac" | "flac" | "m4a" | "ogg" | "wma" => Self::Audio,
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "heif" | "heic"
+            | "hif" | "jfif" | "ico" | "avif" | "jxl" | "psd" | "cr2" | "cr3" | "arw" | "raf"
+            | "nef" | "rw2" | "dng" => Self::Photo,
+            "mp3" | "wav" | "aac" | "flac" | "m4a" | "ogg" | "wma" | "ac3" | "opus" | "spx"
+            | "aif" | "aiff" | "aifc" => Self::Audio,
             _ => Self::Video,
         }
     }

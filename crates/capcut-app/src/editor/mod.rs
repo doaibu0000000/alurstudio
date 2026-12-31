@@ -933,7 +933,6 @@ pub struct EditorUiState {
     pub default_text_card_selected: bool,
     pub default_text_card_hovered: bool,
     pub media_grid_scroll_y: f32,
-    pub media_import_menu_open: bool,
     pub media_list_mode: bool,
     pub media_sort_field: usize,
     pub media_sort_latest_first: bool,
