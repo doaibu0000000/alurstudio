@@ -167,6 +167,12 @@ pub struct EditorWorkspaceState {
     /// Reference frame/image path for `Project > Global edits > Make colors consistent`
     /// & `Video > Adjust > Color match` (`color_match_<id>.png`).
     pub color_match_reference_path: Option<String>,
+    /// Clip IDs where `Project > Global edits > Make volume consistent` automatically enabled
+    /// `Normalize loudness` (`VECreator.dll @ 0x183eb0147`, persisted for selective removal).
+    pub global_volume_loudness_auto_ids: Vec<u64>,
+    /// Clip IDs where `Project > Global edits > Make volume consistent` automatically enabled
+    /// `Reduce noise` (`VECreator.dll @ 0x183eb023f`, persisted for selective removal).
+    pub global_volume_denoise_auto_ids: Vec<u64>,
     pub transform_expanded: bool,
     pub blend_expanded: bool,
     pub stabilize_expanded: bool,
@@ -415,6 +421,8 @@ impl EditorWorkspaceState {
             project_inspector_tab: ProjectInspectorTab::Project,
             global_edits: [false; 6],
             color_match_reference_path: None,
+            global_volume_loudness_auto_ids: Vec::new(),
+            global_volume_denoise_auto_ids: Vec::new(),
             transform_expanded: true,
             blend_expanded: false,
             stabilize_expanded: false,

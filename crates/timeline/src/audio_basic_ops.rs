@@ -593,6 +593,9 @@ impl EditorWorkspaceState {
                 }
             }
         }
+        if !enabled {
+            self.sync_global_volume_flag_after_manual_disable();
+        }
         true
     }
 
@@ -730,6 +733,9 @@ impl EditorWorkspaceState {
             if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == cid) {
                 c.quick_tools.reduce_noise = enabled;
             }
+        }
+        if !enabled {
+            self.sync_global_volume_flag_after_manual_disable();
         }
         true
     }

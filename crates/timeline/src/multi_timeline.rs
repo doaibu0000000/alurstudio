@@ -103,6 +103,8 @@ pub struct TimelineTabSnapshot {
     pub project_cover: Option<crate::cover::ProjectCoverConfig>,
     pub global_edits: [bool; 6],
     pub color_match_reference_path: Option<String>,
+    pub global_volume_loudness_auto_ids: Vec<u64>,
+    pub global_volume_denoise_auto_ids: Vec<u64>,
 }
 
 impl Default for TimelineTabSnapshot {
@@ -148,6 +150,8 @@ impl Default for TimelineTabSnapshot {
             project_cover: None,
             global_edits: [false; 6],
             color_match_reference_path: None,
+            global_volume_loudness_auto_ids: Vec::new(),
+            global_volume_denoise_auto_ids: Vec::new(),
         }
     }
 }
@@ -354,6 +358,12 @@ impl EditorWorkspaceState {
             project_cover: self.project_cover.take(),
             global_edits: std::mem::replace(&mut self.global_edits, [false; 6]),
             color_match_reference_path: self.color_match_reference_path.take(),
+            global_volume_loudness_auto_ids: std::mem::take(
+                &mut self.global_volume_loudness_auto_ids,
+            ),
+            global_volume_denoise_auto_ids: std::mem::take(
+                &mut self.global_volume_denoise_auto_ids,
+            ),
         }
     }
 
@@ -406,6 +416,8 @@ impl EditorWorkspaceState {
         self.project_cover = snap.project_cover;
         self.global_edits = snap.global_edits;
         self.color_match_reference_path = snap.color_match_reference_path;
+        self.global_volume_loudness_auto_ids = snap.global_volume_loudness_auto_ids;
+        self.global_volume_denoise_auto_ids = snap.global_volume_denoise_auto_ids;
     }
 
     /// Returns the active timeline tab display name (e.g., `"Timeline 01"`).

@@ -34,6 +34,10 @@ pub(crate) enum LoudnessAsyncEvent {
         sig: u64,
         measured_lufs: f32,
     },
+    Failed {
+        clip_id: u64,
+        sig: u64,
+    },
 }
 
 /// Parses live EBU R128 frame timestamp (`t: 12.345`) from FFmpeg `ebur128=framelog=verbose` stderr.
@@ -183,6 +187,7 @@ pub(super) fn sync_and_poll_loudness_normalize(
                 measured_lufs,
             } => {
                 ui_state.normalize_loudness_cache.insert(sig, measured_lufs);
+                ui_state.normalize_loudness_failed.remove(&clip_id);
                 let still_matches = ui_state
                     .normalize_loudness_in_flight
                     .get(&clip_id)
@@ -193,6 +198,17 @@ pub(super) fn sync_and_poll_loudness_normalize(
                     if state.apply_clip_loudness_measurement(clip_id, measured_lufs) {
                         any_applied = true;
                     }
+                }
+            }
+            LoudnessAsyncEvent::Failed { clip_id, sig } => {
+                let still_matches = ui_state
+                    .normalize_loudness_in_flight
+                    .get(&clip_id)
+                    .is_some_and(|(cur_sig, _)| *cur_sig == sig);
+                if still_matches {
+                    ui_state.normalize_loudness_in_flight.remove(&clip_id);
+                    ui_state.normalize_loudness_progress.remove(&clip_id);
+                    ui_state.normalize_loudness_failed.insert(clip_id, sig);
                 }
             }
         }
@@ -225,9 +241,14 @@ pub(super) fn sync_and_poll_loudness_normalize(
                 to_apply_cached.push((clip.id, cached_lufs));
             }
             ui_state.normalize_loudness_progress.remove(&clip.id);
+            ui_state.normalize_loudness_failed.remove(&clip.id);
             if let Some((_, flag)) = ui_state.normalize_loudness_in_flight.remove(&clip.id) {
                 flag.store(true, Ordering::Relaxed);
             }
+            continue;
+        }
+        if ui_state.normalize_loudness_failed.get(&clip.id) == Some(&sig) {
+            ui_state.normalize_loudness_progress.remove(&clip.id);
             continue;
         }
         if let Some((cur_sig, flag)) = ui_state.normalize_loudness_in_flight.get(&clip.id) {
@@ -251,6 +272,11 @@ pub(super) fn sync_and_poll_loudness_normalize(
                 .unwrap_or_else(|| super::reduce_noise_worker::reduce_noise_cache_path(rn_sig));
             if std::fs::metadata(&rn_wav).is_ok_and(|m| m.is_file() && m.len() > 44) {
                 (rn_wav, 0.0, clip.duration_secs())
+            } else if ui_state.reduce_noise_failed.get(&clip.id) == Some(&rn_sig) {
+                // `Reduce noise` failed on this clip; surface failure instead of stalling at 0%.
+                ui_state.normalize_loudness_failed.insert(clip.id, sig);
+                ui_state.normalize_loudness_progress.remove(&clip.id);
+                continue;
             } else {
                 ui_state.normalize_loudness_progress.entry(clip.id).or_insert(0);
                 continue;
@@ -294,6 +320,9 @@ pub(super) fn sync_and_poll_loudness_normalize(
     ui_state
         .normalize_loudness_progress
         .retain(|cid, _| wanted.contains(cid));
+    ui_state
+        .normalize_loudness_failed
+        .retain(|cid, _| wanted.contains(cid));
 
     // Apply cached measurements immediately (0ms toggle-back-on).
     for (cid, lufs) in to_apply_cached {
@@ -327,7 +356,7 @@ pub(super) fn sync_and_poll_loudness_normalize(
                 let tx_job = tx.clone();
                 let ctx_job = ctx.clone();
                 std::thread::spawn(move || {
-                    let measured = measure_clip_loudness_lufs_with_progress(
+                    let res = measure_clip_loudness_lufs_with_progress(
                         &path,
                         trim_in,
                         dur,
@@ -336,16 +365,32 @@ pub(super) fn sync_and_poll_loudness_normalize(
                             let _ = tx_job.send(LoudnessAsyncEvent::Progress { clip_id, sig, pct });
                             ctx_job.request_repaint();
                         },
-                    )
-                    .unwrap_or_else(|_| estimate_lufs_from_waveform(peaks.as_deref()));
-                    if !cancel.load(Ordering::Relaxed) {
-                        let _ = tx_job.send(LoudnessAsyncEvent::Ready {
-                            clip_id,
-                            sig,
-                            measured_lufs: measured,
-                        });
-                        ctx_job.request_repaint();
+                    );
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
                     }
+                    match res {
+                        Ok(measured) => {
+                            let _ = tx_job.send(LoudnessAsyncEvent::Ready {
+                                clip_id,
+                                sig,
+                                measured_lufs: measured,
+                            });
+                        }
+                        Err(_) => {
+                            if peaks.is_some() {
+                                let est = estimate_lufs_from_waveform(peaks.as_deref());
+                                let _ = tx_job.send(LoudnessAsyncEvent::Ready {
+                                    clip_id,
+                                    sig,
+                                    measured_lufs: est,
+                                });
+                            } else {
+                                let _ = tx_job.send(LoudnessAsyncEvent::Failed { clip_id, sig });
+                            }
+                        }
+                    }
+                    ctx_job.request_repaint();
                 });
             }
         }
@@ -368,6 +413,7 @@ pub(crate) fn cancel_normalize_loudness_for_clip(
         flag.store(true, Ordering::Relaxed);
     }
     ui_state.normalize_loudness_progress.remove(&clip_id);
+    ui_state.normalize_loudness_failed.remove(&clip_id);
     if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
         c.quick_tools.normalize_loudness = false;
     }
