@@ -1959,9 +1959,8 @@ pub(super) fn paint_vertical_gradient_rounded_rect(
 
 /// CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
 /// + `FusionUI.dll` exact metrics and colors for the empty Media panel (`Import` dropzone,
-/// `"No media? Create with these tools"` divider with `2px` `CutLine`, and 3 `GenAiButton` cards).
+/// `"No media? Create with this tool"` divider with `2px` `CutLine`, and the `Record` card).
 pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 80.0;
-pub(super) const EMPTY_MEDIA_CARD_GAP: f32 = 7.0;
 pub(super) const EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN: f32 = 15.0;
 pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT: f32 = 14.0;
 pub(super) const EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN: f32 = 12.0;
@@ -1984,20 +1983,20 @@ pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 
 /// `GenAiButton.qml:67` hover fill (`#333337`) and `LVColor.Text_Secondary` (`#CCCCCC`).
 pub(super) const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
 pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
-/// `GenAiButton.qml:31` default `buttonTextTopMargin: 6` vs `LocalMediaImport2.qml:3443` `Record: 3`.
-pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT: f32 = 6.0;
+/// `LocalMediaImport2.qml:3443` `Record` `buttonTextTopMargin: 3`.
 pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
     pub(super) import_rect: Rect,
     pub(super) divider_cy: f32,
-    pub(super) card_rects: [Rect; 3],
+    pub(super) record_card_rect: Rect,
 }
 
 /// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
-/// `80px` bottom cards, `15px` bottomMargin + `14px` text + `12px` topMargin (`41px` divider band),
-/// and remaining top height (`138px` at `1268×650`) for `barImportViewBtn2`.
+/// full-width `80px` bottom `Record` card flush with `import_rect` (`Generate` and `AI avatars`
+/// removed per user preference), `41px` divider band (`12 + 14 + 15`), and remaining top height
+/// (`138px` at `1268×650`) for `barImportViewBtn2`.
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
     let card_h = EMPTY_MEDIA_CARD_HEIGHT
         .min((inner.height() * 0.35).max(58.0))
@@ -2010,22 +2009,12 @@ pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImport
         .max(inner.min.y + 60.0)
         .round();
     let import_rect = Rect::from_min_max(inner.min, Pos2::new(inner.max.x, import_bottom));
-
-    // Exact CapCut `LocalMediaImport2.qml:3373-3441` 3-card row flush with `import_rect` left & right.
-    let card_w_f = ((inner.width() - 2.0 * EMPTY_MEDIA_CARD_GAP) / 3.0).max(40.0);
-    let c0_max_x = (inner.min.x + card_w_f).round();
-    let c1_min_x = c0_max_x + EMPTY_MEDIA_CARD_GAP;
-    let c1_max_x = (inner.min.x + 2.0 * card_w_f + EMPTY_MEDIA_CARD_GAP).round();
-    let c2_min_x = c1_max_x + EMPTY_MEDIA_CARD_GAP;
-    let card_rects = [
-        Rect::from_min_max(Pos2::new(inner.min.x, cards_top), Pos2::new(c0_max_x, inner.max.y)),
-        Rect::from_min_max(Pos2::new(c1_min_x, cards_top), Pos2::new(c1_max_x, inner.max.y)),
-        Rect::from_min_max(Pos2::new(c2_min_x, cards_top), Pos2::new(inner.max.x, inner.max.y)),
-    ];
+    let record_card_rect =
+        Rect::from_min_max(Pos2::new(inner.min.x, cards_top), Pos2::new(inner.max.x, inner.max.y));
     EmptyMediaImportLayout {
         import_rect,
         divider_cy,
-        card_rects,
+        record_card_rect,
     }
 }
 
@@ -2046,7 +2035,8 @@ pub(super) fn show_media_panel(
     let now = ui.input(|i| i.time);
 
     // --- 1A. Top Horizontal Category Tab Strip (`NewTabPanel.qml`, `NewTabItem.qml`) ---
-    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 11] = [
+    // Matches `MediaMainTab::VISIBLE` (`AiAvatar` removed per user preference).
+    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 10] = [
         (MediaMainTab::Media, &editor_icons.tab_media, &editor_icons.tab_media_sel),
         (MediaMainTab::Audio, &editor_icons.tab_audio, &editor_icons.tab_audio_sel),
         (MediaMainTab::Text, &editor_icons.tab_text, &editor_icons.tab_text_sel),
@@ -2057,7 +2047,6 @@ pub(super) fn show_media_panel(
         (MediaMainTab::Filters, &editor_icons.tab_filters, &editor_icons.tab_filters_sel),
         (MediaMainTab::Adjustment, &editor_icons.tab_adjust, &editor_icons.tab_adjust_sel),
         (MediaMainTab::Templates, &editor_icons.tab_templates, &editor_icons.tab_templates_sel),
-        (MediaMainTab::AiAvatar, &editor_icons.tab_ai_avatar, &editor_icons.tab_ai_avatar_sel),
     ];
 
     // Exact CapCut `NewTabItem.qml` (`width: Math.max(40, title.implicitWidth)`, `font: LVFont.SubtitleSemibold10`)
@@ -5238,7 +5227,7 @@ pub(super) fn show_media_panel(
         // Divider row (`LocalMediaImport2.qml:3261-3335`): `NoMaterialText` (`12px` Regular `#7A7A7A`,
         // `bottomMargin: 15`) + `2px` `CutLine` (`#373737` = `Line_Level2` over `#262626`, `8px` gaps).
         let div_cy = empty_layout.divider_cy;
-        let div_label = "No media? Create with these tools";
+        let div_label = "No media? Create with this tool";
         let div_tw = cleartype_text.measure_width(
             ui,
             div_label,
@@ -5281,58 +5270,45 @@ pub(super) fn show_media_panel(
             );
         }
 
-        // 3 Equal-width AI tool cards (`GenAiButton.qml` + `LocalMediaImport2.qml:3363-3453`):
-        // `Generate` (`topMargin 6`), `AI avatars` (`topMargin 6`), `Record` (`topMargin 3`).
-        let cards: [(&str, &egui::TextureHandle, f32); 3] = [
-            ("Generate", &editor_icons.ai_generate, GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT),
-            ("AI avatars", &editor_icons.ai_avatars, GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT),
-            ("Record", &editor_icons.record, GENAI_CARD_TEXT_TOP_MARGIN_RECORD),
-        ];
-        for (i, &(label, tex, text_top_margin)) in cards.iter().enumerate() {
-            let crect = empty_layout.card_rects[i];
-            let card_h = crect.height();
-            let cresp = ui.interact(crect, egui::Id::NULL.with(("ed_ai_card", i)), Sense::click());
-            let cbg = if cresp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                GENAI_CARD_HOVER_BG
-            } else {
-                rgb(EditorPalette::PANEL_HEADER_BG)
-            };
-            ui.painter().rect(
-                crect,
-                CornerRadius::same(8),
-                cbg,
-                Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
-                StrokeKind::Inside,
-            );
-            let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();
-            ui.painter().image(
-                tex.id(),
-                Rect::from_min_size(
-                    Pos2::new((crect.center().x - 9.0).round(), icon_y),
-                    Vec2::splat(18.0),
-                ),
-                uv,
-                Color32::WHITE,
-            );
-            // `GenAiButton.qml`: `image` (`18px`) + `buttonTextTopMargin` (`6px` / `3px` for Record) + half line (`8px`).
-            let label_cy = (icon_y + 18.0 + text_top_margin + 8.0).round();
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(crect.center().x.round(), label_cy),
-                label,
-                12.0,
-                CtWeight::Regular,
-                GENAI_CARD_LABEL_FG,
-                cbg,
-            );
-            if cresp.clicked() {
-                if i == 2 {
-                    ui_state.screen_recorder.open_region_selector(ui.ctx());
-                } else {
-                    ui_state.show_toast(format!("{label} tool selected"), now);
-                }
-            }
+        // Single full-width `Record` card flush with `import_rect` (`Generate` and `AI avatars` removed).
+        let crect = empty_layout.record_card_rect;
+        let card_h = crect.height();
+        let cresp = ui.interact(crect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
+        let cbg = if cresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            GENAI_CARD_HOVER_BG
+        } else {
+            rgb(EditorPalette::PANEL_HEADER_BG)
+        };
+        ui.painter().rect(
+            crect,
+            CornerRadius::same(8),
+            cbg,
+            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
+            StrokeKind::Inside,
+        );
+        let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();
+        ui.painter().image(
+            editor_icons.record.id(),
+            Rect::from_min_size(
+                Pos2::new((crect.center().x - 9.0).round(), icon_y),
+                Vec2::splat(18.0),
+            ),
+            uv,
+            Color32::WHITE,
+        );
+        let label_cy = (icon_y + 18.0 + GENAI_CARD_TEXT_TOP_MARGIN_RECORD + 8.0).round();
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(crect.center().x.round(), label_cy),
+            "Record",
+            12.0,
+            CtWeight::Regular,
+            GENAI_CARD_LABEL_FG,
+            cbg,
+        );
+        if cresp.clicked() {
+            ui_state.screen_recorder.open_region_selector(ui.ctx());
         }
     } else if state.active_media_tab == MediaMainTab::Media
         && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)

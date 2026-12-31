@@ -1204,11 +1204,12 @@ pub(super) fn dispatch_editor_shortcuts(
         return;
     }
     if pressed("ba_switch_panel") {
-        let cur_idx = MediaMainTab::ALL
+        let cur_idx = MediaMainTab::VISIBLE
             .iter()
             .position(|&t| t == state.active_media_tab)
             .unwrap_or(0);
-        state.active_media_tab = MediaMainTab::ALL[(cur_idx + 1) % MediaMainTab::ALL.len()];
+        state.active_media_tab =
+            MediaMainTab::VISIBLE[(cur_idx + 1) % MediaMainTab::VISIBLE.len()];
         return;
     }
     if pressed("pl_fullscreen") {
