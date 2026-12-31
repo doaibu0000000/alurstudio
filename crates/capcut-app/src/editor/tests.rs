@@ -37824,3 +37824,231 @@ fn capcut_10_1_photo_auto_adjust_popup_multiselect_highres_cutout_and_export_par
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_parity() {
+    let tmp_dir = std::env::temp_dir().join("alurstudio_photo_rmbg_rea_10_1_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let photo_path = tmp_dir.join("avatar_subject.png");
+
+    // Build a synthetic 240x240 portrait-style Photo: dark purple backdrop + bright orange torso/head subject.
+    let (pw, ph) = (240usize, 240usize);
+    let mut src_rgba = vec![0u8; pw * ph * 4];
+    for y in 0..ph {
+        for x in 0..pw {
+            let p = (y * pw + x) * 4;
+            let dx = x as f32 - 120.0;
+            let dy_head = y as f32 - 72.0;
+            let in_head = dx * dx + dy_head * dy_head <= 38.0 * 38.0;
+            let in_body = y >= 110 && (dx.abs() <= 72.0);
+            if in_head {
+                src_rgba[p] = 232;
+                src_rgba[p + 1] = 186;
+                src_rgba[p + 2] = 152;
+            } else if in_body {
+                src_rgba[p] = 240;
+                src_rgba[p + 1] = 104;
+                src_rgba[p + 2] = 36;
+            } else {
+                src_rgba[p] = 26;
+                src_rgba[p + 1] = 20;
+                src_rgba[p + 2] = 44;
+            }
+            src_rgba[p + 3] = 255;
+        }
+    }
+    assert!(super::write_rgba_png(&photo_path, pw as u32, ph as u32, &src_rgba));
+
+    let scope = "test_photo_rmbg_rea_10_1_scope";
+    super::set_active_project_cache_scope(scope);
+    let base_sig =
+        ::timeline::TimelineClip::auto_removal_base_signature(&photo_path.to_string_lossy());
+    let (mask_gray, mask_meta) =
+        super::auto_removal_engine::auto_removal_photo_mask_paths(base_sig);
+    let _ = std::fs::remove_file(&mask_gray);
+    let _ = std::fs::remove_file(&mask_meta);
+
+    // 1. Photo cache path uses versioned `rmbg_p2_<sig>.png`, distinct from legacy RVM PNGs.
+    let mut st = ::timeline::EditorWorkspaceState::new_project(
+        "PhotoRmbgRea101Test",
+        tmp_dir.to_string_lossy(),
+    );
+    let mid = st.add_imported_media(
+        photo_path.to_string_lossy().into_owned(),
+        "avatar_subject.png".to_owned(),
+        ::capcut_core::editor::MediaAssetKind::Photo,
+        5.0,
+        pw as u32,
+        ph as u32,
+        30.0,
+        "10:15:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "10:15:01".to_owned())
+        .expect("photo clip added");
+    st.select_single_timeline_clip(cid);
+    assert!(st.set_auto_removal_enabled(true));
+
+    let clip = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().clone();
+    let stroke_off = ::timeline::AutoRemovalStrokeStyle::default();
+    let sig_plain = clip.auto_removal_signature(&photo_path.to_string_lossy(), stroke_off);
+    let png_plain = super::auto_removal_engine::auto_removal_cache_path(sig_plain, true);
+    assert!(
+        png_plain
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with("rmbg_p2_") && n.ends_with(".png")),
+        "Photo Remove background cache path must use rmbg_p2_*.png, got {png_plain:?}"
+    );
+    let _ = std::fs::remove_file(&png_plain);
+
+    // 2. Run Photo matting engine directly: verifies pure-Rust PNG output, direct `photo_rgba`
+    //    handoff, and reusable `320x320` `.gray` mask persistence for instant Stroke re-composite.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let spec = super::auto_removal_engine::AutoRemovalJobSpec {
+        source_path: photo_path.clone(),
+        output_path: png_plain.clone(),
+        is_photo: true,
+        src_width: pw as u32,
+        src_height: ph as u32,
+        src_fps: 30.0,
+        duration_secs: 5.0,
+        feather: 0,
+        expand: 0,
+        stroke: stroke_off,
+        max_long_edge: ::timeline::AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
+    };
+    let outcome = super::auto_removal_engine::execute_auto_removal_job_detailed_with_photo(
+        &spec,
+        &cancel,
+        |_, _| {},
+    )
+    .expect("photo auto removal job must succeed");
+    assert_eq!(outcome.path, png_plain);
+    assert!(super::auto_removal_engine::has_valid_auto_removal_cache(&png_plain));
+    let (rw, rh, rgba) = outcome
+        .photo_rgba
+        .expect("photo auto removal must return direct in-memory RGBA buffer");
+    assert_eq!((rw, rh), (pw as u32, ph as u32));
+    assert_eq!(rgba.len(), pw * ph * 4);
+    assert_eq!(rgba[3], 0, "Top-left background corner must be transparent alpha=0");
+    let head_a = rgba[(72 * pw + 120) * 4 + 3];
+    let body_a = rgba[(160 * pw + 120) * 4 + 3];
+    assert!(head_a >= 180, "Head center must stay opaque foreground, got alpha={head_a}");
+    assert!(body_a >= 180, "Orange torso must stay opaque foreground, got alpha={body_a}");
+
+    if super::onnx_rvm::is_u2netp_runtime_installed() {
+        let (mw, mh, cached_mask) =
+            super::auto_removal_engine::load_valid_photo_auto_removal_mask(&photo_path)
+                .expect("u2netp run must persist reusable 320x320 .gray photo mask");
+        assert_eq!((mw, mh), (320, 320));
+        assert_eq!(cached_mask.len(), 320 * 320);
+
+        // Re-composite with an active Stroke preset using the cached mask!
+        let stroke_on = ::timeline::AutoRemovalStrokeStyle {
+            enabled: true,
+            preset_idx: 1,
+            size: 40.0,
+            spacing: 25.0,
+            texture: 100.0,
+        };
+        let sig_stroke = clip.auto_removal_signature(&photo_path.to_string_lossy(), stroke_on);
+        let png_stroke = super::auto_removal_engine::auto_removal_cache_path(sig_stroke, true);
+        let _ = std::fs::remove_file(&png_stroke);
+        let mut spec_stroke = spec.clone();
+        spec_stroke.output_path = png_stroke.clone();
+        spec_stroke.stroke = stroke_on;
+        let out_stroke = super::auto_removal_engine::execute_auto_removal_job_detailed_with_photo(
+            &spec_stroke,
+            &cancel,
+            |_, _| {},
+        )
+        .expect("cached-mask stroke recomposite must succeed");
+        assert!(super::auto_removal_engine::has_valid_auto_removal_cache(&out_stroke.path));
+        let _ = std::fs::remove_file(&png_stroke);
+    }
+
+    // 3. Direct RAM texture handoff populates both `auto_removal_photo_textures` and
+    //    `auto_removal_photo_images` without re-decoding disk PNG.
+    let ctx = egui::Context::default();
+    let mut ui_st = EditorUiState::default();
+    super::video_basic_workers::upload_auto_removal_photo_rgba(
+        &ctx,
+        &mut ui_st,
+        cid,
+        sig_plain,
+        rw,
+        rh,
+        &rgba,
+    );
+    assert!(ui_st.auto_removal_photo_textures.contains_key(&(cid, sig_plain)));
+    assert!(ui_st.auto_removal_photo_images.contains_key(&(cid, sig_plain)));
+
+    // 4. Export snapshot resolves the exact cached `rmbg_p2_*.png` for Photo clips AND
+    //    synchronously materializes it if absent on disk.
+    let snap_cached = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(snap_cached.clips.len(), 1);
+    assert_eq!(snap_cached.clips[0].path, png_plain);
+
+    let _ = std::fs::remove_file(&png_plain);
+    let snap_regen = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(snap_regen.clips[0].path, png_plain);
+    assert!(super::auto_removal_engine::has_valid_auto_removal_cache(&png_plain));
+
+    // 5. Toolbar renders `tl_auto_removal_on` for single Photo and exact `240×72` `autoRemovalPopup`.
+    let icons = crate::editor_icons::EditorIconTextures::load(&ctx);
+    let mut ct = crate::cleartype_text::ClearTypeTextCache::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1440.0, 900.0));
+    let tl_rect = egui::Rect::from_min_size(
+        egui::Pos2::new(0.0, 520.0),
+        egui::Vec2::new(1440.0, 380.0),
+    );
+    let mut raw = egui::RawInput::default();
+    raw.time = Some(1.0);
+    raw.screen_rect = Some(screen);
+    let mut out = ctx.run_ui(raw, |ui| {
+        egui::Area::new(egui::Id::NULL.with("photo_rmbg_rea_host"))
+            .fixed_pos(tl_rect.min)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(tl_rect.size());
+                ui.set_max_size(tl_rect.size());
+                show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+            });
+    });
+    out.textures_delta.clear();
+    let rmbg_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_removal"))
+        .expect("Single Photo toolbar must render Remove background button")
+        .rect;
+
+    let mut sim_t = 1.0_f64;
+    for _ in 0..8 {
+        sim_t += 0.05;
+        let mut hraw = egui::RawInput::default();
+        hraw.time = Some(sim_t);
+        hraw.screen_rect = Some(screen);
+        hraw.events = vec![egui::Event::PointerMoved(rmbg_rect.center())];
+        let mut hout = ctx.run_ui(hraw, |ui| {
+            egui::Area::new(egui::Id::NULL.with("photo_rmbg_rea_host"))
+                .fixed_pos(tl_rect.min)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(tl_rect.size());
+                    ui.set_max_size(tl_rect.size());
+                    show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+                });
+        });
+        hout.textures_delta.clear();
+    }
+    assert_eq!(ui_st.left_tb_popup_item, Some(TimelineLeftItem::RemoveBackground));
+    let pop_rect = ctx
+        .memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_left_hover_popup")))
+        .expect("Remove background hover popup must render");
+    assert!((pop_rect.width() - 240.0).abs() <= 0.5);
+    assert!((pop_rect.height() - 72.0).abs() <= 0.5);
+
+    let _ = std::fs::remove_file(&png_plain);
+    let _ = std::fs::remove_file(&mask_gray);
+    let _ = std::fs::remove_file(&mask_meta);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

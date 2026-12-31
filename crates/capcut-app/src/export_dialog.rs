@@ -2100,6 +2100,31 @@ pub fn build_timeline_export_snapshot_for_clips(
                     &rmbg_cached,
                 ) {
                     resolved_path = rmbg_cached;
+                } else if is_photo && Path::new(&asset.path).is_file() {
+                    // Synchronously materialize fast CapCut 10.1 Photo saliency cutout (~0.15s)
+                    // if Export starts before the background worker finished writing the PNG.
+                    let cancel = std::sync::atomic::AtomicBool::new(false);
+                    let spec = crate::editor::auto_removal_engine::AutoRemovalJobSpec {
+                        source_path: PathBuf::from(&asset.path),
+                        output_path: rmbg_cached.clone(),
+                        is_photo: true,
+                        src_width: asset.width,
+                        src_height: asset.height,
+                        src_fps: asset.fps,
+                        duration_secs: asset.duration_secs.max(0.2),
+                        feather: clip.quick_tools.auto_removal_feather,
+                        expand: clip.quick_tools.auto_removal_expand,
+                        stroke,
+                        max_long_edge: ::timeline::AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
+                    };
+                    if let Ok(done) = crate::editor::auto_removal_engine::execute_auto_removal_job(
+                        &spec,
+                        &cancel,
+                        |_| {},
+                    ) && crate::editor::auto_removal_engine::has_valid_auto_removal_cache(&done)
+                    {
+                        resolved_path = done;
+                    }
                 }
             }
             if resolved_path == PathBuf::from(&asset.path)
