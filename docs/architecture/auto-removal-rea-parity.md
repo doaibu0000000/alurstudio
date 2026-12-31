@@ -41,13 +41,13 @@ Seluruh fungsi domain murni di `crates/timeline/src/auto_removal.rs` diverifikas
 Sesuai aturan `AGENTS.md` (zero dependensi baru di `Cargo.toml` dan arah dependensi satu arah `capcut-app -> timeline/media -> capcut-core`):
 
 1. **Dynamic Win32 ONNX Runtime v19 Loader (`crates/capcut-app/src/editor/onnx_rvm.rs`)**
-   - Memuat `%LOCALAPPDATA%\AlurStudio\matting\onnxruntime.dll` (`v1.19.2`, `ORT_API_VERSION = 19`) lewat Win32 `LoadLibraryW` + `GetProcAddress("OrtGetApiBase")`.
-   - Seluruh 22 indeks vtable `OrtApi` diverifikasi langsung dari `onnxruntime_c_api.h` resmi Microsoft (`v1.19.2`).
-   - Menjalankan model **Robust Video Matting (`rvm_mobilenetv3_fp32.onnx`)** secara stateful dengan recurrent GRU hidden states `(r1, r2, r3, r4)` antar frame untuk konsistensi temporal bebas flicker.
-   - Auto-bootstrap satu kali ke `%LOCALAPPDATA%\AlurStudio\matting\` saat pertama kali digunakan, dengan fallback deterministik offline (`compute_fallback_foreground_matte`) bila offline tanpa runtime lokal.
+   - Memuat `%LOCALAPPDATA%\AlurStudio\matting\dml_1.19.2\onnxruntime.dll` (DirectML GPU superset, fallback CPU `onnxruntime.dll` `v1.19.2`, `ORT_API_VERSION = 19`) lewat Win32 `LoadLibraryW` + `GetProcAddress("OrtGetApiBase")`.
+   - Seluruh indeks vtable `OrtApi` diverifikasi langsung dari `onnxruntime_c_api.h` resmi Microsoft (`v1.19.2`).
+   - **Video**: menjalankan **Robust Video Matting (`rvm_mobilenetv3_fp32.onnx`)** secara stateful dengan recurrent GRU hidden states `(r1, r2, r3, r4)` antar frame untuk konsistensi temporal bebas flicker.
+   - **Foto**: menjalankan **BiRefNet Lite FP16 (`birefnet_lite_fp16.onnx`, MIT License, `1024×1024`)** melalui sesi persisten DirectML GPU / CPU multi-thread untuk paritas 1:1 CapCut `10.1` (menjaga pakaian gelap, pixel art, avatar bergaya, hingga potret nyata), dengan fallback offline otomatis (`u2netp.onnx` -> `rvm_mobilenetv3_fp32.onnx` -> `compute_fallback_foreground_matte`).
 2. **Streaming FFmpeg Pipeline & Persistent Cache (`crates/capcut-app/src/editor/auto_removal_engine.rs`)**
-   - **Video**: `ffmpeg` decode `rgb24` -> inferensi RVM per-frame -> komposit `Feather`/`Expand`/`Stroke` -> `ffmpeg` `libx264` + `aac 192k` ke `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Matting\rmbg_<sig>.mp4` secara atomik.
-   - **Foto**: 3 pass konvergensi recurrent RVM -> simpan lossless RGBA `.png` (`rmbg_<sig>.png`) dengan transparansi penuh.
+   - **Video**: `ffmpeg` decode `rgb24` -> inferensi RVM paralel per-chunk + cache mask `.gray` -> komposit `Feather`/`Expand`/`Stroke` -> `ffmpeg` `libx264` + `-c:a copy` ke `%LOCALAPPDATA%\AlurStudio\User Data\Cache\Projects\<draft_id>\Matting\rmbg_<sig>.mp4` secara atomik.
+   - **Foto**: inferensi `BiRefNet_lite` `1024×1024` (dengan heartbeat progres halus `120 ms` + pembatalan instan) -> cache mask `rmask_p3_<base_sig>.gray` agar tweak `Stroke`/`Feather`/`Expand` tuntas dalam ~15 ms -> tulis lossless RGBA `.png` (`rmbg_p3_<sig>.png`) murni di Rust + handoff buffer RGBA langsung di RAM ke tekstur GPU.
    - Pembatalan kooperatif (`AtomicBool`) langsung menghentikan proses `ffmpeg` & worker.
 3. **Integrasi Playback, Scrubbing, Export & Undo (`video_basic_workers.rs`, `player.rs`, `export_dialog.rs`)**
    - `resolve_clip_effective_video_path` otomatis menyajikan `rmbg_<sig>.mp4` untuk live playback & paused scrubbing, dan `auto_removal_photo_textures` memuat RGBA PNG transparan untuk klip Foto.

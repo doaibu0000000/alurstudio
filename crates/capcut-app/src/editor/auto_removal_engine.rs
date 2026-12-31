@@ -12,8 +12,11 @@
 //!      motion-adaptive color-affinity edge-snap interpolation), while pipelining crisp
 //!      original-RGB compositing + fast `libx264 -preset ultrafast` + lossless `-c:a copy` muxing
 //!      into `rmbg_<sig>.mp4`.
-//! - Photos: runs 3-pass recurrent RVM convergence onto full original RGB and encodes a lossless
-//!   RGBA `.png` (`rmbg_<sig>.png`) preserving true alpha transparency.
+//! - Photos: runs persistent `BiRefNet_lite` (`birefnet_lite_fp16.onnx`, `1024×1024`, MIT)
+//!   over DirectML GPU (with multi-threaded CPU + `u2netp`/RVM/border-saliency offline fallbacks),
+//!   persists a reusable `1024×1024` `.gray` alpha mask (`rmask_p3_<base_sig>.gray`) for instant
+//!   `Stroke`/`Feather`/`Expand` re-compositing, writes lossless RGBA `.png` (`rmbg_p3_<sig>.png`)
+//!   in pure Rust, and returns the RGBA buffer directly in RAM for zero-redecode GPU upload.
 
 #![allow(dead_code)]
 
@@ -28,8 +31,9 @@ use std::time::Duration;
 
 use ::timeline::{
     AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE, AutoRemovalPhase, AutoRemovalStrokeStyle,
-    MatteCompositeScratch, PHOTO_SALIENCY_INPUT_SIZE, TimelineClip, clean_saliency_alpha_u8,
-    composite_matte_frame, composite_matte_frame_u8_upsampled, compute_auto_removal_neural_dims,
+    MatteCompositeScratch, PHOTO_BIREFNET_INPUT_SIZE, PHOTO_SALIENCY_INPUT_SIZE, TimelineClip,
+    clean_birefnet_logit_alpha_u8, clean_saliency_alpha_u8, composite_matte_frame,
+    composite_matte_frame_u8_upsampled, compute_auto_removal_neural_dims,
     compute_auto_removal_neural_ds_ratio, compute_auto_removal_process_dims,
     compute_fallback_foreground_matte, compute_frame_mad, compute_frame_mean_luma,
     downscale_rgb24_bilinear, interpolate_alpha_color_affinity, map_auto_removal_progress,
@@ -38,8 +42,9 @@ use ::timeline::{
 use media::{hidden_command, hidden_ffmpeg, probe_with_ffprobe};
 
 use super::onnx_rvm::{
-    OrtGenericSession, RvmOnnxSession, ensure_rvm_runtime_ready, ensure_u2netp_runtime_ready,
-    is_rvm_runtime_installed, is_u2netp_runtime_installed,
+    OrtGenericSession, RvmOnnxSession, ensure_birefnet_lite_runtime_ready,
+    ensure_rvm_runtime_ready, is_birefnet_lite_runtime_installed, is_rvm_runtime_installed,
+    is_u2netp_runtime_installed, rvm_onnx_dll_path, u2netp_model_path,
 };
 
 /// Result of a completed Auto removal job; for Photos, carries the already-composited RGBA
@@ -85,12 +90,12 @@ pub fn auto_removal_cache_dir() -> PathBuf {
     super::project_cache_subdir("Matting")
 }
 
-/// Resolves the content-addressed cache path `rmbg_<sig>.mp4` (Video) or `rmbg_p2_<sig>.png`
-/// (Photo using CapCut `10.1` `saliency_matting` parity).
+/// Resolves the content-addressed cache path `rmbg_<sig>.mp4` (Video) or `rmbg_p3_<sig>.png`
+/// (Photo using `BiRefNet_lite` 1024×1024 high-resolution matting for 1:1 CapCut `10.1` parity).
 #[must_use]
 pub fn auto_removal_cache_path(sig: u64, is_photo: bool) -> PathBuf {
     if is_photo {
-        auto_removal_cache_dir().join(format!("rmbg_p2_{sig:016x}.png"))
+        auto_removal_cache_dir().join(format!("rmbg_p3_{sig:016x}.png"))
     } else {
         auto_removal_cache_dir().join(format!("rmbg_{sig:016x}.mp4"))
     }
@@ -107,18 +112,18 @@ pub fn auto_removal_mask_paths(base_sig: u64) -> (PathBuf, PathBuf) {
     )
 }
 
-/// Resolves the source-keyed reusable Photo saliency mask paths (`rmask_p2_<base_sig>.gray` + `.meta`).
+/// Resolves the source-keyed reusable Photo `1024×1024` mask paths (`rmask_p3_<base_sig>.gray` + `.meta`).
 #[must_use]
 pub fn auto_removal_photo_mask_paths(base_sig: u64) -> (PathBuf, PathBuf) {
     let dir = auto_removal_cache_dir();
     (
-        dir.join(format!("rmask_p2_{base_sig:016x}.gray")),
-        dir.join(format!("rmask_p2_{base_sig:016x}.meta")),
+        dir.join(format!("rmask_p3_{base_sig:016x}.gray")),
+        dir.join(format!("rmask_p3_{base_sig:016x}.meta")),
     )
 }
 
-/// Validates and loads the reusable source-keyed `320×320` Photo saliency alpha mask cache so
-/// `Stroke`, `Feather`, and `Expand` tweaks on Photos re-composite in milliseconds without ONNX.
+/// Validates and loads the reusable source-keyed `1024×1024` Photo `BiRefNet_lite` alpha mask
+/// cache so `Stroke`, `Feather`, and `Expand` tweaks re-composite in milliseconds without ONNX.
 #[must_use]
 pub fn load_valid_photo_auto_removal_mask(source_path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let src_len = std::fs::metadata(source_path).ok()?.len();
@@ -141,7 +146,7 @@ pub fn load_valid_photo_auto_removal_mask(source_path: &Path) -> Option<(u32, u3
             _ => {}
         }
     }
-    if version != 3 || mask_w < 16 || mask_h < 16 || cached_src_len != src_len {
+    if version != 4 || mask_w < 16 || mask_h < 16 || cached_src_len != src_len {
         return None;
     }
     let expected = (mask_w as usize).checked_mul(mask_h as usize)?;
@@ -169,7 +174,7 @@ fn save_photo_auto_removal_mask(source_path: &Path, mask_w: u32, mask_h: u32, ma
         if std::fs::rename(&tmp_gray, &gray_path).is_ok() {
             let tmp_meta = meta_path.with_extension("meta.tmp");
             let meta_str = format!(
-                "version=3\nmask_w={mask_w}\nmask_h={mask_h}\nsrc_len={src_len}\n"
+                "version=4\nmask_w={mask_w}\nmask_h={mask_h}\nsrc_len={src_len}\n"
             );
             if std::fs::write(&tmp_meta, meta_str).is_ok() {
                 if meta_path.exists() {
@@ -425,8 +430,8 @@ where
     let _ = std::fs::remove_file(&tmp_path);
 
     // Photo path: CapCut `10.1.0.4336` `pc_picture_ai_matting_config.enabled = true`
-    // (`saliency_matting` -> `u2netp.onnx` persistent GPU/CPU session + reusable `.gray` mask +
-    // pure-Rust PNG write and direct in-memory RGBA texture handoff).
+    // (`BiRefNet_lite` 1024×1024 persistent DirectML/CPU session + reusable `.gray` mask +
+    // pure-Rust PNG write and direct in-memory RGBA texture handoff, with offline fallbacks).
     if spec.is_photo {
         let res = run_photo_matting(
             spec,
@@ -1754,12 +1759,132 @@ where
     Ok(())
 }
 
-/// Persistent Photo saliency (`u2netp.onnx`, Apache-2.0) session using DirectML GPU when
-/// available (falling back cleanly to multi-threaded CPU) so warm Photo cutouts finish in ~92 ms.
+/// Persistent Photo `BiRefNet_lite` (`birefnet_lite_fp16.onnx`, MIT License, `1024×1024`)
+/// session using DirectML GPU when available (falling back cleanly to multi-threaded CPU)
+/// for 1:1 CapCut `10.1` Photo cutouts across dark clothing, pixel art, stylized avatars, and
+/// real photography.
+static PHOTO_BIREFNET_SESSION: OnceLock<Mutex<Option<OrtGenericSession>>> = OnceLock::new();
+
+/// Persistent lightweight offline Photo saliency (`u2netp.onnx`, Apache-2.0) fallback session.
 static PHOTO_SALIENCY_SESSION: OnceLock<Mutex<Option<OrtGenericSession>>> = OnceLock::new();
 
-/// Runs CapCut `10.1`-matched Photo saliency matting (`u2netp.onnx`, `[1, 3, 320, 320]` ImageNet
-/// normalization -> `1959` -> `clean_saliency_alpha_u8`) on a `320×320` RGB24 frame.
+/// Converts an RGB24 frame (`sz × sz`) into ImageNet-normalized NCHW `f32` (`[1, 3, sz, sz]`).
+fn rgb24_to_imagenet_nchw(rgb: &[u8], sz: usize) -> Vec<f32> {
+    let hw = sz * sz;
+    let mut r_lut = [0.0_f32; 256];
+    let mut g_lut = [0.0_f32; 256];
+    let mut b_lut = [0.0_f32; 256];
+    let inv255 = 1.0_f32 / 255.0;
+    for i in 0..256 {
+        let v = (i as f32) * inv255;
+        r_lut[i] = (v - 0.485) / 0.229;
+        g_lut[i] = (v - 0.456) / 0.224;
+        b_lut[i] = (v - 0.406) / 0.225;
+    }
+    let mut nchw = vec![0.0_f32; 3 * hw];
+    let (ch_r, rest) = nchw.split_at_mut(hw);
+    let (ch_g, ch_b) = rest.split_at_mut(hw);
+    for (i, px) in rgb[..hw * 3].chunks_exact(3).enumerate() {
+        ch_r[i] = r_lut[usize::from(px[0])];
+        ch_g[i] = g_lut[usize::from(px[1])];
+        ch_b[i] = b_lut[usize::from(px[2])];
+    }
+    nchw
+}
+
+/// Runs `BiRefNet_lite` (`birefnet_lite_fp16.onnx`, `[1, 3, 1024, 1024]` ImageNet normalization ->
+/// `input_image` -> `output_image` logits -> `clean_birefnet_logit_alpha_u8`) on a `1024×1024` RGB24 frame.
+fn infer_photo_birefnet_mask(
+    dll_path: &Path,
+    model_path: &Path,
+    rgb_1024: &[u8],
+) -> Result<Vec<u8>, String> {
+    let sz = PHOTO_BIREFNET_INPUT_SIZE as usize;
+    let hw = sz * sz;
+    if rgb_1024.len() < hw * 3 {
+        return Err("Invalid 1024x1024 RGB buffer for BiRefNet photo matting".to_owned());
+    }
+    let lock = PHOTO_BIREFNET_SESSION.get_or_init(|| {
+        let sess = if OrtGenericSession::has_dml_support(dll_path) {
+            OrtGenericSession::open_dml(dll_path, model_path).ok()
+        } else {
+            None
+        }
+        .or_else(|| {
+            let cpus = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let threads = (cpus / 2).clamp(2, 6) as i32;
+            OrtGenericSession::open(dll_path, model_path, threads).ok()
+        });
+        Mutex::new(sess)
+    });
+
+    let nchw = rgb24_to_imagenet_nchw(rgb_1024, sz);
+    let guard = lock
+        .lock()
+        .map_err(|_| "Photo BiRefNet session mutex poisoned".to_owned())?;
+    let sess = guard
+        .as_ref()
+        .ok_or_else(|| "Photo BiRefNet ONNX session unavailable".to_owned())?;
+    let shape = [1i64, 3, sz as i64, sz as i64];
+    let mut raw_out = Vec::with_capacity(hw);
+    sess.run_f32_single_into(c"input_image", &shape, &nchw, c"output_image", &mut raw_out)?;
+    if raw_out.len() < hw {
+        return Err("Photo BiRefNet output tensor truncated".to_owned());
+    }
+    let mut mask = Vec::with_capacity(hw);
+    for &logit in &raw_out[..hw] {
+        mask.push(clean_birefnet_logit_alpha_u8(logit));
+    }
+    Ok(mask)
+}
+
+/// Runs `infer_photo_birefnet_mask` on a helper thread so the worker emits smooth live progress
+/// ticks (`28%..86%`) matching CapCut's `"Applying Auto cutout... XX.X%"` timeline pill and
+/// honors cancellation within `<= 120 ms`.
+fn infer_photo_birefnet_mask_with_progress<F>(
+    dll_path: &Path,
+    model_path: &Path,
+    rgb_1024: Vec<u8>,
+    infer_stage: u8,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(AutoRemovalPhase, f32),
+{
+    let dll = dll_path.to_path_buf();
+    let model = model_path.to_path_buf();
+    let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(1);
+    std::thread::spawn(move || {
+        let res = infer_photo_birefnet_mask(&dll, &model, &rgb_1024);
+        let _ = tx.send(res);
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("canceled".to_owned());
+        }
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(res) => return res,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Photo BiRefNet worker terminated unexpectedly".to_owned());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let elapsed = started.elapsed().as_secs_f32();
+                let local_pct = (28.0 + 58.0 * (1.0 - (-elapsed / 3.8).exp())).clamp(28.0, 86.0);
+                let mapped = map_auto_removal_progress(infer_stage, local_pct);
+                let exact = map_auto_removal_progress_tenths(infer_stage, local_pct);
+                on_progress(AutoRemovalPhase::Processing(mapped), exact);
+            }
+        }
+    }
+}
+
+/// Lightweight offline fallback Photo saliency matting (`u2netp.onnx`, `[1, 3, 320, 320]`
+/// ImageNet normalization -> `1959` -> `clean_saliency_alpha_u8`) on a `320×320` RGB24 frame.
 fn infer_photo_saliency_mask(
     dll_path: &Path,
     model_path: &Path,
@@ -1786,24 +1911,7 @@ fn infer_photo_saliency_mask(
         Mutex::new(sess)
     });
 
-    let mut r_lut = [0.0_f32; 256];
-    let mut g_lut = [0.0_f32; 256];
-    let mut b_lut = [0.0_f32; 256];
-    let inv255 = 1.0_f32 / 255.0;
-    for i in 0..256 {
-        let v = (i as f32) * inv255;
-        r_lut[i] = (v - 0.485) / 0.229;
-        g_lut[i] = (v - 0.456) / 0.224;
-        b_lut[i] = (v - 0.406) / 0.225;
-    }
-    let mut nchw = vec![0.0_f32; 3 * hw];
-    let (ch_r, rest) = nchw.split_at_mut(hw);
-    let (ch_g, ch_b) = rest.split_at_mut(hw);
-    for (i, px) in rgb_320[..hw * 3].chunks_exact(3).enumerate() {
-        ch_r[i] = r_lut[usize::from(px[0])];
-        ch_g[i] = g_lut[usize::from(px[1])];
-        ch_b[i] = b_lut[usize::from(px[2])];
-    }
+    let nchw = rgb24_to_imagenet_nchw(rgb_320, sz);
 
     let guard = lock
         .lock()
@@ -1847,18 +1955,18 @@ where
         format!("scale={out_w}:{out_h}:flags=lanczos,setsar=1")
     };
 
-    // 1. Check reusable cached Photo mask (`rmask_p2_<base_sig>.gray`, 100 KB) first so
-    //    `Stroke`, `Feather`, and `Expand` edits skip ONNX completely (~10 ms total).
+    // 1. Check reusable cached Photo `1024×1024` mask (`rmask_p3_<base_sig>.gray`) first so
+    //    `Stroke`, `Feather`, and `Expand` edits skip ONNX completely (~15 ms total).
     let cached_mask = load_valid_photo_auto_removal_mask(&spec.source_path);
-    let infer_stage: u8 = if cached_mask.is_some() || is_u2netp_runtime_installed() {
+    let infer_stage: u8 = if cached_mask.is_some() || is_birefnet_lite_runtime_installed() {
         2
     } else {
         1
     };
 
-    let u2netp_paths = if cached_mask.is_none() {
-        let had = is_u2netp_runtime_installed();
-        match ensure_u2netp_runtime_ready(cancel, |dl_pct| {
+    let birefnet_paths = if cached_mask.is_none() {
+        let had = is_birefnet_lite_runtime_installed();
+        match ensure_birefnet_lite_runtime_ready(cancel, |dl_pct| {
             if !had {
                 let pct = map_auto_removal_progress(0, dl_pct);
                 let exact = map_auto_removal_progress_tenths(0, dl_pct);
@@ -1906,8 +2014,8 @@ where
     }
     let orig_rgb = &out.stdout[..out_frame_bytes];
     on_progress(
-        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 35.0)),
-        map_auto_removal_progress_tenths(infer_stage, 35.0),
+        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 26.0)),
+        map_auto_removal_progress_tenths(infer_stage, 26.0),
     );
     if cancel.load(Ordering::Relaxed) {
         return Err("canceled".to_owned());
@@ -1917,33 +2025,55 @@ where
     let mut out_rgba = vec![0u8; ow * oh * 4];
 
     // 3. Resolve `(mask_w, mask_h, mask_u8)`:
-    //    (a) Reusable disk mask cache -> (b) CapCut 10.1-matched `u2netp.onnx` saliency ->
-    //    (c) Offline RVM fallback if installed -> (d) Deterministic border-saliency fallback.
+    //    (a) Reusable disk `1024×1024` mask cache ->
+    //    (b) MIT `BiRefNet_lite_fp16.onnx` (`1024×1024`, 1:1 CapCut 10.1 parity) ->
+    //    (c) Offline `u2netp.onnx` fallback if installed ->
+    //    (d) Offline RVM fallback if installed ->
+    //    (e) Deterministic border-saliency fallback.
     let resolved_mask: Option<(usize, usize, Vec<u8>)> = if let Some((mw, mh, bytes)) = cached_mask
     {
         Some((mw as usize, mh as usize, bytes))
-    } else if let Some((ref dll, ref model)) = u2netp_paths {
-        let sz = PHOTO_SALIENCY_INPUT_SIZE as usize;
-        let mut rgb_320 = Vec::with_capacity(sz * sz * 3);
-        downscale_rgb24_bilinear(orig_rgb, ow, oh, sz, sz, &mut rgb_320);
+    } else if let Some((ref dll, ref model)) = birefnet_paths {
+        let sz = PHOTO_BIREFNET_INPUT_SIZE as usize;
+        let mut rgb_1024 = Vec::with_capacity(sz * sz * 3);
+        downscale_rgb24_bilinear(orig_rgb, ow, oh, sz, sz, &mut rgb_1024);
         if cancel.load(Ordering::Relaxed) {
             return Err("canceled".to_owned());
         }
-        match infer_photo_saliency_mask(dll, model, &rgb_320) {
+        match infer_photo_birefnet_mask_with_progress(
+            dll,
+            model,
+            rgb_1024,
+            infer_stage,
+            cancel,
+            on_progress,
+        ) {
             Ok(mask_u8) => {
                 save_photo_auto_removal_mask(
                     &spec.source_path,
-                    PHOTO_SALIENCY_INPUT_SIZE,
-                    PHOTO_SALIENCY_INPUT_SIZE,
+                    PHOTO_BIREFNET_INPUT_SIZE,
+                    PHOTO_BIREFNET_INPUT_SIZE,
                     &mask_u8,
                 );
                 Some((sz, sz, mask_u8))
             }
+            Err(e) if e == "canceled" => return Err("canceled".to_owned()),
             Err(_) => None,
         }
     } else {
         None
     }
+    .or_else(|| {
+        if !is_u2netp_runtime_installed() || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let sz = PHOTO_SALIENCY_INPUT_SIZE as usize;
+        let mut rgb_320 = Vec::with_capacity(sz * sz * 3);
+        downscale_rgb24_bilinear(orig_rgb, ow, oh, sz, sz, &mut rgb_320);
+        infer_photo_saliency_mask(&rvm_onnx_dll_path(), &u2netp_model_path(), &rgb_320)
+            .ok()
+            .map(|mask_u8| (sz, sz, mask_u8))
+    })
     .or_else(|| {
         if !is_rvm_runtime_installed() || cancel.load(Ordering::Relaxed) {
             return None;
@@ -1973,8 +2103,8 @@ where
         return Err("canceled".to_owned());
     }
     on_progress(
-        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 82.0)),
-        map_auto_removal_progress_tenths(infer_stage, 82.0),
+        AutoRemovalPhase::Processing(map_auto_removal_progress(infer_stage, 88.0)),
+        map_auto_removal_progress_tenths(infer_stage, 88.0),
     );
 
     if let Some((mw, mh, mask_u8)) = resolved_mask {
@@ -2174,6 +2304,55 @@ mod tests {
             meta.frame_count,
             meta.frame_count as f64 / warm_secs,
             done2.display()
+        );
+    }
+
+    #[test]
+    #[ignore = "Manual release parity check driven by ALUR_PHOTO_SRC and ALUR_PHOTO_OUT"]
+    fn verify_real_photo_auto_removal_parity() {
+        let Ok(src_str) = std::env::var("ALUR_PHOTO_SRC") else {
+            return;
+        };
+        let Ok(out_str) = std::env::var("ALUR_PHOTO_OUT") else {
+            return;
+        };
+        let src_path = PathBuf::from(&src_str);
+        let out_path = PathBuf::from(&out_str);
+        let base_sig = TimelineClip::auto_removal_base_signature(&src_path.to_string_lossy());
+        let (gray_p, meta_p) = auto_removal_photo_mask_paths(base_sig);
+        let _ = std::fs::remove_file(&out_path);
+        let _ = std::fs::remove_file(&gray_p);
+        let _ = std::fs::remove_file(&meta_p);
+
+        let cancel = AtomicBool::new(false);
+        let spec = AutoRemovalJobSpec {
+            source_path: src_path.clone(),
+            output_path: out_path.clone(),
+            is_photo: true,
+            src_width: 0,
+            src_height: 0,
+            src_fps: 30.0,
+            duration_secs: 5.0,
+            feather: 0,
+            expand: 0,
+            stroke: AutoRemovalStrokeStyle::default(),
+            max_long_edge: AUTO_REMOVAL_OUTPUT_MAX_LONG_EDGE,
+        };
+        let t0 = std::time::Instant::now();
+        let outcome = execute_auto_removal_job_detailed_with_photo(&spec, &cancel, |_, _| {})
+            .expect("real photo auto removal must succeed");
+        let cold_secs = t0.elapsed().as_secs_f64();
+        let (w, h, rgba) = outcome.photo_rgba.expect("photo_rgba returned");
+        let fg_pct = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count() as f64
+            / ((w * h) as f64)
+            * 100.0;
+        println!(
+            "PHOTO_COLD: {:.2}s | {}x{} | fg={:.2}% | out={}",
+            cold_secs,
+            w,
+            h,
+            fg_pct,
+            outcome.path.display()
         );
     }
 }

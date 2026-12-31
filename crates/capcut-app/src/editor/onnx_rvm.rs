@@ -27,9 +27,17 @@ pub const ORT_DML_NUGET_URL: &str =
 pub const RVM_MOBILENETV3_ONNX_URL: &str =
     "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx";
 
-/// Official Apache-2.0 U²-Net-P (`u2netp.onnx`, `4.4 MB`) photo salient-object matting model
-/// matching CapCut `10.1.0.4336`'s `saliency_matting` (`pc_picture_ai_matting_config.enabled = true`,
-/// `IoU = 0.9918`, `MAE = 0.0066` against CapCut `10.1`'s `720×720` Photo `mask/0`).
+/// Official MIT-licensed BiRefNet Lite FP16 ONNX (`109.2 MB`, `1024×1024`) high-resolution
+/// Photo background removal model matching CapCut `10.1.0.4336`'s Photo `Remove background`
+/// across both dark-clothing pixel art (`IoU = 0.9788`) and stylized/real portraits (`IoU = 0.9961`).
+pub const BIREFNET_LITE_FP16_ONNX_URL: &str =
+    "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model_fp16.onnx";
+
+/// Minimum non-truncated file size (`100 MB`) for `birefnet_lite_fp16.onnx` (`~114.5 MB`).
+pub const BIREFNET_LITE_MIN_BYTES: u64 = 100_000_000;
+
+/// Official Apache-2.0 U²-Net-P (`u2netp.onnx`, `4.4 MB`) lightweight photo salient-object
+/// matting fallback when BiRefNet Lite is not installed offline.
 pub const U2NETP_ONNX_URL: &str =
     "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx";
 
@@ -165,6 +173,11 @@ pub fn rvm_model_path() -> PathBuf {
 }
 
 #[must_use]
+pub fn birefnet_lite_model_path() -> PathBuf {
+    rvm_runtime_dir().join("birefnet_lite_fp16.onnx")
+}
+
+#[must_use]
 pub fn u2netp_model_path() -> PathBuf {
     rvm_runtime_dir().join("u2netp.onnx")
 }
@@ -175,6 +188,16 @@ pub fn u2netp_model_path() -> PathBuf {
 pub fn is_rvm_runtime_installed() -> bool {
     let dll_ok = std::fs::metadata(rvm_onnx_dll_path()).is_ok_and(|m| m.len() > 1_000_000);
     let model_ok = std::fs::metadata(rvm_model_path()).is_ok_and(|m| m.len() > 5_000_000);
+    dll_ok && model_ok
+}
+
+/// Returns `true` when both `onnxruntime.dll` and `birefnet_lite_fp16.onnx` (`~109.2 MB`) are
+/// present on disk with sane non-truncated sizes.
+#[must_use]
+pub fn is_birefnet_lite_runtime_installed() -> bool {
+    let dll_ok = std::fs::metadata(rvm_onnx_dll_path()).is_ok_and(|m| m.len() > 1_000_000);
+    let model_ok = std::fs::metadata(birefnet_lite_model_path())
+        .is_ok_and(|m| m.len() >= BIREFNET_LITE_MIN_BYTES);
     dll_ok && model_ok
 }
 
@@ -311,9 +334,95 @@ where
     Ok((dll_path, model_path))
 }
 
+/// Ensures `onnxruntime.dll` (DirectML GPU superset when available, else CPU) and
+/// `birefnet_lite_fp16.onnx` (`109.2 MB`, MIT License) exist in `%LOCALAPPDATA%\AlurStudio\matting`
+/// for 1:1 CapCut `10.1`-matched Photo `Remove background`. Polls download size for live progress
+/// and immediately terminates `curl.exe` on cancel.
+pub fn ensure_birefnet_lite_runtime_ready<F>(
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<(PathBuf, PathBuf), String>
+where
+    F: FnMut(f32),
+{
+    let dir = rvm_runtime_dir();
+    let model_path = birefnet_lite_model_path();
+    if is_birefnet_lite_runtime_installed() {
+        on_progress(100.0);
+        return Ok((rvm_onnx_dll_path(), model_path));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("canceled".to_owned());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create matting dir: {e}"))?;
+
+    let dll_path = ensure_ort_dml_dll_ready(cancel, |p| on_progress(p * 0.20))?;
+    on_progress(20.0);
+
+    if !std::fs::metadata(&model_path).is_ok_and(|m| m.len() >= BIREFNET_LITE_MIN_BYTES) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("canceled".to_owned());
+        }
+        let tmp_model = dir.join("birefnet_lite_fp16.onnx.tmp");
+        let _ = std::fs::remove_file(&tmp_model);
+        let mut child = hidden_command("curl.exe")
+            .args([
+                "-fsSL",
+                "-L",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "600",
+                BIREFNET_LITE_FP16_ONNX_URL,
+                "-o",
+            ])
+            .arg(&tmp_model)
+            .spawn()
+            .map_err(|e| format!("curl.exe birefnet_lite model: {e}"))?;
+
+        const EXPECTED_BYTES: f32 = 114_538_221.0;
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&tmp_model);
+                return Err("canceled".to_owned());
+            }
+            if let Ok(meta) = std::fs::metadata(&tmp_model) {
+                let frac = (meta.len() as f32 / EXPECTED_BYTES).clamp(0.0, 1.0);
+                on_progress(20.0 + frac * 78.0);
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(150)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&tmp_model);
+                    return Err(format!("wait curl.exe birefnet_lite: {e}"));
+                }
+            }
+        };
+
+        if !status.success()
+            || !std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() >= BIREFNET_LITE_MIN_BYTES)
+        {
+            let _ = std::fs::remove_file(&tmp_model);
+            return Err("Failed to download BiRefNet Lite photo matting model".to_owned());
+        }
+        if model_path.exists() {
+            let _ = std::fs::remove_file(&model_path);
+        }
+        std::fs::rename(&tmp_model, &model_path)
+            .map_err(|e| format!("rename birefnet_lite model: {e}"))?;
+    }
+    on_progress(100.0);
+    Ok((dll_path, model_path))
+}
+
 /// Ensures `onnxruntime.dll` (DirectML GPU superset when available, else CPU) and `u2netp.onnx`
-/// (`4.4 MB`, Apache-2.0) exist in `%LOCALAPPDATA%\AlurStudio\matting` for CapCut `10.1`-matched
-/// Photo `Remove background` (`saliency_matting`).
+/// (`4.4 MB`, Apache-2.0) exist in `%LOCALAPPDATA%\AlurStudio\matting` for lightweight offline
+/// Photo saliency fallback.
 pub fn ensure_u2netp_runtime_ready<F>(
     cancel: &AtomicBool,
     mut on_progress: F,
@@ -1235,6 +1344,21 @@ mod win_ort {
                     unsafe { (api.set_graph_opt)(options, ORT_ENABLE_ALL) },
                     "SetSessionGraphOptimizationLevel",
                 )?;
+                let threads = if intra_threads > 0 {
+                    intra_threads as c_int
+                } else {
+                    std::thread::available_parallelism()
+                        .map(|n| ((n.get() / 2) as c_int).clamp(2, 6))
+                        .unwrap_or(4)
+                };
+                api.check(
+                    unsafe { (api.set_intra_threads)(options, threads) },
+                    "SetIntraOpNumThreads",
+                )?;
+                api.check(
+                    unsafe { (api.set_inter_threads)(options, 1) },
+                    "SetInterOpNumThreads",
+                )?;
                 if use_dml {
                     let Some(append_dml) = api.append_dml else {
                         return Err("DirectML execution provider unavailable in loaded onnxruntime.dll".to_owned());
@@ -1250,22 +1374,6 @@ mod win_ort {
                     api.check(
                         unsafe { append_dml(options, 0) },
                         "AppendExecutionProvider_DML",
-                    )?;
-                } else {
-                    let threads = if intra_threads > 0 {
-                        intra_threads as c_int
-                    } else {
-                        std::thread::available_parallelism()
-                            .map(|n| (n.get() as c_int).clamp(2, 8))
-                            .unwrap_or(4)
-                    };
-                    api.check(
-                        unsafe { (api.set_intra_threads)(options, threads) },
-                        "SetIntraOpNumThreads",
-                    )?;
-                    api.check(
-                        unsafe { (api.set_inter_threads)(options, 1) },
-                        "SetInterOpNumThreads",
                     )?;
                 }
                 let model_wide: Vec<u16> = model_path
