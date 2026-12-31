@@ -216,6 +216,14 @@ pub fn expand_import_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     expanded
 }
 
+/// Enables process-wide Windows 10/11 Dark Mode (`uxtheme.dll` `SetPreferredAppMode(ForceDark)`
+/// + `FlushMenuThemes`) so every native Explorer `IFileOpenDialog` renders in dark theme matching
+/// CapCut 10.1 (`qwindows.dll` `darkmode=2`). Safe to call repeatedly; runs once per process.
+pub fn enable_windows_dark_mode_for_app() {
+    #[cfg(target_os = "windows")]
+    win_dialog::enable_windows_dark_mode_for_app();
+}
+
 /// Pre-warms the native Windows `"Select a media resource"` `IFileOpenDialog` invisibly on a
 /// dedicated background STA thread right when entering the Editor, so clicking `Import` reveals
 /// the fully populated Explorer picker in `~10ms` instead of `~430ms`.
@@ -968,17 +976,38 @@ mod win_dialog {
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
     const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+    const WM_SETICON: u32 = 0x0080;
     const WM_APP_REVEAL: u32 = 0x8001;
     const WM_APP_ATTACH_MODAL: u32 = 0x8002;
 
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x0000_8000;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+    const EMBEDDED_APP_ICON_RESOURCE_ID: usize = 1;
+
+    const PREFERRED_APP_MODE_FORCE_DARK: i32 = 2;
+    const UXTHEME_ORDINAL_ALLOW_DARK_MODE_FOR_APP: usize = 132;
+    const UXTHEME_ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW: usize = 133;
+    const UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE: usize = 135;
+    const UXTHEME_ORDINAL_FLUSH_MENU_THEMES: usize = 136;
+
     const SW_SHOW: i32 = 5;
     const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
     const SWP_SHOWWINDOW: u32 = 0x0040;
 
     const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
     const DWMWA_CLOAK: u32 = 13;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     const IID_IUNKNOWN: Guid = Guid {
@@ -1069,6 +1098,12 @@ mod win_dialog {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+        fn GetProcAddress(
+            h_module: *mut c_void,
+            lp_proc_name: *const std::ffi::c_char,
+        ) -> *const c_void;
     }
 
     #[link(name = "dwmapi")]
@@ -1130,9 +1165,228 @@ mod win_dialog {
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn BringWindowToTop(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn LoadImageW(
+            h_inst: isize,
+            name: *const u16,
+            r#type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> isize;
+        fn GetSystemMetrics(n_index: i32) -> i32;
         fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
         fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
         fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+    }
+
+    struct UxThemeDarkApi {
+        allow_dark_for_window: Option<unsafe extern "system" fn(isize, i32) -> i32>,
+    }
+
+    static UXTHEME_DARK_API: OnceLock<UxThemeDarkApi> = OnceLock::new();
+    static EMBEDDED_APP_ICONS: OnceLock<(isize, isize)> = OnceLock::new();
+
+    fn uxtheme_dark_api() -> &'static UxThemeDarkApi {
+        UXTHEME_DARK_API.get_or_init(|| {
+            // SAFETY: Dynamically loads system `uxtheme.dll` and resolves documented Windows 10/11
+            // dark-mode ordinals (135 SetPreferredAppMode, 132 AllowDarkModeForApp,
+            // 133 AllowDarkModeForWindow, 136 FlushMenuThemes).
+            unsafe {
+                let dll_name = to_wide_nul("uxtheme.dll");
+                let h_uxtheme = LoadLibraryW(dll_name.as_ptr());
+                if h_uxtheme.is_null() {
+                    return UxThemeDarkApi {
+                        allow_dark_for_window: None,
+                    };
+                }
+
+                let p_set_preferred = GetProcAddress(
+                    h_uxtheme,
+                    UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE as *const std::ffi::c_char,
+                );
+                if !p_set_preferred.is_null() {
+                    let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
+                        std::mem::transmute(p_set_preferred);
+                    let _ = set_preferred_app_mode(PREFERRED_APP_MODE_FORCE_DARK);
+                } else {
+                    let p_allow_app = GetProcAddress(
+                        h_uxtheme,
+                        UXTHEME_ORDINAL_ALLOW_DARK_MODE_FOR_APP as *const std::ffi::c_char,
+                    );
+                    if !p_allow_app.is_null() {
+                        let allow_dark_mode_for_app: unsafe extern "system" fn(i32) -> i32 =
+                            std::mem::transmute(p_allow_app);
+                        let _ = allow_dark_mode_for_app(1);
+                    }
+                }
+
+                let p_flush = GetProcAddress(
+                    h_uxtheme,
+                    UXTHEME_ORDINAL_FLUSH_MENU_THEMES as *const std::ffi::c_char,
+                );
+                if !p_flush.is_null() {
+                    let flush_menu_themes: unsafe extern "system" fn() =
+                        std::mem::transmute(p_flush);
+                    flush_menu_themes();
+                }
+
+                let p_allow_win = GetProcAddress(
+                    h_uxtheme,
+                    UXTHEME_ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW as *const std::ffi::c_char,
+                );
+                let allow_dark_for_window = if p_allow_win.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *const c_void,
+                        unsafe extern "system" fn(isize, i32) -> i32,
+                    >(p_allow_win))
+                };
+
+                UxThemeDarkApi {
+                    allow_dark_for_window,
+                }
+            }
+        })
+    }
+
+    /// Initializes Windows 10/11 process-wide ForceDark mode once per process so all native
+    /// Explorer `IFileOpenDialog` controls render in dark mode matching CapCut 10.1.
+    pub(super) fn enable_windows_dark_mode_for_app() {
+        let _ = uxtheme_dark_api();
+    }
+
+    fn load_embedded_app_icons() -> (isize, isize) {
+        *EMBEDDED_APP_ICONS.get_or_init(|| {
+            // SAFETY: Loads the shared embedded `RT_GROUP_ICON` resource (`ID = 1`, `assets/app.ico`)
+            // from the current executable module; `LR_SHARED` handles are process-owned.
+            unsafe {
+                let hinst = GetModuleHandleW(std::ptr::null());
+                if hinst == 0 {
+                    return (0, 0);
+                }
+                let cx_sm = GetSystemMetrics(SM_CXSMICON).max(16);
+                let cy_sm = GetSystemMetrics(SM_CYSMICON).max(16);
+                let cx_big = GetSystemMetrics(SM_CXICON).max(32);
+                let cy_big = GetSystemMetrics(SM_CYICON).max(32);
+                let small = LoadImageW(
+                    hinst,
+                    EMBEDDED_APP_ICON_RESOURCE_ID as *const u16,
+                    IMAGE_ICON,
+                    cx_sm,
+                    cy_sm,
+                    LR_SHARED,
+                );
+                let big = LoadImageW(
+                    hinst,
+                    EMBEDDED_APP_ICON_RESOURCE_ID as *const u16,
+                    IMAGE_ICON,
+                    cx_big,
+                    cy_big,
+                    LR_SHARED,
+                );
+                (small, big)
+            }
+        })
+    }
+
+    unsafe fn apply_dialog_dark_mode_and_icon(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            if let Some(allow_win) = uxtheme_dark_api().allow_dark_for_window {
+                let _ = allow_win(hwnd, 1);
+            }
+            let dark: u32 = 1;
+            let hr = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if hr < 0 {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+                    &dark,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            let (small_icon, big_icon) = load_embedded_app_icons();
+            if small_icon != 0 {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small_icon);
+            }
+            if big_icon != 0 {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, big_icon);
+            }
+        }
+    }
+
+    unsafe fn is_top_level_dialog_hwnd(hwnd: isize) -> bool {
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (style & WS_CHILD) != 0 {
+                return false;
+            }
+            let mut cls = [0u16; 32];
+            let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            len == 6
+                && cls[..6]
+                    == [
+                        b'#' as u16,
+                        b'3' as u16,
+                        b'2' as u16,
+                        b'7' as u16,
+                        b'7' as u16,
+                        b'0' as u16,
+                    ]
+        }
+    }
+
+    thread_local! {
+        static TL_DIRECT_HOOK_HANDLE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    unsafe extern "system" fn direct_dialog_cbt_proc(
+        code: i32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        unsafe {
+            if code == HCBT_CREATEWND {
+                let hwnd = wparam as isize;
+                if is_top_level_dialog_hwnd(hwnd) {
+                    apply_dialog_dark_mode_and_icon(hwnd);
+                }
+            }
+            CallNextHookEx(TL_DIRECT_HOOK_HANDLE.get(), code, wparam, lparam)
+        }
+    }
+
+    struct DirectDialogThemeHook(isize);
+
+    impl DirectDialogThemeHook {
+        unsafe fn install() -> Self {
+            unsafe {
+                let hhk = SetWindowsHookExW(WH_CBT, direct_dialog_cbt_proc, 0, GetCurrentThreadId());
+                TL_DIRECT_HOOK_HANDLE.set(hhk);
+                Self(hhk)
+            }
+        }
+    }
+
+    impl Drop for DirectDialogThemeHook {
+        fn drop(&mut self) {
+            TL_DIRECT_HOOK_HANDLE.set(0);
+            if self.0 != 0 {
+                // SAFETY: Valid hook handle created on the current thread by `SetWindowsHookExW`.
+                unsafe {
+                    UnhookWindowsHookEx(self.0);
+                }
+            }
+        }
     }
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -1738,6 +1992,7 @@ mod win_dialog {
         filters: &[(&str, &str)],
         client_guid: Option<&Guid>,
     ) -> Vec<PathBuf> {
+        enable_windows_dark_mode_for_app();
         unsafe {
             let co_hr = CoInitializeEx(
                 std::ptr::null_mut(),
@@ -1746,12 +2001,14 @@ mod win_dialog {
             let must_uninit = co_hr == 0 || co_hr == 1;
             let mut out = Vec::new();
             if let Some(p_dlg) = create_configured_dialog(title, filters, client_guid, false) {
+                let _theme_hook = DirectDialogThemeHook::install();
                 let vtbl = *(p_dlg as *const *const *const c_void);
                 let show: unsafe extern "system" fn(*mut c_void, isize) -> i32 =
                     std::mem::transmute(*vtbl.add(3));
                 if show(p_dlg, owner_hwnd) >= 0 {
                     out = read_dialog_results(p_dlg);
                 }
+                drop(_theme_hook);
                 com_release(p_dlg);
             }
             if must_uninit {
@@ -1892,23 +2149,51 @@ mod win_dialog {
                 TL_REVEALED_OWNER.set(owner);
 
                 // Keep reveal 100% lock-free against the UI thread: strip standby styles,
-                // uncloak, and show FIRST (zero cross-thread GWLP_HWNDPARENT / SWP_FRAMECHANGED
-                // stall while eframe finishes its current frame), then attach modal ownership
-                // on the very next message-loop tick.
+                // apply dark mode + embedded app icon, flush the cached non-client title bar
+                // frame via `SWP_FRAMECHANGED` while still cloaked, then uncloak and show.
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(
                     hwnd,
                     GWL_EXSTYLE,
                     ex & !(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW),
                 );
+                apply_dialog_dark_mode_and_icon(hwnd);
                 if let Some((x, y)) = clamp_pos_if_off_monitor(hwnd, owner) {
-                    SetWindowPos(hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    SetWindowPos(
+                        hwnd,
+                        0,
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                } else {
+                    SetWindowPos(
+                        hwnd,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_FRAMECHANGED,
+                    );
                 }
-                let uncloak: u32 = 0;
+                let zero: u32 = 0;
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    &zero,
+                    std::mem::size_of::<u32>() as u32,
+                );
                 DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_CLOAK,
-                    &uncloak,
+                    &zero,
                     std::mem::size_of::<u32>() as u32,
                 );
                 ShowWindow(hwnd, SW_SHOW);
@@ -1950,56 +2235,52 @@ mod win_dialog {
         unsafe {
             if code == HCBT_CREATEWND && TL_STANDBY_ACTIVE.get() && TL_DLG_HWND.get() == 0 {
                 let hwnd = wparam as isize;
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                if (style & WS_CHILD) == 0 {
-                    let mut cls = [0u16; 32];
-                    let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
-                    if len == 6 && cls[..6] == [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16] {
-                        TL_DLG_HWND.set(hwnd);
-                        let one: u32 = 1;
-                        DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_CLOAK,
-                            &one,
-                            std::mem::size_of::<u32>() as u32,
-                        );
-                        DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_TRANSITIONS_FORCEDISABLED,
-                            &one,
-                            std::mem::size_of::<u32>() as u32,
-                        );
-                        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                        SetWindowLongPtrW(
-                            hwnd,
-                            GWL_EXSTYLE,
-                            ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                        );
-                        let orig = SetWindowLongPtrW(
-                            hwnd,
-                            GWLP_WNDPROC,
-                            standby_subclass_proc as *const () as isize,
-                        );
-                        TL_ORIG_WNDPROC.set(orig);
+                if is_top_level_dialog_hwnd(hwnd) {
+                    TL_DLG_HWND.set(hwnd);
+                    apply_dialog_dark_mode_and_icon(hwnd);
+                    let one: u32 = 1;
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_CLOAK,
+                        &one,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_TRANSITIONS_FORCEDISABLED,
+                        &one,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    SetWindowLongPtrW(
+                        hwnd,
+                        GWL_EXSTYLE,
+                        ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    );
+                    let orig = SetWindowLongPtrW(
+                        hwnd,
+                        GWLP_WNDPROC,
+                        standby_subclass_proc as *const () as isize,
+                    );
+                    TL_ORIG_WNDPROC.set(orig);
 
-                        // Publish the mounted HWND and immediately queue reveal if the user
-                        // already clicked Import while pre-warming was in flight.
-                        let mut early_owner: Option<isize> = None;
-                        let mut should_close = false;
-                        if let Ok(mut guard) = standby_slot().state.lock() {
-                            guard.dlg_hwnd = hwnd;
-                            guard.mounted = true;
-                            if guard.shutting_down {
-                                should_close = true;
-                            } else if let Some(ref req) = guard.pending_reveal {
-                                early_owner = Some(req.owner_hwnd);
-                            }
+                    // Publish the mounted HWND and immediately queue reveal if the user
+                    // already clicked Import while pre-warming was in flight.
+                    let mut early_owner: Option<isize> = None;
+                    let mut should_close = false;
+                    if let Ok(mut guard) = standby_slot().state.lock() {
+                        guard.dlg_hwnd = hwnd;
+                        guard.mounted = true;
+                        if guard.shutting_down {
+                            should_close = true;
+                        } else if let Some(ref req) = guard.pending_reveal {
+                            early_owner = Some(req.owner_hwnd);
                         }
-                        if should_close {
-                            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                        } else if let Some(owner) = early_owner {
-                            PostMessageW(hwnd, WM_APP_REVEAL, owner as usize, 0);
-                        }
+                    }
+                    if should_close {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    } else if let Some(owner) = early_owner {
+                        PostMessageW(hwnd, WM_APP_REVEAL, owner as usize, 0);
                     }
                 }
             } else if code == HCBT_ACTIVATE && TL_STANDBY_ACTIVE.get() {
@@ -2041,6 +2322,7 @@ mod win_dialog {
     }
 
     fn standby_worker_loop() {
+        enable_windows_dark_mode_for_app();
         // SAFETY: Dedicated STA thread owning its COM apartment, hidden dummy HWND, and CBT hook.
         unsafe {
             let co_hr = CoInitializeEx(
@@ -2104,6 +2386,7 @@ mod win_dialog {
                         0,
                         std::ptr::null_mut(),
                     );
+                    apply_dialog_dark_mode_and_icon(dummy);
                     let paths = show_dialog_once(dummy, true, anchor_x, anchor_y);
                     restore_revealed_owner();
                     if dummy != 0 {
@@ -2178,6 +2461,7 @@ mod win_dialog {
             let advised = advise(p_dlg, handler.cast(), &mut advise_cookie) >= 0;
 
             let mut hook: isize = 0;
+            let mut direct_hook: Option<DirectDialogThemeHook> = None;
             if standby_mode {
                 TL_STANDBY_ACTIVE.set(true);
                 TL_DLG_HWND.set(0);
@@ -2185,9 +2469,12 @@ mod win_dialog {
                 TL_REVEALED_OWNER.set(0);
                 hook = SetWindowsHookExW(WH_CBT, standby_cbt_proc, 0, GetCurrentThreadId());
                 TL_HOOK_HANDLE.set(hook);
+            } else {
+                direct_hook = Some(DirectDialogThemeHook::install());
             }
 
             let hr = show(p_dlg, owner_hwnd);
+            drop(direct_hook);
             let paths = if hr >= 0 {
                 let folder_paths = captured_paths
                     .lock()
@@ -2326,6 +2613,17 @@ mod win_dialog {
             assert_eq!(handler_events_release(back_ptr), 2);
             assert_eq!(handler_ctrl_release(ctrl_ptr), 1);
             assert_eq!(handler_events_release(events_ptr), 0);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_verify_dark_mode_and_icon_helpers() {
+        enable_windows_dark_mode_for_app();
+        enable_windows_dark_mode_for_app();
+        let _ = load_embedded_app_icons();
+        // SAFETY: Passing `0` is explicitly a safe no-op guard.
+        unsafe {
+            apply_dialog_dark_mode_and_icon(0);
         }
     }
 }
@@ -2674,6 +2972,13 @@ mod tests {
             assert!(!raw.is_null());
             win_dialog::test_verify_event_handler_qi_and_release(raw);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_dark_mode_and_dialog_icon_helpers_are_idempotent() {
+        enable_windows_dark_mode_for_app();
+        win_dialog::test_verify_dark_mode_and_icon_helpers();
     }
 
     #[cfg(target_os = "windows")]

@@ -111,7 +111,10 @@ fn main() -> eframe::Result {
     crash_log::install_crash_hooks();
 
     #[cfg(target_os = "windows")]
-    set_windows_app_user_model_id(APP_ID);
+    {
+        set_windows_app_user_model_id(APP_ID);
+        media_import::enable_windows_dark_mode_for_app();
+    }
 
     #[cfg(target_os = "windows")]
     let (win_w, win_h, win_pos, dpi_scale) = windows_initial_window_geometry();
