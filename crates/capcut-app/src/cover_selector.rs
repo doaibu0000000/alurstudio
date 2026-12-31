@@ -1,14 +1,13 @@
-//! CapCut Desktop 10.0 `Select a cover` modal (`CoverSelectorView.qml` / `cover_a15be66_root.qml`
-//! + `CoverSelectorViewModel`).
+//! `Select a cover` modal (`CoverSelectorView.qml` + `CoverSelectorViewModel`).
 //!
-//! Opened from the Export modal's top-left `[✎ Edit cover]` pill (`ExportCoverPreview.qml`).
+//! Opened from the Timeline `Cover` tile or Export modal cover preview.
 //! Supports:
-//! - **Select from video**: real 14-tile horizontal video filmstrip (`676×46`, `r=4`) with CapCut's
+//! - **Select from video**: 14-tile horizontal video filmstrip (`676×46`, `r=4`) with
 //!   `header_normal.svg` (`14×14`) playhead handle, `2px` white cursor line, hover preview line,
 //!   real-time click/drag scrubbing, and `←`/`→` frame stepping.
-//! - **Local**: CapCut's `330×220` dashed image dropzone + native Windows Vista+ COM `IFileOpenDialog`
-//!   image picker (`Select a cover image`) + bottom `From` path bar with folder button.
-//! - **Footer**: `Create new cover` (`144×22`), `Edit cover` (`72×22` `#00C1CD`), `Cancel` (`72×22` `#4F4F4F`).
+//! - **Local**: `330×220` dashed image dropzone + native Windows Vista+ COM `IFileOpenDialog`
+//!   image picker (`Select a cover image`) + locked-aspect `VEBoxFrame` crop + bottom `From` bar.
+//! - **Footer**: `Save` (`72×22` `#00C1CD`) and `Cancel` (`72×22` `#4F4F4F`).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -46,28 +45,24 @@ pub enum CoverSourceTab {
     Local,
 }
 
-/// Outcome returned by `show_cover_selector_dialog` when the user commits a cover.
+/// Outcome returned by `show_cover_selector_dialog` when the user clicks `Save`.
 #[derive(Debug, Clone)]
 pub enum CoverSelectionResult {
-    /// Selected a timestamp frame from the project timeline (`Edit cover`).
+    /// Selected a timestamp frame from the project timeline (`Save`).
     VideoFrame {
         time_secs: f64,
         preview_image: Option<egui::ColorImage>,
     },
-    /// Selected a local image file with CapCut's locked-aspect `VEBoxFrame` crop rect.
+    /// Selected a local image file with locked-aspect `VEBoxFrame` crop rect (`Save`).
     LocalImage {
         path: Option<String>,
         crop: CoverCropRect,
         image: egui::ColorImage,
     },
-    /// Clicked `"Create new cover"` (`make_cover_without_photo`) to enter Cover Designer on a blank canvas.
-    BlankCanvas {
-        image: egui::ColorImage,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LocalCropDragKind {
+enum LocalCropDragKind {
     Move,
     TopLeft,
     TopRight,
@@ -76,10 +71,10 @@ pub(crate) enum LocalCropDragKind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LocalCropDragState {
-    pub kind: LocalCropDragKind,
-    pub start_pos: Pos2,
-    pub start_crop: CoverCropRect,
+struct LocalCropDragState {
+    kind: LocalCropDragKind,
+    start_pos: Pos2,
+    start_crop: CoverCropRect,
 }
 
 /// Persistent state for CapCut 10.0's `Select a cover` modal.
@@ -95,6 +90,7 @@ pub struct CoverSelectorState {
     pub recommended_ratio_label: String,
     pub local_image_path: Option<String>,
     pub local_crop: CoverCropRect,
+    pending_restore_crop: Option<CoverCropRect>,
     local_crop_drag: Option<LocalCropDragState>,
     pub video_preview_image: Option<egui::ColorImage>,
     pub video_preview_tex: Option<egui::TextureHandle>,
@@ -124,6 +120,7 @@ impl Default for CoverSelectorState {
             recommended_ratio_label: "16:9".to_owned(),
             local_image_path: None,
             local_crop: CoverCropRect::full(),
+            pending_restore_crop: None,
             local_crop_drag: None,
             video_preview_image: None,
             video_preview_tex: None,
@@ -142,7 +139,8 @@ impl Default for CoverSelectorState {
 }
 
 impl CoverSelectorState {
-    /// Opens CapCut's `Select a cover` modal initialized to the active timeline cover timestamp.
+    /// Opens the `Select a cover` modal initialized to the active timeline cover source.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_for_timeline(
         &mut self,
         state: &EditorWorkspaceState,
@@ -150,6 +148,7 @@ impl CoverSelectorState {
         aspect_ratio: f32,
         project_fps: f64,
         existing_local_path: Option<&str>,
+        existing_crop: Option<CoverCropRect>,
         ctx: Option<&egui::Context>,
     ) {
         let dur = state.timeline_duration_secs().max(0.0);
@@ -179,6 +178,7 @@ impl CoverSelectorState {
         self.hovered_time_secs = None;
         self.dragging_cursor = false;
         self.local_crop_drag = None;
+        self.pending_restore_crop = None;
         self.last_decoded_secs = None;
         self.decode_in_flight = false;
         self.pending_decode_secs = None;
@@ -195,9 +195,12 @@ impl CoverSelectorState {
                 self.local_image_path = Some(lp.to_owned());
                 self.local_preview_image = None;
                 self.local_preview_tex = None;
+                self.pending_restore_crop = existing_crop.map(CoverCropRect::clamped);
                 if let Some(c) = ctx {
                     self.spawn_local_image_load(lp.to_owned(), c.clone());
                 }
+            } else if let Some(crop) = existing_crop {
+                self.local_crop = crop.clamped();
             }
         }
 
@@ -432,6 +435,7 @@ impl CoverSelectorState {
                     if !picked.trim().is_empty() {
                         let norm = picked.replace('\\', "/");
                         self.local_image_path = Some(norm.clone());
+                        self.pending_restore_crop = None;
                         self.spawn_local_image_load(norm, ctx.clone());
                     }
                 }
@@ -447,11 +451,13 @@ impl CoverSelectorState {
                 Ok((path, img)) => {
                     self.local_image_path = Some(path);
                     let [iw, ih] = img.resolution();
-                    self.local_crop = CoverCropRect::fit_aspect_in_source(
-                        iw.max(1) as f32,
-                        ih.max(1) as f32,
-                        self.aspect_ratio,
-                    );
+                    self.local_crop = self.pending_restore_crop.take().unwrap_or_else(|| {
+                        CoverCropRect::fit_aspect_in_source(
+                            iw.max(1) as f32,
+                            ih.max(1) as f32,
+                            self.aspect_ratio,
+                        )
+                    });
                     self.local_crop_drag = None;
                     self.local_preview_tex = Some(ctx.load_texture(
                         "ed_cover_sel_local_preview",
@@ -470,8 +476,8 @@ impl CoverSelectorState {
     }
 }
 
-/// Renders CapCut 10.0's `Select a cover` modal above the Export modal.
-/// Returns `Some(CoverSelectionResult)` when the user clicks `Edit cover` to commit.
+/// Renders the `Select a cover` modal.
+/// Returns `Some(CoverSelectionResult)` immediately when the user clicks `Save` or presses `Enter`.
 #[allow(clippy::too_many_arguments)]
 pub fn show_cover_selector_dialog(
     ui: &egui::Ui,
@@ -501,6 +507,7 @@ pub fn show_cover_selector_dialog(
         if let Some(img_path) = dropped.into_iter().find(|p| is_supported_cover_image(p)) {
             let norm = img_path.to_string_lossy().replace('\\', "/");
             selector.local_image_path = Some(norm.clone());
+            selector.pending_restore_crop = None;
             selector.spawn_local_image_load(norm, ui.ctx().clone());
         }
     }
@@ -980,49 +987,12 @@ pub fn show_cover_selector_dialog(
             let foot_cy = (footer_top + COVER_FOOTER_HEIGHT * 0.5).round();
             let btn_h = 22.0;
 
-            // Left button: `Create new cover` (`144×22`, `r=4`, `#4F4F4F`).
-            let create_rect = Rect::from_min_size(
-                Pos2::new(rect.min.x + 16.0, (foot_cy - btn_h * 0.5).round()),
-                Vec2::new(144.0, btn_h),
-            );
-            let create_resp = ui.interact(
-                create_rect,
-                egui::Id::NULL.with("ed_cover_create_new_btn"),
-                Sense::click(),
-            );
-            let create_bg = if create_resp.is_pointer_button_down_on() {
-                Color32::from_rgb(0x42, 0x42, 0x42)
-            } else if create_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x5E, 0x5E, 0x5E)
-            } else {
-                Color32::from_rgb(0x4F, 0x4F, 0x4F)
-            };
-            ui.painter()
-                .rect_filled(create_rect, CornerRadius::same(4), create_bg);
-            cleartype_text.paint_center_w(
-                ui,
-                create_rect.center(),
-                "Create new cover",
-                11.0,
-                CtWeight::Medium,
-                Color32::from_rgb(0xFA, 0xFA, 0xFA),
-                create_bg,
-            );
-            if create_resp.clicked() {
-                // Exact CapCut `CoverSelectorView.qml:646-662`: advances directly to Cover Designer
-                // with a fresh blank cover canvas matching the project aspect ratio.
-                let blank = generate_blank_cover_canvas(selector.aspect_ratio);
-                committed = Some(CoverSelectionResult::BlankCanvas { image: blank });
-                close_now = true;
-            }
-
-            // Right buttons: `Edit cover` (`72×22` `#00C1CD`), `8px` gap, `Cancel` (`72×22` `#4F4F4F`).
+            // Right buttons: `Save` (`72×22` `#00C1CD`), `8px` gap, `Cancel` (`72×22` `#4F4F4F`).
             let cancel_rect = Rect::from_min_size(
                 Pos2::new(rect.max.x - 16.0 - 72.0, (foot_cy - btn_h * 0.5).round()),
                 Vec2::new(72.0, btn_h),
             );
-            let edit_rect = Rect::from_min_size(
+            let save_rect = Rect::from_min_size(
                 Pos2::new(cancel_rect.min.x - 8.0 - 72.0, (foot_cy - btn_h * 0.5).round()),
                 Vec2::new(72.0, btn_h),
             );
@@ -1031,27 +1001,27 @@ pub fn show_cover_selector_dialog(
                 CoverSourceTab::SelectFromVideo => true,
                 CoverSourceTab::Local => selector.local_preview_image.is_some(),
             };
-            let edit_resp = ui.interact(
-                edit_rect,
-                egui::Id::NULL.with("ed_cover_confirm_edit_btn"),
+            let save_resp = ui.interact(
+                save_rect,
+                egui::Id::NULL.with("ed_cover_save_btn"),
                 if can_confirm { Sense::click() } else { Sense::hover() },
             );
-            let edit_bg = if !can_confirm {
+            let save_bg = if !can_confirm {
                 Color32::from_rgb(0x28, 0x54, 0x58)
-            } else if edit_resp.is_pointer_button_down_on() {
+            } else if save_resp.is_pointer_button_down_on() {
                 rgb(EditorPalette::BRAND_CYAN_PRESSED)
-            } else if edit_resp.hovered() {
+            } else if save_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 rgb(EditorPalette::BRAND_CYAN_HOVER)
             } else {
                 rgb(EditorPalette::BRAND_CYAN)
             };
             ui.painter()
-                .rect_filled(edit_rect, CornerRadius::same(4), edit_bg);
+                .rect_filled(save_rect, CornerRadius::same(4), save_bg);
             cleartype_text.paint_center_w(
                 ui,
-                edit_rect.center(),
-                "Edit cover",
+                save_rect.center(),
+                ::timeline::COVER_SAVE_LABEL,
                 11.0,
                 CtWeight::SemiBold,
                 if can_confirm {
@@ -1059,14 +1029,22 @@ pub fn show_cover_selector_dialog(
                 } else {
                     Color32::from_rgb(0x90, 0xA8, 0xAA)
                 },
-                edit_bg,
+                save_bg,
             );
-            if can_confirm && edit_resp.clicked() {
+            let enter_commit = can_confirm && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if can_confirm && (save_resp.clicked() || enter_commit) {
                 committed = Some(match selector.tab {
-                    CoverSourceTab::SelectFromVideo => CoverSelectionResult::VideoFrame {
-                        time_secs: selector.selected_time_secs,
-                        preview_image: selector.video_preview_image.clone(),
-                    },
+                    CoverSourceTab::SelectFromVideo => {
+                        let fresh_preview = selector
+                            .last_decoded_secs
+                            .is_some_and(|t| (t - selector.selected_time_secs).abs() <= 0.05)
+                            .then(|| selector.video_preview_image.clone())
+                            .flatten();
+                        CoverSelectionResult::VideoFrame {
+                            time_secs: selector.selected_time_secs,
+                            preview_image: fresh_preview,
+                        }
+                    }
                     CoverSourceTab::Local => CoverSelectionResult::LocalImage {
                         path: selector.local_image_path.clone(),
                         crop: selector.local_crop.clamped(),
@@ -1283,10 +1261,9 @@ fn decode_sparse_filmstrip_sheet(
     any_ok.then(|| egui::ColorImage::new([total_w, tile_h], pixels))
 }
 
-/// Exact CapCut `VEBoxFrame` + 4 `Alpha60B_Black_06` masks (`CoverSelectorView.qml:160-235` and
-/// `CoverDesignerView.qml:135-215`): locked-aspect crop box with draggable body and 4 corner handles.
-/// Returns the rendered pixel `Rect` of the active crop box.
-pub(crate) fn paint_and_interact_locked_crop_box(
+/// Locked-aspect `VEBoxFrame` + 4 `Alpha60B_Black_06` masks (`CoverSelectorView.qml:160-235`):
+/// draggable crop body and 4 corner resize handles for the `Local` cover tab.
+fn paint_and_interact_locked_crop_box(
     ui: &egui::Ui,
     image_rect: Rect,
     target_aspect: f32,
@@ -1512,7 +1489,7 @@ pub(crate) fn generate_blank_cover_canvas(aspect_ratio: f32) -> egui::ColorImage
     egui::ColorImage::new([w, h], pixels)
 }
 
-pub(crate) fn fit_centered(bounds: Rect, aspect: f32) -> Rect {
+fn fit_centered(bounds: Rect, aspect: f32) -> Rect {
     let ar = if aspect.is_finite() && aspect > 0.05 {
         aspect
     } else {
@@ -1845,7 +1822,7 @@ mod tests {
         ws.add_media_to_timeline(mid, 0.0, 1.0, "10:00:01".to_owned());
 
         let mut sel = CoverSelectorState::default();
-        sel.open_for_timeline(&ws, 0.0, 9.0 / 16.0, 30.0, None, None);
+        sel.open_for_timeline(&ws, 0.0, 9.0 / 16.0, 30.0, None, None, None);
         assert!(sel.open);
         assert_eq!(sel.tab, CoverSourceTab::SelectFromVideo);
         assert_eq!(sel.recommended_ratio_label, "9:16");

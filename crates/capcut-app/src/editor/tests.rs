@@ -38328,7 +38328,7 @@ fn capcut_10_1_multi_timeline_plus_button_tabs_context_menu_rename_and_delete_ui
 }
 
 #[test]
-fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_modal() {
+fn capcut_10_1_timeline_cover_direct_save_hover_preview_and_delete_modal() {
     let tmp_root = std::env::temp_dir().join(format!(
         "alur_cover_ui_test_{}",
         std::process::id()
@@ -38452,86 +38452,42 @@ fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_m
         )
     };
 
-    // 1. Click Timeline `Cover` tile (`ed_tl_cover`) -> opens Step 1 (`Select a cover`).
+    // 1. Click Timeline `Cover` tile (`ed_tl_cover`) -> opens `"Select a cover"` directly.
     let cover_rect = read_rect(&mut st, &mut ui_st, &mut ct, 1.0, egui::Id::NULL.with("ed_tl_cover"))
         .expect("Cover tile must render");
     let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.1, cover_rect.center());
     assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::SelectCover);
     assert!(ui_st.cover_editor.selector.open);
 
-    // 2. Click `"Edit cover"` (`ed_cover_confirm_edit_btn`) -> advances to Step 2 (`Cover design`).
-    let edit_btn = read_rect(
+    // Verify `"Create new cover"` button is completely removed.
+    assert!(
+        read_rect(
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            1.2,
+            egui::Id::NULL.with("ed_cover_create_new_btn"),
+        )
+        .is_none(),
+        "Create new cover button must not render"
+    );
+
+    // 2. Click `"Save"` (`ed_cover_save_btn`) -> immediately commits cover, saves PNG, closes modal (no Step 2).
+    let save_btn = read_rect(
         &mut st,
         &mut ui_st,
         &mut ct,
         1.25,
-        egui::Id::NULL.with("ed_cover_confirm_edit_btn"),
+        egui::Id::NULL.with("ed_cover_save_btn"),
     )
-    .expect("Edit cover button in Select a cover must render");
-    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.3, edit_btn.center());
-    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::DesignCover);
-
-    // Seed deterministic solid dark-blue base source frame and apply a curated cover template.
-    let base = egui::ColorImage::new([640, 360], vec![Color32::from_rgb(16, 28, 48); 640 * 360]);
-    ui_st.cover_editor.source_image = Some(base.clone());
-    ui_st.cover_editor.draft_config.apply_template("tpl_vlog_bold");
-    assert_eq!(ui_st.cover_editor.draft_config.text_layers.len(), 2);
-
-    // Verify high-res cover baker actually paints crisp contrasting text pixels onto the canvas.
-    let baked_check = crate::cover_designer::bake_cover_image(
-        &base,
-        &ui_st.cover_editor.draft_config,
-        16.0 / 9.0,
-    );
-    let non_bg_pixels = baked_check
-        .pixels()
-        .iter()
-        .filter(|c| c.r() > 180 || c.g() > 180)
-        .count();
-    assert!(
-        non_bg_pixels > 200,
-        "bake_cover_image must composite bright cover text onto base image (got {non_bg_pixels})"
-    );
-
-    // 3. Test inline Crop mode (`cutting.svg` -> `"Cropped"`).
-    // Settle Frame 1 sizing pass of newly opened `ed_cover_design_modal` before clicking.
-    let _ = run_frame(&mut st, &mut ui_st, &mut ct, 1.45, vec![]);
-    let crop_btn = read_rect(
-        &mut st,
-        &mut ui_st,
-        &mut ct,
-        1.5,
-        egui::Id::NULL.with("ed_cover_op_crop"),
-    )
-    .expect("Crop button in Cover design must render");
-    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.55, crop_btn.center());
-    assert!(ui_st.cover_editor.is_cropping);
-    let finish_crop_btn = read_rect(
-        &mut st,
-        &mut ui_st,
-        &mut ct,
-        1.7,
-        egui::Id::NULL.with("ed_cover_finish_crop_btn"),
-    )
-    .expect("Cropped button must render in inline crop mode");
-    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.75, finish_crop_btn.center());
-    assert!(!ui_st.cover_editor.is_cropping);
-
-    // 4. Click `"Complete"` -> commits `st.project_cover`, writes PNG to disk, caches texture, closes modal.
-    let complete_btn = read_rect(
-        &mut st,
-        &mut ui_st,
-        &mut ct,
-        1.9,
-        egui::Id::NULL.with("ed_cover_design_complete_btn"),
-    )
-    .expect("Complete button in Cover design must render");
-    let commit_out = click_at(&mut st, &mut ui_st, &mut ct, 1.95, complete_btn.center());
+    .expect("Save button in Select a cover must render");
+    let commit_out = click_at(&mut st, &mut ui_st, &mut ct, 1.3, save_btn.center());
     assert!(matches!(
         commit_out,
         Some(crate::cover_designer::CoverEditorOutcome::Committed { .. })
     ));
     assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::Closed);
+    assert!(!ui_st.cover_editor.selector.open);
     assert!(st.has_custom_cover());
     assert!(ui_st.cover_editor.committed_cover_tex.is_some());
     let saved_png = st
@@ -38541,7 +38497,30 @@ fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_m
         .expect("rendered_cover_path saved");
     assert!(std::path::Path::new(&saved_png).is_file());
 
-    // 5. Hovering `Cover` tile activates live Player Cover Preview (`showCoverPreview`) & shows `×` button.
+    // 3. Clicking `Cover` tile again when a cover already exists reopens `"Select a cover"` directly.
+    // Settle 1 frame after modal close so `egui` clears the previous-pass modal backdrop layer.
+    let _ = run_frame(&mut st, &mut ui_st, &mut ct, 1.45, vec![]);
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.5, cover_rect.center());
+    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::SelectCover);
+    assert!(ui_st.cover_editor.selector.open);
+    // Cancel via Escape returns to Closed while preserving the saved cover.
+    let _ = run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.6,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(ui_st.cover_editor.stage, crate::cover_designer::CoverEditorStage::Closed);
+    assert!(st.has_custom_cover());
+
+    // 4. Hovering `Cover` tile activates live Player Cover Preview (`showCoverPreview`) & shows `×` button.
     let _ = run_frame(
         &mut st,
         &mut ui_st,
@@ -38558,7 +38537,7 @@ fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_m
     );
     assert!(
         ui_st.cover_editor.hover_preview_active,
-        "Hovering customized Cover tile must activate live Player Cover Preview"
+        "Hovering saved Cover tile must activate live Player Cover Preview"
     );
     let del_x_rect = read_rect(
         &mut st,
@@ -38569,7 +38548,7 @@ fn capcut_10_1_timeline_cover_tile_2step_editor_baker_hover_preview_and_delete_m
     )
     .expect("12x12 btncoverDel × button must register when custom cover is active");
 
-    // 6. Clicking `×` opens `"Delete current cover?"` modal; clicking `"Confirm"` removes cover & file.
+    // 5. Clicking `×` opens `"Delete current cover?"` modal; clicking `"Confirm"` removes cover & file.
     let _ = click_at(&mut st, &mut ui_st, &mut ct, 2.25, del_x_rect.center());
     assert!(ui_st.cover_editor.delete_confirm_open);
     let _ = run_frame(&mut st, &mut ui_st, &mut ct, 2.35, vec![]);

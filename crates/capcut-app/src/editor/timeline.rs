@@ -3922,7 +3922,7 @@ pub(super) fn show_main_track_content(
     // `"Cover"` (`OverlineRegular10`, `bottomMargin: 5`). When a custom Cover is active (`viewModel.hasCover`),
     // paints `PreserveAspectCrop` rounded-4 thumbnail, shows `12×12` `btncoverDel.svg` (`topMargin: -6, rightMargin: -4`)
     // on hover with `"Remove cover"` tooltip, drives live Player cover preview (`showCoverPreview` / `hideCoverPreview`),
-    // and opens the 2-step CapCut `10.1.0.4336` Cover Editor (`Select a cover` -> `Cover design`) on click.
+    // and opens `"Select a cover"` directly on click so clicking `Save` applies immediately.
     ui_state.cover_editor.sync_committed_cover_texture(state, ui.ctx());
     let mut cover_clicked = false;
     let mut cover_hover_active = false;
@@ -3971,7 +3971,7 @@ pub(super) fn show_main_track_content(
                             layout.cover.center().x,
                             layout.cover.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
                         ),
-                        ::timeline::COVER_CLICK_EDIT_TOOLTIP,
+                        ::timeline::COVER_TITLE_SELECT,
                     ));
                 }
             }
@@ -4062,7 +4062,7 @@ pub(super) fn show_main_track_content(
             cover_clicked = true;
             ui_state
                 .cover_editor
-                .open_from_workspace(state, false, Some(ui.ctx()));
+                .open_from_workspace(state, Some(ui.ctx()));
         }
     }
     ui_state.cover_editor.hover_preview_active = cover_hover_active;
