@@ -2097,25 +2097,22 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
     // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
-    // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`).
+    // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`), with
+    // `Generate`, `AI avatars`, and the top `AI avatar` tab removed per user preference.
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    // `barImportViewBtn2`: `325×138px`, `41px` divider band (`12 + 14 + 15`), `80px` 3 bottom cards.
+    // `barImportViewBtn2`: `325×138px`, `41px` divider band (`12 + 14 + 15`), full-width `80px` `Record` card.
     assert_eq!(layout.import_rect.width(), 325.0);
     assert_eq!(layout.import_rect.height(), 138.0);
-    assert_eq!(layout.card_rects[0].min.y - layout.import_rect.max.y, 41.0);
-    assert_eq!(layout.card_rects[0].height(), 80.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.max.y, 41.0);
+    assert_eq!(layout.record_card_rect.height(), 80.0);
     assert_eq!(layout.divider_cy - layout.import_rect.max.y, 19.0);
-    assert_eq!(layout.card_rects[0].min.y - layout.divider_cy, 22.0);
+    assert_eq!(layout.record_card_rect.min.y - layout.divider_cy, 22.0);
+    assert_eq!(layout.record_card_rect.min.x, inner.min.x);
+    assert_eq!(layout.record_card_rect.max.x, inner.max.x);
 
-    // 3 equal-width cards flush with `import_rect` left & right edges, exact `7px` gaps.
-    assert_eq!(layout.card_rects[0].min.x, inner.min.x);
-    assert_eq!(layout.card_rects[1].min.x - layout.card_rects[0].max.x, 7.0);
-    assert_eq!(layout.card_rects[2].min.x - layout.card_rects[1].max.x, 7.0);
-    assert_eq!(layout.card_rects[2].max.x, inner.max.x);
-
-    // Exact QML & `FusionUI.dll` tokens (`CutLine height: 2`, `Record buttonTextTopMargin: 3` vs `6`).
+    // Exact QML & `FusionUI.dll` tokens (`CutLine height: 2`, `Record buttonTextTopMargin: 3`).
     assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 2.0);
     assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x37, 0x37, 0x37));
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
@@ -2123,8 +2120,30 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
     assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
     assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
     assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
-    assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT, 6.0);
     assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
+
+    // Verify rendered Media panel exposes only the 10 visible top tabs (no `AI avatar` tab at index 10)
+    // and only the single `Record` card in the empty Media state (no `Generate` / `AI avatars` cards).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EmptyMediaRemovedTools", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 360.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(panel_rect),
+            time: Some(1.0),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out.textures_delta.clear();
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 9usize))).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 10usize))).is_none());
+    assert!(ctx.read_response(egui::Id::NULL.with("ed_media_empty_record")).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_ai_card", 0usize))).is_none());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_ai_card", 1usize))).is_none());
 }
 
 #[test]
@@ -28078,7 +28097,7 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
         Pos2::new(content_rect.max.x - 12.0, content_rect.max.y - 12.0),
     );
     let empty_layout = compute_empty_media_import_layout(inner);
-    let record_card_center = empty_layout.card_rects[2].center();
+    let record_card_center = empty_layout.record_card_rect.center();
 
     run_media(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
     run_media(&mut st, &mut ui_st, &mut ct, 1.1, click_at(record_card_center));

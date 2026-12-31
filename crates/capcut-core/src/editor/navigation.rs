@@ -89,6 +89,21 @@ impl MediaMainTab {
         Self::AiAvatar,
     ];
 
+    /// Top category tabs currently shown in the Editor Material browser header
+    /// (`AiAvatar` is hidden per user preference).
+    pub const VISIBLE: [Self; 10] = [
+        Self::Media,
+        Self::Audio,
+        Self::Text,
+        Self::Stickers,
+        Self::Effects,
+        Self::Transitions,
+        Self::Captions,
+        Self::Filters,
+        Self::Adjustment,
+        Self::Templates,
+    ];
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {

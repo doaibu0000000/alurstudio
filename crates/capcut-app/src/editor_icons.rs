@@ -82,7 +82,9 @@ pub struct EditorIconTextures {
     pub tab_adjust_sel: TextureHandle,
     pub tab_templates: TextureHandle,
     pub tab_templates_sel: TextureHandle,
+    #[allow(dead_code)]
     pub tab_ai_avatar: TextureHandle,
+    #[allow(dead_code)]
     pub tab_ai_avatar_sel: TextureHandle,
     pub tab_scroll_right: TextureHandle,
     pub tab_scroll_left: TextureHandle,
@@ -125,7 +127,9 @@ pub struct EditorIconTextures {
     pub drag_type_audio_32: TextureHandle,
     pub drag_type_folder: TextureHandle,
     pub ai_clipper: TextureHandle,
+    #[allow(dead_code)]
     pub ai_generate: TextureHandle,
+    #[allow(dead_code)]
     pub ai_avatars: TextureHandle,
     pub record: TextureHandle,
     pub media_bar_record: TextureHandle,
