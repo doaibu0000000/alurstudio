@@ -102,6 +102,7 @@ pub enum VideoFxAsyncEvent {
         rmbg_sig: u64,
         path: PathBuf,
         is_photo: bool,
+        photo_rgba: Option<(u32, u32, Vec<u8>)>,
     },
     AutoRemovalFailed {
         clip_id: u64,
@@ -988,7 +989,7 @@ pub(super) fn trigger_auto_removal_for_clip(
     std::thread::spawn(move || {
         super::pin_worker_thread_cache_scope(&cache_scope);
         let mut last_sent: Option<(AutoRemovalPhase, u16)> = None;
-        let res = super::auto_removal_engine::execute_auto_removal_job_detailed(
+        let res = super::auto_removal_engine::execute_auto_removal_job_detailed_with_photo(
             &spec,
             &cancel,
             |phase, exact_pct| {
@@ -1017,12 +1018,13 @@ pub(super) fn trigger_auto_removal_for_clip(
         }
 
         match res {
-            Ok(path) => {
+            Ok(outcome) => {
                 let _ = tx.send(VideoFxAsyncEvent::AutoRemovalReady {
                     clip_id,
                     rmbg_sig,
-                    path,
+                    path: outcome.path,
                     is_photo,
+                    photo_rgba: outcome.photo_rgba,
                 });
             }
             Err(_) => {
@@ -1254,6 +1256,39 @@ pub(super) fn cancel_custom_removal_for_clip(
     }
 }
 
+/// Uploads an already-composited RGBA cutout buffer into `ui_state.auto_removal_photo_textures`
+/// and `auto_removal_photo_images` directly in RAM with zero disk re-decode overhead.
+pub(super) fn upload_auto_removal_photo_rgba(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    rmbg_sig: u64,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) {
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return;
+    }
+    let color_img =
+        egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], rgba);
+    let shared = Arc::new(color_img.clone());
+    let tex = ctx.load_texture(
+        format!("ed_rmbg_photo_{clip_id}_{rmbg_sig:016x}"),
+        color_img,
+        egui::TextureOptions::LINEAR,
+    );
+    ui_state
+        .auto_removal_photo_images
+        .insert((clip_id, rmbg_sig), shared);
+    ui_state
+        .auto_removal_photo_textures
+        .insert((clip_id, rmbg_sig), tex);
+}
+
 /// Loads a cached RGBA cutout `.png` photo into `ui_state.auto_removal_photo_textures`.
 pub(super) fn load_auto_removal_photo_texture(
     ctx: &egui::Context,
@@ -1263,19 +1298,15 @@ pub(super) fn load_auto_removal_photo_texture(
     path: &Path,
 ) {
     if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
-        let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
-        let shared = Arc::new(color_img.clone());
-        let tex = ctx.load_texture(
-            format!("ed_rmbg_photo_{clip_id}_{rmbg_sig:016x}"),
-            color_img,
-            egui::TextureOptions::LINEAR,
+        upload_auto_removal_photo_rgba(
+            ctx,
+            ui_state,
+            clip_id,
+            rmbg_sig,
+            frame.width,
+            frame.height,
+            &frame.rgba,
         );
-        ui_state
-            .auto_removal_photo_images
-            .insert((clip_id, rmbg_sig), shared);
-        ui_state
-            .auto_removal_photo_textures
-            .insert((clip_id, rmbg_sig), tex);
     }
 }
 
@@ -2786,6 +2817,12 @@ pub(super) fn prune_orphaned_clip_tasks(
     if changed {
         ui_state.timeline_clip_fx_sigs.retain(|&cid, _| clip_exists(cid));
         ui_state.timeline_clip_rmbg_sigs.retain(|&cid, _| clip_exists(cid));
+        ui_state
+            .auto_removal_photo_textures
+            .retain(|&(cid, _), _| clip_exists(cid));
+        ui_state
+            .auto_removal_photo_images
+            .retain(|&(cid, _), _| clip_exists(cid));
         ui_state.timeline_clip_still_keys.retain(|&cid, _| clip_exists(cid));
         ui_state.timeline_clip_fast_scrub_keys.retain(|&cid, _| clip_exists(cid));
         let any_tc_left = !ui_state.stabilize_progress_pct.is_empty()
@@ -3041,6 +3078,7 @@ pub(super) fn poll_video_basic_async(
                 rmbg_sig,
                 path,
                 is_photo,
+                photo_rgba,
             } => {
                 let was_active = ui_state.auto_removal_in_flight.remove(&(clip_id, rmbg_sig));
                 let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
@@ -3048,7 +3086,25 @@ pub(super) fn poll_video_basic_async(
                 ui_state.auto_removal_mask_cache.clear();
                 ui_state.auto_removal_alpha_textures.remove(&clip_id);
                 if clip_alive && is_photo {
-                    load_auto_removal_photo_texture(ui.ctx(), ui_state, clip_id, rmbg_sig, &path);
+                    if let Some((pw, ph, rgba)) = photo_rgba {
+                        upload_auto_removal_photo_rgba(
+                            ui.ctx(),
+                            ui_state,
+                            clip_id,
+                            rmbg_sig,
+                            pw,
+                            ph,
+                            &rgba,
+                        );
+                    } else {
+                        load_auto_removal_photo_texture(
+                            ui.ctx(),
+                            ui_state,
+                            clip_id,
+                            rmbg_sig,
+                            &path,
+                        );
+                    }
                 }
                 if was_active && clip_alive {
                     ui_state.auto_removal_progress.remove(&clip_id);

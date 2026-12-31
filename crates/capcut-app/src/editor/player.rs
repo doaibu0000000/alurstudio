@@ -6614,6 +6614,27 @@ fn paint_timeline_composited_layers(
                 load_custom_removal_photo_texture(ui.ctx(), ui_state, clip.id, csig, &png_path);
             }
         }
+        if let Some(rsig) = rmbg_sig
+            && asset.kind == MediaAssetKind::Photo
+            && !ui_state
+                .auto_removal_photo_textures
+                .contains_key(&(clip.id, rsig))
+        {
+            let png_path = super::auto_removal_engine::auto_removal_cache_path(rsig, true);
+            if super::auto_removal_engine::has_valid_auto_removal_cache(&png_path) {
+                ui_state.auto_removal_cache.insert(rsig, png_path.clone());
+                load_auto_removal_photo_texture(ui.ctx(), ui_state, clip.id, rsig, &png_path);
+            } else if !ui_state.auto_removal_in_flight.contains(&(clip.id, rsig)) {
+                trigger_auto_removal_for_clip(
+                    clip,
+                    asset,
+                    rmbg_stroke,
+                    ui_state,
+                    ui.ctx(),
+                    ui.input(|i| i.time),
+                );
+            }
+        }
         let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
             custom_rmbg_sig
                 .and_then(|s| {
