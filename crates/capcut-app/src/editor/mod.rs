@@ -629,6 +629,7 @@ pub enum TimelineLeftItem {
     Rotate,
     Separator,
     AiExtend,
+    AiSmartEdit,
     SplitScenes,
     RemoveBackground,
     AutoAdjust,
@@ -661,6 +662,7 @@ impl TimelineLeftItem {
             self,
             Self::MoreActions
                 | Self::AiExtend
+                | Self::AiSmartEdit
                 | Self::SplitScenes
                 | Self::RemoveBackground
                 | Self::AutoAdjust
@@ -694,6 +696,7 @@ impl TimelineLeftItem {
             Self::Rotate => "tl_rotate",
             Self::Separator => "tl_left_sep",
             Self::AiExtend => "tl_video_expand",
+            Self::AiSmartEdit => "tl_ai_smart_edit",
             Self::SplitScenes => "tl_split_scenes",
             Self::RemoveBackground => "tl_auto_removal",
             Self::AutoAdjust => "tl_auto_adjust",
@@ -748,6 +751,9 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::ExtractAudio,
             I::EnhanceAudio,
         ],
+        // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x182a45970..0x182a45d65` Photo branch:
+        // `Undo..Marker`, `Crop` (`0x0e`), `Mirror` (`0x0c`), `Rotate` (`0x0d`), `|`,
+        // `AiSmartEdit` (`0x23`), `EnhanceQuality` (`0x95`), `AutoAdjust` (`0x8a`), `RemoveBackground` (`0x89`).
         Some(MediaAssetKind::Photo) => vec![
             I::Undo,
             I::Redo,
@@ -760,7 +766,7 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
             I::Mirror,
             I::Rotate,
             I::Separator,
-            I::AiExtend,
+            I::AiSmartEdit,
             I::EnhanceQuality,
             I::AutoAdjust,
             I::RemoveBackground,
@@ -803,15 +809,21 @@ fn selected_video_has_embedded_audio(state: &EditorWorkspaceState) -> bool {
     })
 }
 
-/// Selection-state-aware CapCut `10.1.0.4336` `MainTimeLineToolBarViewModel::updateLeftButtonList`
-/// (`VECreator.dll @ 0x182a466c3..0x182a468b0`): hides `EnhanceAudio` (`0x8c`) once a selected
-/// Video clip's embedded audio has been extracted (`audio_extracted == true`), keeping
-/// `ExtractAudio` (`0x8e`) active in cyan so the user can recover embedded audio.
+/// Selection-state-aware CapCut `10.1.0.4336` `MainTimeLineToolBarViewModel::updateLeftButtonList`:
+/// - Video (`VECreator.dll @ 0x182a466c3..0x182a468b0`): hides `EnhanceAudio` (`0x8c`) once a
+///   selected Video clip's embedded audio has been extracted (`audio_extracted == true`).
+/// - Photo (`VECreator.dll @ 0x182a45cf9`): hides `RemoveBackground` (`0x89`) when multiple
+///   photo clips are selected simultaneously (`selected_count > 1`).
 fn build_timeline_left_items_for_state(state: &EditorWorkspaceState) -> Vec<TimelineLeftItem> {
     let selected_kind = state.selected_timeline_clip_kind();
     let mut items = build_timeline_left_items(selected_kind);
     if selected_kind == Some(MediaAssetKind::Video) && !selected_video_has_embedded_audio(state) {
         items.retain(|it| *it != TimelineLeftItem::EnhanceAudio);
+    }
+    if selected_kind == Some(MediaAssetKind::Photo)
+        && state.selected_timeline_clip_ids_effective().len() > 1
+    {
+        items.retain(|it| *it != TimelineLeftItem::RemoveBackground);
     }
     items
 }
