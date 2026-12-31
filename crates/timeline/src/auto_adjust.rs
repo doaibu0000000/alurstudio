@@ -15,6 +15,84 @@
 
 use std::cell::RefCell;
 
+/// CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel` default intensity
+/// (`VECreator.dll @ 0x183e93811`, `0x183e9009c`: `0.5` normalized -> `50` on `0..=100` UI scale).
+pub const GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY: u8 = 50;
+
+/// CapCut `10.2.0.4372` `Resources/po/en.po` copy for `Project > Global edits > Make colors better`.
+pub const GLOBAL_AUTO_ADJUST_TITLE: &str = "Make colors better";
+pub const GLOBAL_AUTO_ADJUST_HOVERTIP: &str = "Enhance colors for all clips in one click";
+pub const GLOBAL_AUTO_ADJUST_TOOLTIP_DISABLED: &str = "No further improvements needed";
+pub const GLOBAL_AUTO_ADJUST_TOOLTIP_APPLY: &str = "Apply";
+pub const GLOBAL_AUTO_ADJUST_TOOLTIP_REMOVE: &str = "Remove";
+pub const GLOBAL_AUTO_ADJUST_MODIFIED_PREFIX: &str = "Project has been modified. ";
+pub const GLOBAL_AUTO_ADJUST_MODIFIED_APPLY: &str = "Apply";
+pub const GLOBAL_AUTO_ADJUST_UNDO_TITLE: &str = "Remove color adjustments?";
+pub const GLOBAL_AUTO_ADJUST_UNDO_BODY: &str =
+    "Color adjustments that were applied automatically will be removed.";
+pub const GLOBAL_AUTO_ADJUST_UNDO_CONFIRM: &str = "Remove";
+pub const GLOBAL_AUTO_ADJUST_UNDO_CANCEL: &str = "Cancel";
+
+/// Derived CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel` state for
+/// `Project > Global edits > Make colors better` (`FunctionAssistantAutoAdjustPanel.qml` &
+/// `FunctionAssistantPanelGroup.qml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalAutoAdjustSummary {
+    /// Total eligible unlocked visual clips (Video & Photo) on the active timeline.
+    pub visual_clip_count: usize,
+    /// Eligible visual clips with `quick_tools.auto_adjust == true`.
+    pub enabled_clip_count: usize,
+    /// `viewModel.disable`: true when there are no eligible visual clips.
+    pub is_disabled: bool,
+    /// `viewModel.checked`: true when all visual clips are enabled, or global auto-adjust was
+    /// applied and at least one visual clip remains enabled (expanded card with slider).
+    pub is_checked: bool,
+    /// `viewModel.mix`: true when some (but not all) eligible visual clips have `auto_adjust` ON.
+    pub is_mix: bool,
+    /// `viewModel.modified`: true when global auto-adjust was applied and unapplied visual clips
+    /// exist (`"Project has been modified. Apply"` banner).
+    pub is_modified: bool,
+    /// Slider intensity (`0..=100`). Rests at `50` when `intensity_is_mix` or none enabled.
+    pub intensity: u8,
+    /// `smartColorData.intensity.isMix`: true when enabled visual clips have differing intensities.
+    pub intensity_is_mix: bool,
+}
+
+impl GlobalAutoAdjustSummary {
+    /// Exact `FunctionAssistantPanelGroup.qml:155-162` checkbox tooltip string.
+    #[must_use]
+    pub fn checkbox_tooltip(&self) -> &'static str {
+        if self.is_disabled {
+            GLOBAL_AUTO_ADJUST_TOOLTIP_DISABLED
+        } else if self.is_mix {
+            GLOBAL_AUTO_ADJUST_TOOLTIP_APPLY
+        } else if self.is_checked {
+            GLOBAL_AUTO_ADJUST_TOOLTIP_REMOVE
+        } else {
+            GLOBAL_AUTO_ADJUST_TOOLTIP_APPLY
+        }
+    }
+
+    /// `FunctionAssistantAutoAdjustPanel.qml:26`: `showModified: viewModel.checked && viewModel.modified`.
+    #[must_use]
+    pub fn show_modified(&self) -> bool {
+        self.is_checked && self.is_modified
+    }
+
+    /// `FunctionAssistantAutoAdjustPanel.qml:27`: `showSettings: viewModel.checked`.
+    #[must_use]
+    pub fn show_settings(&self) -> bool {
+        self.is_checked
+    }
+
+    /// `VECreator.dll @ 0x183e9258b..0x183e925a8`: clicking the checkbox opens the
+    /// `"Remove color adjustments?"` confirmation dialog only when checked and not in mix state.
+    #[must_use]
+    pub fn needs_remove_confirmation(&self) -> bool {
+        !self.is_disabled && !self.is_mix && self.is_checked
+    }
+}
+
 const MAX_WORK_DIM: usize = 480;
 const WORK_PIXELS: usize = 480 * 272;
 const NUM_BLOCKS: usize = 128;
@@ -1148,5 +1226,157 @@ mod tests {
         assert_eq!((pure_r[2] * 255.0).round() as u8, 0);
         let yel_hi = apply_vhdr_color_finish(240.0 / 255.0, 210.0 / 255.0, 15.0 / 255.0);
         assert_eq!((yel_hi[2] * 255.0).round() as u8, 0);
+    }
+
+    #[test]
+    fn capcut_10_2_global_make_colors_better_state_machine_undo_and_multitimeline() {
+        let mut st = crate::EditorWorkspaceState::new_project("GlobalColorTest", "C:/Projects");
+
+        // 1. Empty or audio-only timeline -> disabled (`No further improvements needed`).
+        let empty_sum = st.global_auto_adjust_summary();
+        assert!(empty_sum.is_disabled);
+        assert!(!empty_sum.is_checked);
+        assert!(!empty_sum.is_mix);
+        assert!(!empty_sum.is_modified);
+        assert_eq!(empty_sum.checkbox_tooltip(), GLOBAL_AUTO_ADJUST_TOOLTIP_DISABLED);
+        assert!(!st.apply_global_auto_adjust());
+
+        let (audio_mid, _) = st.upsert_imported_media(
+            "C:/Media/bgm.mp3".to_owned(),
+            "bgm.mp3".to_owned(),
+            capcut_core::editor::MediaAssetKind::Audio,
+            5.0,
+            0,
+            0,
+            0.0,
+            "12:00:00".to_owned(),
+        );
+        st.add_media_to_timeline(audio_mid, 0.0, 5.0, "12:00:00".to_owned())
+            .expect("add audio clip");
+        assert!(st.global_auto_adjust_summary().is_disabled);
+
+        // 2. Add two visual clips (Video + Photo): unchecked, Apply tooltip, default 50.
+        let (v1, _) = st.upsert_imported_media(
+            "C:/Media/v1.mp4".to_owned(),
+            "v1.mp4".to_owned(),
+            capcut_core::editor::MediaAssetKind::Video,
+            4.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:01".to_owned(),
+        );
+        let (p1, _) = st.upsert_imported_media(
+            "C:/Media/p1.png".to_owned(),
+            "p1.png".to_owned(),
+            capcut_core::editor::MediaAssetKind::Photo,
+            3.0,
+            1080,
+            1920,
+            30.0,
+            "12:00:02".to_owned(),
+        );
+        let c1 = st
+            .add_media_to_timeline(v1, 0.0, 4.0, "12:00:01".to_owned())
+            .expect("add v1");
+        let c2 = st
+            .add_media_to_timeline(p1, 4.0, 3.0, "12:00:02".to_owned())
+            .expect("add p1");
+
+        let pre = st.global_auto_adjust_summary();
+        assert!(!pre.is_disabled);
+        assert_eq!(pre.visual_clip_count, 2);
+        assert_eq!(pre.enabled_clip_count, 0);
+        assert!(!pre.is_checked);
+        assert!(!pre.is_mix);
+        assert_eq!(pre.intensity, GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY);
+        assert_eq!(pre.checkbox_tooltip(), GLOBAL_AUTO_ADJUST_TOOLTIP_APPLY);
+        assert!(!pre.needs_remove_confirmation());
+
+        // 3. Single click Apply -> enables both visual clips at default 50 (leaves audio clip untouched).
+        assert!(st.apply_global_auto_adjust());
+        let on = st.global_auto_adjust_summary();
+        assert!(on.is_checked);
+        assert!(!on.is_mix);
+        assert!(!on.is_modified);
+        assert_eq!(on.intensity, 50);
+        assert!(!on.intensity_is_mix);
+        assert_eq!(on.checkbox_tooltip(), GLOBAL_AUTO_ADJUST_TOOLTIP_REMOVE);
+        assert!(on.needs_remove_confirmation());
+        assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust);
+        assert_eq!(
+            st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust_intensity,
+            50
+        );
+        assert!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.auto_adjust);
+        assert_eq!(
+            st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.auto_adjust_intensity,
+            50
+        );
+
+        // 4. Per-clip intensity edit creates `intensity_is_mix` (rests at 50, displays "-").
+        st.select_single_timeline_clip(c1);
+        assert!(st.set_auto_adjust_intensity(78, true));
+        let mixed_int = st.global_auto_adjust_summary();
+        assert!(mixed_int.intensity_is_mix);
+        assert_eq!(mixed_int.intensity, 50);
+
+        // Global slider sets uniform intensity across all visual clips & double-click resets to 50.
+        assert!(st.set_global_auto_adjust_intensity(64, true));
+        let uniform = st.global_auto_adjust_summary();
+        assert!(!uniform.intensity_is_mix);
+        assert_eq!(uniform.intensity, 64);
+        assert_eq!(
+            st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.auto_adjust_intensity,
+            64
+        );
+        assert!(st.reset_global_auto_adjust_intensity());
+        assert_eq!(st.global_auto_adjust_summary().intensity, 50);
+
+        // 5. Adding a 3rd visual clip after global apply triggers `is_mix + is_modified` banner.
+        let c3 = st
+            .add_media_to_timeline(v1, 7.0, 2.0, "12:00:03".to_owned())
+            .expect("add v2");
+        let modified = st.global_auto_adjust_summary();
+        assert!(modified.is_checked);
+        assert!(modified.is_mix);
+        assert!(modified.is_modified);
+        assert!(modified.show_modified());
+        assert!(modified.show_settings());
+        assert_eq!(modified.checkbox_tooltip(), GLOBAL_AUTO_ADJUST_TOOLTIP_APPLY);
+        assert!(!modified.needs_remove_confirmation());
+
+        // Clicking `Apply` (or mix checkbox) applies to clip 3 and clears `modified` & `is_mix`.
+        assert!(st.apply_global_auto_adjust());
+        let reapplied = st.global_auto_adjust_summary();
+        assert!(reapplied.is_checked);
+        assert!(!reapplied.is_mix);
+        assert!(!reapplied.is_modified);
+        assert!(st.timeline_clips.iter().find(|c| c.id == c3).unwrap().quick_tools.auto_adjust);
+        assert_eq!(
+            st.timeline_clips.iter().find(|c| c.id == c3).unwrap().quick_tools.auto_adjust_intensity,
+            50
+        );
+
+        // 6. Atomic Remove disables all visual clips; Undo restores all 3 cleanly!
+        assert!(st.remove_global_auto_adjust());
+        let removed = st.global_auto_adjust_summary();
+        assert!(!removed.is_checked);
+        assert!(!removed.is_mix);
+        assert_eq!(removed.enabled_clip_count, 0);
+        assert!(!st.global_edits[0]);
+
+        assert!(st.undo_timeline());
+        let restored = st.global_auto_adjust_summary();
+        assert!(restored.is_checked);
+        assert_eq!(restored.enabled_clip_count, 3);
+
+        // 7. Multi-Timeline isolation: `add_new_timeline()` mounts fresh Timeline 02 and does NOT leak `global_edits[0]`.
+        let t2 = st.add_new_timeline().expect("create timeline 02");
+        assert_eq!(st.timelines.active_timeline_id, t2);
+        assert!(!st.global_edits[0]);
+        assert!(st.global_auto_adjust_summary().is_disabled);
+        assert!(st.switch_to_timeline(1));
+        assert_eq!(st.global_auto_adjust_summary().enabled_clip_count, 3);
     }
 }

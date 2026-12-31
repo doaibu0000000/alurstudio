@@ -508,6 +508,9 @@ impl EditorWorkspaceState {
         }
 
         hash_project_cover(&mut h, self.project_cover.as_ref());
+        for flag in self.global_edits {
+            h.bool(flag);
+        }
         h.u64(self.timelines.active_timeline_id);
         h.usize(self.timelines.entries.len());
         for entry in &self.timelines.entries {
@@ -517,6 +520,9 @@ impl EditorWorkspaceState {
             if let Some(ref snap) = entry.snapshot {
                 h.u8(1);
                 hash_project_cover(&mut h, snap.project_cover.as_ref());
+                for flag in snap.global_edits {
+                    h.bool(flag);
+                }
                 h.usize(snap.timeline_clips.len());
                 for c in &snap.timeline_clips {
                     hash_clip(&mut h, c);
@@ -1755,6 +1761,17 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
         write_project_cover(&mut w, cover);
     }
 
+    // 10b. Global edits applied state (`Project > Global edits`)
+    if state.global_edits.iter().any(|&v| v) {
+        w.key("global_edits");
+        w.begin_arr();
+        for flag in state.global_edits {
+            w.arr_sep();
+            w.bool_val(flag);
+        }
+        w.end_arr();
+    }
+
     // 11. Multi-timeline tab registry (`MainTimelineManagerModel`)
     w.key("multi_timelines");
     w.begin_obj();
@@ -1868,6 +1885,15 @@ fn write_timeline_tab_snapshot(w: &mut JsonWriter, snap: &TimelineTabSnapshot) {
     if let Some(ref cover) = snap.project_cover {
         w.key("project_cover");
         write_project_cover(w, cover);
+    }
+    if snap.global_edits.iter().any(|&v| v) {
+        w.key("global_edits");
+        w.begin_arr();
+        for flag in snap.global_edits {
+            w.arr_sep();
+            w.bool_val(flag);
+        }
+        w.end_arr();
     }
     w.end_obj();
 }
@@ -2776,6 +2802,13 @@ pub fn deserialize_workspace_json(
 
     // Restore custom project cover (backward compatible with legacy drafts without custom cover).
     state.project_cover = obj_get(v, "project_cover").map(parse_project_cover);
+    if let Some(arr) = obj_arr(v, "global_edits") {
+        for (i, item) in arr.iter().take(state.global_edits.len()).enumerate() {
+            if let JsonVal::Bool(b) = item {
+                state.global_edits[i] = *b;
+            }
+        }
+    }
 
     // Restore multi-timeline tab registry (backward compatible with legacy single-timeline drafts).
     if let Some(mt) = obj_get(v, "multi_timelines") {
@@ -2892,6 +2925,13 @@ fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
         }
     }
     snap.project_cover = obj_get(v, "project_cover").map(parse_project_cover);
+    if let Some(arr) = obj_arr(v, "global_edits") {
+        for (i, item) in arr.iter().take(snap.global_edits.len()).enumerate() {
+            if let JsonVal::Bool(b) = item {
+                snap.global_edits[i] = *b;
+            }
+        }
+    }
     let max_clip = snap.timeline_clips.iter().map(|c| c.id).max().unwrap_or(0);
     snap.next_timeline_clip_id = snap.next_timeline_clip_id.max(max_clip + 1);
     let max_cap = snap.caption_clips.iter().map(|c| c.id).max().unwrap_or(0);
@@ -3968,6 +4008,9 @@ impl JsonWriter {
         let clean = if v.is_finite() { v } else { 0.0 };
         let _ = write!(self.buf, "{clean}");
     }
+    fn bool_val(&mut self, v: bool) {
+        self.buf.push_str(if v { "true" } else { "false" });
+    }
     fn field_str(&mut self, k: &str, v: &str) {
         self.key(k);
         self.str_val(v);
@@ -4646,6 +4689,43 @@ mod tests {
             lc.rendered_cover_path.as_deref(),
             Some("C:/Projects/CoverProj/draft_custom_cover.png")
         );
+        assert_eq!(loaded.persistence_fingerprint(), fp1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn global_make_colors_better_persists_with_modified_state_across_save_reload() {
+        let root = temp_projects_root("global_colors_rt");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws = EditorWorkspaceState::new_project("GlobalColorsProj", &root_str);
+        let (mid, _) = ws.upsert_imported_media(
+            "C:/Media/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            4.0,
+            1280,
+            720,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        let _ = ws.add_media_to_timeline(mid, 0.0, 4.0, "12:00:00".to_owned());
+        assert!(ws.apply_global_auto_adjust());
+        assert!(ws.set_global_auto_adjust_intensity(68, true));
+        // Add a second clip so `is_modified` (`global_edits[0] == true` + partial) persists cleanly.
+        let _ = ws.add_media_to_timeline(mid, 4.0, 4.0, "12:00:01".to_owned());
+        assert!(ws.global_auto_adjust_summary().is_modified);
+
+        let fp1 = ws.persistence_fingerprint();
+        let raw = serialize_workspace_json(&ws);
+        let parsed = parse_json(&raw).expect("parse global colors json");
+        let loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize");
+        assert!(loaded.global_edits[0]);
+        let sum = loaded.global_auto_adjust_summary();
+        assert!(sum.is_checked);
+        assert!(sum.is_mix);
+        assert!(sum.is_modified);
+        assert_eq!(sum.intensity, 68);
         assert_eq!(loaded.persistence_fingerprint(), fp1);
 
         let _ = fs::remove_dir_all(&root);

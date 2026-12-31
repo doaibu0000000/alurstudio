@@ -38572,3 +38572,297 @@ fn capcut_10_1_timeline_cover_direct_save_hover_preview_and_delete_modal() {
 
     let _ = std::fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("GlobalColorsE2E", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+
+    let (mid, _) = st.upsert_imported_media(
+        "C:/Media/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1280,
+        720,
+        30.0,
+        "17:00:00".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(mid, 0.0, 5.0, "17:00:00".to_owned())
+        .expect("add clip 1");
+    st.clear_timeline_selection();
+    st.project_inspector_tab = ProjectInspectorTab::Project;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(420.0, 48.0), Vec2::new(360.0, 520.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            crate::project_inspector::show_global_auto_adjust_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let read_rect = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            crate::project_inspector::show_global_auto_adjust_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.04,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Hovering icon+label for >= 300ms opens CapCut's `FunctionAssistantGuideWindow`.
+    let guide_zone = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        egui::Id::NULL.with("ed_proj_ge_auto_guide_zone"),
+    )
+    .expect("Make colors better guide hover zone must register");
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.10,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.layer_transform_to_global(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::NULL.with("ed_proj_auto_adj_guide_window"),
+        ))
+        .is_none(),
+        "Guide window must NOT appear before 300ms hover delay"
+    );
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.45,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.memory(|m| {
+            m.area_rect(egui::Id::NULL.with("ed_proj_auto_adj_guide_window"))
+                .is_some()
+        }),
+        "Guide window must appear after >= 300ms hover"
+    );
+
+    // 2. Clicking the checkbox applies Auto adjust at default 50 and expands the slider (`leftMargin: 44`).
+    let chk_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.6,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 0usize)),
+    )
+    .expect("Make colors better checkbox must register");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.65, chk_rect.center());
+    assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust);
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust_intensity,
+        ::timeline::GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY
+    );
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+
+    let slider_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.75,
+        egui::Id::NULL.with(("ed_proj_ge_colors", "sl")),
+    )
+    .expect("Expanded global intensity slider must render when checked");
+    assert!(
+        (slider_rect.min.x - (panel_rect.min.x + 12.0 + 44.0 - 2.0)).abs() <= 2.5,
+        "Expanded slider must align at CapCut leftMargin: 44 under Make colors better label"
+    );
+
+    // 3. Stepping spinbox up updates clip intensity live (`50 -> 51`), and double-clicking slider resets to `50`.
+    let spin_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.8,
+        egui::Id::NULL.with(("ed_proj_ge_colors", "spin")),
+    )
+    .expect("Spinbox stepper must render");
+    click_at(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.85,
+        Pos2::new(spin_rect.center().x, spin_rect.min.y + 4.0),
+    );
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust_intensity,
+        51
+    );
+
+    // Double-click slider track -> resets back to 50.
+    let mid_sl = slider_rect.center();
+    click_at(&mut st, &mut ui_st, &mut ct, 2.0, mid_sl);
+    click_at(&mut st, &mut ui_st, &mut ct, 2.1, mid_sl);
+    assert_eq!(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust_intensity,
+        50
+    );
+
+    // 4. Adding a second clip triggers `"Project has been modified. Apply"` banner; clicking `"Apply"` enables clip 2.
+    let c2 = st
+        .add_media_to_timeline(mid, 5.0, 5.0, "17:00:05".to_owned())
+        .expect("add clip 2");
+    assert!(st.global_auto_adjust_summary().show_modified());
+    let apply_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.3,
+        egui::Id::NULL.with("ed_proj_ge_colors_apply_link"),
+    )
+    .expect("Project has been modified. Apply link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.35, apply_link.center());
+    assert!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.auto_adjust);
+    assert!(!st.global_auto_adjust_summary().show_modified());
+
+    // 5. Clicking checked checkbox opens `"Remove color adjustments?"` confirmation modal.
+    let chk_rect2 = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.5,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 0usize)),
+    )
+    .expect("Checkbox must remain visible");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.55, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    // Settle 1 frame so modal buttons are positioned and ready.
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.65, vec![]);
+
+    // Clicking Cancel closes modal without removing adjustments.
+    let cancel_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.7,
+        egui::Id::NULL.with("ed_proj_auto_adj_remove_cancel_btn"),
+    )
+    .expect("Cancel button in Remove color adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.75, cancel_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(st.global_auto_adjust_summary().is_checked);
+
+    // Reopen modal & click Remove -> disables auto_adjust across both clips and collapses card.
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.9, vec![]);
+    click_at(&mut st, &mut ui_st, &mut ct, 2.95, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 3.05, vec![]);
+    let remove_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.1,
+        egui::Id::NULL.with("ed_proj_auto_adj_remove_confirm_btn"),
+    )
+    .expect("Remove button in Remove color adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.15, remove_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(!st.global_auto_adjust_summary().is_checked);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.auto_adjust);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.auto_adjust);
+    assert!(st.undo_timeline());
+    assert!(st.global_auto_adjust_summary().is_checked);
+}

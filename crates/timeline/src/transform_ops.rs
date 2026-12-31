@@ -920,6 +920,14 @@ impl EditorWorkspaceState {
         }
         let changed = self.timeline_clips != prev;
         if changed {
+            if !enabled
+                && !self
+                    .timeline_clips
+                    .iter()
+                    .any(|c| self.is_global_auto_adjust_eligible(c) && c.quick_tools.auto_adjust)
+            {
+                self.global_edits[0] = false;
+            }
             self.record_timeline_undo_snapshot(prev);
         }
         changed
@@ -946,6 +954,150 @@ impl EditorWorkspaceState {
             self.record_timeline_undo_snapshot(prev_clips);
         }
         changed
+    }
+
+    fn is_global_auto_adjust_eligible(&self, clip: &TimelineClip) -> bool {
+        self.effective_clip_kind(clip) != Some(capcut_core::editor::MediaAssetKind::Audio)
+            && !self.is_track_locked(clip.track_index)
+    }
+
+    /// Computes CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel` state across all
+    /// unlocked visual clips (Video & Photo) on the active timeline.
+    #[must_use]
+    pub fn global_auto_adjust_summary(&self) -> crate::auto_adjust::GlobalAutoAdjustSummary {
+        let mut visual_clip_count = 0usize;
+        let mut enabled_clip_count = 0usize;
+        let mut first_enabled_intensity: Option<u8> = None;
+        let mut intensity_is_mix = false;
+
+        for clip in &self.timeline_clips {
+            if !self.is_global_auto_adjust_eligible(clip) {
+                continue;
+            }
+            visual_clip_count += 1;
+            if clip.quick_tools.auto_adjust {
+                enabled_clip_count += 1;
+                let intensity = clip.quick_tools.auto_adjust_intensity.min(100);
+                match first_enabled_intensity {
+                    None => first_enabled_intensity = Some(intensity),
+                    Some(first) if first != intensity => intensity_is_mix = true,
+                    Some(_) => {}
+                }
+            }
+        }
+
+        let is_disabled = visual_clip_count == 0;
+        let all_enabled = visual_clip_count > 0 && enabled_clip_count == visual_clip_count;
+        let is_mix = enabled_clip_count > 0 && enabled_clip_count < visual_clip_count;
+        let is_modified = self.global_edits[0] && is_mix;
+        let is_checked = all_enabled || is_modified;
+        let intensity = if intensity_is_mix {
+            crate::auto_adjust::GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY
+        } else {
+            first_enabled_intensity
+                .unwrap_or(crate::auto_adjust::GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY)
+        };
+
+        crate::auto_adjust::GlobalAutoAdjustSummary {
+            visual_clip_count,
+            enabled_clip_count,
+            is_disabled,
+            is_checked,
+            is_mix,
+            is_modified,
+            intensity,
+            intensity_is_mix,
+        }
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel::clickApplyToAll` /
+    /// `setSmartColorEnable(true)` (`VECreator.dll @ 0x183e90020`, `0x183e91de0`):
+    /// enables `Auto adjust` on every unlocked visual clip on the active timeline in one atomic
+    /// undo step, seeding newly enabled clips with the current uniform intensity or `50`.
+    pub fn apply_global_auto_adjust(&mut self) -> bool {
+        let summary = self.global_auto_adjust_summary();
+        if summary.is_disabled {
+            return false;
+        }
+        let seed_intensity = if summary.enabled_clip_count > 0 && !summary.intensity_is_mix {
+            summary.intensity
+        } else {
+            crate::auto_adjust::GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY
+        };
+
+        let prev = self.timeline_clips.clone();
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            if !self.timeline_clips[idx].quick_tools.auto_adjust {
+                self.timeline_clips[idx].quick_tools.auto_adjust = true;
+                self.timeline_clips[idx].quick_tools.auto_adjust_intensity = seed_intensity;
+            }
+        }
+        self.global_edits[0] = true;
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel::setSmartColorEnable(false)`:
+    /// removes `Auto adjust` from all unlocked visual clips on the active timeline in one atomic
+    /// undo step (invoked after confirming `"Remove color adjustments?"`).
+    pub fn remove_global_auto_adjust(&mut self) -> bool {
+        let prev = self.timeline_clips.clone();
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            self.timeline_clips[idx].quick_tools.auto_adjust = false;
+        }
+        self.global_edits[0] = false;
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel::onValueChanged`
+    /// (`VECreator.dll @ 0x183e93c90`): updates `auto_adjust_intensity` (`0..=100`) across all
+    /// unlocked visual clips, ensuring unapplied clips are enabled (clearing `modified`).
+    pub fn set_global_auto_adjust_intensity(&mut self, intensity: u8, record_undo: bool) -> bool {
+        let clamped = intensity.min(100);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let mut any_eligible = false;
+        let mut changed = false;
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            any_eligible = true;
+            let qt = &mut self.timeline_clips[idx].quick_tools;
+            if !qt.auto_adjust || qt.auto_adjust_intensity != clamped {
+                qt.auto_adjust = true;
+                qt.auto_adjust_intensity = clamped;
+                changed = true;
+            }
+        }
+        if any_eligible {
+            self.global_edits[0] = true;
+        }
+        if changed && let Some(prev_clips) = prev {
+            self.record_timeline_undo_snapshot(prev_clips);
+        }
+        changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantAutoAdjustViewModel::resetCommonSliderInfo`
+    /// (`VECreator.dll @ 0x183e947a0`): double-clicking the global slider resets intensity to `50`.
+    pub fn reset_global_auto_adjust_intensity(&mut self) -> bool {
+        self.set_global_auto_adjust_intensity(
+            crate::auto_adjust::GLOBAL_AUTO_ADJUST_DEFAULT_INTENSITY,
+            true,
+        )
     }
 
     /// Computes CapCut 10.0 `Video > Basic > Enhance quality` state across selected timeline clips.

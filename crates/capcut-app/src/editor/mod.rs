@@ -2249,6 +2249,7 @@ pub fn show_editor_workspace(
         || ui_state.media_delete_confirm.open
         || ui_state.timeline_tabs.has_open_popup_or_modal()
         || ui_state.cover_editor.is_modal_open()
+        || project_inspector::is_project_inspector_modal_open(ui.ctx())
         || ui_state.auto_caption_job.is_some()
         || ui_state.transcript_ui.has_modal_or_menu_open()
         || ui_state.split_scenes_job.is_some()
@@ -3113,6 +3114,13 @@ pub fn show_editor_workspace(
     ) {
         ui_state.show_toast(msg, ui.input(|i| i.time));
     }
+    project_inspector::show_global_auto_adjust_remove_modal(
+        ui,
+        full,
+        state,
+        editor_icons,
+        cleartype_text,
+    );
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
