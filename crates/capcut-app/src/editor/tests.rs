@@ -38612,11 +38612,13 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
         raw.events = events;
         let mut out = ctx.run_ui(raw, |ui| {
             let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
                 st,
                 &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38644,11 +38646,13 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
         raw.focused = true;
         let mut out = ctx.run_ui(raw, |ui| {
             let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
                 st,
                 &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38906,11 +38910,13 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
         raw.events = events;
         let mut out = ctx.run_ui(raw, |ui| {
             let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
                 st,
                 &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38945,11 +38951,13 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
         raw.focused = true;
         let mut out = ctx.run_ui(raw, |ui| {
             let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
                 st,
                 &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39229,4 +39237,319 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
     assert!(st.global_color_match_summary().is_checked);
 
     let _ = std::fs::remove_file(&ref_path);
+}
+
+#[test]
+fn capcut_10_2_global_make_volume_consistent_ui_progress_modal_modified_failed_and_guide_e2e_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("GlobalVolumeE2E", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+
+    // Start with a photo-only clip: `Make volume consistent` must render disabled.
+    let (photo_mid, _) = st.upsert_imported_media(
+        "C:/Media/still.png".to_owned(),
+        "still.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1280,
+        720,
+        0.0,
+        "18:00:00".to_owned(),
+    );
+    let _p1 = st
+        .add_media_to_timeline(photo_mid, 0.0, 5.0, "18:00:00".to_owned())
+        .expect("add photo clip");
+    st.clear_timeline_selection();
+    st.project_inspector_tab = ProjectInspectorTab::Project;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(420.0, 48.0), Vec2::new(360.0, 560.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let (pct, failed) = super::compute_global_volume_progress(st, ui_st);
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus {
+                progress_pct: pct,
+                has_failed: failed,
+                retry_clicked: false,
+                audio_changed: false,
+            };
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            if vol_st.retry_clicked {
+                ui_st.reduce_noise_failed.clear();
+                ui_st.normalize_loudness_failed.clear();
+            }
+            let _ = crate::project_inspector::show_global_volume_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let read_rect = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let (pct, failed) = super::compute_global_volume_progress(st, ui_st);
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus {
+                progress_pct: pct,
+                has_failed: failed,
+                retry_clicked: false,
+                audio_changed: false,
+            };
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            let _ = crate::project_inspector::show_global_volume_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Photo-only timeline keeps Make volume consistent disabled.
+    run_frame(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let chk_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 2usize)),
+    )
+    .expect("Make volume consistent checkbox must render");
+    assert!(st.global_volume_consistent_summary().is_disabled);
+    click_at(&mut st, &mut ui_st, &mut ct, 0.2, chk_rect.center());
+    assert!(!st.global_edits[2]);
+
+    // 2. Add a video clip with audio -> card enables; >= 300ms hover opens loudness guide popup.
+    let (vid_mid, _) = st.upsert_imported_media(
+        "C:/Media/talk.mp4".to_owned(),
+        "talk.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1280,
+        720,
+        30.0,
+        "18:00:01".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(vid_mid, 5.0, 5.0, "18:00:01".to_owned())
+        .expect("add video clip 1");
+    st.clear_timeline_selection();
+    run_frame(&mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+    assert!(!st.global_volume_consistent_summary().is_disabled);
+
+    let guide_zone = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.45,
+        egui::Id::NULL.with("ed_proj_ge_vol_guide_zone"),
+    )
+    .expect("Make volume consistent guide hover zone must render");
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.memory(|m| m.area_rect(egui::Id::NULL.with("ed_proj_volume_guide_window")).is_some()),
+        "loudness guide window must appear after >= 300ms hover"
+    );
+
+    // 3. Clicking checkbox enables both Normalize loudness and Reduce noise on clip 1.
+    click_at(&mut st, &mut ui_st, &mut ct, 1.1, chk_rect.center());
+    assert!(st.global_edits[2]);
+    assert!(st.global_volume_consistent_summary().is_checked);
+    let c1_after = st.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    assert!(c1_after.quick_tools.normalize_loudness);
+    assert!(c1_after.quick_tools.reduce_noise);
+
+    // 4. While loudness worker reports 42% progress, compute_global_volume_progress returns 42.0%
+    //    and modified banner stays hidden until progress reaches 100%.
+    ui_st.normalize_loudness_progress.insert(c1, 42);
+    let c2 = st
+        .add_media_to_timeline(vid_mid, 10.0, 5.0, "18:00:02".to_owned())
+        .expect("add video clip 2");
+    st.clear_timeline_selection();
+    let (pct_mid, failed_mid) = super::compute_global_volume_progress(&st, &ui_st);
+    assert!((pct_mid - 42.0).abs() < 0.01 && !failed_mid);
+    assert_eq!(
+        st.global_volume_consistent_summary().title_for_progress(pct_mid),
+        "Making volume consistent... 42.0%"
+    );
+    assert!(!st.global_volume_consistent_summary().show_modified(pct_mid, failed_mid));
+
+    // 5. Once progress finishes (100%), `"Project has been modified. Apply"` renders and clicking
+    //    `"Apply"` enables clip 2 and clears modified state.
+    ui_st.normalize_loudness_progress.remove(&c1);
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.4, vec![]);
+    let apply_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.45,
+        egui::Id::NULL.with("ed_proj_ge_vol_apply_link"),
+    )
+    .expect("Make volume consistent modified Apply link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.5, apply_link.center());
+    let c2_after = st.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    assert!(c2_after.quick_tools.normalize_loudness);
+    assert!(c2_after.quick_tools.reduce_noise);
+    assert!(!st.global_volume_consistent_summary().is_modified);
+
+    // 6. Failed clip surfaces `"Couldn't apply to some clips. Retry."` banner; clicking `"Retry"`
+    //    clears failure tracking cleanly.
+    ui_st.normalize_loudness_failed.insert(c2, 0xCAFE);
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.8, vec![]);
+    let retry_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.85,
+        egui::Id::NULL.with("ed_proj_ge_vol_retry_link"),
+    )
+    .expect("Make volume consistent failed Retry link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.9, retry_link.center());
+    assert!(ui_st.normalize_loudness_failed.is_empty());
+    assert!(ui_st.reduce_noise_failed.is_empty());
+
+    // 7. Clicking checked box opens `"Remove audio adjustments?"` modal; Cancel keeps state,
+    //    Remove disables auto-applied flags on both clips, Undo restores atomically.
+    let chk_rect2 = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.1,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 2usize)),
+    )
+    .expect("Make volume consistent checkbox must remain visible");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.15, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.25, vec![]);
+
+    let cancel_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.3,
+        egui::Id::NULL.with("ed_proj_vol_remove_cancel_btn"),
+    )
+    .expect("Cancel button in Remove audio adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.35, cancel_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(st.global_volume_consistent_summary().is_checked);
+
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.5, vec![]);
+    click_at(&mut st, &mut ui_st, &mut ct, 2.55, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.65, vec![]);
+    let remove_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.7,
+        egui::Id::NULL.with("ed_proj_vol_remove_confirm_btn"),
+    )
+    .expect("Remove button in Remove audio adjustments? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.75, remove_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(!st.global_volume_consistent_summary().is_checked);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.normalize_loudness);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c1).unwrap().quick_tools.reduce_noise);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.normalize_loudness);
+    assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.reduce_noise);
+    assert!(st.undo_timeline());
+    assert!(st.global_volume_consistent_summary().is_checked);
 }

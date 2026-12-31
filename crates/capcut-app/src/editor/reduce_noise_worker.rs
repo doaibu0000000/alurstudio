@@ -141,6 +141,7 @@ pub(super) fn sync_and_poll_reduce_noise(
                 waveform_peaks,
             } => {
                 ui_state.reduce_noise_cache.insert(sig, output_path);
+                ui_state.reduce_noise_failed.remove(&clip_id);
                 if !waveform_peaks.is_empty() {
                     ui_state.reduce_noise_waveforms.insert(sig, waveform_peaks);
                 }
@@ -160,6 +161,7 @@ pub(super) fn sync_and_poll_reduce_noise(
                     .is_some_and(|(cur_sig, _)| *cur_sig == sig);
                 if matches {
                     ui_state.reduce_noise_in_flight.remove(&clip_id);
+                    ui_state.reduce_noise_failed.insert(clip_id, sig);
                 }
             }
         }
@@ -184,11 +186,16 @@ pub(super) fn sync_and_poll_reduce_noise(
 
         if let Some(cached) = ui_state.reduce_noise_cache.get(&sig) {
             if is_valid_cached_wav(cached) {
+                ui_state.reduce_noise_failed.remove(&clip.id);
                 if let Some((_, flag)) = ui_state.reduce_noise_in_flight.remove(&clip.id) {
                     flag.store(true, Ordering::Relaxed);
                 }
                 continue;
             }
+        }
+
+        if ui_state.reduce_noise_failed.get(&clip.id) == Some(&sig) {
+            continue;
         }
 
         if let Some((cur_sig, flag)) = ui_state.reduce_noise_in_flight.get(&clip.id) {
@@ -234,6 +241,9 @@ pub(super) fn sync_and_poll_reduce_noise(
             flag.store(true, Ordering::Relaxed);
         }
     }
+    ui_state
+        .reduce_noise_failed
+        .retain(|cid, _| wanted.contains(cid));
 
     // 3. Spawn background denoiser workers.
     if !to_spawn.is_empty() {

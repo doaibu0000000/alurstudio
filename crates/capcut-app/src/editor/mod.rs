@@ -422,6 +422,49 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.isolate_voice_progress.clear();
     ui_state.audio_translator_progress.clear();
     ui_state.normalize_loudness_progress.clear();
+    ui_state.normalize_loudness_failed.clear();
+    ui_state.reduce_noise_failed.clear();
+}
+
+/// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantLoudnessNormalizeViewModel`
+/// progress (`0.0..=100.0`) and failure flag across all active eligible audio-bearing clips.
+pub(crate) fn compute_global_volume_progress(
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+) -> (f32, bool) {
+    let mut active_count = 0usize;
+    let mut progress_sum = 0.0_f32;
+    let mut any_failed = false;
+
+    for clip in &state.timeline_clips {
+        if !state.is_global_volume_consistent_eligible(clip) {
+            continue;
+        }
+        if !clip.quick_tools.normalize_loudness && !clip.quick_tools.reduce_noise {
+            continue;
+        }
+        active_count += 1;
+        let failed = ui_state.normalize_loudness_failed.contains_key(&clip.id)
+            || ui_state.reduce_noise_failed.contains_key(&clip.id);
+        if failed {
+            any_failed = true;
+            // Matches CapCut `VECreator.dll @ 0x183eb4cb2`: finished/failed clips settle to 100%
+            // so once all jobs end, `progress >= 100` surfaces `"Couldn't apply to some clips. Retry."`.
+            progress_sum += 100.0;
+        } else if let Some(&pct) = ui_state.normalize_loudness_progress.get(&clip.id) {
+            progress_sum += f32::from(pct.min(100));
+        } else if ui_state.reduce_noise_in_flight.contains_key(&clip.id) {
+            progress_sum += 10.0;
+        } else {
+            progress_sum += 100.0;
+        }
+    }
+
+    if active_count == 0 {
+        (100.0, false)
+    } else {
+        ((progress_sum / active_count as f32).clamp(0.0, 100.0), any_failed)
+    }
 }
 
 /// Ephemeral UI interaction state owned by the Editor shell (popups, scroll offsets, dialogs).
@@ -1311,6 +1354,8 @@ pub struct EditorUiState {
     pub normalize_loudness_cache: HashMap<u64, f32>,
     /// Active `(sig, cancel_flag)` loudness analysis workers per `clip_id`.
     pub normalize_loudness_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    /// Failed `clip_id -> sig` loudness analysis records (surfaced by `Make volume consistent` Retry).
+    pub normalize_loudness_failed: HashMap<u64, u64>,
     pub normalize_loudness_tx: Option<mpsc::Sender<loudness_normalize_worker::LoudnessAsyncEvent>>,
     pub normalize_loudness_rx: Option<mpsc::Receiver<loudness_normalize_worker::LoudnessAsyncEvent>>,
     /// Live CapCut 10.0 `Audio > Basic > Enhance voice` processing progress (`0.0..=99.9%`).
@@ -1329,6 +1374,8 @@ pub struct EditorUiState {
     pub reduce_noise_waveforms: HashMap<u64, Vec<f32>>,
     /// Active `(sig, cancel_flag)` Reduce noise workers per `clip_id`.
     pub reduce_noise_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    /// Failed `clip_id -> sig` Reduce noise records (surfaced by `Make volume consistent` Retry).
+    pub reduce_noise_failed: HashMap<u64, u64>,
     pub reduce_noise_tx: Option<mpsc::Sender<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
     pub reduce_noise_rx: Option<mpsc::Receiver<reduce_noise_worker::ReduceNoiseAsyncEvent>>,
     /// Live CapCut 10.0 `Audio > Basic > Isolate voice` processing progress (`0.0..=99.9%`).
@@ -2642,16 +2689,34 @@ pub fn show_editor_workspace(
     } else if !state.timeline_clips.is_empty() {
         // `FunctionAssistantIndependentView.qml`: `Project | Details` tabs once Timeline has clips.
         let mut proj_toast = None;
+        let (vol_progress_pct, vol_has_failed) = compute_global_volume_progress(state, ui_state);
+        let mut vol_status = project_inspector::GlobalVolumeUiStatus {
+            progress_pct: vol_progress_pct,
+            has_failed: vol_has_failed,
+            retry_clicked: false,
+            audio_changed: false,
+        };
         if let Some(body_rect) = project_inspector::show_project_inspector_panel(
             ui,
             rects.details,
             state,
             &mut ui_state.project_inspector_scroll_y,
+            &mut vol_status,
             editor_icons,
             cleartype_text,
             &mut proj_toast,
         ) {
             show_details_body(ui, body_rect, state, ui_state, editor_icons, cleartype_text);
+        }
+        if vol_status.retry_clicked {
+            ui_state.reduce_noise_failed.clear();
+            ui_state.normalize_loudness_failed.clear();
+        }
+        if vol_status.audio_changed {
+            timeline_layout::sync_track_live_audio(state, ui_state);
+            if state.is_playing && ui_state.timeline_playback.is_some() {
+                playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+            }
         }
         if let Some(msg) = proj_toast {
             ui_state.show_toast(msg, ui.input(|i| i.time));
@@ -3134,6 +3199,20 @@ pub fn show_editor_workspace(
         editor_icons,
         cleartype_text,
     );
+    if project_inspector::show_global_volume_remove_modal(
+        ui,
+        full,
+        state,
+        editor_icons,
+        cleartype_text,
+    ) {
+        ui_state.reduce_noise_failed.clear();
+        ui_state.normalize_loudness_failed.clear();
+        timeline_layout::sync_track_live_audio(state, ui_state);
+        if state.is_playing && ui_state.timeline_playback.is_some() {
+            playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+        }
+    }
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);

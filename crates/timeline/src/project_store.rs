@@ -512,6 +512,14 @@ impl EditorWorkspaceState {
             h.bool(flag);
         }
         h.opt_str(self.color_match_reference_path.as_deref());
+        h.usize(self.global_volume_loudness_auto_ids.len());
+        for &id in &self.global_volume_loudness_auto_ids {
+            h.u64(id);
+        }
+        h.usize(self.global_volume_denoise_auto_ids.len());
+        for &id in &self.global_volume_denoise_auto_ids {
+            h.u64(id);
+        }
         h.u64(self.timelines.active_timeline_id);
         h.usize(self.timelines.entries.len());
         for entry in &self.timelines.entries {
@@ -525,6 +533,14 @@ impl EditorWorkspaceState {
                     h.bool(flag);
                 }
                 h.opt_str(snap.color_match_reference_path.as_deref());
+                h.usize(snap.global_volume_loudness_auto_ids.len());
+                for &id in &snap.global_volume_loudness_auto_ids {
+                    h.u64(id);
+                }
+                h.usize(snap.global_volume_denoise_auto_ids.len());
+                for &id in &snap.global_volume_denoise_auto_ids {
+                    h.u64(id);
+                }
                 h.usize(snap.timeline_clips.len());
                 for c in &snap.timeline_clips {
                     hash_clip(&mut h, c);
@@ -1778,6 +1794,24 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
     if let Some(ref ref_path) = state.color_match_reference_path {
         w.field_str("color_match_reference_path", ref_path);
     }
+    if !state.global_volume_loudness_auto_ids.is_empty() {
+        w.key("global_volume_loudness_auto_ids");
+        w.begin_arr();
+        for &id in &state.global_volume_loudness_auto_ids {
+            w.arr_sep();
+            w.u64_val(id);
+        }
+        w.end_arr();
+    }
+    if !state.global_volume_denoise_auto_ids.is_empty() {
+        w.key("global_volume_denoise_auto_ids");
+        w.begin_arr();
+        for &id in &state.global_volume_denoise_auto_ids {
+            w.arr_sep();
+            w.u64_val(id);
+        }
+        w.end_arr();
+    }
 
     // 11. Multi-timeline tab registry (`MainTimelineManagerModel`)
     w.key("multi_timelines");
@@ -1904,6 +1938,24 @@ fn write_timeline_tab_snapshot(w: &mut JsonWriter, snap: &TimelineTabSnapshot) {
     }
     if let Some(ref ref_path) = snap.color_match_reference_path {
         w.field_str("color_match_reference_path", ref_path);
+    }
+    if !snap.global_volume_loudness_auto_ids.is_empty() {
+        w.key("global_volume_loudness_auto_ids");
+        w.begin_arr();
+        for &id in &snap.global_volume_loudness_auto_ids {
+            w.arr_sep();
+            w.u64_val(id);
+        }
+        w.end_arr();
+    }
+    if !snap.global_volume_denoise_auto_ids.is_empty() {
+        w.key("global_volume_denoise_auto_ids");
+        w.begin_arr();
+        for &id in &snap.global_volume_denoise_auto_ids {
+            w.arr_sep();
+            w.u64_val(id);
+        }
+        w.end_arr();
     }
     w.end_obj();
 }
@@ -2824,6 +2876,24 @@ pub fn deserialize_workspace_json(
     state.color_match_reference_path = obj_str(v, "color_match_reference_path")
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if let Some(arr) = obj_arr(v, "global_volume_loudness_auto_ids") {
+        state.global_volume_loudness_auto_ids = arr
+            .iter()
+            .filter_map(|item| match item {
+                JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+                _ => None,
+            })
+            .collect();
+    }
+    if let Some(arr) = obj_arr(v, "global_volume_denoise_auto_ids") {
+        state.global_volume_denoise_auto_ids = arr
+            .iter()
+            .filter_map(|item| match item {
+                JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+                _ => None,
+            })
+            .collect();
+    }
 
     // Restore multi-timeline tab registry (backward compatible with legacy single-timeline drafts).
     if let Some(mt) = obj_get(v, "multi_timelines") {
@@ -2950,6 +3020,24 @@ fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
     snap.color_match_reference_path = obj_str(v, "color_match_reference_path")
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if let Some(arr) = obj_arr(v, "global_volume_loudness_auto_ids") {
+        snap.global_volume_loudness_auto_ids = arr
+            .iter()
+            .filter_map(|item| match item {
+                JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+                _ => None,
+            })
+            .collect();
+    }
+    if let Some(arr) = obj_arr(v, "global_volume_denoise_auto_ids") {
+        snap.global_volume_denoise_auto_ids = arr
+            .iter()
+            .filter_map(|item| match item {
+                JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+                _ => None,
+            })
+            .collect();
+    }
     let max_clip = snap.timeline_clips.iter().map(|c| c.id).max().unwrap_or(0);
     snap.next_timeline_clip_id = snap.next_timeline_clip_id.max(max_clip + 1);
     let max_cap = snap.caption_clips.iter().map(|c| c.id).max().unwrap_or(0);
@@ -4789,6 +4877,46 @@ mod tests {
         assert!(sum.is_mix);
         assert!(sum.is_modified);
         assert_eq!(sum.intensity, 74);
+        assert_eq!(loaded.persistence_fingerprint(), fp1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn global_make_volume_consistent_persists_auto_ids_and_modified_state_across_save_reload() {
+        let root = temp_projects_root("global_volume_consistent_rt");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws = EditorWorkspaceState::new_project("GlobalVolumeProj", &root_str);
+        let (mid, _) = ws.upsert_imported_media(
+            "C:/Media/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            4.0,
+            1280,
+            720,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        let c1 = ws
+            .add_media_to_timeline(mid, 0.0, 4.0, "12:00:00".to_owned())
+            .expect("add clip 1");
+        assert!(ws.apply_global_volume_consistent());
+        let _c2 = ws
+            .add_media_to_timeline(mid, 4.0, 4.0, "12:00:01".to_owned())
+            .expect("add clip 2");
+        assert!(ws.global_volume_consistent_summary().is_modified);
+
+        let fp1 = ws.persistence_fingerprint();
+        let raw = serialize_workspace_json(&ws);
+        let parsed = parse_json(&raw).expect("parse global volume consistent json");
+        let loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize");
+        assert!(loaded.global_edits[2]);
+        assert_eq!(loaded.global_volume_loudness_auto_ids, vec![c1]);
+        assert_eq!(loaded.global_volume_denoise_auto_ids, vec![c1]);
+        let sum = loaded.global_volume_consistent_summary();
+        assert!(sum.is_checked);
+        assert!(sum.is_mix);
+        assert!(sum.is_modified);
         assert_eq!(loaded.persistence_fingerprint(), fp1);
 
         let _ = fs::remove_dir_all(&root);
