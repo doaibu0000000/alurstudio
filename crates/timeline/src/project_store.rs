@@ -31,6 +31,7 @@ use crate::clip::{
 use crate::custom_removal::CustomRemovalStroke;
 use crate::linkage::MainTrackLinkageSettings;
 use crate::markers::TimelineMarker;
+use crate::multi_timeline::{TimelineTabEntry, TimelineTabSnapshot};
 use crate::text_basic_ops::TextColorKeyframe;
 use crate::track::{
     AudioTrackHeaderState, AudioWaveformSize, MainTrackHeaderState, OverlayTrackHeaderState,
@@ -345,6 +346,12 @@ impl EditorWorkspaceState {
             || !self.timeline_clips.is_empty()
             || !self.caption_clips.is_empty()
             || !self.timeline_markers.is_empty()
+            || self.timelines.entries.len() > 1
+            || self
+                .timelines
+                .entries
+                .iter()
+                .any(|e| e.snapshot.as_ref().is_some_and(TimelineTabSnapshot::has_content))
     }
 
     /// Total edited timeline duration in seconds (across clips and text/caption overlays).
@@ -497,6 +504,36 @@ impl EditorWorkspaceState {
         for pr in &self.text_presets {
             h.str(&pr.name);
             hash_caption_style(&mut h, &pr.style);
+        }
+
+        h.u64(self.timelines.active_timeline_id);
+        h.usize(self.timelines.entries.len());
+        for entry in &self.timelines.entries {
+            h.u64(entry.id);
+            h.str(&entry.name);
+            h.bool(entry.is_main);
+            if let Some(ref snap) = entry.snapshot {
+                h.u8(1);
+                h.usize(snap.timeline_clips.len());
+                for c in &snap.timeline_clips {
+                    hash_clip(&mut h, c);
+                }
+                h.usize(snap.caption_clips.len());
+                for c in &snap.caption_clips {
+                    h.u64(c.id);
+                    h.str(&c.text);
+                    h.f64(c.start_secs);
+                    h.f64(c.end_secs);
+                }
+                h.usize(snap.timeline_markers.len());
+                for mk in &snap.timeline_markers {
+                    h.u64(mk.id);
+                    h.f64(mk.time_secs);
+                    h.str(&mk.title);
+                }
+            } else {
+                h.u8(0);
+            }
         }
         h.finish()
     }
@@ -1685,8 +1722,117 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
     write_str_set_field(&mut w, "templates", &state.saved_template_ids);
     w.end_obj();
 
+    // 10. Multi-timeline tab registry (`MainTimelineManagerModel`)
+    w.key("multi_timelines");
+    w.begin_obj();
+    w.field_u64("active_timeline_id", state.timelines.active_timeline_id);
+    w.field_u64("next_timeline_id", state.timelines.next_timeline_id);
+    w.key("entries");
+    w.begin_arr();
+    for entry in &state.timelines.entries {
+        w.arr_sep();
+        w.begin_obj();
+        w.field_u64("id", entry.id);
+        w.field_str("name", &entry.name);
+        w.field_bool("is_main", entry.is_main);
+        if let Some(ref snap) = entry.snapshot {
+            w.key("snapshot");
+            write_timeline_tab_snapshot(&mut w, snap);
+        }
+        w.end_obj();
+    }
+    w.end_arr();
+    w.end_obj();
+
     w.end_obj();
     w.finish()
+}
+
+fn write_timeline_tab_snapshot(w: &mut JsonWriter, snap: &TimelineTabSnapshot) {
+    w.begin_obj();
+    w.field_f64("playhead_secs", snap.timeline_playhead_secs);
+    w.field_f64("zoom_level", f64::from(snap.zoom_level));
+    w.field_opt_f64("range_in", snap.timeline_range_in);
+    w.field_opt_f64("range_out", snap.timeline_range_out);
+    w.field_bool("caption_track_hidden", snap.caption_track_hidden);
+    w.field_bool("caption_track_locked", snap.caption_track_locked);
+    w.field_u64("next_timeline_clip_id", snap.next_timeline_clip_id);
+    w.field_u64("next_caption_clip_id", snap.next_caption_clip_id);
+    w.field_u64("next_marker_id", snap.next_marker_id);
+    w.field_u64("next_marker_number", snap.next_marker_number);
+    w.field_u64("next_marker_color_idx", u64::from(snap.next_marker_color_idx));
+    w.field_u64("next_clip_group_id", snap.next_clip_group_id);
+    w.field_u64("next_compound_idx", snap.next_compound_idx);
+    w.field_u64("next_multicam_idx", snap.next_multicam_idx);
+
+    w.key("main_track");
+    w.begin_obj();
+    w.field_bool("locked", snap.main_track.locked);
+    w.field_bool("hidden", snap.main_track.hidden);
+    w.field_bool("muted", snap.main_track.muted);
+    w.field_u64("height_mode", u64::from(track_height_to_u8(snap.main_track_height_mode)));
+    w.field_u64("waveform_size", u64::from(waveform_size_to_u8(snap.main_track_waveform_size)));
+    w.end_obj();
+
+    w.key("overlay_tracks");
+    w.begin_arr();
+    for t in &snap.overlay_tracks {
+        w.arr_sep();
+        w.begin_obj();
+        w.field_bool("locked", t.locked);
+        w.field_bool("hidden", t.hidden);
+        w.field_bool("muted", t.muted);
+        w.field_u64("height_mode", u64::from(track_height_to_u8(t.height_mode)));
+        w.field_u64("waveform_size", u64::from(waveform_size_to_u8(t.waveform_size)));
+        w.end_obj();
+    }
+    w.end_arr();
+
+    w.key("audio_tracks");
+    w.begin_arr();
+    for t in &snap.audio_tracks {
+        w.arr_sep();
+        w.begin_obj();
+        w.field_bool("locked", t.locked);
+        w.field_bool("muted", t.muted);
+        w.field_u64("height_mode", u64::from(track_height_to_u8(t.height_mode)));
+        w.end_obj();
+    }
+    w.end_arr();
+
+    w.key("timeline_clips");
+    w.begin_arr();
+    for clip in &snap.timeline_clips {
+        w.arr_sep();
+        write_timeline_clip(w, clip);
+    }
+    w.end_arr();
+
+    w.key("caption_style");
+    write_caption_style(w, &snap.caption_style);
+    w.key("caption_clips");
+    w.begin_arr();
+    for cap in &snap.caption_clips {
+        w.arr_sep();
+        write_caption_clip(w, cap);
+    }
+    w.end_arr();
+
+    w.key("timeline_markers");
+    w.begin_arr();
+    for mk in &snap.timeline_markers {
+        w.arr_sep();
+        w.begin_obj();
+        w.field_u64("id", mk.id);
+        w.field_f64("time_secs", mk.time_secs);
+        w.field_opt_u64("clip_id", mk.clip_id);
+        w.field_u64("color_idx", u64::from(mk.color_idx));
+        w.field_str("title", &mk.title);
+        w.field_bool("edited_title", mk.edited_title);
+        w.end_obj();
+    }
+    w.end_arr();
+    w.end_obj();
 }
 
 fn write_str_set_field(w: &mut JsonWriter, key: &str, set: &HashSet<String>) {
@@ -2568,7 +2714,127 @@ pub fn deserialize_workspace_json(
     let max_mk = state.timeline_markers.iter().map(|m| m.id).max().unwrap_or(0);
     state.next_marker_id = state.next_marker_id.max(max_mk + 1);
 
+    // Restore multi-timeline tab registry (backward compatible with legacy single-timeline drafts).
+    if let Some(mt) = obj_get(v, "multi_timelines") {
+        let active_id = obj_u64(mt, "active_timeline_id").unwrap_or(1);
+        let next_id = obj_u64(mt, "next_timeline_id").unwrap_or(2);
+        let mut entries = Vec::new();
+        if let Some(arr) = obj_arr(mt, "entries") {
+            for item in arr {
+                let id = obj_u64(item, "id").unwrap_or(0);
+                let name = obj_str(item, "name").unwrap_or("Timeline 01").to_owned();
+                let is_main = obj_bool(item, "is_main").unwrap_or(false);
+                let snapshot = obj_get(item, "snapshot").map(parse_timeline_tab_snapshot);
+                entries.push(TimelineTabEntry {
+                    id,
+                    name,
+                    is_main,
+                    snapshot,
+                });
+            }
+        }
+        if !entries.is_empty() {
+            state.timelines.entries = entries;
+            state.timelines.active_timeline_id = active_id;
+            state.timelines.next_timeline_id = next_id;
+        }
+    }
+    state.timelines.normalize_invariants();
+    state.sync_player_title_with_active_timeline();
+
     Ok(state)
+}
+
+fn parse_timeline_tab_snapshot(v: &JsonVal) -> TimelineTabSnapshot {
+    let mut snap = TimelineTabSnapshot::default();
+    snap.timeline_playhead_secs = obj_f64(v, "playhead_secs").unwrap_or(0.0).max(0.0);
+    snap.zoom_level = obj_f32(v, "zoom_level").unwrap_or(1.0).clamp(0.02, 50.0);
+    snap.timeline_range_in = obj_f64(v, "range_in");
+    snap.timeline_range_out = obj_f64(v, "range_out");
+    snap.caption_track_hidden = obj_bool(v, "caption_track_hidden").unwrap_or(false);
+    snap.caption_track_locked = obj_bool(v, "caption_track_locked").unwrap_or(false);
+    snap.next_timeline_clip_id = obj_u64(v, "next_timeline_clip_id").unwrap_or(1).max(1);
+    snap.next_caption_clip_id = obj_u64(v, "next_caption_clip_id").unwrap_or(1).max(1);
+    snap.next_marker_id = obj_u64(v, "next_marker_id").unwrap_or(1).max(1);
+    snap.next_marker_number = obj_u64(v, "next_marker_number").unwrap_or(1).max(1);
+    snap.next_marker_color_idx = (obj_u64(v, "next_marker_color_idx").unwrap_or(0) % 5) as u8;
+    snap.next_clip_group_id = obj_u64(v, "next_clip_group_id").unwrap_or(1).max(1);
+    snap.next_compound_idx = obj_u64(v, "next_compound_idx").unwrap_or(1).max(1);
+    snap.next_multicam_idx = obj_u64(v, "next_multicam_idx").unwrap_or(1).max(1);
+
+    if let Some(mt) = obj_get(v, "main_track") {
+        snap.main_track.locked = obj_bool(mt, "locked").unwrap_or(false);
+        snap.main_track.hidden = obj_bool(mt, "hidden").unwrap_or(false);
+        snap.main_track.muted = obj_bool(mt, "muted").unwrap_or(false);
+        snap.main_track_height_mode =
+            track_height_from_u8(obj_u64(mt, "height_mode").unwrap_or(2) as u8);
+        snap.main_track_waveform_size =
+            waveform_size_from_u8(obj_u64(mt, "waveform_size").unwrap_or(1) as u8);
+        snap.main_track.height_mode = snap.main_track_height_mode;
+        snap.main_track.waveform_size = snap.main_track_waveform_size;
+    }
+    if let Some(arr) = obj_arr(v, "overlay_tracks") {
+        for item in arr {
+            snap.overlay_tracks.push(OverlayTrackHeaderState {
+                locked: obj_bool(item, "locked").unwrap_or(false),
+                hidden: obj_bool(item, "hidden").unwrap_or(false),
+                muted: obj_bool(item, "muted").unwrap_or(false),
+                height_mode: track_height_from_u8(obj_u64(item, "height_mode").unwrap_or(2) as u8),
+                waveform_size: waveform_size_from_u8(
+                    obj_u64(item, "waveform_size").unwrap_or(1) as u8,
+                ),
+            });
+        }
+    }
+    if let Some(arr) = obj_arr(v, "audio_tracks") {
+        for item in arr {
+            snap.audio_tracks.push(AudioTrackHeaderState {
+                locked: obj_bool(item, "locked").unwrap_or(false),
+                muted: obj_bool(item, "muted").unwrap_or(false),
+                height_mode: track_height_from_u8(obj_u64(item, "height_mode").unwrap_or(2) as u8),
+            });
+        }
+    }
+    if let Some(arr) = obj_arr(v, "timeline_clips") {
+        for item in arr {
+            if let Some(clip) = parse_timeline_clip(item) {
+                snap.timeline_clips.push(clip);
+            }
+        }
+    }
+    if let Some(cs) = obj_get(v, "caption_style") {
+        snap.caption_style = parse_caption_style(cs);
+    }
+    if let Some(arr) = obj_arr(v, "caption_clips") {
+        for item in arr {
+            if let Some(cap) = parse_caption_clip(item) {
+                snap.caption_clips.push(cap);
+            }
+        }
+    }
+    if let Some(arr) = obj_arr(v, "timeline_markers") {
+        for item in arr {
+            let id = obj_u64(item, "id").unwrap_or(0);
+            if id == 0 {
+                continue;
+            }
+            snap.timeline_markers.push(TimelineMarker {
+                id,
+                time_secs: obj_f64(item, "time_secs").unwrap_or(0.0).max(0.0),
+                clip_id: obj_u64(item, "clip_id"),
+                color_idx: (obj_u64(item, "color_idx").unwrap_or(0) % 5) as u8,
+                title: obj_str(item, "title").unwrap_or("Marker").to_owned(),
+                edited_title: obj_bool(item, "edited_title").unwrap_or(false),
+            });
+        }
+    }
+    let max_clip = snap.timeline_clips.iter().map(|c| c.id).max().unwrap_or(0);
+    snap.next_timeline_clip_id = snap.next_timeline_clip_id.max(max_clip + 1);
+    let max_cap = snap.caption_clips.iter().map(|c| c.id).max().unwrap_or(0);
+    snap.next_caption_clip_id = snap.next_caption_clip_id.max(max_cap + 1);
+    let max_mk = snap.timeline_markers.iter().map(|m| m.id).max().unwrap_or(0);
+    snap.next_marker_id = snap.next_marker_id.max(max_mk + 1);
+    snap
 }
 
 fn read_str_set(v: &JsonVal, key: &str) -> HashSet<String> {
@@ -4215,6 +4481,44 @@ mod tests {
         assert_eq!(ws.details.projects_root, root_str);
         assert!(ws.imported_media.is_empty());
         assert!(ws.timeline_clips.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_timeline_workspace_round_trips_losslessly_through_project_store() {
+        let root = temp_projects_root("multi_timeline_rt");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws = EditorWorkspaceState::new_project("MTLProj", &root_str);
+        let (mid, _) = ws.upsert_imported_media(
+            "C:/videos/demo.mp4".to_owned(),
+            "demo.mp4".to_owned(),
+            MediaAssetKind::Video,
+            12.0,
+            1920,
+            1080,
+            30.0,
+            "14:00:00".to_owned(),
+        );
+        ws.add_media_to_timeline(mid, 0.0, 1.0, "14:00:01".to_owned())
+            .expect("clip on Timeline 01");
+        let tl2 = ws.add_new_timeline().expect("add Timeline 02");
+        ws.rename_timeline(tl2, "B-Roll").expect("rename Timeline 02");
+        ws.pin_timeline(tl2);
+
+        let raw = serialize_workspace_json(&ws);
+        let parsed = parse_json(&raw).expect("parse multi-timeline json");
+        let mut loaded = deserialize_workspace_json(&parsed, &root_str).expect("deserialize");
+        assert_eq!(loaded.timelines.entries.len(), 2);
+        assert_eq!(loaded.active_timeline_name(), "B-Roll");
+        assert_eq!(loaded.player_title, "Player-B-Roll");
+        assert!(loaded.timeline_clips.is_empty());
+        assert!(loaded.timelines.entries[1].is_main);
+        assert!(!loaded.timelines.entries[0].is_main);
+
+        assert!(loaded.switch_to_timeline(1));
+        assert_eq!(loaded.active_timeline_name(), "Timeline 01");
+        assert_eq!(loaded.timeline_clips.len(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }

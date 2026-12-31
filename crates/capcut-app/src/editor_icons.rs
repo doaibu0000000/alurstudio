@@ -133,6 +133,11 @@ pub struct EditorIconTextures {
     pub media_bar_record: TextureHandle,
     pub help_tip: TextureHandle,
     pub tl_add: TextureHandle,
+    pub tl_tab_pin_active: TextureHandle,
+    pub tl_tab_pin_inactive: TextureHandle,
+    pub tl_tab_more_active: TextureHandle,
+    pub tl_tab_more_inactive: TextureHandle,
+    pub tl_tab_drop: TextureHandle,
     pub tl_select: TextureHandle,
     pub tl_mode_split: TextureHandle,
     pub tl_mode_select_left: TextureHandle,
@@ -505,6 +510,39 @@ impl EditorIconTextures {
             media_bar_record: upload("ed_media_bar_record", 14.0, 14.0, 14, 14, OPS_RECORD),
             help_tip: upload("ed_help_tip", 10.0, 10.0, 10, 10, OPS_HELP_TIP),
             tl_add: upload("ed_tl_add", 24.0, 24.0, 24, 24, OPS_TL_ADD),
+            tl_tab_pin_active: upload(
+                "ed_tl_tab_pin_active",
+                10.0,
+                10.0,
+                10,
+                10,
+                OPS_TL_TAB_PIN_ACTIVE,
+            ),
+            tl_tab_pin_inactive: upload(
+                "ed_tl_tab_pin_inactive",
+                10.0,
+                10.0,
+                10,
+                10,
+                OPS_TL_TAB_PIN_INACTIVE,
+            ),
+            tl_tab_more_active: upload(
+                "ed_tl_tab_more_active",
+                16.0,
+                16.0,
+                16,
+                16,
+                OPS_TL_TAB_MORE_ACTIVE,
+            ),
+            tl_tab_more_inactive: upload(
+                "ed_tl_tab_more_inactive",
+                16.0,
+                16.0,
+                16,
+                16,
+                OPS_TL_TAB_MORE_INACTIVE,
+            ),
+            tl_tab_drop: upload("ed_tl_tab_drop", 20.0, 20.0, 20, 20, OPS_TL_TAB_DROP),
             tl_select: upload("ed_tl_select", 24.0, 24.0, 24, 24, OPS_TL_SELECT),
             tl_mode_split: upload("ed_tl_mode_split", 24.0, 24.0, 24, 24, OPS_TL_MODE_SPLIT),
             tl_mode_select_left: upload("ed_tl_mode_select_left", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_LEFT),
@@ -1709,9 +1747,49 @@ const OPS_HELP_TIP: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M5.005 10C7.74 10 10.005 7.735 10.005 5C10.005 2.265 7.735 0 5 0C2.265 0 0 2.265 0 5C0 7.735 2.27 10 5.005 10ZM5.005 9.112C2.724 9.112 0.898 7.281 0.898 5C0.898 2.719 2.719 0.888 5 0.888C7.281 0.888 9.112 2.719 9.118 5C9.123 7.281 7.286 9.112 5.005 9.112ZM4.897 5.996C5.15 5.996 5.31 5.846 5.315 5.65C5.315 5.63 5.315 5.609 5.315 5.588C5.32 5.325 5.485 5.155 5.815 4.933C6.29 4.623 6.62 4.334 6.62 3.762C6.62 2.946 5.893 2.503 5.052 2.503C4.216 2.503 3.658 2.895 3.514 3.344C3.488 3.426 3.473 3.509 3.473 3.591C3.473 3.818 3.648 3.942 3.834 3.942C4.112 3.942 4.164 3.798 4.319 3.617C4.479 3.359 4.701 3.204 5.015 3.204C5.444 3.204 5.717 3.447 5.717 3.803C5.717 4.123 5.511 4.283 5.088 4.577C4.742 4.819 4.484 5.077 4.484 5.542L4.484 5.599C4.484 5.867 4.634 5.996 4.897 5.996ZM4.886 7.466C5.181 7.466 5.428 7.245 5.428 6.95C5.428 6.656 5.186 6.434 4.886 6.434C4.592 6.434 4.345 6.662 4.345 6.95C4.345 7.239 4.598 7.466 4.886 7.466Z", color: Color32::from_rgb(0x6E, 0x6E, 0x74) },
 ];
 
-// CapCut 9.9 REA SVG: `addTimeline.svg` (viewBox `0 0 24 24`)
+// CapCut 10.1 REA SVG: `addTimeline.svg` (viewBox `0 0 24 24`)
 const OPS_TL_ADD: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M12.75 11.25L12.75 6L11.25 6L11.25 11.25L6 11.25L6 12.75L11.25 12.75L11.25 18L12.75 18L12.75 12.75L18 12.75L18 11.25L12.75 11.25Z", color: Color32::from_rgb(0xE0, 0xE0, 0xE0) },
+];
+
+// CapCut 10.1 REA SVG: `timeline_tab_pin.svg` (viewBox `0 0 10 10`, active pinned tab `#E0E0E0`)
+const OPS_TL_TAB_PIN_ACTIVE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M7.68045 1.15318L7.80266 1.3298L7.68045 1.66044L7.43604 2.32003L7.16567 3.04827V3.90792C7.35223 4.0346 7.52865 4.17779 7.69134 4.33733C8.40544 5.0379 8.80706 5.98838 8.80713 6.97907H5.515V9.69029H4.48626V6.97907H1.18994C1.19 6.05035 1.54274 5.15734 2.17515 4.4721L2.30573 4.33733C2.46846 4.17774 2.64479 4.03463 2.8314 3.90792V3.15458L2.54011 2.32003L2.30992 1.66044L2.19441 1.3298L2.30992 1.17997L2.44468 1H7.55992L7.68045 1.15318ZM3.73124 2.61133H3.73207V4.5692C3.47281 4.69822 3.23397 4.86706 3.0256 5.07143C2.76584 5.32625 2.56401 5.62586 2.42711 5.95034H7.56996C7.43308 5.62592 7.23117 5.32622 6.97147 5.07143C6.7536 4.85776 6.50206 4.68356 6.229 4.55246V2.61133H6.23151L6.44747 2.02874H3.52783L3.73124 2.61133Z",
+        color: Color32::from_rgb(0xE0, 0xE0, 0xE0),
+    },
+];
+
+// CapCut 10.1 REA SVG: `timeline_tab_pin_2.svg` (viewBox `0 0 10 10`, inactive pinned tab `#7A7A7A`)
+const OPS_TL_TAB_PIN_INACTIVE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M7.68045 1.15318L7.80266 1.3298L7.68045 1.66044L7.43604 2.32003L7.16567 3.04827V3.90792C7.35223 4.0346 7.52865 4.17779 7.69134 4.33733C8.40544 5.0379 8.80706 5.98838 8.80713 6.97907H5.515V9.69029H4.48626V6.97907H1.18994C1.19 6.05035 1.54274 5.15734 2.17515 4.4721L2.30573 4.33733C2.46846 4.17774 2.64479 4.03463 2.8314 3.90792V3.15458L2.54011 2.32003L2.30992 1.66044L2.19441 1.3298L2.30992 1.17997L2.44468 1H7.55992L7.68045 1.15318ZM3.73124 2.61133H3.73207V4.5692C3.47281 4.69822 3.23397 4.86706 3.0256 5.07143C2.76584 5.32625 2.56401 5.62586 2.42711 5.95034H7.56996C7.43308 5.62592 7.23117 5.32622 6.97147 5.07143C6.7536 4.85776 6.50206 4.68356 6.229 4.55246V2.61133H6.23151L6.44747 2.02874H3.52783L3.73124 2.61133Z",
+        color: Color32::from_rgb(0x7A, 0x7A, 0x7A),
+    },
+];
+
+// CapCut 10.1 REA SVG: `more_timeline_4.svg` (viewBox `0 0 16 16`, active tab 3-line menu `#E0E0E0`)
+const OPS_TL_TAB_MORE_ACTIVE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M12.5 5.18853H3.5V3.98853H12.5V5.18853ZM12.5 8.59966H3.5V7.39966H12.5V8.59966ZM3.5 12.0113H12.5V10.8113H3.5V12.0113Z",
+        color: Color32::from_rgb(0xE0, 0xE0, 0xE0),
+    },
+];
+
+// CapCut 10.1 REA SVG: `more_timeline_3.svg` (viewBox `0 0 16 16`, inactive tab 3-line menu `#7A7A7A`)
+const OPS_TL_TAB_MORE_INACTIVE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M12.5 5.18853H3.5V3.98853H12.5V5.18853ZM12.5 8.59966H3.5V7.39966H12.5V8.59966ZM3.5 12.0113H12.5V10.8113H3.5V12.0113Z",
+        color: Color32::from_rgb(0x7A, 0x7A, 0x7A),
+    },
+];
+
+// CapCut 10.1 REA SVG: `timeline_drop_2.svg` path (viewBox `0 0 20 20`, overflow tab dropdown `#E0E0E0`)
+const OPS_TL_TAB_DROP: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M10.3311 3.59277C13.7213 3.76474 16.417 6.56797 16.417 10.001L16.4092 10.3311C16.2372 13.7212 13.4338 16.4168 10.001 16.417L9.6709 16.4092C6.38975 16.2431 3.7592 13.6121 3.59277 10.3311L3.58398 10.001C3.58398 6.45715 6.45715 3.58398 10.001 3.58398L10.3311 3.59277ZM10.001 4.83398C7.14751 4.83398 4.83398 7.14751 4.83398 10.001C4.83416 12.8543 7.14761 15.167 10.001 15.167C12.8542 15.1668 15.1668 12.8542 15.167 10.001C15.167 7.14761 12.8543 4.83416 10.001 4.83398ZM12.3838 9.40918L10.4424 11.3516C10.1983 11.5956 9.80169 11.5956 9.55762 11.3516L7.61621 9.40918L8.5 8.52539L10 10.0254L11.5 8.52539L12.3838 9.40918Z",
+        color: Color32::from_rgb(0xE0, 0xE0, 0xE0),
+    },
 ];
 
 // CapCut 9.9 REA SVG: `select_split.svg` (viewBox `0 0 24 24`)
@@ -4044,6 +4122,11 @@ mod tests {
             ("media_bar_record", 14.0, 14.0, 14, 14, OPS_RECORD),
             ("help_tip", 10.0, 10.0, 10, 10, OPS_HELP_TIP),
             ("tl_add", 24.0, 24.0, 24, 24, OPS_TL_ADD),
+            ("tl_tab_pin_active", 10.0, 10.0, 10, 10, OPS_TL_TAB_PIN_ACTIVE),
+            ("tl_tab_pin_inactive", 10.0, 10.0, 10, 10, OPS_TL_TAB_PIN_INACTIVE),
+            ("tl_tab_more_active", 16.0, 16.0, 16, 16, OPS_TL_TAB_MORE_ACTIVE),
+            ("tl_tab_more_inactive", 16.0, 16.0, 16, 16, OPS_TL_TAB_MORE_INACTIVE),
+            ("tl_tab_drop", 20.0, 20.0, 20, 20, OPS_TL_TAB_DROP),
             ("tl_select", 24.0, 24.0, 24, 24, OPS_TL_SELECT),
             ("tl_mode_split", 24.0, 24.0, 24, 24, OPS_TL_MODE_SPLIT),
             ("tl_mode_select_left", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_LEFT),

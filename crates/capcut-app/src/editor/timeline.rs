@@ -39,9 +39,22 @@ pub(super) fn show_timeline_panel(
 
     ui.painter().rect_filled(rect, CornerRadius::same(r), panel_bg);
 
+    // --- 3.0 Optional 24px Multi-Timeline Tab Bar (`MainTimelineDocker.qml` `tabCtrl` + `1px` `#070709`) ---
+    let tab_bar_h = timeline_tabs::show_timeline_tab_bar(
+        ui,
+        rect,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+    );
+
     // --- 3A. Top 32px Timeline Toolbar (`MainTimeLineToolBar.qml`) ---
     let tb_h = EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT;
-    let tb_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tb_h));
+    let tb_rect = Rect::from_min_size(
+        Pos2::new(rect.min.x, (rect.min.y + tab_bar_h).round()),
+        Vec2::new(rect.width(), tb_h),
+    );
     ui.painter().rect_filled(
         Rect::from_min_size(
             Pos2::new(tb_rect.min.x, (tb_rect.max.y - 1.0).round()),
@@ -144,7 +157,7 @@ pub(super) fn show_timeline_panel(
         tl_hovered_tip = Some((Pos2::new(left_tb.add_btn.center().x, left_tb.add_btn.max.y - 8.0), "New timeline"));
     }
     if add_resp.clicked() {
-        ui_state.show_toast("Main timeline active", now);
+        timeline_tabs::trigger_add_new_timeline(state, ui_state, ui.ctx(), now);
     }
 
     // 2. Vertical separator (`1×16`, vertically centered, `#3B3B3B`).
@@ -1590,6 +1603,7 @@ pub(super) fn show_timeline_panel(
         && pointer_pos.is_some_and(|p| cur_stem_hit.intersect(playhead_clip).contains(p));
     let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
     let scrub_blocked = ui_state.media_click_over_popup
+        || ui_state.timeline_tabs.has_open_popup_or_modal()
         || pointer_over_marker
         || ui_state.marker_ui.is_modal_open()
         || fold_hovered
@@ -1681,6 +1695,7 @@ pub(super) fn show_timeline_panel(
     }
     let marker_drag_preview = ui_state.marker_ui.active_drag_preview_secs();
     let preview_axis_blocked_for_non_marker = ui_state.media_click_over_popup
+        || ui_state.timeline_tabs.has_open_popup_or_modal()
         || ui_state.marker_ui.is_modal_open()
         || fold_hovered
         || ui_state.trimming_clip.is_some()

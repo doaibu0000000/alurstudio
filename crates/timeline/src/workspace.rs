@@ -59,6 +59,8 @@ pub struct EditorWorkspaceState {
     pub draft_folder_name: Option<String>,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
+    /// Multi-timeline tab registry (`MainTimelineManagerModel`: `"Timeline 01"`, `"Timeline 02"`, ...).
+    pub timelines: crate::multi_timeline::MultiTimelineState,
     pub imported_media: Vec<ImportedMediaAsset>,
     /// Single active Media bin asset shown in the Player preview (`None` while marquee/multi-selected
     /// so the Player remains on `"Player-Timeline 01"`, matching CapCut 10.0).
@@ -343,6 +345,7 @@ impl EditorWorkspaceState {
             draft_folder_name: None,
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
+            timelines: crate::multi_timeline::MultiTimelineState::default(),
             imported_media: Vec::new(),
             selected_media_id: None,
             selected_media_ids: Vec::new(),
