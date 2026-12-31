@@ -155,9 +155,14 @@ fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea()
     assert_eq!(video_list[10], I::AiExtend);
     assert_eq!(video_list[11], I::SplitScenes);
     assert_eq!(video_list[16], I::EnhanceAudio);
+    assert_eq!(photo_list[7], I::Crop);
     assert_eq!(photo_list[8], I::Mirror);
     assert_eq!(photo_list[9], I::Rotate);
+    assert_eq!(photo_list[10], I::Separator);
+    assert_eq!(photo_list[11], I::AiSmartEdit);
     assert_eq!(photo_list[12], I::EnhanceQuality);
+    assert_eq!(photo_list[13], I::AutoAdjust);
+    assert_eq!(photo_list[14], I::RemoveBackground);
     assert_eq!(audio_list[7], I::Separator);
     assert_eq!(audio_list[8], I::Transcript);
     assert_eq!(audio_list[9], I::AutoMarkBeats);
@@ -37337,4 +37342,270 @@ fn capcut_10_1_left_trim_deferred_magnet_playhead_adsorb_and_filmstrip_e2e_rea()
     assert!((st.timeline_clips[0].duration_secs() - dur_after_d1).abs() < 1e-3);
     assert!(st.undo_timeline());
     assert!((st.timeline_clips[0].duration_secs() - 53.533333).abs() < 1e-3);
+}
+
+#[test]
+fn capcut_10_1_photo_toolbar_ai_smart_edit_and_enhance_image_popup_match_rea() {
+    use capcut_core::editor::VideoEnhanceQualityLevel;
+    use TimelineLeftItem as I;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    assert_eq!(icons.tl_ai_smart_edit.resolution(), [24, 24]);
+    assert_eq!(icons.tl_ai_smart_edit_on.resolution(), [24, 24]);
+
+    let mut st = EditorWorkspaceState::new_project("PhotoToolbarRea101", "C:/Drafts");
+    let p1_mid = st.add_imported_media(
+        "C:/nonexistent_photo_rea/download (4).jpg".to_owned(),
+        "download (4).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let p2_mid = st.add_imported_media(
+        "C:/nonexistent_photo_rea/download (5).jpg".to_owned(),
+        "download (5).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "10:00:01".to_owned(),
+    );
+    let p1_cid = st
+        .add_media_to_timeline(p1_mid, 0.0, 1.0, "10:00:02".to_owned())
+        .expect("photo 1 added");
+    let p2_cid = st
+        .add_media_to_timeline(p2_mid, 5.0, 1.0, "10:00:03".to_owned())
+        .expect("photo 2 added");
+    st.select_single_timeline_clip(p1_cid);
+
+    // 1. Exact CapCut 10.1 Photo toolbar list (`VECreator.dll @ 0x182a45970..0x182a45d65`):
+    //    15 inline items for single Photo; 14 items (RemoveBackground hidden) for multi-select Photo.
+    let single_items = build_timeline_left_items_for_state(&st);
+    assert_eq!(
+        single_items,
+        vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Marker,
+            I::Crop,
+            I::Mirror,
+            I::Rotate,
+            I::Separator,
+            I::AiSmartEdit,
+            I::EnhanceQuality,
+            I::AutoAdjust,
+            I::RemoveBackground,
+        ]
+    );
+    assert!(I::AiSmartEdit.has_rich_popup());
+    assert_eq!(I::AiSmartEdit.widget_id(), "tl_ai_smart_edit");
+
+    st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
+    let multi_items = build_timeline_left_items_for_state(&st);
+    assert_eq!(multi_items.len(), 14);
+    assert!(!multi_items.contains(&I::RemoveBackground));
+    assert!(multi_items.contains(&I::AiSmartEdit));
+    assert!(multi_items.contains(&I::EnhanceQuality));
+    assert!(multi_items.contains(&I::AutoAdjust));
+    st.select_single_timeline_clip(p1_cid);
+
+    // Helper to drive `show_timeline_panel` in a clean headless frame.
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(0.0, 520.0), Vec2::new(1440.0, 380.0));
+    let mut sim_time = 1.0_f64;
+    let mut run_tl = |st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      events: Vec<egui::Event>| {
+        ui_st.media_click_over_popup = false;
+        sim_time += 0.05;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(sim_time);
+        raw.screen_rect = Some(screen);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::Area::new(egui::Id::NULL.with("photo_tb_rea_host"))
+                .fixed_pos(tl_rect.min)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(tl_rect.size());
+                    ui.set_max_size(tl_rect.size());
+                    show_timeline_panel(ui, tl_rect, st, ui_st, &icons, &mut ct);
+                });
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |run_tl: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>),
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    pos: Pos2| {
+        run_tl(st, ui_st, vec![egui::Event::PointerMoved(pos)]);
+        run_tl(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_tl(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 2. Single Photo: `tl_ai_smart_edit`, `tl_enhance_quality`, `tl_auto_adjust`, `tl_auto_removal`
+    //    all render inline in strict left-to-right order (no `tl_video_expand`).
+    run_tl(&mut st, &mut ui_st, vec![]);
+    let ai_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_ai_smart_edit"))
+        .expect("AI edit button visible for Photo")
+        .rect;
+    let eq_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_enhance_quality"))
+        .expect("Enhance quality button visible for Photo")
+        .rect;
+    let aa_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_adjust"))
+        .expect("Auto adjust button visible for Photo")
+        .rect;
+    let ar_rect = ctx
+        .read_response(egui::Id::NULL.with("tl_auto_removal"))
+        .expect("Remove background button visible for single Photo")
+        .rect;
+    assert!(ai_rect.max.x < eq_rect.min.x);
+    assert!(eq_rect.max.x < aa_rect.min.x);
+    assert!(aa_rect.max.x < ar_rect.min.x);
+    assert!(ctx.read_response(egui::Id::NULL.with("tl_video_expand")).is_none());
+
+    // 3. Hovering `tl_ai_smart_edit` past CapCut's hover delay opens `205×68` `"AI edit"` popup;
+    //    clicking toggles `ai_edit_panel` cleanly for single Photo, and blocks multi-select with exact toast.
+    for _ in 0..8 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(ai_rect.center())],
+        );
+    }
+    assert_eq!(ui_st.left_tb_popup_item, Some(I::AiSmartEdit));
+    let ai_popup_rect = ctx
+        .memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_left_hover_popup")))
+        .expect("AI edit hover popup rendered");
+    assert!((ai_popup_rect.width() - 205.0).abs() <= 0.5);
+    assert!((ai_popup_rect.height() - 68.0).abs() <= 0.5);
+
+    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
+    assert!(ui_st.ai_edit_panel.open);
+    assert_eq!(ui_st.ai_edit_panel.clip_id, Some(p1_cid));
+    assert!(ui_st.left_tb_popup_item.is_none());
+
+    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
+    assert!(!ui_st.ai_edit_panel.open);
+
+    // Multi-select guard (`pc_ai_edit_multiple_clips_error_toast`)
+    st.selected_timeline_clip_ids = vec![p1_cid, p2_cid];
+    click_at(&mut run_tl, &mut st, &mut ui_st, ai_rect.center());
+    assert!(!ui_st.ai_edit_panel.open);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(msg, _)| msg.as_str()),
+        Some("AI edit works with one clip only")
+    );
+    st.select_single_timeline_clip(p1_cid);
+
+    // 4. Hovering & clicking `tl_enhance_quality` on Photo shows CapCut 10.1 `240×78`
+    //    `enhanceImagePopup` (no checkbox, `Level` `HD`/`UHD` combo dimmed when OFF and active when ON).
+    for _ in 0..8 {
+        run_tl(
+            &mut st,
+            &mut ui_st,
+            vec![egui::Event::PointerMoved(eq_rect.center())],
+        );
+    }
+    assert_eq!(ui_st.left_tb_popup_item, Some(I::EnhanceQuality));
+    let eq_popup_rect = ctx
+        .memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_left_hover_popup")))
+        .expect("Enhance quality popup rendered");
+    assert!((eq_popup_rect.width() - 240.0).abs() <= 0.5);
+    assert!((eq_popup_rect.height() - 78.0).abs() <= 0.5);
+    assert!(
+        ctx.read_response(egui::Id::NULL.with("pop_single_cb")).is_none(),
+        "CapCut 10.1 enhanceImagePopup uses useGroupCheck=false (no checkbox)"
+    );
+    let combo_rect = ctx
+        .read_response(egui::Id::NULL.with(("pop_eq_lvl", "btn")))
+        .expect("Level VEComboBox rendered inside Photo enhanceImagePopup")
+        .rect;
+
+    // While OFF, clicking the disabled Level combo must NOT open its dropdown.
+    click_at(&mut run_tl, &mut st, &mut ui_st, combo_rect.center());
+    assert!(
+        !ctx.data(|d| d
+            .get_temp::<bool>(egui::Id::NULL.with(("pop_eq_lvl", "open")))
+            .unwrap_or(false)),
+        "Level combo must stay disabled while Enhance quality is OFF"
+    );
+
+    // Clicking `tl_enhance_quality` toggles Enhance quality ON and keeps popup open.
+    click_at(&mut run_tl, &mut st, &mut ui_st, eq_rect.center());
+    let p1 = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == p1_cid)
+        .expect("photo 1 clip present");
+    assert!(p1.quick_tools.enhance_quality);
+    assert_eq!(ui_st.left_tb_popup_item, Some(I::EnhanceQuality));
+    assert_eq!(
+        p1.quick_tools.enhance_quality_level,
+        VideoEnhanceQualityLevel::Uhd
+    );
+
+    // Now that Enhance quality is ON, clicking `pop_eq_lvl` opens its dropdown and selecting HD (index 0) updates state.
+    let combo_rect_on = ctx
+        .read_response(egui::Id::NULL.with(("pop_eq_lvl", "btn")))
+        .expect("Level VEComboBox present while ON")
+        .rect;
+    click_at(&mut run_tl, &mut st, &mut ui_st, combo_rect_on.center());
+    assert!(
+        ctx.data(|d| d
+            .get_temp::<bool>(egui::Id::NULL.with(("pop_eq_lvl", "open")))
+            .unwrap_or(false)),
+        "Level combo must open dropdown when Enhance quality is ON"
+    );
+    let hd_opt_rect = ctx
+        .read_response(egui::Id::NULL.with(("pop_eq_lvl", "opt", 0usize)))
+        .expect("HD option rendered in pop_eq_lvl dropdown")
+        .rect;
+    click_at(&mut run_tl, &mut st, &mut ui_st, hd_opt_rect.center());
+    let p1 = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == p1_cid)
+        .expect("photo 1 clip present");
+    assert_eq!(
+        p1.quick_tools.enhance_quality_level,
+        VideoEnhanceQualityLevel::Hd
+    );
 }

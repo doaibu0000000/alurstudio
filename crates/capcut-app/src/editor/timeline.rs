@@ -268,6 +268,19 @@ pub(super) fn show_timeline_panel(
                 TimelineLeftItem::AiExtend => {
                     (&editor_icons.tl_video_expand, false, true, "AI extend")
                 }
+                TimelineLeftItem::AiSmartEdit => {
+                    let on = ui_state.ai_edit_panel.open;
+                    (
+                        if on {
+                            &editor_icons.tl_ai_smart_edit_on
+                        } else {
+                            &editor_icons.tl_ai_smart_edit
+                        },
+                        on,
+                        has_sel_clip,
+                        "AI edit",
+                    )
+                }
                 TimelineLeftItem::SplitScenes => {
                     (&editor_icons.tl_split_scenes, false, can_split_scenes, "Split scenes")
                 }
@@ -627,6 +640,30 @@ pub(super) fn show_timeline_panel(
                 } else {
                     ui_state.show_toast("Select a video over 2s to extend", now);
                 }
+            }
+            TimelineLeftItem::AiSmartEdit => {
+                // Exact CapCut `10.1.0.4336` `CommandDefine::Type::aiSmartEdit` (`0x23`):
+                // enforces single-clip guard (`pc_ai_edit_multiple_clips_error_toast`), toggles
+                // the interactive `AI edit` panel for the selected clip, and updates the active
+                // cyan `ai_smart_edit_on.svg` toolbar icon (`VECreator.dll @ 0x182a2c741`).
+                let sel_ids = state.selected_timeline_clip_ids_effective();
+                if sel_ids.len() > 1 {
+                    ui_state.show_toast("AI edit works with one clip only", now);
+                } else if let Some(c) = state.selected_timeline_clip() {
+                    if ui_state.ai_edit_panel.open && ui_state.ai_edit_panel.clip_id == Some(c.id) {
+                        ui_state.ai_edit_panel.open = false;
+                    } else {
+                        ui_state.ai_edit_panel = AiEditPanelState {
+                            open: true,
+                            clip_id: Some(c.id),
+                            prompt: String::new(),
+                            last_applied: None,
+                        };
+                    }
+                }
+                ui_state.left_tb_popup_item = None;
+                ui_state.left_tb_popup_anchor = None;
+                ui_state.left_tb_popup_leave_since = None;
             }
             TimelineLeftItem::SplitScenes => {
                 if let Some(c) = state.selected_timeline_clip() {

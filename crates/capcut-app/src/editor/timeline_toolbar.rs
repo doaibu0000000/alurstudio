@@ -1554,7 +1554,12 @@ pub(super) fn show_left_toolbar_hover_popup(
         TimelineLeftItem::EnhanceVoice => (240.0, 78.0),
         TimelineLeftItem::ReduceNoise => (118.0, 40.0),
         TimelineLeftItem::VocalIsolation => (240.0, 84.0),
-        TimelineLeftItem::EnhanceQuality => (240.0, 88.0),
+        // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:595-652` (`enhanceImagePopup`,
+        // `useGroupCheck: false` -> `baseHeight: 46 + 32 = 78`, `ToolSpliter` at `topMargin: 34`).
+        TimelineLeftItem::EnhanceQuality => (240.0, 78.0),
+        // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x1828fb961..0x1828fba74` + `defaultPopup`:
+        // `10px` margins + `185px` wrapped description -> `205×68`.
+        TimelineLeftItem::AiSmartEdit => (205.0, 68.0),
         TimelineLeftItem::AiExtend => (240.0, 74.0),
         // Exact CapCut `10.1.0.4336` `VECreator.dll` `0x182a30e0d` (`desc == ""`) +
         // `MainTimeLineToolBarPopup.qml` `defaultPopup`: compact 1-line `Split scenes [Free]`.
@@ -1582,7 +1587,6 @@ pub(super) fn show_left_toolbar_hover_popup(
     let row_hover = Color32::from_rgb(0x42, 0x42, 0x45);
     let fg_primary = rgb(EditorPalette::TEXT_PRIMARY);
     let fg_muted = Color32::from_rgb(0x9A, 0x9A, 0xA0);
-    let divider_col = Color32::from_rgb(0x3B, 0x3B, 0x3E);
     let mut close_now = false;
     let mut keep_open_for_edit = false;
     let mut consumed_escape = false;
@@ -3605,62 +3609,222 @@ pub(super) fn show_left_toolbar_hover_popup(
                     }
                 }
                 TimelineLeftItem::EnhanceQuality => {
+                    // Exact CapCut `10.1.0.4336` `MainTimelineToolbarPopup.qml:595-652`
+                    // (`enhanceImagePopup`, `useGroupCheck: false`) + `VideoQualityEnhanceView.qml`:
+                    // - `240×78`: top title row (`topMargin: 8`, `left/rightMargin: 12`, no checkbox)
+                    //   with `"Enhance quality"` + Pro diamond + live `16×16` `TaskProgress` ring.
+                    // - Full-width `ToolSpliter` at `topMargin: 34` (`left/rightMargin: 4`, `#404040`).
+                    // - `Level` row (`dataY: 38` -> `y = 46`, `height: 22`) with `?` tooltip and
+                    //   `HD`/`UHD` `VEComboBox` (active when checked, dimmed `opacity: 0.3` when off).
+                    let spliter_col = Color32::from_rgb(0x40, 0x40, 0x40);
+                    let enh_summary = state.enhance_quality_inspector_summary();
+                    let (enh_state, enh_level, enh_level_mix) = enh_summary.unwrap_or((
+                        if qt.enhance_quality {
+                            ::timeline::UniformScaleCheckState::Checked
+                        } else {
+                            ::timeline::UniformScaleCheckState::Unchecked
+                        },
+                        qt.enhance_quality_level,
+                        false,
+                    ));
+                    let enh_checked =
+                        enh_state == ::timeline::UniformScaleCheckState::Checked;
+                    let sel_ids_for_prog = state.selected_timeline_clip_ids_effective();
+                    let enh_progress_phase = sel_ids_for_prog
+                        .iter()
+                        .find_map(|cid| ui_state.enhance_quality_progress.get(cid).copied());
+                    if enh_progress_phase.is_some() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+
                     let title = "Enhance quality";
-                    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 36.0));
+                    let title_cy = (rect.min.y + 19.0).round();
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(hdr.min.x + 12.0, hdr.center().y.round()),
+                        Pos2::new(rect.min.x + 12.0, title_cy),
                         title,
                         11.5,
                         CtWeight::SemiBold,
                         fg_primary,
                         bg,
                     );
-                    let tw = cleartype_text.measure_width(ui, title, 11.5, CtWeight::SemiBold, fg_primary, bg);
+                    let tw = cleartype_text.measure_width(
+                        ui,
+                        title,
+                        11.5,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
                     ui.painter().image(
                         editor_icons.proj_vip_diamond.id(),
                         Rect::from_min_size(
-                            Pos2::new((hdr.min.x + 16.0 + tw).round(), (hdr.center().y - 7.0).round()),
+                            Pos2::new((rect.min.x + 16.0 + tw).round(), (title_cy - 7.0).round()),
                             Vec2::splat(14.0),
                         ),
                         uv,
                         Color32::WHITE,
                     );
-                    let cb = Rect::from_min_size(
-                        Pos2::new(hdr.max.x - 24.0, (hdr.center().y - 6.0).round()),
-                        Vec2::splat(12.0),
-                    );
-                    let cb_resp = ui.interact(cb.expand(4.0), egui::Id::NULL.with("pop_single_cb"), Sense::click());
-                    if cb_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    if let Some(phase) = enh_progress_phase {
+                        let prog_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (rect.max.x - 12.0 - 16.0).round(),
+                                (title_cy - 8.0).round(),
+                            ),
+                            Vec2::splat(16.0),
+                        );
+                        paint_panel_task_progress_circle(
+                            ui.painter(),
+                            prog_rect,
+                            (phase.progress_pct() / 100.0).clamp(0.0, 1.0),
+                        );
+                        let prog_resp = ui.interact(
+                            prog_rect,
+                            egui::Id::NULL.with("pop_eq_progress"),
+                            Sense::hover(),
+                        );
+                        if prog_resp.hovered() {
+                            let tip = ::timeline::format_enhance_quality_inspector_summary(phase);
+                            paint_instant_lv_tooltip(
+                                ui,
+                                Pos2::new(prog_rect.center().x, prog_rect.max.y),
+                                win,
+                                &tip,
+                                cleartype_text,
+                            );
+                        }
                     }
-                    paint_popup_checkbox(ui.painter(), cb, qt.enhance_quality, editor_icons);
-                    if cb_resp.clicked() {
-                        let _ = state.mutate_selected_clip_quick_tools(true, |q| {
-                            q.enhance_quality = !q.enhance_quality;
-                        });
-                    }
+
                     ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(rect.min.x + 12.0, hdr.max.y), Vec2::new(rect.width() - 24.0, 1.0)),
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, (rect.min.y + 34.0).round()),
+                            Vec2::new(rect.width() - 8.0, 1.0),
+                        ),
                         CornerRadius::ZERO,
-                        divider_col,
+                        spliter_col,
                     );
+
+                    let lvl_y = (rect.min.y + 46.0).round();
+                    let lvl_cy = (lvl_y + 11.0).round();
+                    let lvl_fg = if enh_checked {
+                        Color32::from_rgb(0xCC, 0xCC, 0xD0)
+                    } else {
+                        Color32::from_rgb(0x6C, 0x6C, 0x70)
+                    };
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(rect.min.x + 12.0, hdr.max.y + 18.0),
-                        "Improve image sharpness, clarity,",
+                        Pos2::new(rect.min.x + 12.0, lvl_cy),
+                        "Level",
                         11.0,
                         CtWeight::Regular,
-                        fg_muted,
+                        lvl_fg,
+                        bg,
+                    );
+                    let lvl_w = cleartype_text.measure_width(
+                        ui,
+                        "Level",
+                        11.0,
+                        CtWeight::Regular,
+                        lvl_fg,
+                        bg,
+                    );
+                    let help_center = Pos2::new((rect.min.x + 12.0 + lvl_w + 9.0).round(), lvl_cy);
+                    let help_rect = Rect::from_center_size(help_center, Vec2::splat(12.0));
+                    let help_resp = ui.interact(
+                        help_rect,
+                        egui::Id::NULL.with("pop_eq_lvl_help"),
+                        Sense::hover(),
+                    );
+                    let help_col = if !enh_checked {
+                        Color32::from_rgb(0x52, 0x52, 0x56)
+                    } else if help_resp.hovered() {
+                        Color32::from_rgb(0xB8, 0xB8, 0xBE)
+                    } else {
+                        Color32::from_rgb(0x70, 0x70, 0x76)
+                    };
+                    ui.painter()
+                        .circle_stroke(help_center, 5.0, Stroke::new(1.0, help_col));
+                    cleartype_text.paint_center_w(
+                        ui,
+                        help_center,
+                        "?",
+                        8.5,
+                        CtWeight::SemiBold,
+                        help_col,
+                        bg,
+                    );
+                    if help_resp.hovered() {
+                        paint_instant_lv_tooltip(
+                            ui,
+                            Pos2::new(help_center.x, help_rect.max.y),
+                            win,
+                            crate::video_blend_ui::ENHANCE_QUALITY_LEVEL_TOOLTIP,
+                            cleartype_text,
+                        );
+                    }
+                    let combo_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 100.0, lvl_y),
+                        Vec2::new(128.0, 22.0),
+                    );
+                    let cres = paint_popup_ve_combo(
+                        ui,
+                        "pop_eq_lvl",
+                        &[],
+                        combo_rect,
+                        enh_checked,
+                        enh_level,
+                        enh_level_mix,
+                        &capcut_core::editor::VideoEnhanceQualityLevel::ALL,
+                        capcut_core::editor::VideoEnhanceQualityLevel::label,
+                        cleartype_text,
+                    );
+                    keep_open_for_edit |= cres.is_open;
+                    consumed_escape |= cres.consumed_escape;
+                    pointer_over_child_popup |= cres.pointer_over_dropdown;
+                    if let Some(new_lvl) = cres.picked
+                        && state.set_enhance_quality_level(new_lvl)
+                    {
+                        handle_video_basic_action(
+                            crate::video_transform_ui::VideoBasicAction::EnhanceQualityLevelSwitched,
+                            state,
+                            ui_state,
+                            ui.ctx(),
+                            now,
+                        );
+                    }
+                }
+                TimelineLeftItem::AiSmartEdit => {
+                    // Exact CapCut `10.1.0.4336` `VECreator.dll @ 0x1828fb961..0x1828fba74` +
+                    // `MainTimelineToolbarPopup.qml` `defaultPopup`: `10px` margins, `11px SemiBold`
+                    // `"AI edit"` title (no VIP badge), `2px` gap, `185px` wrapped description
+                    // (`pc_ai_edit_hovertip_desc`, `rgba(255, 255, 255, 0.5)`, `16px` line height).
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 10.0, rect.min.y + 17.0),
+                        "AI edit",
+                        11.0,
+                        CtWeight::SemiBold,
+                        fg_primary,
+                        bg,
+                    );
+                    let desc_col = Color32::from_rgb(0x98, 0x98, 0x9B);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(rect.min.x + 10.0, rect.min.y + 34.0),
+                        "Edit images and videos just by",
+                        11.0,
+                        CtWeight::Regular,
+                        desc_col,
                         bg,
                     );
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(rect.min.x + 12.0, hdr.max.y + 34.0),
-                        "and detail automatically.",
+                        Pos2::new(rect.min.x + 10.0, rect.min.y + 50.0),
+                        "describing what you want",
                         11.0,
                         CtWeight::Regular,
-                        fg_muted,
+                        desc_col,
                         bg,
                     );
                 }
@@ -3757,6 +3921,7 @@ pub(super) fn show_left_toolbar_hover_popup(
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::NULL.with(("pop_ev_stab_lvl", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_ev_enh_lvl", "open")), false);
+            d.insert_temp(egui::Id::NULL.with(("pop_eq_lvl", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_ea_iso_mode", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_vi_iso_mode", "open")), false);
             d.insert_temp(egui::Id::NULL.with(("pop_aud_ev_int", "spin_editing")), false);
