@@ -1100,6 +1100,239 @@ impl EditorWorkspaceState {
         )
     }
 
+    /// Computes CapCut `10.2.0.4372` `AdjustSettingHandleViewModel` (`colorMatchData`) state
+    /// across selected timeline clips: `(enable_state, intensity, intensity_is_mix)`.
+    #[must_use]
+    pub fn color_match_inspector_summary(&self) -> Option<(UniformScaleCheckState, u8, bool)> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_int = first.quick_tools.color_match_intensity.min(100);
+        let mut int_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.color_match {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.color_match_intensity.min(100) != first_int {
+                int_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some((enabled_state, first_int, int_is_mix))
+    }
+
+    /// Sets per-clip `Color match` enabled state across selected unlocked clips with atomic Undo.
+    pub fn set_color_match_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.color_match = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            if !enabled
+                && !self
+                    .timeline_clips
+                    .iter()
+                    .any(|c| self.is_global_auto_adjust_eligible(c) && c.quick_tools.color_match)
+            {
+                self.global_edits[1] = false;
+            }
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets per-clip `Color match > Intensity` (`0..=100`) across selected unlocked clips.
+    pub fn set_color_match_intensity(&mut self, intensity: u8, record_undo: bool) -> bool {
+        let clamped = intensity.min(100);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let mut changed = false;
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track)
+                    && self.timeline_clips[pos].quick_tools.color_match_intensity != clamped
+                {
+                    self.timeline_clips[pos].quick_tools.color_match_intensity = clamped;
+                    changed = true;
+                }
+            }
+        }
+        if changed && let Some(prev_clips) = prev {
+            self.record_timeline_undo_snapshot(prev_clips);
+        }
+        changed
+    }
+
+    /// Computes CapCut `10.2.0.4372` `FunctionAssistantColorCorrectionViewModel` state across all
+    /// unlocked visual clips (Video & Photo) on the active timeline.
+    #[must_use]
+    pub fn global_color_match_summary(&self) -> crate::color_match::GlobalColorMatchSummary {
+        let mut visual_clip_count = 0usize;
+        let mut enabled_clip_count = 0usize;
+        let mut first_enabled_intensity: Option<u8> = None;
+        let mut intensity_is_mix = false;
+
+        for clip in &self.timeline_clips {
+            if !self.is_global_auto_adjust_eligible(clip) {
+                continue;
+            }
+            visual_clip_count += 1;
+            if clip.quick_tools.color_match {
+                enabled_clip_count += 1;
+                let intensity = clip.quick_tools.color_match_intensity.min(100);
+                match first_enabled_intensity {
+                    None => first_enabled_intensity = Some(intensity),
+                    Some(first) if first != intensity => intensity_is_mix = true,
+                    Some(_) => {}
+                }
+            }
+        }
+
+        let is_disabled = visual_clip_count == 0;
+        let all_enabled = visual_clip_count > 0 && enabled_clip_count == visual_clip_count;
+        let has_partial = enabled_clip_count > 0 && enabled_clip_count < visual_clip_count;
+        let is_modified = self.global_edits[1] && has_partial;
+        let is_checked = all_enabled || is_modified;
+        // `FunctionAssistantColorCorrectionPanel.qml:19`: `isMix: viewModel.checked && viewModel.mix`
+        let is_mix = is_checked && has_partial;
+        let intensity = if intensity_is_mix {
+            crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY
+        } else {
+            first_enabled_intensity
+                .unwrap_or(crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY)
+        };
+
+        crate::color_match::GlobalColorMatchSummary {
+            visual_clip_count,
+            enabled_clip_count,
+            is_disabled,
+            is_checked,
+            is_mix,
+            is_modified,
+            intensity,
+            intensity_is_mix,
+            has_reference: self.color_match_reference_path.is_some(),
+        }
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantColorCorrectionViewModel::clickApplyToAll` /
+    /// target-confirm callback (`VECreator.dll @ 0x183e9a250`, `0x183e9c6e0`):
+    /// enables `Color match` on every unlocked visual clip in one atomic undo step, seeding newly
+    /// enabled clips with the current uniform intensity or `50`, and updates the reference image
+    /// path when `reference_path` is `Some(...)`.
+    pub fn apply_global_color_match(&mut self, reference_path: Option<String>) -> bool {
+        let summary = self.global_color_match_summary();
+        if summary.is_disabled {
+            return false;
+        }
+        let seed_intensity = if summary.enabled_clip_count > 0 && !summary.intensity_is_mix {
+            summary.intensity
+        } else {
+            crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY
+        };
+
+        let ref_changed = if let Some(path) = reference_path {
+            let changed = self.color_match_reference_path.as_deref() != Some(path.as_str());
+            self.color_match_reference_path = Some(path);
+            changed
+        } else {
+            false
+        };
+
+        let prev = self.timeline_clips.clone();
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            if !self.timeline_clips[idx].quick_tools.color_match {
+                self.timeline_clips[idx].quick_tools.color_match = true;
+                self.timeline_clips[idx].quick_tools.color_match_intensity = seed_intensity;
+            }
+        }
+        self.global_edits[1] = true;
+        let clips_changed = self.timeline_clips != prev;
+        if clips_changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        clips_changed || ref_changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantColorCorrectionViewModel` remove callback:
+    /// disables `Color match` across all unlocked visual clips in one atomic undo step
+    /// (invoked after confirming `"Remove color adjustments?"`).
+    pub fn remove_global_color_match(&mut self) -> bool {
+        let prev = self.timeline_clips.clone();
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            self.timeline_clips[idx].quick_tools.color_match = false;
+        }
+        self.global_edits[1] = false;
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantColorCorrectionViewModel::onValueChanged`:
+    /// updates `color_match_intensity` (`0..=100`) across all unlocked visual clips, ensuring
+    /// unapplied clips are enabled (clearing `modified`).
+    pub fn set_global_color_match_intensity(&mut self, intensity: u8, record_undo: bool) -> bool {
+        let clamped = intensity.min(100);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let mut any_eligible = false;
+        let mut changed = false;
+        for idx in 0..self.timeline_clips.len() {
+            if !self.is_global_auto_adjust_eligible(&self.timeline_clips[idx]) {
+                continue;
+            }
+            any_eligible = true;
+            let qt = &mut self.timeline_clips[idx].quick_tools;
+            if !qt.color_match || qt.color_match_intensity != clamped {
+                qt.color_match = true;
+                qt.color_match_intensity = clamped;
+                changed = true;
+            }
+        }
+        if any_eligible {
+            self.global_edits[1] = true;
+        }
+        if changed && let Some(prev_clips) = prev {
+            self.record_timeline_undo_snapshot(prev_clips);
+        }
+        changed
+    }
+
+    /// CapCut `10.2.0.4372` `FunctionAssistantColorCorrectionViewModel::resetCommonSliderInfo`:
+    /// double-clicking the global color match slider resets intensity to `50`.
+    pub fn reset_global_color_match_intensity(&mut self) -> bool {
+        self.set_global_color_match_intensity(
+            crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY,
+            true,
+        )
+    }
+
     /// Computes CapCut 10.0 `Video > Basic > Enhance quality` state across selected timeline clips.
     #[must_use]
     pub fn enhance_quality_inspector_summary(&self) -> Option<(UniformScaleCheckState, VideoEnhanceQualityLevel, bool)> {

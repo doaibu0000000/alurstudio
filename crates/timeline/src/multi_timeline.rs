@@ -102,6 +102,7 @@ pub struct TimelineTabSnapshot {
     pub main_track_waveform_size: AudioWaveformSize,
     pub project_cover: Option<crate::cover::ProjectCoverConfig>,
     pub global_edits: [bool; 6],
+    pub color_match_reference_path: Option<String>,
 }
 
 impl Default for TimelineTabSnapshot {
@@ -146,6 +147,7 @@ impl Default for TimelineTabSnapshot {
             main_track_waveform_size: AudioWaveformSize::default(),
             project_cover: None,
             global_edits: [false; 6],
+            color_match_reference_path: None,
         }
     }
 }
@@ -351,6 +353,7 @@ impl EditorWorkspaceState {
             main_track_waveform_size: self.main_track.waveform_size,
             project_cover: self.project_cover.take(),
             global_edits: std::mem::replace(&mut self.global_edits, [false; 6]),
+            color_match_reference_path: self.color_match_reference_path.take(),
         }
     }
 
@@ -402,6 +405,7 @@ impl EditorWorkspaceState {
         };
         self.project_cover = snap.project_cover;
         self.global_edits = snap.global_edits;
+        self.color_match_reference_path = snap.color_match_reference_path;
     }
 
     /// Returns the active timeline tab display name (e.g., `"Timeline 01"`).

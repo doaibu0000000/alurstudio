@@ -545,6 +545,167 @@ pub(super) fn build_auto_adjusted_color_image(
     egui::ColorImage::from_rgba_unmultiplied([w, h], &out_bytes)
 }
 
+/// Computes a fast file metadata signature `(len, mtime_ns)` for reference-frame cache invalidation.
+pub(crate) fn file_content_signature(path: &std::path::Path) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&path.to_string_lossy().as_ref(), &mut hasher);
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::hash::Hash::hash(&meta.len(), &mut hasher);
+        if let Ok(modified) = meta.modified()
+            && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            std::hash::Hash::hash(&dur.as_nanos(), &mut hasher);
+        }
+    }
+    std::hash::Hasher::finish(&hasher)
+}
+
+/// Resolves and caches the `LensIIColorMatch` reference image feature for `ref_path`.
+pub(super) fn resolve_color_match_ref_feature(
+    ui_state: &mut EditorUiState,
+    ref_path: &str,
+) -> Option<(u64, ::timeline::ColorMatchFeature)> {
+    let path = std::path::Path::new(ref_path);
+    let sig = file_content_signature(path);
+    if let Some((cached_path, cached_sig, cached_feat)) = &ui_state.color_match_ref_feature
+        && cached_path == ref_path
+        && *cached_sig == sig
+    {
+        return cached_feat.clone().map(|f| (sig, f));
+    }
+
+    let feat = media::decode_video_frame_at(path, 0.0, None).map(|frame| {
+        ::timeline::extract_color_match_feature(
+            &frame.rgba,
+            frame.width as usize,
+            frame.height as usize,
+        )
+    });
+    ui_state.color_match_ref_feature = Some((ref_path.to_owned(), sig, feat.clone()));
+    feat.map(|f| (sig, f))
+}
+
+/// Applies optional `Auto adjust` followed by optional CapCut `10.2` `LensIIColorMatch`
+/// to `src_img`, caching the per-clip `33x33x33` LUT so dragging the intensity slider or
+/// playing back video stays lock-free and flicker-free at 60 FPS.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_color_graded_color_image(
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    media_id: u64,
+    src_img: &egui::ColorImage,
+    auto_adjust_intensity: Option<u8>,
+    color_match_ref: Option<(u64, &::timeline::ColorMatchFeature, u8)>,
+) -> egui::ColorImage {
+    let base_owned = auto_adjust_intensity.map(|aa| build_auto_adjusted_color_image(src_img, aa));
+    let Some((ref_sig, ref_feat, cm_intensity)) = color_match_ref else {
+        return base_owned.unwrap_or_else(|| src_img.clone());
+    };
+    let cm_src = base_owned.as_ref().unwrap_or(src_img);
+    let [w, h] = cm_src.resolution();
+    let src_bytes = cm_src.as_raw();
+    let aa_key = auto_adjust_intensity.map_or(0u16, |v| 0x0100 | u16::from(v));
+
+    let lut_needs_build = ui_state
+        .color_match_luts
+        .get(&clip_id)
+        .is_none_or(|(mid, rsig, aak, _)| *mid != media_id || *rsig != ref_sig || *aak != aa_key);
+    if lut_needs_build {
+        let src_feat = ::timeline::extract_color_match_feature(src_bytes, w, h);
+        let lut = ::timeline::build_color_match_lut(&src_feat, ref_feat);
+        ui_state
+            .color_match_luts
+            .insert(clip_id, (media_id, ref_sig, aa_key, lut));
+    }
+
+    let mut out_bytes = vec![0u8; src_bytes.len()];
+    if let Some((_, _, _, lut)) = ui_state.color_match_luts.get(&clip_id) {
+        ::timeline::apply_color_match_rgba_frame(
+            src_bytes,
+            w,
+            h,
+            lut,
+            cm_intensity,
+            &mut out_bytes,
+        );
+    } else {
+        out_bytes.copy_from_slice(src_bytes);
+    }
+    egui::ColorImage::from_rgba_unmultiplied([w, h], &out_bytes)
+}
+
+/// Real-time cached Player texture for CapCut `10.2` `Color match` (with optional preceding
+/// `Auto adjust`), keyed per `clip_id` by combined `(frame_sig, ref_sig, intensities)`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_color_match_clip_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    media_id: u64,
+    src_img: &egui::ColorImage,
+    frame_sig: u64,
+    auto_adjust_intensity: Option<u8>,
+    ref_sig: u64,
+    ref_feat: &::timeline::ColorMatchFeature,
+    cm_intensity: u8,
+) -> egui::TextureId {
+    let combined_sig = color_grade_cache_sig(
+        frame_sig,
+        auto_adjust_intensity,
+        Some((ref_sig, cm_intensity)),
+    );
+    if let Some((cached_sig, tex)) = ui_state.color_match_textures.get(&clip_id)
+        && *cached_sig == combined_sig
+    {
+        return tex.id();
+    }
+
+    let graded = build_color_graded_color_image(
+        ui_state,
+        clip_id,
+        media_id,
+        src_img,
+        auto_adjust_intensity,
+        Some((ref_sig, ref_feat, cm_intensity)),
+    );
+    match ui_state.color_match_textures.get_mut(&clip_id) {
+        Some((csig, tex)) => {
+            *csig = combined_sig;
+            tex.set(graded, egui::TextureOptions::LINEAR);
+            tex.id()
+        }
+        None => {
+            let tex = ctx.load_texture(
+                format!("ed_color_match_{clip_id}"),
+                graded,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = tex.id();
+            ui_state
+                .color_match_textures
+                .insert(clip_id, (combined_sig, tex));
+            id
+        }
+    }
+}
+
+/// Mixes `frame_sig`, optional `Auto adjust`, and optional `Color match` state into a single
+/// collision-resistant cache signature for blended/cutout/direct Player render caches.
+pub(super) fn color_grade_cache_sig(
+    frame_sig: u64,
+    auto_adjust_intensity: Option<u8>,
+    color_match: Option<(u64, u8)>,
+) -> u64 {
+    let mut sig = frame_sig;
+    if let Some(aa) = auto_adjust_intensity {
+        sig ^= (u64::from(aa) << 40) ^ 0x5648_4452_0000_0001;
+    }
+    if let Some((rsig, cm)) = color_match {
+        sig ^= rsig.rotate_left(13) ^ (u64::from(cm) << 48) ^ 0x4C45_4E53_4949_0002;
+    }
+    sig
+}
+
 /// Zero-reencode live Player cutout compositing for `Video > Remove BG > Custom removal`:
 /// seeks `crmask_<sig>.gray` in `O(1)` (`~0.35 ms/frame`), multiplies alpha directly onto the
 /// decoded viewport frame `src_img`, and renders any active `Stroke` outline live at 60 FPS!

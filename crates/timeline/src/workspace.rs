@@ -164,6 +164,9 @@ pub struct EditorWorkspaceState {
     pub audio_inspector_tab: AudioInspectorTab,
     pub project_inspector_tab: ProjectInspectorTab,
     pub global_edits: [bool; 6],
+    /// Reference frame/image path for `Project > Global edits > Make colors consistent`
+    /// & `Video > Adjust > Color match` (`color_match_<id>.png`).
+    pub color_match_reference_path: Option<String>,
     pub transform_expanded: bool,
     pub blend_expanded: bool,
     pub stabilize_expanded: bool,
@@ -411,6 +414,7 @@ impl EditorWorkspaceState {
             audio_inspector_tab: AudioInspectorTab::Basic,
             project_inspector_tab: ProjectInspectorTab::Project,
             global_edits: [false; 6],
+            color_match_reference_path: None,
             transform_expanded: true,
             blend_expanded: false,
             stabilize_expanded: false,

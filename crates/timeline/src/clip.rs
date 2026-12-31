@@ -374,6 +374,10 @@ pub struct ClipQuickTools {
     pub auto_adjust: bool,
     /// Auto adjust intensity (`0..=100`, CapCut `10.1.0.4336` default `80`).
     pub auto_adjust_intensity: u8,
+    /// Color match (`Make colors consistent` / `Video > Adjust > Color match`).
+    pub color_match: bool,
+    /// Color match intensity (`0..=100`, CapCut `10.2.0.4372` default `50`).
+    pub color_match_intensity: u8,
     /// Video stabilization (`Enhance visuals` -> `Stabilize`).
     pub stabilize: bool,
     /// Video stabilization level (`Video > Basic > Stabilize > Level`).
@@ -422,6 +426,8 @@ impl Default for ClipQuickTools {
             auto_removal_expand: 0,
             auto_adjust: false,
             auto_adjust_intensity: AUTO_ADJUST_DEFAULT_INTENSITY,
+            color_match: false,
+            color_match_intensity: crate::color_match::GLOBAL_COLOR_MATCH_DEFAULT_INTENSITY,
             stabilize: false,
             stabilize_level: VideoStabilizeLevel::Recommended,
             enhance_quality: false,

@@ -7,6 +7,7 @@ pub mod auto_adjust;
 pub mod auto_removal;
 pub mod clip;
 pub mod clip_menu_ops;
+pub mod color_match;
 pub mod cover;
 pub mod custom_removal;
 pub mod edit_ops;
@@ -44,6 +45,7 @@ pub use auto_adjust::*;
 pub use auto_removal::*;
 pub use clip::*;
 pub use clip_menu_ops::*;
+pub use color_match::*;
 pub use cover::*;
 pub use custom_removal::*;
 pub use edit_ops::{
