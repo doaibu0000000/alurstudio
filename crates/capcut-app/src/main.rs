@@ -2,6 +2,7 @@
 
 mod app;
 mod cleartype_text;
+mod cover_designer;
 mod cover_selector;
 mod crash_log;
 mod editor;

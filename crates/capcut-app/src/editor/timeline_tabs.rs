@@ -110,6 +110,7 @@ pub(super) fn cleanup_ui_state_for_timeline_switch(
     ui_state.left_tb_popup_anchor = None;
     ui_state.select_tool_menu_open = false;
     ui_state.marker_ui.close_popups();
+    ui_state.cover_editor.invalidate_committed_cache();
     ui_state.timeline_scroll_x = 0.0;
     ui_state.timeline_scroll_y = 0.0;
     ctx.request_repaint();

@@ -1164,10 +1164,19 @@ impl ExportDialogState {
         self.finish_share.reset_for_new_export(&self.settings.title);
         self.copyright_check.reset();
         self.settings.copyright_check = false;
-        self.cover_time_secs = state
-            .timeline_playhead_secs
-            .clamp(0.0, state.timeline_duration_secs());
-        self.custom_cover_path = None;
+        self.cover_time_secs = match state.project_cover.as_ref().map(|c| &c.source) {
+            Some(::timeline::CoverSourceKind::VideoFrame { time_secs }) => {
+                time_secs.clamp(0.0, state.timeline_duration_secs())
+            }
+            _ => state
+                .timeline_playhead_secs
+                .clamp(0.0, state.timeline_duration_secs()),
+        };
+        self.custom_cover_path = state
+            .project_cover
+            .as_ref()
+            .and_then(|c| c.rendered_cover_path.clone())
+            .filter(|p| Path::new(p).is_file());
         self.cover_texture = None;
         self.cover_rx = None;
         self.selected_clip_ids = None;
@@ -4503,6 +4512,38 @@ pub fn show_export_dialog(
         return None;
     }
     dialog.poll_async(ui.ctx());
+    if dialog.cover_texture.is_none() && dialog.cover_rx.is_none() {
+        if let Some(ref custom_path) = dialog.custom_cover_path {
+            let p = PathBuf::from(custom_path);
+            if p.is_file() {
+                let (tx, rx) = mpsc::channel();
+                dialog.cover_rx = Some(rx);
+                let ctx_c = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    if let Ok(bytes) = std::fs::read(&p) {
+                        if let Ok(icon) = eframe::icon_data::from_png_bytes(&bytes) {
+                            let img = egui::ColorImage::from_rgba_unmultiplied(
+                                [icon.width as usize, icon.height as usize],
+                                &icon.rgba,
+                            );
+                            let _ = tx.send(img);
+                            ctx_c.request_repaint();
+                            return;
+                        }
+                    }
+                    if let Some(img) = crate::cover_selector::decode_single_frame_png(
+                        &p,
+                        0.0,
+                        MediaAssetKind::Photo,
+                        720,
+                    ) {
+                        let _ = tx.send(img);
+                        ctx_c.request_repaint();
+                    }
+                });
+            }
+        }
+    }
     if matches!(dialog.stage, ExportUiStage::Home) {
         let clip_filter = dialog.selected_clip_ids.clone();
         dialog.pre_render.tick_home(
@@ -6249,8 +6290,22 @@ pub fn show_export_dialog(
                         spawn_cover_frame_decode(dialog, state, time_secs, ui.ctx().clone());
                     }
                 }
-                CoverSelectionResult::LocalImage { path, image } => {
+                CoverSelectionResult::LocalImage { path, crop, image } => {
                     dialog.custom_cover_path = path;
+                    let cropped = crate::cover_designer::crop_color_image_bilinear(
+                        &image,
+                        crop,
+                        dialog.settings.canvas_aspect_ratio,
+                        960,
+                    );
+                    dialog.cover_texture = Some(ui.ctx().load_texture(
+                        "ed_export_cover_frame",
+                        cropped,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                CoverSelectionResult::BlankCanvas { image } => {
+                    dialog.custom_cover_path = Some("Blank cover canvas".to_owned());
                     dialog.cover_texture = Some(ui.ctx().load_texture(
                         "ed_export_cover_frame",
                         image,

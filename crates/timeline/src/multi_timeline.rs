@@ -100,6 +100,7 @@ pub struct TimelineTabSnapshot {
     pub zoom_level: f32,
     pub main_track_height_mode: TrackHeightMode,
     pub main_track_waveform_size: AudioWaveformSize,
+    pub project_cover: Option<crate::cover::ProjectCoverConfig>,
 }
 
 impl Default for TimelineTabSnapshot {
@@ -142,6 +143,7 @@ impl Default for TimelineTabSnapshot {
             zoom_level: 1.0,
             main_track_height_mode: TrackHeightMode::default(),
             main_track_waveform_size: AudioWaveformSize::default(),
+            project_cover: None,
         }
     }
 }
@@ -153,6 +155,7 @@ impl TimelineTabSnapshot {
         !self.timeline_clips.is_empty()
             || !self.caption_clips.is_empty()
             || !self.timeline_markers.is_empty()
+            || self.project_cover.is_some()
     }
 }
 
@@ -344,6 +347,7 @@ impl EditorWorkspaceState {
             zoom_level: std::mem::replace(&mut self.timeline.zoom_level, 1.0),
             main_track_height_mode: self.main_track.height_mode,
             main_track_waveform_size: self.main_track.waveform_size,
+            project_cover: self.project_cover.take(),
         }
     }
 
@@ -393,6 +397,7 @@ impl EditorWorkspaceState {
         } else {
             1.0
         };
+        self.project_cover = snap.project_cover;
     }
 
     /// Returns the active timeline tab display name (e.g., `"Timeline 01"`).

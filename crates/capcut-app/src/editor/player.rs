@@ -2058,6 +2058,16 @@ pub(super) fn show_player_panel(
                 editor_icons,
                 cleartype_text,
             );
+
+            // CapCut `MainTimeLineMainTrackInnerHeader.qml:531-543` (`viewModel.showCoverPreview()`):
+            // hovering the Timeline `Cover` tile while a custom cover is set displays the live cover
+            // directly in the Player canvas, reverting immediately when pointer leaves.
+            if ui_state.cover_editor.hover_preview_active && state.has_custom_cover() {
+                if let Some(ref cov_tex) = ui_state.cover_editor.committed_cover_tex {
+                    canvas_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
+                    canvas_painter.image(cov_tex.id(), base_rect, uv, Color32::WHITE);
+                }
+            }
         } else {
             ui_state.player_edit_drag = None;
             ui_state.player_caption_edit_drag = None;

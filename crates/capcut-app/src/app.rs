@@ -1114,6 +1114,7 @@ impl eframe::App for AlurStudioApp {
                 if !self.editor_ui.editing_title
                     && !self.editor_ui.modify_dialog_open
                     && !self.editor_ui.shortcuts_dialog_open
+                    && !self.editor_ui.cover_editor.is_modal_open()
                     && !ui.ctx().egui_wants_keyboard_input()
                 {
                     let sc = &self.editor_ui.shortcuts_state;

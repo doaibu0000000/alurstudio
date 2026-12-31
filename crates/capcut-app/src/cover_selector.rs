@@ -18,7 +18,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use media::hidden_command;
-use ::timeline::EditorWorkspaceState;
+use ::timeline::{CoverCropRect, EditorWorkspaceState};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -49,16 +49,37 @@ pub enum CoverSourceTab {
 /// Outcome returned by `show_cover_selector_dialog` when the user commits a cover.
 #[derive(Debug, Clone)]
 pub enum CoverSelectionResult {
-    /// Selected a timestamp frame from the project timeline.
+    /// Selected a timestamp frame from the project timeline (`Edit cover`).
     VideoFrame {
         time_secs: f64,
         preview_image: Option<egui::ColorImage>,
     },
-    /// Selected a local image file (or generated a fresh blank cover canvas).
+    /// Selected a local image file with CapCut's locked-aspect `VEBoxFrame` crop rect.
     LocalImage {
         path: Option<String>,
+        crop: CoverCropRect,
         image: egui::ColorImage,
     },
+    /// Clicked `"Create new cover"` (`make_cover_without_photo`) to enter Cover Designer on a blank canvas.
+    BlankCanvas {
+        image: egui::ColorImage,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalCropDragKind {
+    Move,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalCropDragState {
+    pub kind: LocalCropDragKind,
+    pub start_pos: Pos2,
+    pub start_crop: CoverCropRect,
 }
 
 /// Persistent state for CapCut 10.0's `Select a cover` modal.
@@ -73,6 +94,8 @@ pub struct CoverSelectorState {
     pub aspect_ratio: f32,
     pub recommended_ratio_label: String,
     pub local_image_path: Option<String>,
+    pub local_crop: CoverCropRect,
+    local_crop_drag: Option<LocalCropDragState>,
     pub video_preview_image: Option<egui::ColorImage>,
     pub video_preview_tex: Option<egui::TextureHandle>,
     pub local_preview_image: Option<egui::ColorImage>,
@@ -100,6 +123,8 @@ impl Default for CoverSelectorState {
             aspect_ratio: 16.0 / 9.0,
             recommended_ratio_label: "16:9".to_owned(),
             local_image_path: None,
+            local_crop: CoverCropRect::full(),
+            local_crop_drag: None,
             video_preview_image: None,
             video_preview_tex: None,
             local_preview_image: None,
@@ -153,6 +178,7 @@ impl CoverSelectorState {
         };
         self.hovered_time_secs = None;
         self.dragging_cursor = false;
+        self.local_crop_drag = None;
         self.last_decoded_secs = None;
         self.decode_in_flight = false;
         self.pending_decode_secs = None;
@@ -186,6 +212,7 @@ impl CoverSelectorState {
         self.open = false;
         self.hovered_time_secs = None;
         self.dragging_cursor = false;
+        self.local_crop_drag = None;
         self.decode_in_flight = false;
         self.pending_decode_secs = None;
         self.preview_rx = None;
@@ -419,6 +446,13 @@ impl CoverSelectorState {
             match rx.try_recv() {
                 Ok((path, img)) => {
                     self.local_image_path = Some(path);
+                    let [iw, ih] = img.resolution();
+                    self.local_crop = CoverCropRect::fit_aspect_in_source(
+                        iw.max(1) as f32,
+                        ih.max(1) as f32,
+                        self.aspect_ratio,
+                    );
+                    self.local_crop_drag = None;
                     self.local_preview_tex = Some(ctx.load_texture(
                         "ed_cover_sel_local_preview",
                         img.clone(),
@@ -486,10 +520,11 @@ pub fn show_cover_selector_dialog(
         }
     }
 
-    // Dimmed backdrop covering the Export modal below.
+    // Dimmed backdrop covering the editor/export below.
     egui::Area::new(egui::Id::NULL.with("ed_cover_sel_backdrop"))
         .order(egui::Order::Tooltip)
         .fixed_pos(parent_rect.min)
+        .movable(false)
         .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
@@ -517,6 +552,7 @@ pub fn show_cover_selector_dialog(
     egui::Area::new(egui::Id::NULL.with("ed_cover_sel_modal"))
         .order(egui::Order::Tooltip)
         .fixed_pos(modal_pos)
+        .movable(false)
         .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
@@ -600,6 +636,15 @@ pub fn show_cover_selector_dialog(
                         let ar = if s.y > 0.0 { s.x / s.y } else { selector.aspect_ratio };
                         let fit = fit_centered(preview_bounds, ar);
                         ui.painter().image(tex.id(), fit, uv, Color32::WHITE);
+                        // Exact CapCut `CoverSelectorView.qml:160-235` (`VEBoxFrame` + 4 `Alpha60B_Black_06` masks).
+                        paint_and_interact_locked_crop_box(
+                            ui,
+                            fit,
+                            selector.aspect_ratio,
+                            &mut selector.local_crop,
+                            &mut selector.local_crop_drag,
+                            "ed_cover_sel_local_crop",
+                        );
                     } else {
                         // CapCut `CoverSelectorView.qml:250-313` (`importArea`: `330×220`, `r=16`, dashed border).
                         let drop_rect = Rect::from_center_size(
@@ -965,16 +1010,11 @@ pub fn show_cover_selector_dialog(
                 create_bg,
             );
             if create_resp.clicked() {
-                // Creates a clean blank canvas cover matching project aspect ratio & opens `Local` preview.
+                // Exact CapCut `CoverSelectorView.qml:646-662`: advances directly to Cover Designer
+                // with a fresh blank cover canvas matching the project aspect ratio.
                 let blank = generate_blank_cover_canvas(selector.aspect_ratio);
-                selector.local_preview_tex = Some(ui.ctx().load_texture(
-                    "ed_cover_sel_local_preview",
-                    blank.clone(),
-                    egui::TextureOptions::LINEAR,
-                ));
-                selector.local_preview_image = Some(blank);
-                selector.local_image_path = Some("Blank cover canvas".to_owned());
-                selector.tab = CoverSourceTab::Local;
+                committed = Some(CoverSelectionResult::BlankCanvas { image: blank });
+                close_now = true;
             }
 
             // Right buttons: `Edit cover` (`72×22` `#00C1CD`), `8px` gap, `Cancel` (`72×22` `#4F4F4F`).
@@ -1029,6 +1069,7 @@ pub fn show_cover_selector_dialog(
                     },
                     CoverSourceTab::Local => CoverSelectionResult::LocalImage {
                         path: selector.local_image_path.clone(),
+                        crop: selector.local_crop.clamped(),
                         image: selector
                             .local_preview_image
                             .clone()
@@ -1073,7 +1114,7 @@ pub fn show_cover_selector_dialog(
     committed
 }
 
-fn resolve_visual_clip_at(
+pub(crate) fn resolve_visual_clip_at(
     state: &EditorWorkspaceState,
     secs: f64,
 ) -> Option<(PathBuf, f64, MediaAssetKind)> {
@@ -1242,7 +1283,212 @@ fn decode_sparse_filmstrip_sheet(
     any_ok.then(|| egui::ColorImage::new([total_w, tile_h], pixels))
 }
 
-fn generate_blank_cover_canvas(aspect_ratio: f32) -> egui::ColorImage {
+/// Exact CapCut `VEBoxFrame` + 4 `Alpha60B_Black_06` masks (`CoverSelectorView.qml:160-235` and
+/// `CoverDesignerView.qml:135-215`): locked-aspect crop box with draggable body and 4 corner handles.
+/// Returns the rendered pixel `Rect` of the active crop box.
+pub(crate) fn paint_and_interact_locked_crop_box(
+    ui: &egui::Ui,
+    image_rect: Rect,
+    target_aspect: f32,
+    crop: &mut CoverCropRect,
+    drag: &mut Option<LocalCropDragState>,
+    id_prefix: &'static str,
+) -> Rect {
+    *crop = crop.clamped();
+    let iw = image_rect.width().max(1.0);
+    let ih = image_rect.height().max(1.0);
+    let crop_rect = Rect::from_min_max(
+        Pos2::new(image_rect.min.x + crop.left * iw, image_rect.min.y + crop.top * ih),
+        Pos2::new(image_rect.min.x + crop.right * iw, image_rect.min.y + crop.bottom * ih),
+    );
+
+    // 4 dark outer masks (`LVColor.Alpha60B_Black_06` = `rgba(0, 0, 0, 153)`).
+    let mask = Color32::from_rgba_unmultiplied(0, 0, 0, 153);
+    let p = ui.painter();
+    p.rect_filled(
+        Rect::from_min_max(image_rect.min, Pos2::new(crop_rect.min.x, image_rect.max.y)),
+        CornerRadius::ZERO,
+        mask,
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(crop_rect.min.x, image_rect.min.y),
+            Pos2::new(crop_rect.max.x, crop_rect.min.y),
+        ),
+        CornerRadius::ZERO,
+        mask,
+    );
+    p.rect_filled(
+        Rect::from_min_max(Pos2::new(crop_rect.max.x, image_rect.min.y), image_rect.max),
+        CornerRadius::ZERO,
+        mask,
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(crop_rect.min.x, crop_rect.max.y),
+            Pos2::new(crop_rect.max.x, image_rect.max.y),
+        ),
+        CornerRadius::ZERO,
+        mask,
+    );
+
+    // Crisp `1px` solid white box border + 4 corner dot handles (`VEBoxFrame`).
+    p.rect_stroke(
+        crop_rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.2, Color32::WHITE),
+        StrokeKind::Inside,
+    );
+    let corners = [
+        (LocalCropDragKind::TopLeft, crop_rect.left_top(), CursorIcon::ResizeNwSe),
+        (LocalCropDragKind::TopRight, crop_rect.right_top(), CursorIcon::ResizeNeSw),
+        (LocalCropDragKind::BottomLeft, crop_rect.left_bottom(), CursorIcon::ResizeNeSw),
+        (LocalCropDragKind::BottomRight, crop_rect.right_bottom(), CursorIcon::ResizeNwSe),
+    ];
+    for (_, pt, _) in corners {
+        p.circle_filled(pt, 4.0, Color32::WHITE);
+        p.circle_stroke(pt, 4.0, Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x1B)));
+    }
+
+    // Body drag + corner hit-testing.
+    let body_hit = if crop_rect.width() > 16.0 && crop_rect.height() > 16.0 {
+        crop_rect.shrink(6.0)
+    } else {
+        Rect::from_center_size(crop_rect.center(), Vec2::splat(8.0))
+    };
+    let body_resp = ui.interact(
+        body_hit,
+        egui::Id::NULL.with((id_prefix, "body")),
+        Sense::drag(),
+    );
+    if body_resp.hovered() && drag.is_none() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    if body_resp.drag_started() {
+        if let Some(pos) = body_resp.interact_pointer_pos() {
+            *drag = Some(LocalCropDragState {
+                kind: LocalCropDragKind::Move,
+                start_pos: pos,
+                start_crop: *crop,
+            });
+        }
+    }
+    for (idx, (kind, pt, cur_icon)) in corners.iter().enumerate() {
+        let hrect = Rect::from_center_size(*pt, Vec2::splat(14.0));
+        let hresp = ui.interact(hrect, egui::Id::NULL.with((id_prefix, "corner", idx)), Sense::drag());
+        if hresp.hovered() && drag.is_none() {
+            ui.ctx().set_cursor_icon(*cur_icon);
+        }
+        if hresp.drag_started() {
+            if let Some(pos) = hresp.interact_pointer_pos() {
+                *drag = Some(LocalCropDragState {
+                    kind: *kind,
+                    start_pos: pos,
+                    start_crop: *crop,
+                });
+            }
+        }
+    }
+
+    if let Some(st) = *drag {
+        let down = ui.input(|i| i.pointer.primary_down());
+        if !down {
+            *drag = None;
+        } else if let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
+            let dx = (ptr.x - st.start_pos.x) / iw;
+            let dy = (ptr.y - st.start_pos.y) / ih;
+            let lock_ar = if target_aspect.is_finite() && target_aspect > 0.05 {
+                target_aspect
+            } else {
+                (st.start_crop.width() * iw) / (st.start_crop.height() * ih).max(1.0)
+            };
+            let min_norm_w = (30.0 / iw).clamp(0.05, 0.5);
+            let min_norm_h = (30.0 / ih).clamp(0.05, 0.5);
+            match st.kind {
+                LocalCropDragKind::Move => {
+                    let w = st.start_crop.width();
+                    let h = st.start_crop.height();
+                    let nl = (st.start_crop.left + dx).clamp(0.0, (1.0 - w).max(0.0));
+                    let nt = (st.start_crop.top + dy).clamp(0.0, (1.0 - h).max(0.0));
+                    *crop = CoverCropRect {
+                        left: nl,
+                        top: nt,
+                        right: nl + w,
+                        bottom: nt + h,
+                    }
+                    .clamped();
+                }
+                LocalCropDragKind::BottomRight => {
+                    let avail_w = (1.0 - st.start_crop.left).max(min_norm_w);
+                    let avail_h = (1.0 - st.start_crop.top).max(min_norm_h);
+                    let max_w = avail_w.min((avail_h * ih * lock_ar) / iw);
+                    let req_w = (st.start_crop.width() + dx).clamp(min_norm_w, max_w.max(min_norm_w));
+                    let req_h = ((req_w * iw) / lock_ar / ih).clamp(min_norm_h, avail_h);
+                    let final_w = ((req_h * ih) * lock_ar / iw).clamp(min_norm_w, avail_w);
+                    *crop = CoverCropRect {
+                        left: st.start_crop.left,
+                        top: st.start_crop.top,
+                        right: st.start_crop.left + final_w,
+                        bottom: st.start_crop.top + req_h,
+                    }
+                    .clamped();
+                }
+                LocalCropDragKind::TopLeft => {
+                    let avail_w = st.start_crop.right.max(min_norm_w);
+                    let avail_h = st.start_crop.bottom.max(min_norm_h);
+                    let max_w = avail_w.min((avail_h * ih * lock_ar) / iw);
+                    let req_w = (st.start_crop.width() - dx).clamp(min_norm_w, max_w.max(min_norm_w));
+                    let req_h = ((req_w * iw) / lock_ar / ih).clamp(min_norm_h, avail_h);
+                    let final_w = ((req_h * ih) * lock_ar / iw).clamp(min_norm_w, avail_w);
+                    *crop = CoverCropRect {
+                        left: st.start_crop.right - final_w,
+                        top: st.start_crop.bottom - req_h,
+                        right: st.start_crop.right,
+                        bottom: st.start_crop.bottom,
+                    }
+                    .clamped();
+                }
+                LocalCropDragKind::TopRight => {
+                    let avail_w = (1.0 - st.start_crop.left).max(min_norm_w);
+                    let avail_h = st.start_crop.bottom.max(min_norm_h);
+                    let max_w = avail_w.min((avail_h * ih * lock_ar) / iw);
+                    let req_w = (st.start_crop.width() + dx).clamp(min_norm_w, max_w.max(min_norm_w));
+                    let req_h = ((req_w * iw) / lock_ar / ih).clamp(min_norm_h, avail_h);
+                    let final_w = ((req_h * ih) * lock_ar / iw).clamp(min_norm_w, avail_w);
+                    *crop = CoverCropRect {
+                        left: st.start_crop.left,
+                        top: st.start_crop.bottom - req_h,
+                        right: st.start_crop.left + final_w,
+                        bottom: st.start_crop.bottom,
+                    }
+                    .clamped();
+                }
+                LocalCropDragKind::BottomLeft => {
+                    let avail_w = st.start_crop.right.max(min_norm_w);
+                    let avail_h = (1.0 - st.start_crop.top).max(min_norm_h);
+                    let max_w = avail_w.min((avail_h * ih * lock_ar) / iw);
+                    let req_w = (st.start_crop.width() - dx).clamp(min_norm_w, max_w.max(min_norm_w));
+                    let req_h = ((req_w * iw) / lock_ar / ih).clamp(min_norm_h, avail_h);
+                    let final_w = ((req_h * ih) * lock_ar / iw).clamp(min_norm_w, avail_w);
+                    *crop = CoverCropRect {
+                        left: st.start_crop.right - final_w,
+                        top: st.start_crop.top,
+                        right: st.start_crop.right,
+                        bottom: st.start_crop.top + req_h,
+                    }
+                    .clamped();
+                }
+            }
+        }
+    }
+
+    Rect::from_min_max(
+        Pos2::new(image_rect.min.x + crop.left * iw, image_rect.min.y + crop.top * ih),
+        Pos2::new(image_rect.min.x + crop.right * iw, image_rect.min.y + crop.bottom * ih),
+    )
+}
+
+pub(crate) fn generate_blank_cover_canvas(aspect_ratio: f32) -> egui::ColorImage {
     let ar = if aspect_ratio.is_finite() && aspect_ratio > 0.05 {
         aspect_ratio
     } else {
@@ -1266,7 +1512,7 @@ fn generate_blank_cover_canvas(aspect_ratio: f32) -> egui::ColorImage {
     egui::ColorImage::new([w, h], pixels)
 }
 
-fn fit_centered(bounds: Rect, aspect: f32) -> Rect {
+pub(crate) fn fit_centered(bounds: Rect, aspect: f32) -> Rect {
     let ar = if aspect.is_finite() && aspect > 0.05 {
         aspect
     } else {

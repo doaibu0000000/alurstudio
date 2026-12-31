@@ -249,6 +249,11 @@ pub struct EditorIconTextures {
     pub th_mute_on: TextureHandle,
     pub th_more: TextureHandle,
     pub th_cover_edit: TextureHandle,
+    pub th_cover_del: TextureHandle,
+    pub cover_crop: TextureHandle,
+    pub cover_replace: TextureHandle,
+    pub cover_letter_spacing: TextureHandle,
+    pub cover_line_spacing: TextureHandle,
     pub th_lock_stripes: TextureHandle,
     pub insp_reset: TextureHandle,
     pub insp_align_left: TextureHandle,
@@ -653,6 +658,25 @@ impl EditorIconTextures {
             th_mute_on: upload("ed_th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
             th_more: upload("ed_th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
             th_cover_edit: upload("ed_th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
+            th_cover_del: upload("ed_th_cover_del", 12.0, 12.0, 12, 12, OPS_TH_COVER_DEL),
+            cover_crop: upload("ed_cover_crop", 24.0, 24.0, 24, 24, OPS_COVER_CROP),
+            cover_replace: upload("ed_cover_replace", 24.0, 24.0, 24, 24, OPS_COVER_REPLACE),
+            cover_letter_spacing: upload(
+                "ed_cover_letter_spacing",
+                22.0,
+                22.0,
+                22,
+                22,
+                OPS_COVER_LETTER_SPACING,
+            ),
+            cover_line_spacing: upload(
+                "ed_cover_line_spacing",
+                22.0,
+                22.0,
+                22,
+                22,
+                OPS_COVER_LINE_SPACING,
+            ),
             th_lock_stripes: ctx.load_texture(
                 "ed_th_lock_stripes",
                 build_track_lock_stripes_image(),
@@ -2643,6 +2667,74 @@ const OPS_TH_COVER_EDIT: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.1 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/btncoverDel.svg` (`12×12`, also `btnSegmentDel.svg`)
+const OPS_TH_COVER_DEL: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 6.0,
+        cy: 6.0,
+        rx: 6.0,
+        ry: 6.0,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M6.00063 6.9189L7.54101 8.45928L8.46025 7.54004L6.91987 5.99966L8.46025 4.45928L7.54101 3.54004L6.00063 5.08043L4.46025 3.54004L3.54102 4.45928L5.0814 5.99966L3.54102 7.54004L4.46025 8.45928L6.00063 6.9189Z",
+        color: Color32::from_rgb(0x99, 0x99, 0x99),
+    },
+];
+
+// CapCut 10.1 REA SVG: `/TimeLine/resources/ToolBar/cutting.svg` (`24×24`, Cover Designer Crop)
+const OPS_COVER_CROP: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M7.38002 16.718L16.7289 7.28088",
+        width: 1.287,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M4.41267 7.28088H16.7289V19.57",
+        width: 1.49146,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M19.5873 16.7191H7.27112V4.42996",
+        width: 1.49146,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.1 REA SVG: `/TimeLine/resources/ToolBar/iconReplace.svg` (`24×24`, Reselect cover)
+const OPS_COVER_REPLACE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M5.24961 5.56152H4.59961V6.21152V16.2115V16.8615H5.24961H11.2496V15.5615H5.89961V14.0399L9.53026 10.4082L11.2115 12.0894L12.1308 11.1702L10.0605 9.09997C9.76761 8.80704 9.29267 8.80708 8.99979 9.10005L5.89961 12.2012V6.86152H16.5996V11.2115H17.8996V6.21152V5.56152H17.2496H5.24961ZM13.0938 9.14685H15.3516V7.84685H13.0938V9.14685ZM13.2496 12.1123C12.3383 12.1123 11.5996 12.851 11.5996 13.7623V15.3908H12.8996V13.7623C12.8996 13.569 13.0563 13.4123 13.2496 13.4123H15.9174V13.9321C15.9174 14.0132 16.009 14.0606 16.0752 14.0137L17.7271 12.8439C17.7834 12.8041 17.7834 12.7205 17.7271 12.6807L16.0752 11.5109C16.009 11.464 15.9174 11.5114 15.9174 11.5925V12.1123H13.2496ZM18.0996 14.3908V16.0194C18.0996 16.2127 17.9429 16.3694 17.7496 16.3694H14.8357V15.8494C14.8357 15.7682 14.7442 15.7209 14.6779 15.7678L13.026 16.9375C12.9697 16.9774 12.9697 17.0609 13.026 17.1008L14.6779 18.2705C14.7442 18.3174 14.8357 18.2701 14.8357 18.1889V17.6694H17.7496C18.6609 17.6694 19.3996 16.9307 19.3996 16.0194V14.3908H18.0996Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.1 REA SVG: `/Cover/CoverResources/letterSpacing.svg` (`22×22`)
+const OPS_COVER_LETTER_SPACING: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M4.62917 5.05835V16.1991M17.3714 5.05835V16.1991",
+        width: 1.287,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M10.2701 7.146L7.26709 15H8.64209L9.35709 13.031H12.6461L13.3611 15H14.7361L11.7331 7.146H10.2701ZM9.74209 11.975L10.9851 8.532H11.0291L12.2611 11.975H9.74209Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.1 REA SVG: `/Cover/CoverResources/lineSpacing.svg` (`22×22`)
+const OPS_COVER_LINE_SPACING: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M5 5H17M5 17H17",
+        width: 1.1,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M10.2701 7.146L7.26709 15H8.64209L9.35709 13.031H12.6461L13.3611 15H14.7361L11.7331 7.146H10.2701ZM9.74209 11.975L10.9851 8.532H11.0291L12.2611 11.975H9.74209Z",
+        color: Color32::WHITE,
+    },
+];
+
 // CapCut 9.9 REA SVG: `/FunctionPanel/resources/reset.svg` (`23×22`)
 const OPS_INSP_RESET: &[DrawOp] = &[
     DrawOp::Stroke {
@@ -4238,6 +4330,11 @@ mod tests {
             ("th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
             ("th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
             ("th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
+            ("th_cover_del", 12.0, 12.0, 12, 12, OPS_TH_COVER_DEL),
+            ("cover_crop", 24.0, 24.0, 24, 24, OPS_COVER_CROP),
+            ("cover_replace", 24.0, 24.0, 24, 24, OPS_COVER_REPLACE),
+            ("cover_letter_spacing", 22.0, 22.0, 22, 22, OPS_COVER_LETTER_SPACING),
+            ("cover_line_spacing", 22.0, 22.0, 22, 22, OPS_COVER_LINE_SPACING),
             ("insp_reset", 23.0, 22.0, 18, 18, OPS_INSP_RESET),
             ("insp_align_left", 26.0, 23.0, 26, 22, OPS_INSP_ALIGN_LEFT),
             ("insp_align_hcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_HCENTER),
