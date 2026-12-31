@@ -131,6 +131,7 @@ pub struct EditorIconTextures {
     pub ai_generate: TextureHandle,
     #[allow(dead_code)]
     pub ai_avatars: TextureHandle,
+    #[allow(dead_code)]
     pub record: TextureHandle,
     pub media_bar_record: TextureHandle,
     pub help_tip: TextureHandle,

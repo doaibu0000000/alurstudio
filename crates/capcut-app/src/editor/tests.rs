@@ -2096,33 +2096,32 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
-    // Empty Media panel inside `470×325` (`body 283px`, `12px` inset -> `inner 325×259px`):
-    // generous `197px` primary Import dropzone, clean `10px` gap (no login-form `"Or"` divider),
-    // and compact `52px` native desktop NLE `Screen recorder` utility row with right `66×28` CTA.
+    // Modern unified studio empty Media canvas inside `470×325` (`inner 325×259px`):
+    // single full-height dropzone canvas (zero nested cards), optically centered focal cluster,
+    // and two side-by-side `96×32` compact CTAs (`+ Import` primary cyan + `Record` secondary slate).
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    assert_eq!(layout.import_rect.width(), 325.0);
-    assert_eq!(layout.import_rect.height(), 197.0);
-    assert_eq!(layout.record_card_rect.min.y - layout.import_rect.max.y, 10.0);
-    assert_eq!(layout.record_card_rect.height(), 52.0);
-    assert_eq!(layout.record_card_rect.min.x, inner.min.x);
-    assert_eq!(layout.record_card_rect.max.x, inner.max.x);
-    assert_eq!(layout.record_btn_rect.width(), 66.0);
-    assert_eq!(layout.record_btn_rect.height(), 28.0);
-    assert_eq!(layout.record_card_rect.max.x - layout.record_btn_rect.max.x, 10.0);
-    assert_eq!(layout.record_btn_rect.center().y, layout.record_card_rect.center().y);
+    assert_eq!(layout.import_rect, inner);
+    assert_eq!(layout.import_btn_rect.width(), 96.0);
+    assert_eq!(layout.import_btn_rect.height(), 32.0);
+    assert_eq!(layout.record_card_rect.width(), 96.0);
+    assert_eq!(layout.record_card_rect.height(), 32.0);
+    assert_eq!(layout.record_card_rect.min.x - layout.import_btn_rect.max.x, 8.0);
+    assert_eq!(layout.import_btn_rect.min.y, layout.record_card_rect.min.y);
+    assert!(layout.import_rect.contains_rect(layout.import_btn_rect));
+    assert!(layout.import_rect.contains_rect(layout.record_card_rect));
+    assert!(layout.icon_center.y < layout.title_cy && layout.title_cy < layout.sub_cy);
+    assert!(layout.sub_cy < layout.import_btn_rect.min.y);
 
-    assert_eq!(EMPTY_MEDIA_IMPORT_BG, Color32::from_rgb(0x2E, 0x2E, 0x31));
-    assert_eq!(EMPTY_MEDIA_IMPORT_BORDER, Color32::from_rgb(0x4E, 0x4E, 0x55));
-    assert_eq!(EMPTY_MEDIA_IMPORT_HOVER_BORDER, Color32::from_rgb(0x36, 0x8A, 0x92));
-    assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xEF, 0xEF, 0xF2));
-    assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x9A, 0x9A, 0xA2));
-    assert_eq!(EMPTY_MEDIA_UTILITY_BG, Color32::from_rgb(0x2B, 0x2B, 0x2E));
-    assert_eq!(EMPTY_MEDIA_RECORD_BTN_BG, Color32::from_rgb(0x3A, 0x3A, 0x40));
+    assert_eq!(EMPTY_MEDIA_IMPORT_BG, Color32::from_rgb(0x29, 0x29, 0x2C));
+    assert_eq!(EMPTY_MEDIA_IMPORT_BORDER, Color32::from_rgb(0x3C, 0x3C, 0x42));
+    assert_eq!(EMPTY_MEDIA_PRIMARY_BTN_BG, Color32::from_rgb(0x00, 0xC1, 0xCD));
+    assert_eq!(EMPTY_MEDIA_PRIMARY_BTN_FG, Color32::from_rgb(0x09, 0x18, 0x1A));
+    assert_eq!(EMPTY_MEDIA_RECORD_BTN_BG, Color32::from_rgb(0x33, 0x33, 0x38));
 
     // Verify rendered Media panel exposes only the 10 visible top tabs (no `AI avatar` tab at index 10)
-    // and only the single `Record` card in the empty Media state (no `Generate` / `AI avatars` cards).
+    // and both unified empty-state CTAs (`ed_media_empty_import_btn` + `ed_media_empty_record`).
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
     let mut ct = ClearTypeTextCache::default();
@@ -2140,6 +2139,7 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
     out.textures_delta.clear();
     assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 9usize))).is_some());
     assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 10usize))).is_none());
+    assert!(ctx.read_response(egui::Id::NULL.with("ed_media_empty_import_btn")).is_some());
     assert!(ctx.read_response(egui::Id::NULL.with("ed_media_empty_record")).is_some());
     assert!(ctx.read_response(egui::Id::NULL.with(("ed_ai_card", 0usize))).is_none());
     assert!(ctx.read_response(egui::Id::NULL.with(("ed_ai_card", 1usize))).is_none());

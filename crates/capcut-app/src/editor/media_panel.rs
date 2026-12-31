@@ -1529,6 +1529,7 @@ pub(super) const MEDIA_IMPORT_POPUP_RADIUS: u8 = 8;
 pub(super) const MEDIA_IMPORT_POPUP_WIDTH: f32 = MEDIA_IMPORT_POPUP_ITEM_PREFER_W + 2.0 * MEDIA_IMPORT_POPUP_CONTENT_PAD;
 pub(super) const MEDIA_IMPORT_POPUP_TOP_PAD: f32 = MEDIA_IMPORT_POPUP_CONTENT_PAD - MEDIA_IMPORT_POPUP_MENU_SPACING * 0.5;
 pub(super) const MEDIA_IMPORT_POPUP_HEIGHT: f32 = 2.0 * MEDIA_IMPORT_POPUP_TOP_PAD + 2.0 * MEDIA_IMPORT_POPUP_ITEM_HEIGHT;
+#[cfg(test)]
 pub(super) const MEDIA_IMPORT_POPUP_DROPZONE_Y_OFFSET: f32 = 5.0;
 pub(super) const MEDIA_IMPORT_POPUP_TOOLBAR_Y_OFFSET: f32 = 10.0;
 pub(super) const MEDIA_IMPORT_POPUP_TEXT_PX: f32 = 11.5;
@@ -1555,6 +1556,7 @@ pub(super) struct MediaImportPopupLayout {
 /// CapCut 10.0 `LocalMediaImport2.qml:3051-3053`:
 /// `point = barImportViewBtn2.mapToItem(parentItem, width/2, height/2)`
 /// `addAssetSourceMenu.popupInWindowEx(..., point.x - width/2, point.y + 5)`.
+#[cfg(test)]
 pub(super) fn compute_media_import_popup_pos_for_dropzone(import_rect: Rect) -> Pos2 {
     Pos2::new(
         (import_rect.center().x - MEDIA_IMPORT_POPUP_WIDTH * 0.5).round(),
@@ -1957,66 +1959,75 @@ pub(super) fn paint_vertical_gradient_rounded_rect(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Exact metrics and colors for the empty Media panel:
-/// - Top primary `Import` dropzone (~76% height, crisp dashed border, sole cyan accent)
-/// - Clean `10px` separation (no login-form `"Or"` divider)
-/// - Bottom `52px` native desktop NLE `Screen recorder` utility row with right-aligned `Record` CTA.
-pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 52.0;
-pub(super) const EMPTY_MEDIA_SECTION_GAP: f32 = 10.0;
-pub(super) const EMPTY_MEDIA_RECORD_BTN_W: f32 = 66.0;
-pub(super) const EMPTY_MEDIA_RECORD_BTN_H: f32 = 28.0;
+/// Modern unified studio empty-state metrics & colors for `Import > Media`:
+/// - Single full-height dropzone canvas (`import_rect = inner`, `10px` radius, zero nested cards)
+/// - Optically centered focal cluster: translucent-cyan circular `+` badge, crisp headline +
+///   single-line subtitle, and side-by-side `Import` (primary cyan) + `Record` (secondary slate) CTAs.
+pub(super) const EMPTY_MEDIA_BTN_W: f32 = 96.0;
+pub(super) const EMPTY_MEDIA_BTN_H: f32 = 32.0;
+pub(super) const EMPTY_MEDIA_BTN_GAP: f32 = 8.0;
 pub(super) const EMPTY_MEDIA_IMPORT_ROW_VOFFSET: f32 = -12.0;
 pub(super) const EMPTY_MEDIA_IMPORT_PLUS_GAP: f32 = 9.0;
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_PX: f32 = 14.0;
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_PX: f32 = 11.0;
-pub(super) const EMPTY_MEDIA_IMPORT_BG: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x31);
-pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x35, 0x35, 0x39);
-pub(super) const EMPTY_MEDIA_IMPORT_BORDER: Color32 = Color32::from_rgb(0x4E, 0x4E, 0x55);
-pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BORDER: Color32 = Color32::from_rgb(0x36, 0x8A, 0x92);
-pub(super) const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xEF, 0xEF, 0xF2);
-pub(super) const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA2);
-pub(super) const EMPTY_MEDIA_UTILITY_BG: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2E);
-pub(super) const EMPTY_MEDIA_UTILITY_HOVER_BG: Color32 = Color32::from_rgb(0x31, 0x31, 0x35);
-pub(super) const EMPTY_MEDIA_UTILITY_BORDER: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3F);
-pub(super) const EMPTY_MEDIA_UTILITY_HOVER_BORDER: Color32 = Color32::from_rgb(0x48, 0x48, 0x4F);
-pub(super) const EMPTY_MEDIA_UTILITY_ICON_BG: Color32 = Color32::from_rgb(0x36, 0x36, 0x3B);
-pub(super) const EMPTY_MEDIA_UTILITY_ICON_HOVER_BG: Color32 = Color32::from_rgb(0x3E, 0x3E, 0x44);
-pub(super) const EMPTY_MEDIA_UTILITY_TITLE_FG: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xEC);
-pub(super) const EMPTY_MEDIA_UTILITY_SUB_FG: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x96);
-pub(super) const EMPTY_MEDIA_RECORD_BTN_BG: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x40);
-pub(super) const EMPTY_MEDIA_RECORD_BTN_HOVER_BG: Color32 = Color32::from_rgb(0x48, 0x48, 0x50);
-pub(super) const EMPTY_MEDIA_RECORD_BTN_PRESS_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
+pub(super) const EMPTY_MEDIA_IMPORT_BG: Color32 = Color32::from_rgb(0x29, 0x29, 0x2C);
+pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x32);
+pub(super) const EMPTY_MEDIA_IMPORT_BORDER: Color32 = Color32::from_rgb(0x3C, 0x3C, 0x42);
+pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BORDER: Color32 = Color32::from_rgb(0x2E, 0x7E, 0x86);
+pub(super) const EMPTY_MEDIA_BADGE_BG: Color32 = Color32::from_rgb(0x22, 0x3A, 0x3E);
+pub(super) const EMPTY_MEDIA_BADGE_RING: Color32 = Color32::from_rgb(0x2B, 0x4F, 0x55);
+pub(super) const EMPTY_MEDIA_BADGE_PLUS_FG: Color32 = Color32::from_rgb(0x00, 0xD2, 0xDF);
+pub(super) const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF5);
+pub(super) const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x96);
+pub(super) const EMPTY_MEDIA_PRIMARY_BTN_BG: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
+pub(super) const EMPTY_MEDIA_PRIMARY_BTN_HOVER_BG: Color32 = Color32::from_rgb(0x14, 0xD0, 0xDC);
+pub(super) const EMPTY_MEDIA_PRIMARY_BTN_PRESS_BG: Color32 = Color32::from_rgb(0x00, 0xA9, 0xB4);
+pub(super) const EMPTY_MEDIA_PRIMARY_BTN_FG: Color32 = Color32::from_rgb(0x09, 0x18, 0x1A);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x38);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_HOVER_BG: Color32 = Color32::from_rgb(0x3D, 0x3D, 0x44);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_PRESS_BG: Color32 = Color32::from_rgb(0x24, 0x24, 0x28);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_BORDER: Color32 = Color32::from_rgb(0x44, 0x44, 0x4B);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_HOVER_BORDER: Color32 = Color32::from_rgb(0x52, 0x52, 0x5B);
+pub(super) const EMPTY_MEDIA_RECORD_BTN_FG: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xEA);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
     pub(super) import_rect: Rect,
+    pub(super) icon_center: Pos2,
+    pub(super) title_cy: f32,
+    pub(super) sub_cy: f32,
+    pub(super) import_btn_rect: Rect,
     pub(super) record_card_rect: Rect,
-    pub(super) record_btn_rect: Rect,
 }
 
-/// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
-/// generous primary `Import` dropzone (`197px` at `1268×650`), clean `10px` gap, and compact
-/// `52px` `Screen recorder` utility row with right-aligned `66×28` `Record` CTA.
+/// Computes exact unified empty-state rects inside `inner` (`12px` inset from the right Media area):
+/// one full-height dropzone canvas with a balanced vertical focal cluster (`128px` tall) and two
+/// compact `96×32` side-by-side CTAs (`Import` + `Record`).
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
-    let card_h = EMPTY_MEDIA_CARD_HEIGHT
-        .min((inner.height() * 0.28).max(44.0))
+    let import_rect = inner;
+    let cluster_top = (inner.center().y - 64.0).max(inner.min.y + 12.0).round();
+    let cx = inner.center().x.round();
+    let icon_center = Pos2::new(cx, cluster_top + 18.0);
+    let title_cy = cluster_top + 54.0;
+    let sub_cy = cluster_top + 74.0;
+    let btns_top = cluster_top + 96.0;
+    let btn_w = EMPTY_MEDIA_BTN_W
+        .min(((inner.width() - 32.0 - EMPTY_MEDIA_BTN_GAP) * 0.5).max(72.0))
         .round();
-    let cards_top = (inner.max.y - card_h).round();
-    let import_bottom = (cards_top - EMPTY_MEDIA_SECTION_GAP)
-        .max(inner.min.y + 60.0)
-        .round();
-    let import_rect = Rect::from_min_max(inner.min, Pos2::new(inner.max.x, import_bottom));
-    let record_card_rect =
-        Rect::from_min_max(Pos2::new(inner.min.x, cards_top), Pos2::new(inner.max.x, inner.max.y));
-    let btn_w = EMPTY_MEDIA_RECORD_BTN_W.min((record_card_rect.width() * 0.34).max(54.0)).round();
-    let btn_h = EMPTY_MEDIA_RECORD_BTN_H.min((card_h - 14.0).max(24.0)).round();
-    let btn_x = (record_card_rect.max.x - 10.0 - btn_w).round();
-    let btn_y = (record_card_rect.center().y - btn_h * 0.5).round();
-    let record_btn_rect = Rect::from_min_size(Pos2::new(btn_x, btn_y), Vec2::new(btn_w, btn_h));
+    let total_w = btn_w * 2.0 + EMPTY_MEDIA_BTN_GAP;
+    let x0 = (inner.center().x - total_w * 0.5).round();
+    let import_btn_rect = Rect::from_min_size(Pos2::new(x0, btns_top), Vec2::new(btn_w, EMPTY_MEDIA_BTN_H));
+    let record_card_rect = Rect::from_min_size(
+        Pos2::new(x0 + btn_w + EMPTY_MEDIA_BTN_GAP, btns_top),
+        Vec2::new(btn_w, EMPTY_MEDIA_BTN_H),
+    );
     EmptyMediaImportLayout {
         import_rect,
+        icon_center,
+        title_cy,
+        sub_cy,
+        import_btn_rect,
         record_card_rect,
-        record_btn_rect,
     }
 }
 
@@ -5114,234 +5125,220 @@ pub(super) fn show_media_panel(
         let empty_layout = compute_empty_media_import_layout(inner);
         let import_rect = empty_layout.import_rect;
 
-        // Primary Import dropzone: clean elevated slate `#2E2E31` with crisp visible dashed border
-        // (`4px` dash / `3px` gap) that lifts with a subtle cyan border tint on hover.
-        let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let imp_hovered = imp_resp.hovered() && !ui_state.media_import_menu_open;
-        let (imp_bg, imp_border) = if imp_hovered {
+        // Modern unified studio dropzone canvas (`import_rect = inner`, zero nested cards).
+        let imp_btn_rect = empty_layout.import_btn_rect;
+        let rec_btn_rect = empty_layout.record_card_rect;
+
+        // Register backdrop `canvas_resp` FIRST and foreground buttons AFTER so egui z-order
+        // routes hover/clicks on `Import` and `Record` cleanly before falling through to canvas.
+        let canvas_resp =
+            ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
+        let imp_btn_resp =
+            ui.interact(imp_btn_rect, egui::Id::NULL.with("ed_media_empty_import_btn"), Sense::click());
+        let rec_btn_resp =
+            ui.interact(rec_btn_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
+
+        let pointer_in_rec = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| rec_btn_rect.contains(p));
+        let canvas_hovered = (canvas_resp.hovered() || imp_btn_resp.hovered())
+            && !pointer_in_rec
+            && !rec_btn_resp.hovered()
+            && !ui_state.media_import_menu_open;
+        if canvas_hovered || imp_btn_resp.hovered() || rec_btn_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let (imp_bg, imp_border) = if canvas_hovered {
             (EMPTY_MEDIA_IMPORT_HOVER_BG, EMPTY_MEDIA_IMPORT_HOVER_BORDER)
         } else {
             (EMPTY_MEDIA_IMPORT_BG, EMPTY_MEDIA_IMPORT_BORDER)
         };
-        ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
+        ui.painter()
+            .rect_filled(import_rect, CornerRadius::same(10), imp_bg);
         paint_dashed_rounded_rect(
             ui.painter(),
             import_rect.shrink(0.5),
-            7.5,
+            9.5,
             1.0,
             imp_border,
             4.0,
-            3.0,
+            4.0,
         );
 
-        let sub_fg = EMPTY_MEDIA_IMPORT_SUB_FG;
-        let sub_single = "Drag and drop videos, photos, and audio files here";
-        let sub_single_w = cleartype_text.measure_width(
-            ui,
-            sub_single,
-            EMPTY_MEDIA_IMPORT_SUB_PX,
-            CtWeight::Regular,
-            sub_fg,
-            imp_bg,
+        // 1. Soft translucent-cyan circular `+` badge (`36×36`, 1px ring, crisp `18×18` cyan glyph).
+        ui.painter().circle(
+            empty_layout.icon_center,
+            18.0,
+            EMPTY_MEDIA_BADGE_BG,
+            Stroke::new(1.0, EMPTY_MEDIA_BADGE_RING),
         );
-        let fits_single_line = sub_single_w <= (import_rect.width() - 48.0);
+        ui.painter().image(
+            editor_icons.import_plus.id(),
+            Rect::from_center_size(empty_layout.icon_center, Vec2::splat(18.0)),
+            uv,
+            EMPTY_MEDIA_BADGE_PLUS_FG,
+        );
 
-        // Center lockup (`LocalMediaImport2.qml:2959-2982`): `18×18` cyan circle (`+`), `9px` gap,
-        // `Import` (`14px` SemiBold `#E0E0E0`), `verticalCenterOffset: -12`.
-        let imp_label = "Import";
-        let imp_tw = cleartype_text.measure_width(
+        // 2. Headline & concise 1-line subtitle.
+        let cx = import_rect.center().x.round();
+        cleartype_text.paint_center_w(
             ui,
-            imp_label,
+            Pos2::new(cx, empty_layout.title_cy),
+            "Import media",
             EMPTY_MEDIA_IMPORT_TITLE_PX,
             CtWeight::SemiBold,
             EMPTY_MEDIA_IMPORT_TITLE_FG,
             imp_bg,
         );
-        let row_w = 18.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP + imp_tw;
-        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET).round();
-        let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
+        let sub_full = "Drag and drop videos, photos, or audio";
+        let sub_short = "Videos, photos, or audio";
+        let sub_full_w = cleartype_text.measure_width(
+            ui,
+            sub_full,
+            EMPTY_MEDIA_IMPORT_SUB_PX,
+            CtWeight::Regular,
+            EMPTY_MEDIA_IMPORT_SUB_FG,
+            imp_bg,
+        );
+        let sub_label = if sub_full_w <= (import_rect.width() - 28.0) {
+            sub_full
+        } else {
+            sub_short
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(cx, empty_layout.sub_cy),
+            sub_label,
+            EMPTY_MEDIA_IMPORT_SUB_PX,
+            CtWeight::Regular,
+            EMPTY_MEDIA_IMPORT_SUB_FG,
+            imp_bg,
+        );
+
+        // 3. Primary CTA (`+ Import`, solid brand cyan with dark high-contrast ink).
+        let imp_btn_bg = if imp_btn_resp.is_pointer_button_down_on() {
+            EMPTY_MEDIA_PRIMARY_BTN_PRESS_BG
+        } else if imp_btn_resp.hovered() {
+            EMPTY_MEDIA_PRIMARY_BTN_HOVER_BG
+        } else {
+            EMPTY_MEDIA_PRIMARY_BTN_BG
+        };
         ui.painter()
-            .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
+            .rect_filled(imp_btn_rect, CornerRadius::same(6), imp_btn_bg);
+        let imp_txt = "Import";
+        let imp_tw = cleartype_text.measure_width(
+            ui,
+            imp_txt,
+            12.0,
+            CtWeight::SemiBold,
+            EMPTY_MEDIA_PRIMARY_BTN_FG,
+            imp_btn_bg,
+        );
+        let imp_icon_sz = 12.0;
+        let imp_gap = 5.0;
+        let imp_start_x = (imp_btn_rect.center().x - (imp_icon_sz + imp_gap + imp_tw) * 0.5).round();
+        let imp_cy = imp_btn_rect.center().y.round();
         ui.painter().image(
-            editor_icons.import_plus.id(),
-            Rect::from_center_size(circle_center, Vec2::splat(18.0)),
+            editor_icons.media_bar_import_plus.id(),
+            Rect::from_min_size(
+                Pos2::new(imp_start_x, (imp_cy - imp_icon_sz * 0.5).round()),
+                Vec2::splat(imp_icon_sz),
+            ),
             uv,
-            Color32::WHITE,
+            EMPTY_MEDIA_PRIMARY_BTN_FG,
         );
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new((circle_center.x + 9.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP).round(), row_cy),
-            imp_label,
-            EMPTY_MEDIA_IMPORT_TITLE_PX,
+            Pos2::new((imp_start_x + imp_icon_sz + imp_gap).round(), imp_cy),
+            imp_txt,
+            12.0,
             CtWeight::SemiBold,
-            EMPTY_MEDIA_IMPORT_TITLE_FG,
-            imp_bg,
+            EMPTY_MEDIA_PRIMARY_BTN_FG,
+            imp_btn_bg,
         );
 
-        // Subtitle below (`SubtitlesImportItem.qml:313-331`: `11px` Regular `#949494`, `topMargin: 8` below `importRow`).
-        let sub_y = (row_cy + 24.0).round();
-        if fits_single_line {
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(import_rect.center().x.round(), sub_y),
-                sub_single,
-                EMPTY_MEDIA_IMPORT_SUB_PX,
-                CtWeight::Regular,
-                sub_fg,
-                imp_bg,
-            );
+        // 4. Secondary CTA (`Record`, calm dark slate with subtle 1px border & crisp `14×14` camera icon).
+        let rec_hovered = rec_btn_resp.hovered();
+        let rec_pressed = rec_btn_resp.is_pointer_button_down_on();
+        let (rec_bg, rec_border, rec_fg, rec_icon_tint) = if rec_pressed {
+            (
+                EMPTY_MEDIA_RECORD_BTN_PRESS_BG,
+                EMPTY_MEDIA_RECORD_BTN_HOVER_BORDER,
+                Color32::WHITE,
+                Color32::WHITE,
+            )
+        } else if rec_hovered {
+            (
+                EMPTY_MEDIA_RECORD_BTN_HOVER_BG,
+                EMPTY_MEDIA_RECORD_BTN_HOVER_BORDER,
+                Color32::WHITE,
+                Color32::WHITE,
+            )
         } else {
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(import_rect.center().x.round(), sub_y),
-                "Drag and drop videos, photos, and",
-                EMPTY_MEDIA_IMPORT_SUB_PX,
-                CtWeight::Regular,
-                sub_fg,
-                imp_bg,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(import_rect.center().x.round(), (sub_y + 15.0).round()),
-                "audio files here",
-                EMPTY_MEDIA_IMPORT_SUB_PX,
-                CtWeight::Regular,
-                sub_fg,
-                imp_bg,
-            );
-        }
-        if imp_resp.clicked() {
+            (
+                EMPTY_MEDIA_RECORD_BTN_BG,
+                EMPTY_MEDIA_RECORD_BTN_BORDER,
+                EMPTY_MEDIA_RECORD_BTN_FG,
+                Color32::from_rgb(0xDE, 0xDE, 0xE2),
+            )
+        };
+        ui.painter().rect(
+            rec_btn_rect,
+            CornerRadius::same(6),
+            rec_bg,
+            Stroke::new(1.0, rec_border),
+            StrokeKind::Inside,
+        );
+        let rec_txt = "Record";
+        let rec_tw = cleartype_text.measure_width(ui, rec_txt, 12.0, CtWeight::Medium, rec_fg, rec_bg);
+        let rec_icon_sz = 14.0;
+        let rec_gap = 6.0;
+        let rec_start_x = (rec_btn_rect.center().x - (rec_icon_sz + rec_gap + rec_tw) * 0.5).round();
+        let rec_cy = rec_btn_rect.center().y.round();
+        ui.painter().image(
+            editor_icons.media_bar_record.id(),
+            Rect::from_min_size(
+                Pos2::new(rec_start_x, (rec_cy - rec_icon_sz * 0.5).round()),
+                Vec2::splat(rec_icon_sz),
+            ),
+            uv,
+            rec_icon_tint,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((rec_start_x + rec_icon_sz + rec_gap).round(), rec_cy),
+            rec_txt,
+            12.0,
+            CtWeight::Medium,
+            rec_fg,
+            rec_bg,
+        );
+
+        // Click routing: `Record` launches screen recorder; `Import` button or backdrop opens import menu.
+        if rec_btn_resp.clicked() {
+            ui_state.media_import_menu_open = false;
+            ui_state.screen_recorder.open_region_selector(ui.ctx());
+        } else if imp_btn_resp.clicked() || (canvas_resp.clicked() && !pointer_in_rec) {
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
         if ui_state.media_import_menu_open {
+            let pop_pos = Pos2::new(
+                (imp_btn_rect.center().x - MEDIA_IMPORT_POPUP_WIDTH * 0.5)
+                    .max(import_rect.min.x + 4.0)
+                    .round(),
+                (imp_btn_rect.max.y + 6.0).round(),
+            );
             show_media_import_popup(
                 ui,
                 import_rect,
-                compute_media_import_popup_pos_for_dropzone(import_rect),
+                pop_pos,
                 state,
                 ui_state,
                 editor_icons,
                 cleartype_text,
                 uv,
             );
-        }
-
-        // Native desktop NLE `Screen recorder` utility row (`52px`, flush with `import_rect`):
-        // left flat icon well + title/subtitle, right compact `Record` action button.
-        let crect = empty_layout.record_card_rect;
-        let brect = empty_layout.record_btn_rect;
-        let cresp = ui.interact(crect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
-        let hovered = cresp.hovered();
-        let pressed = cresp.is_pointer_button_down_on();
-        if hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let (cbg, cborder, icon_well_bg, icon_tint) = if hovered {
-            (
-                EMPTY_MEDIA_UTILITY_HOVER_BG,
-                EMPTY_MEDIA_UTILITY_HOVER_BORDER,
-                EMPTY_MEDIA_UTILITY_ICON_HOVER_BG,
-                Color32::WHITE,
-            )
-        } else {
-            (
-                EMPTY_MEDIA_UTILITY_BG,
-                EMPTY_MEDIA_UTILITY_BORDER,
-                EMPTY_MEDIA_UTILITY_ICON_BG,
-                Color32::from_rgb(0xE2, 0xE2, 0xE6),
-            )
-        };
-        ui.painter().rect(
-            crect,
-            CornerRadius::same(8),
-            cbg,
-            Stroke::new(1.0, cborder),
-            StrokeKind::Inside,
-        );
-
-        // Borderless flat `32×32` icon well anchoring the two-line utility description.
-        let icon_well = Rect::from_min_size(
-            Pos2::new((crect.min.x + 10.0).round(), (crect.center().y - 16.0).round()),
-            Vec2::splat(32.0),
-        );
-        ui.painter()
-            .rect_filled(icon_well, CornerRadius::same(6), icon_well_bg);
-        ui.painter().image(
-            editor_icons.record.id(),
-            Rect::from_center_size(icon_well.center(), Vec2::splat(18.0)),
-            uv,
-            icon_tint,
-        );
-
-        let text_x = (icon_well.max.x + 10.0).round();
-        let avail_text_w = (brect.min.x - 10.0) - text_x;
-        let sub_text = "Capture screen & audio";
-        let sub_w = cleartype_text.measure_width(
-            ui,
-            sub_text,
-            10.5,
-            CtWeight::Regular,
-            EMPTY_MEDIA_UTILITY_SUB_FG,
-            cbg,
-        );
-        if avail_text_w >= sub_w && crect.height() >= 48.0 {
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(text_x, (crect.center().y - 7.0).round()),
-                "Screen recorder",
-                12.0,
-                CtWeight::SemiBold,
-                EMPTY_MEDIA_UTILITY_TITLE_FG,
-                cbg,
-            );
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(text_x, (crect.center().y + 8.0).round()),
-                sub_text,
-                10.5,
-                CtWeight::Regular,
-                EMPTY_MEDIA_UTILITY_SUB_FG,
-                cbg,
-            );
-        } else if avail_text_w >= 54.0 {
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(text_x, crect.center().y.round()),
-                "Screen recorder",
-                12.0,
-                CtWeight::SemiBold,
-                EMPTY_MEDIA_UTILITY_TITLE_FG,
-                cbg,
-            );
-        }
-
-        // Right-aligned compact `Record` action button (`66×28`).
-        let btn_bg = if pressed {
-            EMPTY_MEDIA_RECORD_BTN_PRESS_BG
-        } else if hovered {
-            EMPTY_MEDIA_RECORD_BTN_HOVER_BG
-        } else {
-            EMPTY_MEDIA_RECORD_BTN_BG
-        };
-        let btn_fg = if hovered || pressed {
-            Color32::WHITE
-        } else {
-            EMPTY_MEDIA_IMPORT_TITLE_FG
-        };
-        ui.painter()
-            .rect_filled(brect, CornerRadius::same(6), btn_bg);
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(brect.center().x.round(), brect.center().y.round()),
-            "Record",
-            11.5,
-            CtWeight::SemiBold,
-            btn_fg,
-            btn_bg,
-        );
-        if cresp.clicked() {
-            ui_state.screen_recorder.open_region_selector(ui.ctx());
         }
     } else if state.active_media_tab == MediaMainTab::Media
         && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)
