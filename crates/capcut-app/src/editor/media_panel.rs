@@ -1958,201 +1958,63 @@ pub(super) fn paint_vertical_gradient_rounded_rect(
 }
 
 /// CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
-/// + `FusionUI.dll` exact metrics and colors for the empty Media panel: full-height native
-/// `Import` dropzone on the left, exact `7px` `EMPTY_MEDIA_CARD_GAP` separator, and exact
-/// CapCut-sized `Record` card (`~104×80px`) aligned at top-right.
+/// + `FusionUI.dll` exact metrics and colors for the empty Media panel (`138px` Import dropzone,
+/// `"No media? Create with these tools"` divider with `2px` `CutLine`, and full-width `80px`
+/// `Record` card).
 pub(super) const EMPTY_MEDIA_CARD_HEIGHT: f32 = 80.0;
-pub(super) const EMPTY_MEDIA_CARD_GAP: f32 = 7.0;
+pub(super) const EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN: f32 = 15.0;
+pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT: f32 = 14.0;
+pub(super) const EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN: f32 = 12.0;
+pub(super) const EMPTY_MEDIA_CUTLINE_HEIGHT: f32 = 2.0;
 pub(super) const EMPTY_MEDIA_IMPORT_ROW_VOFFSET: f32 = -12.0;
 pub(super) const EMPTY_MEDIA_IMPORT_PLUS_GAP: f32 = 9.0;
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_PX: f32 = 14.0;
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_PX: f32 = 11.0;
+pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_PX: f32 = 12.0;
 /// `FusionUI.dll`: `LVColor.Text_Primary` `#E0E0E0`.
 pub(super) const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
 /// `FusionUI.dll`: `LVColor.Text_Tertiary` `#949494`.
 pub(super) const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
+/// `FusionUI.dll`: `LVColor.Text_Placeholder` `#7A7A7A`.
+pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_FG: Color32 = Color32::from_rgb(0x7A, 0x7A, 0x7A);
+/// `FusionUI.dll`: `LVColor.Line_Level2` `#14FFFFFF` composited over `#262626` (`#373737`).
+pub(super) const EMPTY_MEDIA_CUTLINE_COLOR: Color32 = Color32::from_rgb(0x37, 0x37, 0x37);
 /// `FusionUI.dll`: `LVColor.Fill_Button_Level3` `#4F4F4F` (`SubtitlesImportItem.qml:87` hover).
 pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
-/// `GenAiButton.qml:67` hover fill (`#333337`), press fill (`#1E1E21`), and `LVColor.Text_Secondary` (`#CCCCCC`).
+/// `GenAiButton.qml:67` hover fill (`#333337`) and `LVColor.Text_Secondary` (`#CCCCCC`).
 pub(super) const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
-pub(super) const GENAI_CARD_PRESS_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x21);
 pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
 /// `LocalMediaImport2.qml:3443` `Record` `buttonTextTopMargin: 3`.
 pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
-    /// Full bounding area of the L-shaped `Import` dropzone (`inner` minus `notch_rect`).
     pub(super) import_rect: Rect,
-    /// Top-right cutout notch reserved for `record_card_rect` plus the exact `7px` left & bottom gap.
-    pub(super) notch_rect: Rect,
-    /// Exact original CapCut `Record` card (`~104×80px`) aligned flush top-right.
+    pub(super) divider_cy: f32,
     pub(super) record_card_rect: Rect,
 }
 
-/// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
-/// exact original CapCut `Record` card (`w = (inner.width - 2*7) / 3 ≈ 104px`, `h = 80px`) flush
-/// top-right, surrounded by an exact `7px` left & bottom cutout gap (`notch_rect`), while the
-/// `Import` dropzone expands continuously into the full L-shaped remainder (`inner \ notch_rect`).
+/// Computes exact CapCut 10.0 empty-state rects inside `inner` (`12px` inset from the right Media
+/// content area): `138px` `Import` dropzone, `41px` divider band (`12 + 14 + 15`), and full-width
+/// `80px` `Record` card flush left & right with `import_rect`.
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
-    let rec_w = ((inner.width() - 2.0 * EMPTY_MEDIA_CARD_GAP) / 3.0)
-        .round()
-        .clamp(76.0, (inner.width() * 0.45).max(76.0));
-    let rec_h = EMPTY_MEDIA_CARD_HEIGHT
-        .min((inner.height() * 0.45).max(58.0))
+    let card_h = EMPTY_MEDIA_CARD_HEIGHT
+        .min((inner.height() * 0.35).max(58.0))
         .round();
-    let rec_min_x = (inner.max.x - rec_w).round();
-    let record_card_rect = Rect::from_min_max(
-        Pos2::new(rec_min_x, inner.min.y),
-        Pos2::new(inner.max.x, inner.min.y + rec_h),
-    );
-    let cut_x = (rec_min_x - EMPTY_MEDIA_CARD_GAP).max(inner.min.x + 48.0);
-    let cut_y = (record_card_rect.max.y + EMPTY_MEDIA_CARD_GAP).min(inner.max.y - 48.0);
-    let notch_rect = Rect::from_min_max(Pos2::new(cut_x, inner.min.y), Pos2::new(inner.max.x, cut_y));
+    let cards_top = (inner.max.y - card_h).round();
+    let divider_text_bottom = cards_top - EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN;
+    let divider_text_top = divider_text_bottom - EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT;
+    let divider_cy = (divider_text_top + EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT * 0.5).round();
+    let import_bottom = (divider_text_top - EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN)
+        .max(inner.min.y + 60.0)
+        .round();
+    let import_rect = Rect::from_min_max(inner.min, Pos2::new(inner.max.x, import_bottom));
+    let record_card_rect =
+        Rect::from_min_max(Pos2::new(inner.min.x, cards_top), Pos2::new(inner.max.x, inner.max.y));
     EmptyMediaImportLayout {
-        import_rect: inner,
-        notch_rect,
+        import_rect,
+        divider_cy,
         record_card_rect,
-    }
-}
-
-/// Paints a continuous L-shaped rounded dropzone (`bounds \ notch`) with 5 convex outer corners
-/// (`radius`) and 1 smooth concave inner fillet (`radius`) around the top-right notch, plus a
-/// crisp dashed border hugging the entire L-shaped perimeter.
-fn paint_l_notched_import_dropzone(
-    painter: &egui::Painter,
-    bounds: Rect,
-    notch: Rect,
-    radius: f32,
-    fill: Color32,
-    border_color: Color32,
-    dash_len: f32,
-    gap_len: f32,
-) {
-    let x0 = bounds.min.x;
-    let y0 = bounds.min.y;
-    let x1 = bounds.max.x;
-    let y1 = bounds.max.y;
-    let cut_x = notch.min.x.clamp(x0 + 24.0, x1 - 24.0);
-    let cut_y = notch.max.y.clamp(y0 + 24.0, y1 - 24.0);
-    let r = radius
-        .min((cut_x - x0) * 0.4)
-        .min((x1 - cut_x) * 0.4)
-        .min((cut_y - y0) * 0.4)
-        .min((y1 - cut_y) * 0.4)
-        .max(1.0);
-    let r_u8 = r.round() as u8;
-
-    // 1. Two overlapping rounded wings covering the entire L-shape cleanly with exact anti-aliasing.
-    let left_wing = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(cut_x, y1));
-    let bottom_wing = Rect::from_min_max(Pos2::new(x0, cut_y), Pos2::new(x1, y1));
-    painter.rect_filled(
-        left_wing,
-        CornerRadius {
-            nw: r_u8,
-            ne: r_u8,
-            sw: r_u8,
-            se: 0,
-        },
-        fill,
-    );
-    painter.rect_filled(
-        bottom_wing,
-        CornerRadius {
-            nw: 0,
-            ne: r_u8,
-            sw: r_u8,
-            se: r_u8,
-        },
-        fill,
-    );
-
-    // 2. Concave inner fillet at `(cut_x, cut_y)` smoothly joining the vertical & horizontal notch edges.
-    //    Anchor overlaps `0.5px` into the solid L-interior to guarantee zero subpixel seam.
-    let arc_steps: usize = 12;
-    let mut fillet_mesh = egui::Mesh::default();
-    let corner_idx = fillet_mesh.vertices.len() as u32;
-    fillet_mesh.colored_vertex(Pos2::new(cut_x - 0.5, cut_y + 0.5), fill);
-    let fillet_cx = cut_x + r;
-    let fillet_cy = cut_y - r;
-    fillet_mesh.colored_vertex(Pos2::new(cut_x - 0.5, cut_y - r), fill);
-    for s in 0..=arc_steps {
-        let t = s as f32 / arc_steps as f32;
-        let a = std::f32::consts::PI - t * std::f32::consts::FRAC_PI_2;
-        let pt = Pos2::new(fillet_cx + r * a.cos(), fillet_cy + r * a.sin());
-        fillet_mesh.colored_vertex(pt, fill);
-    }
-    fillet_mesh.colored_vertex(Pos2::new(cut_x + r, cut_y + 0.5), fill);
-    let fan_count = (arc_steps + 2) as u32;
-    for s in 0..fan_count {
-        fillet_mesh.add_triangle(corner_idx, corner_idx + 1 + s, corner_idx + 2 + s);
-    }
-    painter.add(egui::Shape::mesh(fillet_mesh));
-
-    // 3. Closed perimeter polyline inset `0.5px` inward (concentric on both convex & concave arcs).
-    let ix0 = x0 + 0.5;
-    let iy0 = y0 + 0.5;
-    let ix1 = x1 - 0.5;
-    let iy1 = y1 - 0.5;
-    let icx = cut_x - 0.5;
-    let icy = cut_y + 0.5;
-    let ro = (r - 0.5).max(0.5);
-    let ri = r + 0.5;
-
-    let mut pts: Vec<Pos2> = Vec::with_capacity(6 * (arc_steps + 1) + 1);
-    let push_arc = |pts: &mut Vec<Pos2>, cx: f32, cy: f32, rad: f32, a0: f32, a1: f32| {
-        for s in 0..=arc_steps {
-            let t = s as f32 / arc_steps as f32;
-            let a = a0 + (a1 - a0) * t;
-            pts.push(Pos2::new(cx + rad * a.cos(), cy + rad * a.sin()));
-        }
-    };
-    let pi = std::f32::consts::PI;
-    let half_pi = std::f32::consts::FRAC_PI_2;
-    // Top-left convex (180° -> 270°)
-    push_arc(&mut pts, ix0 + ro, iy0 + ro, ro, pi, 1.5 * pi);
-    // Top-notch-left convex (270° -> 360°)
-    push_arc(&mut pts, icx - ro, iy0 + ro, ro, 1.5 * pi, 2.0 * pi);
-    // Inner concave fillet (180° -> 90°, concentric with fill fillet center!)
-    push_arc(&mut pts, icx + ri, icy - ri, ri, pi, half_pi);
-    // Right-wing top-right convex (270° -> 360°)
-    push_arc(&mut pts, ix1 - ro, icy + ro, ro, 1.5 * pi, 2.0 * pi);
-    // Bottom-right convex (0° -> 90°)
-    push_arc(&mut pts, ix1 - ro, iy1 - ro, ro, 0.0, half_pi);
-    // Bottom-left convex (90° -> 180°)
-    push_arc(&mut pts, ix0 + ro, iy1 - ro, ro, half_pi, pi);
-    if let Some(&first) = pts.first() {
-        pts.push(first);
-    }
-
-    // 4. Walk closed polyline emitting crisp dashed border segments.
-    let period = (dash_len + gap_len).max(1.0);
-    let mut dist_acc = 0.0_f32;
-    let stroke = Stroke::new(1.0, border_color);
-    for seg in pts.windows(2) {
-        let p0 = seg[0];
-        let p1 = seg[1];
-        let d = p1 - p0;
-        let len = d.length();
-        if len <= 1e-4 {
-            continue;
-        }
-        let dir = d / len;
-        let mut s = 0.0_f32;
-        while s < len {
-            let phase = (dist_acc + s) % period;
-            if phase < dash_len {
-                let run = (dash_len - phase).min(len - s);
-                let a = p0 + dir * s;
-                let b = p0 + dir * (s + run);
-                painter.line_segment([a, b], stroke);
-                s += run;
-            } else {
-                let skip = (period - phase).min(len - s);
-                s += skip;
-            }
-        }
-        dist_acc += len;
     }
 }
 
@@ -5250,38 +5112,21 @@ pub(super) fn show_media_panel(
         let empty_layout = compute_empty_media_import_layout(inner);
         let import_rect = empty_layout.import_rect;
 
-        // Continuous L-shaped native CapCut `Import` dropzone (`inner \ notch_rect`) expanding into
-        // the full lower-right region below `Record` with an exact uniform `7px` left & bottom gap.
-        let rec_rect = empty_layout.record_card_rect;
-        let notch_rect = empty_layout.notch_rect;
-        // Register backdrop `imp_resp` FIRST and foreground `rec_resp` AFTER so egui z-order
-        // routes hover/clicks on `Record` cleanly; exclude `notch_rect` from dropzone hover/click.
-        let imp_resp =
-            ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let rec_resp =
-            ui.interact(rec_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
-
-        let pointer_in_notch = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|p| notch_rect.contains(p));
-        let imp_hovered = imp_resp.hovered()
-            && !rec_resp.hovered()
-            && !pointer_in_notch
-            && !ui_state.media_import_menu_open;
-        if imp_hovered || rec_resp.hovered() {
+        // Large Import dropzone (`SubtitlesImportItem.qml:85-93`: radius 8, `#3B3B3B` idle / `#4F4F4F` hover,
+        // `1px` dashed `[1, 2]` border).
+        let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
+        let imp_bg = if imp_resp.hovered() && !ui_state.media_import_menu_open {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let imp_bg = if imp_hovered {
             EMPTY_MEDIA_IMPORT_HOVER_BG
         } else {
             rgb(EditorPalette::IMPORT_BOX_BG)
         };
-        paint_l_notched_import_dropzone(
+        ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
+        paint_dashed_rounded_rect(
             ui.painter(),
-            import_rect,
-            notch_rect,
-            8.0,
-            imp_bg,
+            import_rect.shrink(0.5),
+            7.5,
+            1.0,
             Color32::from_rgb(0x46, 0x46, 0x49),
             1.0,
             2.0,
@@ -5297,9 +5142,10 @@ pub(super) fn show_media_panel(
             sub_fg,
             imp_bg,
         );
-        let fits_single_line = sub_single_w <= (import_rect.width() - 32.0);
+        let fits_single_line = sub_single_w <= (import_rect.width() - 48.0);
 
-        // Optically centered `+ Import` lockup in the full-width lower region of the L-shape.
+        // Exact CapCut center lockup (`LocalMediaImport2.qml:2959-2982`): `18×18` cyan circle (`+`),
+        // `9px` gap, `Import` (`14px` SemiBold `#E0E0E0`), `verticalCenterOffset: -12`.
         let imp_label = "Import";
         let imp_tw = cleartype_text.measure_width(
             ui,
@@ -5310,11 +5156,7 @@ pub(super) fn show_media_panel(
             imp_bg,
         );
         let row_w = 18.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP + imp_tw;
-        let lower_mid_y = (notch_rect.max.y + import_rect.max.y) * 0.5;
-        let opt_center_y = import_rect.center().y * 0.45 + lower_mid_y * 0.55;
-        let row_cy = (opt_center_y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET)
-            .max(notch_rect.max.y + 24.0)
-            .round();
+        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET).round();
         let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
         ui.painter()
             .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
@@ -5366,52 +5208,7 @@ pub(super) fn show_media_panel(
                 imp_bg,
             );
         }
-
-        // Exact CapCut `Record` card (`~104×80px`, `GenAiButton.qml` + `LocalMediaImport2.qml:3443`)
-        // nested cleanly inside the top-right `7px` cutout notch of the L-shaped `Import` dropzone.
-        let rec_hovered = rec_resp.hovered();
-        let rec_pressed = rec_resp.is_pointer_button_down_on();
-        let rec_bg = if rec_pressed {
-            GENAI_CARD_PRESS_BG
-        } else if rec_hovered {
-            GENAI_CARD_HOVER_BG
-        } else {
-            rgb(EditorPalette::PANEL_HEADER_BG)
-        };
-        ui.painter().rect(
-            rec_rect,
-            CornerRadius::same(8),
-            rec_bg,
-            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
-            StrokeKind::Inside,
-        );
-        let rec_h = rec_rect.height();
-        let icon_y = (rec_rect.min.y + 20.0_f32.min((rec_h * 0.25).round())).round();
-        ui.painter().image(
-            editor_icons.record.id(),
-            Rect::from_min_size(
-                Pos2::new((rec_rect.center().x - 9.0).round(), icon_y),
-                Vec2::splat(18.0),
-            ),
-            uv,
-            Color32::WHITE,
-        );
-        let rec_label_cy =
-            (icon_y + 18.0 + GENAI_CARD_TEXT_TOP_MARGIN_RECORD + 8.0).round();
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(rec_rect.center().x.round(), rec_label_cy),
-            "Record",
-            12.0,
-            CtWeight::Regular,
-            GENAI_CARD_LABEL_FG,
-            rec_bg,
-        );
-
-        if rec_resp.clicked() {
-            ui_state.media_import_menu_open = false;
-            ui_state.screen_recorder.open_region_selector(ui.ctx());
-        } else if imp_resp.clicked() && !pointer_in_notch {
+        if imp_resp.clicked() {
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
         if ui_state.media_import_menu_open {
@@ -5425,6 +5222,94 @@ pub(super) fn show_media_panel(
                 cleartype_text,
                 uv,
             );
+        }
+
+        // Exact CapCut divider row (`LocalMediaImport2.qml:3261-3335`): `NoMaterialText` (`12px`
+        // Regular `#7A7A7A`, `bottomMargin: 15`) + `2px` `CutLine` (`#373737`, `8px` gaps).
+        let div_cy = empty_layout.divider_cy;
+        let div_label = "No media? Create with these tools";
+        let div_tw = cleartype_text.measure_width(
+            ui,
+            div_label,
+            EMPTY_MEDIA_DIVIDER_TEXT_PX,
+            CtWeight::Regular,
+            EMPTY_MEDIA_DIVIDER_TEXT_FG,
+            panel_bg,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(inner.center().x.round(), div_cy),
+            div_label,
+            EMPTY_MEDIA_DIVIDER_TEXT_PX,
+            CtWeight::Regular,
+            EMPTY_MEDIA_DIVIDER_TEXT_FG,
+            panel_bg,
+        );
+        let line_gap = 8.0;
+        let left_line_end = (inner.center().x - div_tw * 0.5 - line_gap).round();
+        let right_line_start = (inner.center().x + div_tw * 0.5 + line_gap).round();
+        let line_top = (div_cy - EMPTY_MEDIA_CUTLINE_HEIGHT * 0.5).round();
+        if left_line_end > inner.min.x + 4.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(inner.min.x, line_top),
+                    Pos2::new(left_line_end, line_top + EMPTY_MEDIA_CUTLINE_HEIGHT),
+                ),
+                CornerRadius::ZERO,
+                EMPTY_MEDIA_CUTLINE_COLOR,
+            );
+        }
+        if inner.max.x > right_line_start + 4.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(right_line_start, line_top),
+                    Pos2::new(inner.max.x, line_top + EMPTY_MEDIA_CUTLINE_HEIGHT),
+                ),
+                CornerRadius::ZERO,
+                EMPTY_MEDIA_CUTLINE_COLOR,
+            );
+        }
+
+        // Exact CapCut `Record` card (`GenAiButton.qml` + `LocalMediaImport2.qml:3443`), full-width
+        // `80px` flush with `import_rect` (`Generate` and `AI avatars` removed).
+        let crect = empty_layout.record_card_rect;
+        let card_h = crect.height();
+        let cresp = ui.interact(crect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
+        let cbg = if cresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            GENAI_CARD_HOVER_BG
+        } else {
+            rgb(EditorPalette::PANEL_HEADER_BG)
+        };
+        ui.painter().rect(
+            crect,
+            CornerRadius::same(8),
+            cbg,
+            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
+            StrokeKind::Inside,
+        );
+        let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();
+        ui.painter().image(
+            editor_icons.record.id(),
+            Rect::from_min_size(
+                Pos2::new((crect.center().x - 9.0).round(), icon_y),
+                Vec2::splat(18.0),
+            ),
+            uv,
+            Color32::WHITE,
+        );
+        let label_cy = (icon_y + 18.0 + GENAI_CARD_TEXT_TOP_MARGIN_RECORD + 8.0).round();
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(crect.center().x.round(), label_cy),
+            "Record",
+            12.0,
+            CtWeight::Regular,
+            GENAI_CARD_LABEL_FG,
+            cbg,
+        );
+        if cresp.clicked() {
+            ui_state.screen_recorder.open_region_selector(ui.ctx());
         }
     } else if state.active_media_tab == MediaMainTab::Media
         && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)
