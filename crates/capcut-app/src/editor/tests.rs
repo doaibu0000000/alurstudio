@@ -2096,19 +2096,21 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
 
 #[test]
 fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
-    // Native CapCut 10.0 full-height `Import` dropzone on the left + exact `7px` separator +
-    // exact original CapCut `Record` card (`104×80`) aligned top-right inside `inner 325×259px`.
+    // Continuous L-shaped CapCut `Import` dropzone filling `inner 325×259px` with a `7px` uniform
+    // top-right cutout notch around the exact original CapCut `Record` card (`104×80`).
     let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
     let layout = compute_empty_media_import_layout(inner);
 
-    assert_eq!(layout.import_rect.min, inner.min);
-    assert_eq!(layout.import_rect.height(), 259.0);
+    assert_eq!(layout.import_rect, inner);
     assert_eq!(layout.record_card_rect.width(), 104.0);
     assert_eq!(layout.record_card_rect.height(), 80.0);
     assert_eq!(layout.record_card_rect.min.y, inner.min.y);
     assert_eq!(layout.record_card_rect.max.x, inner.max.x);
-    assert_eq!(layout.record_card_rect.min.x - layout.import_rect.max.x, 7.0);
-    assert!(!layout.import_rect.intersects(layout.record_card_rect));
+    assert_eq!(layout.record_card_rect.min.x - layout.notch_rect.min.x, 7.0);
+    assert_eq!(layout.notch_rect.max.y - layout.record_card_rect.max.y, 7.0);
+    assert_eq!(layout.notch_rect.min.y, inner.min.y);
+    assert_eq!(layout.notch_rect.max.x, inner.max.x);
+    assert!(layout.notch_rect.contains_rect(layout.record_card_rect));
 
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
     assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
