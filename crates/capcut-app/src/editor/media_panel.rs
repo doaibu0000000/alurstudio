@@ -1982,14 +1982,18 @@ pub(super) const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EmptyMediaImportLayout {
+    /// Full bounding area of the L-shaped `Import` dropzone (`inner` minus `notch_rect`).
     pub(super) import_rect: Rect,
+    /// Top-right cutout notch reserved for `record_card_rect` plus the exact `7px` left & bottom gap.
+    pub(super) notch_rect: Rect,
+    /// Exact original CapCut `Record` card (`~104×80px`) aligned flush top-right.
     pub(super) record_card_rect: Rect,
 }
 
 /// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
 /// exact original CapCut `Record` card (`w = (inner.width - 2*7) / 3 ≈ 104px`, `h = 80px`) flush
-/// top-right, separated by exact `7px` `EMPTY_MEDIA_CARD_GAP` from the full-height `Import` dropzone
-/// on the left.
+/// top-right, surrounded by an exact `7px` left & bottom cutout gap (`notch_rect`), while the
+/// `Import` dropzone expands continuously into the full L-shaped remainder (`inner \ notch_rect`).
 pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
     let rec_w = ((inner.width() - 2.0 * EMPTY_MEDIA_CARD_GAP) / 3.0)
         .round()
@@ -2002,11 +2006,153 @@ pub(super) fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImport
         Pos2::new(rec_min_x, inner.min.y),
         Pos2::new(inner.max.x, inner.min.y + rec_h),
     );
-    let import_max_x = (rec_min_x - EMPTY_MEDIA_CARD_GAP).max(inner.min.x + 80.0);
-    let import_rect = Rect::from_min_max(inner.min, Pos2::new(import_max_x, inner.max.y));
+    let cut_x = (rec_min_x - EMPTY_MEDIA_CARD_GAP).max(inner.min.x + 48.0);
+    let cut_y = (record_card_rect.max.y + EMPTY_MEDIA_CARD_GAP).min(inner.max.y - 48.0);
+    let notch_rect = Rect::from_min_max(Pos2::new(cut_x, inner.min.y), Pos2::new(inner.max.x, cut_y));
     EmptyMediaImportLayout {
-        import_rect,
+        import_rect: inner,
+        notch_rect,
         record_card_rect,
+    }
+}
+
+/// Paints a continuous L-shaped rounded dropzone (`bounds \ notch`) with 5 convex outer corners
+/// (`radius`) and 1 smooth concave inner fillet (`radius`) around the top-right notch, plus a
+/// crisp dashed border hugging the entire L-shaped perimeter.
+fn paint_l_notched_import_dropzone(
+    painter: &egui::Painter,
+    bounds: Rect,
+    notch: Rect,
+    radius: f32,
+    fill: Color32,
+    border_color: Color32,
+    dash_len: f32,
+    gap_len: f32,
+) {
+    let x0 = bounds.min.x;
+    let y0 = bounds.min.y;
+    let x1 = bounds.max.x;
+    let y1 = bounds.max.y;
+    let cut_x = notch.min.x.clamp(x0 + 24.0, x1 - 24.0);
+    let cut_y = notch.max.y.clamp(y0 + 24.0, y1 - 24.0);
+    let r = radius
+        .min((cut_x - x0) * 0.4)
+        .min((x1 - cut_x) * 0.4)
+        .min((cut_y - y0) * 0.4)
+        .min((y1 - cut_y) * 0.4)
+        .max(1.0);
+    let r_u8 = r.round() as u8;
+
+    // 1. Two overlapping rounded wings covering the entire L-shape cleanly with exact anti-aliasing.
+    let left_wing = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(cut_x, y1));
+    let bottom_wing = Rect::from_min_max(Pos2::new(x0, cut_y), Pos2::new(x1, y1));
+    painter.rect_filled(
+        left_wing,
+        CornerRadius {
+            nw: r_u8,
+            ne: r_u8,
+            sw: r_u8,
+            se: 0,
+        },
+        fill,
+    );
+    painter.rect_filled(
+        bottom_wing,
+        CornerRadius {
+            nw: 0,
+            ne: r_u8,
+            sw: r_u8,
+            se: r_u8,
+        },
+        fill,
+    );
+
+    // 2. Concave inner fillet at `(cut_x, cut_y)` smoothly joining the vertical & horizontal notch edges.
+    //    Anchor overlaps `0.5px` into the solid L-interior to guarantee zero subpixel seam.
+    let arc_steps: usize = 12;
+    let mut fillet_mesh = egui::Mesh::default();
+    let corner_idx = fillet_mesh.vertices.len() as u32;
+    fillet_mesh.colored_vertex(Pos2::new(cut_x - 0.5, cut_y + 0.5), fill);
+    let fillet_cx = cut_x + r;
+    let fillet_cy = cut_y - r;
+    fillet_mesh.colored_vertex(Pos2::new(cut_x - 0.5, cut_y - r), fill);
+    for s in 0..=arc_steps {
+        let t = s as f32 / arc_steps as f32;
+        let a = std::f32::consts::PI - t * std::f32::consts::FRAC_PI_2;
+        let pt = Pos2::new(fillet_cx + r * a.cos(), fillet_cy + r * a.sin());
+        fillet_mesh.colored_vertex(pt, fill);
+    }
+    fillet_mesh.colored_vertex(Pos2::new(cut_x + r, cut_y + 0.5), fill);
+    let fan_count = (arc_steps + 2) as u32;
+    for s in 0..fan_count {
+        fillet_mesh.add_triangle(corner_idx, corner_idx + 1 + s, corner_idx + 2 + s);
+    }
+    painter.add(egui::Shape::mesh(fillet_mesh));
+
+    // 3. Closed perimeter polyline inset `0.5px` inward (concentric on both convex & concave arcs).
+    let ix0 = x0 + 0.5;
+    let iy0 = y0 + 0.5;
+    let ix1 = x1 - 0.5;
+    let iy1 = y1 - 0.5;
+    let icx = cut_x - 0.5;
+    let icy = cut_y + 0.5;
+    let ro = (r - 0.5).max(0.5);
+    let ri = r + 0.5;
+
+    let mut pts: Vec<Pos2> = Vec::with_capacity(6 * (arc_steps + 1) + 1);
+    let push_arc = |pts: &mut Vec<Pos2>, cx: f32, cy: f32, rad: f32, a0: f32, a1: f32| {
+        for s in 0..=arc_steps {
+            let t = s as f32 / arc_steps as f32;
+            let a = a0 + (a1 - a0) * t;
+            pts.push(Pos2::new(cx + rad * a.cos(), cy + rad * a.sin()));
+        }
+    };
+    let pi = std::f32::consts::PI;
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    // Top-left convex (180° -> 270°)
+    push_arc(&mut pts, ix0 + ro, iy0 + ro, ro, pi, 1.5 * pi);
+    // Top-notch-left convex (270° -> 360°)
+    push_arc(&mut pts, icx - ro, iy0 + ro, ro, 1.5 * pi, 2.0 * pi);
+    // Inner concave fillet (180° -> 90°, concentric with fill fillet center!)
+    push_arc(&mut pts, icx + ri, icy - ri, ri, pi, half_pi);
+    // Right-wing top-right convex (270° -> 360°)
+    push_arc(&mut pts, ix1 - ro, icy + ro, ro, 1.5 * pi, 2.0 * pi);
+    // Bottom-right convex (0° -> 90°)
+    push_arc(&mut pts, ix1 - ro, iy1 - ro, ro, 0.0, half_pi);
+    // Bottom-left convex (90° -> 180°)
+    push_arc(&mut pts, ix0 + ro, iy1 - ro, ro, half_pi, pi);
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+
+    // 4. Walk closed polyline emitting crisp dashed border segments.
+    let period = (dash_len + gap_len).max(1.0);
+    let mut dist_acc = 0.0_f32;
+    let stroke = Stroke::new(1.0, border_color);
+    for seg in pts.windows(2) {
+        let p0 = seg[0];
+        let p1 = seg[1];
+        let d = p1 - p0;
+        let len = d.length();
+        if len <= 1e-4 {
+            continue;
+        }
+        let dir = d / len;
+        let mut s = 0.0_f32;
+        while s < len {
+            let phase = (dist_acc + s) % period;
+            if phase < dash_len {
+                let run = (dash_len - phase).min(len - s);
+                let a = p0 + dir * s;
+                let b = p0 + dir * (s + run);
+                painter.line_segment([a, b], stroke);
+                s += run;
+            } else {
+                let skip = (period - phase).min(len - s);
+                s += skip;
+            }
+        }
+        dist_acc += len;
     }
 }
 
@@ -5104,13 +5250,25 @@ pub(super) fn show_media_panel(
         let empty_layout = compute_empty_media_import_layout(inner);
         let import_rect = empty_layout.import_rect;
 
-        // Native CapCut 10.0 full-height `Import` dropzone on the left (`#3B3B3B` idle / `#4F4F4F`
-        // hover, `1px` dashed `[1, 2]` border), separated by `7px` from the `Record` card on the right.
+        // Continuous L-shaped native CapCut `Import` dropzone (`inner \ notch_rect`) expanding into
+        // the full lower-right region below `Record` with an exact uniform `7px` left & bottom gap.
         let rec_rect = empty_layout.record_card_rect;
+        let notch_rect = empty_layout.notch_rect;
+        // Register backdrop `imp_resp` FIRST and foreground `rec_resp` AFTER so egui z-order
+        // routes hover/clicks on `Record` cleanly; exclude `notch_rect` from dropzone hover/click.
         let imp_resp =
             ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let imp_hovered = imp_resp.hovered() && !ui_state.media_import_menu_open;
-        if imp_hovered {
+        let rec_resp =
+            ui.interact(rec_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
+
+        let pointer_in_notch = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| notch_rect.contains(p));
+        let imp_hovered = imp_resp.hovered()
+            && !rec_resp.hovered()
+            && !pointer_in_notch
+            && !ui_state.media_import_menu_open;
+        if imp_hovered || rec_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let imp_bg = if imp_hovered {
@@ -5118,12 +5276,12 @@ pub(super) fn show_media_panel(
         } else {
             rgb(EditorPalette::IMPORT_BOX_BG)
         };
-        ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
-        paint_dashed_rounded_rect(
+        paint_l_notched_import_dropzone(
             ui.painter(),
-            import_rect.shrink(0.5),
-            7.5,
-            1.0,
+            import_rect,
+            notch_rect,
+            8.0,
+            imp_bg,
             Color32::from_rgb(0x46, 0x46, 0x49),
             1.0,
             2.0,
@@ -5141,8 +5299,7 @@ pub(super) fn show_media_panel(
         );
         let fits_single_line = sub_single_w <= (import_rect.width() - 32.0);
 
-        // Exact CapCut center lockup (`LocalMediaImport2.qml:2959-2982`): `18×18` cyan circle (`+`),
-        // `9px` gap, `Import` (`14px` SemiBold `#E0E0E0`), `verticalCenterOffset: -12`.
+        // Optically centered `+ Import` lockup in the full-width lower region of the L-shape.
         let imp_label = "Import";
         let imp_tw = cleartype_text.measure_width(
             ui,
@@ -5153,7 +5310,11 @@ pub(super) fn show_media_panel(
             imp_bg,
         );
         let row_w = 18.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP + imp_tw;
-        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET).round();
+        let lower_mid_y = (notch_rect.max.y + import_rect.max.y) * 0.5;
+        let opt_center_y = import_rect.center().y * 0.45 + lower_mid_y * 0.55;
+        let row_cy = (opt_center_y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET)
+            .max(notch_rect.max.y + 24.0)
+            .round();
         let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
         ui.painter()
             .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
@@ -5207,14 +5368,9 @@ pub(super) fn show_media_panel(
         }
 
         // Exact CapCut `Record` card (`~104×80px`, `GenAiButton.qml` + `LocalMediaImport2.qml:3443`)
-        // aligned top-right beside `import_rect` with exact `7px` `EMPTY_MEDIA_CARD_GAP` separator.
-        let rec_resp =
-            ui.interact(rec_rect, egui::Id::NULL.with("ed_media_empty_record"), Sense::click());
+        // nested cleanly inside the top-right `7px` cutout notch of the L-shaped `Import` dropzone.
         let rec_hovered = rec_resp.hovered();
         let rec_pressed = rec_resp.is_pointer_button_down_on();
-        if rec_hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
         let rec_bg = if rec_pressed {
             GENAI_CARD_PRESS_BG
         } else if rec_hovered {
@@ -5255,7 +5411,7 @@ pub(super) fn show_media_panel(
         if rec_resp.clicked() {
             ui_state.media_import_menu_open = false;
             ui_state.screen_recorder.open_region_selector(ui.ctx());
-        } else if imp_resp.clicked() {
+        } else if imp_resp.clicked() && !pointer_in_notch {
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
         if ui_state.media_import_menu_open {
