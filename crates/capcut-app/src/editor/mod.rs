@@ -103,6 +103,7 @@ mod timeline_context_menu;
 mod timeline_context_modals;
 mod timeline_context_workers;
 mod timeline_layout;
+mod timeline_tabs;
 mod timeline_toolbar;
 mod titlebar;
 mod transcript_panel_ui;
@@ -948,6 +949,8 @@ pub struct EditorUiState {
     pub media_rename_dialog: MediaRenameDialogState,
     /// CapCut 10.0 `LVModalDialog` confirmation when deleting media currently in use on the Timeline.
     pub media_delete_confirm: MediaDeleteConfirmState,
+    /// CapCut 10.1 Multi-Timeline tab bar, 5-item context menu, Rename modal & Delete confirm modal.
+    pub timeline_tabs: timeline_tabs::TimelineTabUiState,
     /// Active `Restore LUT` name bound per Media bin asset ID (`None` = unapplied).
     pub media_restore_luts: HashMap<u64, String>,
     /// Imported LUT history `(display_name, file_path)` shown under `Restore LUT` submenu.
@@ -2242,6 +2245,7 @@ pub fn show_editor_workspace(
         || ui_state.trim_clip_modal.open
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
+        || ui_state.timeline_tabs.has_open_popup_or_modal()
         || ui_state.auto_caption_job.is_some()
         || ui_state.transcript_ui.has_modal_or_menu_open()
         || ui_state.split_scenes_job.is_some()
@@ -3014,6 +3018,7 @@ pub fn show_editor_workspace(
     show_timeline_context_modals(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    timeline_tabs::show_timeline_tab_overlays(ui, full, state, ui_state, editor_icons, cleartype_text);
     // Exact CapCut `10.1.0.4336` `VideoAlgController::removeSegment`: if any context menu,
     // modal, or delete dialog removed a clip this frame, immediately cancel & kill its active
     // or queued tasks and repaint so Player returns to `"Player-Timeline 01"` immediately.

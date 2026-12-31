@@ -38096,3 +38096,233 @@ fn capcut_10_1_photo_remove_background_saliency_mask_cache_reopen_and_export_par
     let _ = std::fs::remove_file(&mask_meta);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn capcut_10_1_multi_timeline_plus_button_tabs_context_menu_rename_and_delete_ui() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("MTL_UI", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+
+    let (mid, _) = st.upsert_imported_media(
+        "C:/media/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "15:00:00".to_owned(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "15:00:01".to_owned())
+        .expect("add clip to Timeline 01");
+    assert!(!st.is_timeline_tab_bar_visible());
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 400.0), Vec2::new(900.0, 340.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, ct);
+            timeline_tabs::show_timeline_tab_overlays(ui, screen, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let read_widget_rect = |st: &mut EditorWorkspaceState,
+                            ui_st: &mut EditorUiState,
+                            ct: &mut ClearTypeTextCache,
+                            t: f64,
+                            id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, tl_rect, st, ui_st, &icons, ct);
+            timeline_tabs::show_timeline_tab_overlays(ui, screen, st, ui_st, &icons, ct);
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_point = |st: &mut EditorWorkspaceState,
+                       ui_st: &mut EditorUiState,
+                       ct: &mut ClearTypeTextCache,
+                       t: f64,
+                       pos: Pos2| {
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.05,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // Frame 1: locate `+` (`tl_add`) button on Timeline toolbar (tab bar hidden at 1 timeline).
+    let add_rect = read_widget_rect(&mut st, &mut ui_st, &mut ct, 1.0, egui::Id::NULL.with("tl_add"))
+        .expect("+ New timeline button must render");
+
+    // Click `+` button -> creates `"Timeline 02"`, shows 24px tab bar, clears active clips, updates Player title.
+    click_point(&mut st, &mut ui_st, &mut ct, 1.1, add_rect.center());
+
+    assert!(st.is_timeline_tab_bar_visible());
+    assert_eq!(st.timelines.entries.len(), 2);
+    assert_eq!(st.active_timeline_name(), "Timeline 02");
+    assert_eq!(st.player_title, "Player-Timeline 02");
+    assert!(st.timeline_clips.is_empty());
+
+    // Frame with tab bar visible -> verify both tabs and `≡` button render and toolbar shifted down by 25px.
+    let shifted_add_rect =
+        read_widget_rect(&mut st, &mut ui_st, &mut ct, 1.25, egui::Id::NULL.with("tl_add"))
+            .expect("+ button after tab bar reveal");
+    assert!(
+        (shifted_add_rect.min.y - (add_rect.min.y + timeline_tabs::TIMELINE_TAB_TOTAL_HEIGHT))
+            .abs()
+            <= 1.0,
+        "toolbar should shift down by 25px when tab bar appears (before={:?}, after={:?})",
+        add_rect,
+        shifted_add_rect,
+    );
+    let tab1_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.3,
+        egui::Id::NULL.with(("tl_tab_item", 1_u64)),
+    )
+    .expect("Timeline 01 tab must render");
+    let tab2_more_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.35,
+        egui::Id::NULL.with(("tl_tab_more", 2_u64)),
+    )
+    .expect("Timeline 02 menu button must render");
+
+    // Click Timeline 01 tab -> switches back and restores the clip.
+    let tab1_click = Pos2::new(tab1_rect.min.x + 16.0, tab1_rect.center().y);
+    click_point(&mut st, &mut ui_st, &mut ct, 1.4, tab1_click);
+    assert_eq!(st.active_timeline_name(), "Timeline 01");
+    assert_eq!(st.player_title, "Player-Timeline 01");
+    assert_eq!(st.timeline_clips.len(), 1);
+
+    // Click `≡` on Timeline 02 -> opens exact 5-item CapCut 10.1 context menu (`ed_tl_tab_ctx_menu`).
+    click_point(&mut st, &mut ui_st, &mut ct, 1.5, tab2_more_rect.center());
+    assert_eq!(ui_st.timeline_tabs.context_menu_timeline_id, Some(2));
+    let rename_row_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.6,
+        egui::Id::NULL.with(("ed_tl_tab_ctx_row", 1_usize)),
+    )
+    .expect("Rename row in 5-item timeline tab context menu must render");
+    assert!(
+        ctx.memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_tab_ctx_menu")))
+            .is_some(),
+        "5-item timeline tab context menu must render"
+    );
+
+    // Click "Rename" in context menu -> opens `"Rename"` modal; duplicate name blocked, valid name saves.
+    click_point(&mut st, &mut ui_st, &mut ct, 1.7, rename_row_rect.center());
+    assert_eq!(ui_st.timeline_tabs.rename_dialog_timeline_id, Some(2));
+    ui_st.timeline_tabs.rename_draft = "Intro Cut".to_owned();
+    let save_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.8,
+        egui::Id::NULL.with("ed_tl_rename_save"),
+    )
+    .expect("Save button in Rename modal must render");
+    assert!(
+        ctx.memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_rename_dialog")))
+            .is_some(),
+        "Rename timeline modal must render"
+    );
+    click_point(&mut st, &mut ui_st, &mut ct, 1.9, save_rect.center());
+    assert_eq!(ui_st.timeline_tabs.rename_dialog_timeline_id, None);
+    assert_eq!(st.timelines.entries[1].name, "Intro Cut");
+
+    // Open `≡` on renamed `"Intro Cut"` -> click `"Delete"` (row 3) -> confirm `"Delete timeline?"` modal.
+    let intro_more_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.0,
+        egui::Id::NULL.with(("tl_tab_more", 2_u64)),
+    )
+    .expect("Intro Cut menu button must render");
+    click_point(&mut st, &mut ui_st, &mut ct, 2.05, intro_more_rect.center());
+    assert_eq!(ui_st.timeline_tabs.context_menu_timeline_id, Some(2));
+    let del_row_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.15,
+        egui::Id::NULL.with(("ed_tl_tab_ctx_row", 3_usize)),
+    )
+    .expect("Delete row in 5-item timeline tab context menu must render");
+    click_point(&mut st, &mut ui_st, &mut ct, 2.2, del_row_rect.center());
+    assert_eq!(ui_st.timeline_tabs.delete_confirm_timeline_id, Some(2));
+    let del_ok_rect = read_widget_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.3,
+        egui::Id::NULL.with("ed_tl_del_confirm_ok"),
+    )
+    .expect("Delete confirm button must render");
+    assert!(
+        ctx.memory(|m| m.area_rect(egui::Id::NULL.with("ed_tl_del_confirm_dialog")))
+            .is_some(),
+        "Delete timeline? modal must render"
+    );
+    click_point(&mut st, &mut ui_st, &mut ct, 2.4, del_ok_rect.center());
+    assert_eq!(st.timelines.entries.len(), 1);
+    assert!(!st.is_timeline_tab_bar_visible());
+    let restored_add_rect =
+        read_widget_rect(&mut st, &mut ui_st, &mut ct, 2.55, egui::Id::NULL.with("tl_add"))
+            .expect("+ button after returning to single timeline");
+    assert!(
+        (restored_add_rect.min.y - add_rect.min.y).abs() <= 1.0,
+        "toolbar should shift back up when tab bar hides"
+    );
+}
