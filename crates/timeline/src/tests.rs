@@ -5990,6 +5990,25 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     let circle = ClipShapeSpec::default_for(StickerShapeKind::Circle);
     assert!(!circle.supports_corner_radius());
     assert!(!circle.supports_per_corner_radius());
+    assert!(circle.polygon_vertices_local(100.0, 100.0).is_empty());
+
+    // Triangle (`polycon_item`): defaults to `569x569` with exactly 3 polygon vertices & positive inradius.
+    let tri = ClipShapeSpec::default_for(StickerShapeKind::Triangle);
+    assert_eq!((tri.width_px, tri.height_px), (569.0, 569.0));
+    let (tri_r_max, tri_fillet) = tri.polygon_fillet_geometry(100.0, 100.0);
+    assert_eq!(tri_fillet.len(), 3, "Triangle must have exactly 3 interior corner-radius vertices");
+    assert!(tri_r_max > 50.0 && tri_r_max < 70.0, "Inradius of 200x200 triangle ~61.8px, got {tri_r_max}");
+    // Top apex `(0, -100)` inward bisector points straight down `(0, +1)`.
+    assert!(tri_fillet[0].1[0].abs() < 1e-4 && (tri_fillet[0].1[1] - 1.0).abs() < 1e-4);
+
+    // Parallelogram & Trapezoid each expose 4 convex vertices with positive `r_max`.
+    for kind in [StickerShapeKind::Parallelogram, StickerShapeKind::Trapezoid] {
+        let sh = ClipShapeSpec::default_for(kind);
+        assert_eq!((sh.width_px, sh.height_px), (569.0, 569.0));
+        let (rm, fv) = sh.polygon_fillet_geometry(100.0, 100.0);
+        assert_eq!(fv.len(), 4);
+        assert!(rm > 40.0);
+    }
 
     let arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
     assert!(arrow.is_line_shape());

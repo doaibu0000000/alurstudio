@@ -7501,28 +7501,40 @@ fn shape_gizmo_edge_pos(geom: PlayerEditControlGeometry, edge_idx: u8) -> Pos2 {
     }
 }
 
-/// Computes the exact screen position of one of the 4 interior corner-radius white dots on a
-/// CapCut `10.2.0.4372` `ContourVectorView` Shape gizmo (moving smoothly along the 45° corner
-/// diagonal from `min_inset` at `0` to `min(w, h) * 0.5` at `100`, where adjacent dots merge on
-/// full-pill capsules!).
-#[inline]
-fn shape_gizmo_corner_radius_dot(
+/// Computes the exact screen positions of ALL interior corner-radius white dots for `spec` on
+/// CapCut `10.2.0.4372` `ContourVectorView`:
+/// - `Rectangle`: 4 dots along the 45° corner diagonals (merging to 2 dots on full capsule)
+/// - `Triangle`: 3 dots strictly inside its 3 polygon vertices (top apex + BL + BR)
+/// - `Parallelogram` / `Trapezoid` / `Custom`: N dots strictly inside each polygon vertex
+/// - `Circle` / `Line` / `Arrow`: 0 dots
+fn shape_gizmo_corner_radius_dots(
+    spec: &::timeline::ClipShapeSpec,
     geom: PlayerEditControlGeometry,
-    corner_idx: u8,
-    radius_pct: f32,
-) -> Pos2 {
+) -> Vec<(u8, Pos2, f32)> {
+    if !spec.supports_corner_radius() || geom.size.x.min(geom.size.y) < 24.0 {
+        return Vec::new();
+    }
     let (ux, uy) = shape_gizmo_axes(geom.rotation_deg);
-    let sx = if corner_idx == 0 || corner_idx == 3 { -1.0 } else { 1.0 };
-    let sy = if corner_idx == 0 || corner_idx == 1 { -1.0 } else { 1.0 };
-    let half_w = geom.size.x * 0.5;
-    let half_h = geom.size.y * 0.5;
-    let max_r = half_w.min(half_h);
-    let min_inset = 18.0_f32.min(max_r * 0.42);
-    let frac = (radius_pct / 100.0).clamp(0.0, 1.0);
-    let inset = min_inset + frac * (max_r - min_inset).max(0.0);
-    let lx = sx * (half_w - inset);
-    let ly = sy * (half_h - inset);
-    geom.center + ux * lx + uy * ly
+    let (r_max, fillet_verts) = spec.polygon_fillet_geometry(geom.size.x * 0.5, geom.size.y * 0.5);
+    if fillet_verts.is_empty() || r_max <= 1.0 {
+        return Vec::new();
+    }
+    fillet_verts
+        .into_iter()
+        .enumerate()
+        .map(|(i, (v, bis, sin_ht))| {
+            let idx = i as u8;
+            let rad_pct = shape_corner_radius_for(spec, idx);
+            let max_bis_d = r_max / sin_ht.max(0.15);
+            let min_bis_d = (14.0 / sin_ht.max(0.35)).min(max_bis_d * 0.45);
+            let frac = (rad_pct / 100.0).clamp(0.0, 1.0);
+            let dist = min_bis_d + frac * (max_bis_d - min_bis_d).max(0.0);
+            let lx = v[0] + bis[0] * dist;
+            let ly = v[1] + bis[1] * dist;
+            let screen_p = geom.center + ux * lx + uy * ly;
+            (idx, screen_p, rad_pct)
+        })
+        .collect()
 }
 
 /// Returns the active radius percentage (`0..=100`) for corner `corner_idx` (`0=TL, 1=TR, 2=BR, 3=BL`).
@@ -7872,8 +7884,8 @@ pub(super) fn update_player_edit_control_interaction(
                                     half_h_scr = (base_rect.max.y - center_pos.y).abs().max(2.0);
                                     guides.line_b = true;
                                 }
-                                if (center_pos.y - base_rect.center().y).abs() <= 1.5 {
-                                    guides.line_h = true;
+                                if (center_pos.x - base_rect.center().x).abs() <= 1.5 {
+                                    guides.line_v = true;
                                 }
                             }
                             drag.guides = guides;
@@ -7898,8 +7910,8 @@ pub(super) fn update_player_edit_control_interaction(
                                     half_w_scr = (base_rect.max.x - center_pos.x).abs().max(2.0);
                                     guides.line_r = true;
                                 }
-                                if (center_pos.x - base_rect.center().x).abs() <= 1.5 {
-                                    guides.line_v = true;
+                                if (center_pos.y - base_rect.center().y).abs() <= 1.5 {
+                                    guides.line_h = true;
                                 }
                             }
                             drag.guides = guides;
@@ -7921,42 +7933,60 @@ pub(super) fn update_player_edit_control_interaction(
                         per_corner,
                         moved,
                     } => {
-                        // Exact CapCut `ContourVectorView` interior corner-radius dot drag (`0..=100`).
-                        let (ux, uy) = shape_gizmo_axes(cur_rot);
-                        let rel = pos - geom.center;
-                        let loc_x = rel.dot(ux);
-                        let loc_y = rel.dot(uy);
-                        let sx = if *corner_idx == 0 || *corner_idx == 3 { -1.0 } else { 1.0 };
-                        let sy = if *corner_idx == 0 || *corner_idx == 1 { -1.0 } else { 1.0 };
-                        let half_w = geom.size.x * 0.5;
-                        let half_h = geom.size.y * 0.5;
-                        let max_r = half_w.min(half_h);
-                        let min_inset = 18.0_f32.min(max_r * 0.42);
-                        let dx_in = half_w - sx * loc_x;
-                        let dy_in = half_h - sy * loc_y;
-                        let proj = (dx_in + dy_in) * 0.5;
-                        let frac = ((proj - min_inset) / (max_r - min_inset).max(1.0)).clamp(0.0, 1.0);
-                        let new_rad = (frac * 100.0).round().clamp(0.0, 100.0);
-                        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
-                            && let Some(sh) = c.shape_spec_mut()
-                        {
-                            sh.radius_enabled = true;
-                            if *per_corner && sh.supports_per_corner_radius() {
-                                if !sh.per_corner_enabled {
-                                    sh.corner_radii = [sh.corner_radius; 4];
-                                    sh.per_corner_enabled = true;
+                        // Exact CapCut `ContourVectorView` polygon vertex bisector corner-radius drag (`0..=100`).
+                        if let Some(shape_ref) = clip_snap.shape_spec() {
+                            let (ux, uy) = shape_gizmo_axes(cur_rot);
+                            let rel = pos - geom.center;
+                            let loc_x = rel.dot(ux);
+                            let loc_y = rel.dot(uy);
+                            let (r_max, fillet_verts) = shape_ref
+                                .polygon_fillet_geometry(geom.size.x * 0.5, geom.size.y * 0.5);
+                            if let Some(&(v, bis, sin_ht)) =
+                                fillet_verts.get((*corner_idx as usize).min(fillet_verts.len().saturating_sub(1)))
+                                && r_max > 1.0
+                            {
+                                let max_bis_d = r_max / sin_ht.max(0.15);
+                                let min_bis_d = (14.0 / sin_ht.max(0.35)).min(max_bis_d * 0.45);
+                                let proj = (loc_x - v[0]) * bis[0] + (loc_y - v[1]) * bis[1];
+                                let frac =
+                                    ((proj - min_bis_d) / (max_bis_d - min_bis_d).max(1.0)).clamp(0.0, 1.0);
+                                let new_rad = (frac * 100.0).round().clamp(0.0, 100.0);
+
+                                // Show vertical/horizontal cyan axis guide when active vertex bisector sits on canvas centerline (`frame_006`/`frame_008`).
+                                let mut guides = PlayerEditSnapGuides::default();
+                                if cur_rot.abs() < 1e-3 {
+                                    if v[0].abs() < 1.0 && (geom.center.x - base_rect.center().x).abs() <= 1.5 {
+                                        guides.line_v = true;
+                                    }
+                                    if v[1].abs() < 1.0 && (geom.center.y - base_rect.center().y).abs() <= 1.5 {
+                                        guides.line_h = true;
+                                    }
                                 }
-                                let idx = (*corner_idx as usize).min(3);
-                                if (sh.corner_radii[idx] - new_rad).abs() > 0.5 {
-                                    sh.corner_radii[idx] = new_rad;
-                                    *moved = true;
-                                }
-                            } else {
-                                sh.per_corner_enabled = false;
-                                if (sh.corner_radius - new_rad).abs() > 0.5 {
-                                    sh.corner_radius = new_rad;
-                                    sh.corner_radii = [new_rad; 4];
-                                    *moved = true;
+                                drag.guides = guides;
+
+                                if let Some(c) =
+                                    state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                                    && let Some(sh) = c.shape_spec_mut()
+                                {
+                                    sh.radius_enabled = true;
+                                    if *per_corner && sh.supports_per_corner_radius() {
+                                        if !sh.per_corner_enabled {
+                                            sh.corner_radii = [sh.corner_radius; 4];
+                                            sh.per_corner_enabled = true;
+                                        }
+                                        let idx = (*corner_idx as usize).min(3);
+                                        if (sh.corner_radii[idx] - new_rad).abs() > 0.5 {
+                                            sh.corner_radii[idx] = new_rad;
+                                            *moved = true;
+                                        }
+                                    } else {
+                                        sh.per_corner_enabled = false;
+                                        if (sh.corner_radius - new_rad).abs() > 0.5 {
+                                            sh.corner_radius = new_rad;
+                                            sh.corner_radii = [new_rad; 4];
+                                            *moved = true;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -8080,13 +8110,8 @@ pub(super) fn update_player_edit_control_interaction(
                         }
                     }
                 }
-                if hovered_target.is_none()
-                    && shape.supports_corner_radius()
-                    && geom.size.x.min(geom.size.y) >= 24.0
-                {
-                    for cidx in 0..4u8 {
-                        let rad = shape_corner_radius_for(shape, cidx);
-                        let dp = shape_gizmo_corner_radius_dot(geom, cidx, rad);
+                if hovered_target.is_none() {
+                    for (cidx, dp, _) in shape_gizmo_corner_radius_dots(shape, geom) {
                         if pos.distance(dp) <= 8.5 {
                             hovered_target = Some(PlayerEditHoverTarget::ShapeHandle(
                                 ShapeGizmoHandle::CornerRadius(cidx),
@@ -8509,17 +8534,16 @@ pub(super) fn paint_player_edit_control_overlay(
             }
         }
 
-        // 4 Interior Corner-Radius white dots (`frame_005`, `frame_013`, `frame_017`, `frame_021`, `frame_026`, `frame_031`).
-        let show_cr_dots = shape.supports_corner_radius()
-            && geom.size.x.min(geom.size.y) >= 24.0
+        // Interior Corner-Radius white dots positioned strictly inside each polygon vertex
+        // (3 dots on Triangle, 4 on Rectangle/Parallelogram/Trapezoid, N on Custom; 0 on Circle/Line/Arrow).
+        let cr_dots = shape_gizmo_corner_radius_dots(shape, geom);
+        let show_cr_dots = !cr_dots.is_empty()
             && matches!(
                 active_shape_drag,
                 None | Some(ShapeGizmoHandle::CornerRadius(_))
             );
         if show_cr_dots {
-            for cidx in 0..4u8 {
-                let rad = shape_corner_radius_for(shape, cidx);
-                let dp = shape_gizmo_corner_radius_dot(geom, cidx, rad);
+            for &(_, dp, _) in &cr_dots {
                 edit_painter.circle(dp, 3.2, Color32::WHITE, handle_outline);
             }
         }
@@ -8541,9 +8565,10 @@ pub(super) fn paint_player_edit_control_overlay(
 
         // Exact CapCut `ContourVectorView` `roundnessInfo` dark translucent pill (`Corner radius N`):
         // `#000000` at 60% opacity (`alpha 153`), `radius: 4`, `#CCCCCC` 10px text, `20px` above active dot.
-        if let Some(cidx) = hovered_cr_dot {
-            let rad_val = shape_corner_radius_for(shape, cidx).round() as i32;
-            let dot_pos = shape_gizmo_corner_radius_dot(geom, cidx, rad_val as f32);
+        if let Some(cidx) = hovered_cr_dot
+            && let Some(&(_, dot_pos, rad_f)) = cr_dots.iter().find(|&&(i, _, _)| i == cidx)
+        {
+            let rad_val = rad_f.round() as i32;
             let pill_label = format!("Corner radius {rad_val}");
             let pill_bg = Color32::from_black_alpha(153);
             let pill_fg = Color32::from_rgb(0xCC, 0xCC, 0xCC);

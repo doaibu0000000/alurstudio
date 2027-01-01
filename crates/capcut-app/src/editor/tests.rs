@@ -42310,8 +42310,7 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         1920.0,
         1080.0,
     );
-    let min_inset = 18.0_f32.min((g2.size.x * 0.5).min(g2.size.y * 0.5) * 0.42);
-    let tl_dot = g2.lt + Vec2::splat(min_inset);
+    let tl_dot = g2.lt + Vec2::splat(14.0);
     run_gizmo_drag(&ctx, &mut gizmo_st, &mut gizmo_ui, tl_dot, tl_dot + Vec2::splat(24.0));
     let cr_after = gizmo_st
         .timeline_clips
@@ -42322,6 +42321,51 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         .unwrap()
         .corner_radius;
     assert!(cr_after >= 25.0, "Dragging interior TL corner-radius dot must round corners, got {cr_after}");
+
+    // 3d. Triangle (`polycon_item`): exact 3 interior vertex dots, dragging top apex dot straight down
+    //     rounds all 3 vertices with true non-shrinking Minkowski fillet arcs (bottom edge stays flush!).
+    let mut tri_st = EditorWorkspaceState::new_project("TriGizmoE2E", "c:/tmp");
+    let mut tri_ui = EditorUiState::default();
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut tri_st,
+        &mut tri_ui,
+        "shp_triangle",
+        "Triangle",
+        StickerShapeKind::Triangle,
+        3.0,
+        0.0,
+        1.0,
+    ));
+    let t_cid = tri_st.selected_timeline_clip_id.expect("triangle selected");
+    let (_, _, _, tg0) = super::player::resolve_clip_edit_layout(
+        &tri_st,
+        &tri_st.timeline_clips[0],
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    let tri_spec0 = tri_st.timeline_clips[0].shape_spec().unwrap();
+    let (tri_rmax, tri_fv) = tri_spec0.polygon_fillet_geometry(tg0.size.x * 0.5, tg0.size.y * 0.5);
+    assert_eq!(tri_fv.len(), 3);
+    let top_min_d = (14.0 / tri_fv[0].2.max(0.35)).min((tri_rmax / tri_fv[0].2.max(0.15)) * 0.45);
+    let top_apex_dot = tg0.center + Vec2::new(tri_fv[0].0[0], tri_fv[0].0[1] + top_min_d);
+    run_gizmo_drag(&ctx, &mut tri_st, &mut tri_ui, top_apex_dot, top_apex_dot + Vec2::new(0.0, 26.0));
+    let tri_after = tri_st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == t_cid)
+        .unwrap()
+        .shape_spec()
+        .unwrap();
+    assert!(tri_after.corner_radius >= 20.0, "Dragging Triangle top apex dot down must increase Corner radius, got {}", tri_after.corner_radius);
+    // True Minkowski circular fillet keeps bottom edge midpoint flush (`alpha > 200` on bottom-most row)
+    // while rounding the top apex (`alpha == 0` at very top apex pixel)!
+    let (tw, th, _, trgba) = super::shape_render::rasterize_parametric_shape_with_pad(tri_after, 128);
+    let top_apex_alpha = trgba[(0 * (tw as usize) + (tw as usize / 2)) * 4 + 3];
+    let bot_mid_alpha = trgba[(((th as usize) - 1) * (tw as usize) + (tw as usize / 2)) * 4 + 3];
+    assert_eq!(top_apex_alpha, 0, "Rounded Triangle top apex must be smoothly filleted");
+    assert!(bot_mid_alpha > 200, "Rounded Triangle bottom edge midpoint must stay flush with bounding box");
 
     // 4. Export snapshot caches high-resolution parametric shape PNG with matching 2:1 aspect ratio
     //    and non-empty `shape_content_hash`, emitting exact 1:1 canvas-pixel scale & half-extent coords.

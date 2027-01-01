@@ -1424,13 +1424,7 @@ impl ClipShapeSpec {
         Self {
             kind,
             width_px: 569.0,
-            height_px: if is_line {
-                0.0
-            } else if matches!(kind, StickerShapeKind::Triangle | StickerShapeKind::Trapezoid) {
-                492.0
-            } else {
-                569.0
-            },
+            height_px: if is_line { 0.0 } else { 569.0 },
             lock_aspect: false,
             opacity_pct: 100.0,
             fill_enabled: !is_line,
@@ -1521,6 +1515,132 @@ impl ClipShapeSpec {
                 self.height_px.clamp(1.0, 9999.0),
             )
         }
+    }
+
+    /// Returns clockwise vertices of a polygonal shape in centered local coordinates
+    /// `[-half_w..=half_w, -half_h..=half_h]` (`Square`, `Triangle`, `Parallelogram`, `Trapezoid`,
+    /// `AnchorBox`), or an empty vec for non-polygonal shapes (`Circle`, `Line`, `Arrow`).
+    #[must_use]
+    pub fn polygon_vertices_local(&self, half_w: f32, half_h: f32) -> Vec<[f32; 2]> {
+        use crate::sticker_library::StickerShapeKind;
+        let bx = half_w.max(1.0);
+        let by = half_h.max(1.0);
+        match self.kind {
+            StickerShapeKind::Square => {
+                vec![[-bx, -by], [bx, -by], [bx, by], [-bx, by]]
+            }
+            StickerShapeKind::Triangle => {
+                // Exact CapCut `10.2.0.4372` `polycon_item`: top apex + bottom-right + bottom-left.
+                vec![[0.0, -by], [bx, by], [-bx, by]]
+            }
+            StickerShapeKind::Parallelogram => {
+                // Exact CapCut `diamond_fundamental_shape.svg` proportions.
+                let skew = bx * 0.36;
+                vec![[-bx + skew, -by], [bx, -by], [bx - skew, by], [-bx, by]]
+            }
+            StickerShapeKind::Trapezoid => {
+                // Exact CapCut `trapezoid_fundamental_shape.svg` proportions.
+                let inset = bx * 0.26;
+                vec![[-bx + inset, -by], [bx - inset, -by], [bx, by], [-bx, by]]
+            }
+            StickerShapeKind::AnchorBox => {
+                let pts = if self.custom_points.len() >= 3 {
+                    self.custom_points.as_slice()
+                } else {
+                    &[[0.06, 0.06], [0.94, 0.06], [0.94, 0.44], [0.06, 0.94]]
+                };
+                pts.iter()
+                    .map(|p| [(p[0] * 2.0 - 1.0) * bx, (p[1] * 2.0 - 1.0) * by])
+                    .collect()
+            }
+            StickerShapeKind::Circle | StickerShapeKind::Line | StickerShapeKind::Arrow => {
+                Vec::new()
+            }
+        }
+    }
+
+    /// Computes exact tangent-arc circular fillet geometry for every vertex of a convex polygon:
+    /// returns `(r_max, per_vertex)` where `r_max` is the maximum non-overlapping circular fillet
+    /// radius across all edges and each entry is `(vertex, unit_inward_bisector, sin_half_angle)`.
+    /// Shared 1:1 by the SDF renderer and Player `ContourVectorView` interior corner-radius dots.
+    #[must_use]
+    pub fn polygon_fillet_geometry(
+        &self,
+        half_w: f32,
+        half_h: f32,
+    ) -> (f32, Vec<([f32; 2], [f32; 2], f32)>) {
+        let verts = self.polygon_vertices_local(half_w, half_h);
+        let n = verts.len();
+        if n < 3 {
+            return (0.0, Vec::new());
+        }
+        // Compute signed area (screen coords: +Y down, so CW has positive shoelace sum `(x2-x1)*(y2+y1)`?
+        // Using standard 2D cross `e1 x e2`: for CW in Y-down screen space, centroid is on the interior side).
+        let mut cx = 0.0_f32;
+        let mut cy = 0.0_f32;
+        for v in &verts {
+            cx += v[0];
+            cy += v[1];
+        }
+        cx /= n as f32;
+        cy /= n as f32;
+
+        let mut per_v = Vec::with_capacity(n);
+        let mut cot_half = Vec::with_capacity(n);
+        for i in 0..n {
+            let vp = verts[(i + n - 1) % n];
+            let v = verts[i];
+            let vn = verts[(i + 1) % n];
+            let d1x = vp[0] - v[0];
+            let d1y = vp[1] - v[1];
+            let l1 = d1x.hypot(d1y).max(1e-5);
+            let e1 = [d1x / l1, d1y / l1];
+
+            let d2x = vn[0] - v[0];
+            let d2y = vn[1] - v[1];
+            let l2 = d2x.hypot(d2y).max(1e-5);
+            let e2 = [d2x / l2, d2y / l2];
+
+            let dot = (e1[0] * e2[0] + e1[1] * e2[1]).clamp(-0.9999, 0.9999);
+            let half_theta = dot.acos() * 0.5;
+            let sin_ht = half_theta.sin().max(0.05);
+            let cos_ht = half_theta.cos().max(0.0);
+            cot_half.push(cos_ht / sin_ht);
+
+            let mut bx = e1[0] + e2[0];
+            let mut by = e1[1] + e2[1];
+            let bl = bx.hypot(by);
+            if bl > 1e-5 {
+                bx /= bl;
+                by /= bl;
+            } else {
+                // Degenerate 180° vertex fallback: point toward polygon centroid.
+                let to_cx = cx - v[0];
+                let to_cy = cy - v[1];
+                let cl = to_cx.hypot(to_cy).max(1e-5);
+                bx = to_cx / cl;
+                by = to_cy / cl;
+            }
+            // Ensure bisector points inward toward centroid for convex/star shapes.
+            if bx * (cx - v[0]) + by * (cy - v[1]) < 0.0 {
+                bx = -bx;
+                by = -by;
+            }
+            per_v.push((v, [bx, by], sin_ht));
+        }
+
+        let mut r_max = f32::INFINITY;
+        for i in 0..n {
+            let v0 = verts[i];
+            let v1 = verts[(i + 1) % n];
+            let edge_len = (v1[0] - v0[0]).hypot(v1[1] - v0[1]);
+            let denom = (cot_half[i] + cot_half[(i + 1) % n]).max(1e-4);
+            r_max = r_max.min(edge_len / denom);
+        }
+        if !r_max.is_finite() {
+            r_max = 0.0;
+        }
+        (r_max.max(0.0), per_v)
     }
 
     /// Deterministic FNV-1a content fingerprint used by Player GPU texture cache & Export PNG cache.
