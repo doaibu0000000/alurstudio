@@ -106,6 +106,8 @@ pub struct TimelineTabSnapshot {
     pub global_volume_loudness_auto_ids: Vec<u64>,
     pub global_volume_denoise_auto_ids: Vec<u64>,
     pub global_voice_auto_ids: Vec<u64>,
+    pub global_quality_enhance_auto_ids: Vec<u64>,
+    pub global_quality_optical_flow_auto_ids: Vec<u64>,
 }
 
 impl Default for TimelineTabSnapshot {
@@ -154,6 +156,8 @@ impl Default for TimelineTabSnapshot {
             global_volume_loudness_auto_ids: Vec::new(),
             global_volume_denoise_auto_ids: Vec::new(),
             global_voice_auto_ids: Vec::new(),
+            global_quality_enhance_auto_ids: Vec::new(),
+            global_quality_optical_flow_auto_ids: Vec::new(),
         }
     }
 }
@@ -367,6 +371,12 @@ impl EditorWorkspaceState {
                 &mut self.global_volume_denoise_auto_ids,
             ),
             global_voice_auto_ids: std::mem::take(&mut self.global_voice_auto_ids),
+            global_quality_enhance_auto_ids: std::mem::take(
+                &mut self.global_quality_enhance_auto_ids,
+            ),
+            global_quality_optical_flow_auto_ids: std::mem::take(
+                &mut self.global_quality_optical_flow_auto_ids,
+            ),
         }
     }
 
@@ -422,6 +432,8 @@ impl EditorWorkspaceState {
         self.global_volume_loudness_auto_ids = snap.global_volume_loudness_auto_ids;
         self.global_volume_denoise_auto_ids = snap.global_volume_denoise_auto_ids;
         self.global_voice_auto_ids = snap.global_voice_auto_ids;
+        self.global_quality_enhance_auto_ids = snap.global_quality_enhance_auto_ids;
+        self.global_quality_optical_flow_auto_ids = snap.global_quality_optical_flow_auto_ids;
     }
 
     /// Returns the active timeline tab display name (e.g., `"Timeline 01"`).
