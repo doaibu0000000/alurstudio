@@ -648,6 +648,7 @@ fn clip_has_no_visual_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> b
         && bfx.auto_removal_mask.is_none()
         && bfx.frozen_frame_secs.is_none()
         && !bfx.reversed
+        && !bfx.is_sticker
 }
 
 fn clip_has_no_audio_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> bool {
@@ -659,6 +660,7 @@ fn clip_has_no_audio_edits(clip: &ExportClipItem, bfx: &ExportClipBasicFx) -> bo
         && (bfx.speed_rate - 1.0).abs() <= 1e-3
         && bfx.frozen_frame_secs.is_none()
         && !bfx.reversed
+        && !bfx.is_sticker
 }
 
 /// Checks whether a single-clip video timeline qualifies for the zero-filter direct fast path
@@ -2319,6 +2321,27 @@ fn hash_clip_fx(fx: &ExportClipBasicFx, h: &mut DefaultHasher) {
         w.hash(h);
         mh.hash(h);
         fps.to_bits().hash(h);
+    }
+    fx.is_sticker.hash(h);
+    fx.sticker_canvas_dims.0.to_bits().hash(h);
+    fx.sticker_canvas_dims.1.to_bits().hash(h);
+    if let Some((ref p, rw, rh, rfps)) = fx.sticker_anim_raw {
+        hash_file_identity(p, h);
+        rw.hash(h);
+        rh.hash(h);
+        rfps.to_bits().hash(h);
+    }
+    if let Some((ref id, d)) = fx.sticker_in_anim {
+        id.hash(h);
+        d.to_bits().hash(h);
+    }
+    if let Some((ref id, d)) = fx.sticker_out_anim {
+        id.hash(h);
+        d.to_bits().hash(h);
+    }
+    if let Some((ref id, s)) = fx.sticker_loop_anim {
+        id.hash(h);
+        s.to_bits().hash(h);
     }
 }
 

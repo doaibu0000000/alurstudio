@@ -5844,3 +5844,117 @@ fn sticker_clips_stay_strictly_on_sticker_overlay_tracks_and_swap_layer_z_order_
     assert!(!ws.move_timeline_clip(ov_video_cid, 1, 0.0, false));
     assert!(!ws.move_timeline_clip(skull_cid, 3, 5.5, false));
 }
+
+#[test]
+fn sticker_animations_evaluate_persist_and_copy_paste_cleanly() {
+    use crate::clip::{
+        ClipStickerSpec, TextAnimationKind, TextAnimationMotion, evaluate_sticker_animation,
+        sticker_animations_matching,
+    };
+    use crate::clip_menu_ops::PasteAttributesSelection;
+    use crate::project_store::{deserialize_workspace_json, parse_json, serialize_workspace_json};
+
+    // 1. Visual sticker animation catalogs cover In / Out / Loop and exclude pure text typewriters.
+    for &kind in TextAnimationKind::ALL {
+        let presets = sticker_animations_matching(kind, "");
+        assert!(!presets.is_empty(), "sticker catalog for {kind:?} must be non-empty");
+        assert!(
+            presets.iter().all(|(_, s)| !matches!(
+                s.motion,
+                TextAnimationMotion::Typewriter | TextAnimationMotion::TypewriterCursor
+            )),
+            "sticker animation presets must exclude character-only typewriter motions"
+        );
+    }
+
+    let in_id = sticker_animations_matching(TextAnimationKind::In, "")[0].1.id;
+    let out_id = sticker_animations_matching(TextAnimationKind::Out, "")[0].1.id;
+    let loop_id = sticker_animations_matching(TextAnimationKind::Loop, "")[0].1.id;
+
+    let mut ws = EditorWorkspaceState::new_project("StickerAnimAudit", "c:/tmp");
+    let (_, cid_a) = ws
+        .add_sticker_overlay_clip_with_meta(
+            "c:/tmp/stk_a.png".to_owned(),
+            "stk_a.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "Cat Meme".to_owned(),
+            Some("eff_cat".to_owned()),
+            Some("c:/tmp/cat.awebp".to_owned()),
+            Some("c:/tmp/cat.webp".to_owned()),
+        )
+        .expect("sticker A");
+    let (_, cid_b) = ws
+        .add_sticker_overlay_clip_with_meta(
+            "c:/tmp/stk_b.png".to_owned(),
+            "stk_b.png".to_owned(),
+            3.0,
+            512,
+            512,
+            3.0,
+            "Arrow".to_owned(),
+            Some("eff_arrow".to_owned()),
+            None,
+            None,
+        )
+        .expect("sticker B");
+
+    // 2. Apply In / Out / Loop animations + Tracking Scale/Distance flags to Sticker A.
+    let clip_a = ws.timeline_clips.iter_mut().find(|c| c.id == cid_a).unwrap();
+    clip_a.transform.scale_x = 125.0;
+    clip_a.transform.scale_y = 125.0;
+    clip_a.transform.pos_x = 180.0;
+    clip_a.quick_tools.mirror_h = true;
+    let sm = clip_a.meta.sticker_meta.as_mut().expect("sticker_meta");
+    sm.apply_animation(TextAnimationKind::In, Some(in_id));
+    sm.set_animation_duration(TextAnimationKind::In, 0.8);
+    sm.apply_animation(TextAnimationKind::Out, Some(out_id));
+    sm.set_animation_duration(TextAnimationKind::Out, 0.6);
+    sm.apply_animation(TextAnimationKind::Loop, Some(loop_id));
+    sm.set_animation_duration(TextAnimationKind::Loop, 1.2);
+    sm.tracking_scale = false;
+    sm.tracking_distance = true;
+
+    // 3. Evaluate animation frames at entrance, midpoint, and exit.
+    let f_in = evaluate_sticker_animation(0.0, 3.0, 0.05, sm);
+    let f_mid = evaluate_sticker_animation(0.0, 3.0, 1.5, sm);
+    let f_out = evaluate_sticker_animation(0.0, 3.0, 2.95, sm);
+    assert!(f_in.alpha_mul < 0.99 || (f_in.scale_mul - 1.0).abs() > 1e-3 || f_in.offset_norm[0].abs() > 1e-3 || f_in.offset_norm[1].abs() > 1e-3);
+    assert!(f_out.alpha_mul < 0.99 || (f_out.scale_mul - 1.0).abs() > 1e-3 || f_out.offset_norm[0].abs() > 1e-3 || f_out.offset_norm[1].abs() > 1e-3);
+    let _ = f_mid;
+
+    // 4. Draft JSON round-trip preserves all ClipStickerSpec fields cleanly.
+    let json = serialize_workspace_json(&ws);
+    let val = parse_json(&json).expect("valid workspace json");
+    let reloaded = deserialize_workspace_json(&val, "c:/tmp").expect("reloaded workspace");
+    let rel_a = reloaded.timeline_clips.iter().find(|c| c.id == cid_a).unwrap();
+    let rel_sm: &ClipStickerSpec = rel_a.meta.sticker_meta.as_ref().expect("persisted sticker_meta");
+    assert_eq!(rel_sm.in_anim_id.as_deref(), Some(in_id));
+    assert!((rel_sm.in_anim_duration_secs - 0.8).abs() < 1e-3);
+    assert_eq!(rel_sm.out_anim_id.as_deref(), Some(out_id));
+    assert!((rel_sm.out_anim_duration_secs - 0.6).abs() < 1e-3);
+    assert_eq!(rel_sm.loop_anim_id.as_deref(), Some(loop_id));
+    assert!((rel_sm.loop_anim_speed_secs - 1.2).abs() < 1e-3);
+    assert!(!rel_sm.tracking_scale);
+    assert!(rel_sm.tracking_distance);
+
+    // 5. Copy attributes from Sticker A -> Paste attributes onto Sticker B transfers Transform,
+    //    Mirror, and Sticker Animations without corrupting video-only crop or LUT fields.
+    ws.select_single_timeline_clip(cid_a);
+    let copied = ws.copy_selected_clip_attributes().expect("copied attrs");
+    ws.select_single_timeline_clip(cid_b);
+    let pasted = ws.paste_attributes_to_selected_clips(&copied, PasteAttributesSelection::default());
+    assert_eq!(pasted, 1);
+    let clip_b = ws.timeline_clips.iter().find(|c| c.id == cid_b).unwrap();
+    assert!((clip_b.transform.scale_x - 125.0).abs() < 1e-3);
+    assert!((clip_b.transform.pos_x - 180.0).abs() < 1e-3);
+    assert!(clip_b.quick_tools.mirror_h);
+    let sm_b = clip_b.meta.sticker_meta.as_ref().expect("sticker B meta");
+    assert_eq!(sm_b.in_anim_id.as_deref(), Some(in_id));
+    assert_eq!(sm_b.out_anim_id.as_deref(), Some(out_id));
+    assert_eq!(sm_b.loop_anim_id.as_deref(), Some(loop_id));
+    assert!(clip_b.meta.crop.is_full());
+    assert!(clip_b.meta.restore_lut.is_none());
+}

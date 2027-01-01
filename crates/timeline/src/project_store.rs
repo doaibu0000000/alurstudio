@@ -821,6 +821,14 @@ fn hash_clip(h: &mut Fnv1a, c: &TimelineClip) {
         h.str(&sm.title);
         h.opt_str(sm.anim_source_path.as_deref());
         h.opt_str(sm.thumb_source_path.as_deref());
+        h.opt_str(sm.in_anim_id.as_deref());
+        h.f32(sm.in_anim_duration_secs);
+        h.opt_str(sm.out_anim_id.as_deref());
+        h.f32(sm.out_anim_duration_secs);
+        h.opt_str(sm.loop_anim_id.as_deref());
+        h.f32(sm.loop_anim_speed_secs);
+        h.bool(sm.tracking_scale);
+        h.bool(sm.tracking_distance);
     } else {
         h.u8(0);
     }
@@ -2290,6 +2298,14 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
         w.field_str("title", &sm.title);
         w.field_opt_str("anim_source_path", sm.anim_source_path.as_deref());
         w.field_opt_str("thumb_source_path", sm.thumb_source_path.as_deref());
+        w.field_opt_str("in_anim_id", sm.in_anim_id.as_deref());
+        w.field_f64("in_anim_duration_secs", f64::from(sm.in_anim_duration_secs));
+        w.field_opt_str("out_anim_id", sm.out_anim_id.as_deref());
+        w.field_f64("out_anim_duration_secs", f64::from(sm.out_anim_duration_secs));
+        w.field_opt_str("loop_anim_id", sm.loop_anim_id.as_deref());
+        w.field_f64("loop_anim_speed_secs", f64::from(sm.loop_anim_speed_secs));
+        w.field_bool("tracking_scale", sm.tracking_scale);
+        w.field_bool("tracking_distance", sm.tracking_distance);
         w.end_obj();
     }
 
@@ -3458,16 +3474,34 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
         }
         if let Some(sm) = obj_get(m, "sticker_meta") {
             if let Some(eid) = obj_str(sm, "effect_id") {
-                meta.sticker_meta = Some(ClipStickerSpec {
-                    effect_id: eid.to_owned(),
-                    title: obj_str(sm, "title").unwrap_or(eid).to_owned(),
-                    anim_source_path: obj_str(sm, "anim_source_path")
+                let mut spec = ClipStickerSpec::new(
+                    eid.to_owned(),
+                    obj_str(sm, "title").unwrap_or(eid).to_owned(),
+                    obj_str(sm, "anim_source_path")
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
-                    thumb_source_path: obj_str(sm, "thumb_source_path")
+                    obj_str(sm, "thumb_source_path")
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
-                });
+                );
+                spec.in_anim_id = obj_str(sm, "in_anim_id")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                spec.in_anim_duration_secs = obj_f32(sm, "in_anim_duration_secs")
+                    .map_or(0.5, |v| v.clamp(0.1, 5.0));
+                spec.out_anim_id = obj_str(sm, "out_anim_id")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                spec.out_anim_duration_secs = obj_f32(sm, "out_anim_duration_secs")
+                    .map_or(0.5, |v| v.clamp(0.1, 5.0));
+                spec.loop_anim_id = obj_str(sm, "loop_anim_id")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                spec.loop_anim_speed_secs = obj_f32(sm, "loop_anim_speed_secs")
+                    .map_or(1.0, |v| v.clamp(0.1, 5.0));
+                spec.tracking_scale = obj_bool(sm, "tracking_scale").unwrap_or(true);
+                spec.tracking_distance = obj_bool(sm, "tracking_distance").unwrap_or(true);
+                meta.sticker_meta = Some(spec);
             }
         }
         if let Some(ab) = obj_get(m, "audio_basic") {

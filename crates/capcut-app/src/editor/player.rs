@@ -6856,7 +6856,32 @@ fn paint_timeline_composited_layers(
         }
         let eff_blend = clip.effective_blend_at(display_sample_secs);
         let eff_mode = eff_blend.effective_mode();
-        let eff_opacity = eff_blend.effective_opacity();
+        let mut eff_opacity = eff_blend.effective_opacity();
+        // Evaluate CapCut `10.2.0.4372` Sticker `In` / `Out` / `Loop` animation live on Player.
+        let sticker_anim_offset = if let Some(ref sm) = clip.meta.sticker_meta
+            && sm.has_animation()
+        {
+            let anim = ::timeline::evaluate_sticker_animation(
+                clip.start_secs,
+                clip.end_secs(),
+                display_sample_secs,
+                sm,
+            );
+            eff_tf.scale_x = (eff_tf.scale_x * anim.scale_mul).clamp(1.0, 2000.0);
+            eff_tf.scale_y = (eff_tf.scale_y * anim.scale_mul).clamp(1.0, 2000.0);
+            eff_tf.rotate_deg += anim.rotation_delta_deg;
+            eff_opacity = (eff_opacity * anim.alpha_mul).clamp(0.0, 1.0);
+            if state.is_playing && !cfg!(test) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            Vec2::new(
+                anim.offset_norm[0] * base_rect.width(),
+                anim.offset_norm[1] * base_rect.height(),
+            )
+        } else {
+            Vec2::ZERO
+        };
         let eff_draw_rect = apply_clip_transform_rect(
             clip,
             media_fit,
@@ -6865,7 +6890,8 @@ fn paint_timeline_composited_layers(
             canvas_w,
             canvas_h,
             &eff_tf,
-        );
+        )
+        .translate(sticker_anim_offset);
         let mut crop_uv_corners = if crop.is_full() {
             [
                 (uv.min.x, uv.min.y),

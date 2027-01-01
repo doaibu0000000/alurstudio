@@ -3050,12 +3050,12 @@ impl EditorWorkspaceState {
         let mut meta = crate::clip::ClipExtendedMeta::default();
         meta.custom_label = Some(display_name.clone());
         meta.active_effects.push(format!("Sticker: {display_name}"));
-        meta.sticker_meta = Some(crate::clip::ClipStickerSpec {
-            effect_id: effect_id.unwrap_or_else(|| display_name.clone()),
-            title: display_name,
+        meta.sticker_meta = Some(crate::clip::ClipStickerSpec::new(
+            effect_id.unwrap_or_else(|| display_name.clone()),
+            display_name,
             anim_source_path,
             thumb_source_path,
-        });
+        ));
 
         self.timeline_clips.push(TimelineClip {
             id: clip_id,

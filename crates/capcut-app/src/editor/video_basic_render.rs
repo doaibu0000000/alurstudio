@@ -1320,8 +1320,13 @@ pub(super) fn update_player_basic_fx_interaction(
         }
     }
 
-    // 2. `Camera tracking` draggable/resizable cyan ROI box when expanded & enabled.
-    if fx.camera_tracking_enabled && state.camera_tracking_expanded {
+    // 2. `Camera tracking` / Sticker `Motion tracking` draggable/resizable cyan ROI box.
+    let show_track_roi = fx.camera_tracking_enabled
+        && (state.camera_tracking_expanded
+            || (clip.is_sticker_clip()
+                && state.sticker_inspector_tab
+                    == capcut_core::editor::StickerInspectorTab::Tracking));
+    if show_track_roi {
         let roi = fx.camera_tracking_roi;
         let roi_rect = Rect::from_center_size(
             Pos2::new(
@@ -1522,8 +1527,13 @@ pub(super) fn paint_player_basic_fx_overlays(
         }
     }
 
-    // 2. `Camera tracking` target ROI cyan rectangle + corner resize handle
-    if fx.camera_tracking_enabled && state.camera_tracking_expanded {
+    // 2. `Camera tracking` / Sticker `Motion tracking` target ROI cyan rectangle + corner resize handle
+    let show_track_roi = fx.camera_tracking_enabled
+        && (state.camera_tracking_expanded
+            || (clip.is_sticker_clip()
+                && state.sticker_inspector_tab
+                    == capcut_core::editor::StickerInspectorTab::Tracking));
+    if show_track_roi {
         let roi = fx.camera_tracking_roi;
         let roi_rect = Rect::from_center_size(
             Pos2::new(

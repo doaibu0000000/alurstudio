@@ -929,6 +929,19 @@ pub struct ExportClipBasicFx {
     /// Inline FFmpeg `reverse`/`areverse` fallback when clip is reversed without a pre-cached
     /// reversed `.mp4` on disk (cached reversed clips substitute the reversed file directly).
     pub reversed: bool,
+    /// `true` when this clip is a CapCut `10.2.0.4372` Sticker overlay (uses `42%` short-side
+    /// `Scale = 100%` sizing + half-extent `Position X/Y` matching the live Player 1:1).
+    pub is_sticker: bool,
+    /// Timeline canvas dimensions `(canvas_w, canvas_h)` used for exact Sticker half-extent X/Y.
+    pub sticker_canvas_dims: (f32, f32),
+    /// Optional cached raw RGBA loop stream `(path, w, h, fps)` for multi-frame `.awebp` stickers.
+    pub sticker_anim_raw: Option<(PathBuf, u32, u32, f32)>,
+    /// Active Sticker `In` animation `(preset_id, duration_secs)`.
+    pub sticker_in_anim: Option<(String, f32)>,
+    /// Active Sticker `Out` animation `(preset_id, duration_secs)`.
+    pub sticker_out_anim: Option<(String, f32)>,
+    /// Active Sticker `Loop` animation `(preset_id, speed_secs)`.
+    pub sticker_loop_anim: Option<(String, f32)>,
 }
 
 impl Default for ExportClipBasicFx {
@@ -957,6 +970,12 @@ impl Default for ExportClipBasicFx {
             auto_removal_mask: None,
             frozen_frame_secs: None,
             reversed: false,
+            is_sticker: false,
+            sticker_canvas_dims: (1920.0, 1080.0),
+            sticker_anim_raw: None,
+            sticker_in_anim: None,
+            sticker_out_anim: None,
+            sticker_loop_anim: None,
         }
     }
 }
@@ -2537,6 +2556,30 @@ pub fn build_timeline_export_snapshot_for_clips(
                 export_reversed = false;
             }
         }
+        let (sticker_anim_raw, sticker_in_anim, sticker_out_anim, sticker_loop_anim) =
+            if let Some(ref sm) = clip.meta.sticker_meta {
+                let raw = sm.anim_source_path.as_deref().and_then(|ap| {
+                    crate::editor::sticker_catalog_win::ensure_animated_sticker_export_rawvideo(
+                        &sm.effect_id,
+                        Path::new(ap),
+                    )
+                });
+                let in_a = sm
+                    .in_anim_id
+                    .as_ref()
+                    .map(|id| (id.clone(), sm.animation_duration(::timeline::TextAnimationKind::In)));
+                let out_a = sm
+                    .out_anim_id
+                    .as_ref()
+                    .map(|id| (id.clone(), sm.animation_duration(::timeline::TextAnimationKind::Out)));
+                let loop_a = sm
+                    .loop_anim_id
+                    .as_ref()
+                    .map(|id| (id.clone(), sm.animation_duration(::timeline::TextAnimationKind::Loop)));
+                (raw, in_a, out_a, loop_a)
+            } else {
+                (None, None, None, None)
+            };
         let export_fx = ExportClipBasicFx {
             blend_mode: eff_blend.effective_mode(),
             blend_opacity: eff_blend.effective_opacity(),
@@ -2568,6 +2611,14 @@ pub fn build_timeline_export_snapshot_for_clips(
             auto_removal_mask,
             frozen_frame_secs,
             reversed: export_reversed,
+            is_sticker: clip.is_sticker_clip(),
+            sticker_canvas_dims: state
+                .timeline_canvas_dimensions()
+                .map_or((1920.0, 1080.0), |(w, h)| (w.max(1) as f32, h.max(1) as f32)),
+            sticker_anim_raw,
+            sticker_in_anim,
+            sticker_out_anim,
+            sticker_loop_anim,
         };
 
         entries.push((
@@ -2667,8 +2718,22 @@ pub fn build_ffmpeg_video_args(
 
     let visual_clips: Vec<&ExportClipItem> =
         snapshot.clips.iter().filter(|c| c.include_video).collect();
-    let all_visual_photos =
-        !visual_clips.is_empty() && visual_clips.iter().all(|c| c.kind == MediaAssetKind::Photo);
+    let has_animated_sticker = snapshot
+        .clips
+        .iter()
+        .enumerate()
+        .any(|(i, c)| {
+            c.include_video
+                && snapshot.clip_basic_fx.get(i).is_some_and(|fx| {
+                    fx.sticker_anim_raw.is_some()
+                        || fx.sticker_in_anim.is_some()
+                        || fx.sticker_out_anim.is_some()
+                        || fx.sticker_loop_anim.is_some()
+                })
+        });
+    let all_visual_photos = !visual_clips.is_empty()
+        && !has_animated_sticker
+        && visual_clips.iter().all(|c| c.kind == MediaAssetKind::Photo);
     let has_fractional_photo_cut = all_visual_photos
         && visual_clips.iter().any(|c| {
             let start_cut =
@@ -2739,12 +2804,45 @@ pub fn build_ffmpeg_video_args(
             .get(idx)
             .is_some_and(|fx| fx.reversed && fx.frozen_frame_secs.is_none());
 
-        if clip.kind == MediaAssetKind::Photo {
+        let clip_sticker_anim_raw = snapshot
+            .clip_basic_fx
+            .get(idx)
+            .and_then(|fx| fx.sticker_anim_raw.as_ref())
+            .filter(|(p, _, _, _)| p.is_file());
+        if let Some((raw_path, rw, rh, rfps)) = clip_sticker_anim_raw {
+            // Multi-frame animated `.awebp` sticker resampled into raw RGBA stream: loop smoothly
+            // across the clip's duration with full alpha transparency.
+            args.extend([
+                "-f".to_owned(),
+                "rawvideo".to_owned(),
+                "-pix_fmt".to_owned(),
+                "rgba".to_owned(),
+                "-s".to_owned(),
+                format!("{rw}x{rh}"),
+                "-r".to_owned(),
+                format!("{rfps:.2}"),
+                "-stream_loop".to_owned(),
+                "-1".to_owned(),
+                "-t".to_owned(),
+                format!("{:.4}", clip.duration_secs),
+                "-i".to_owned(),
+                raw_path.to_string_lossy().into_owned(),
+            ]);
+        } else if clip.kind == MediaAssetKind::Photo {
+            let photo_fps = if snapshot.clip_basic_fx.get(idx).is_some_and(|fx| {
+                fx.sticker_in_anim.is_some()
+                    || fx.sticker_out_anim.is_some()
+                    || fx.sticker_loop_anim.is_some()
+            }) {
+                fps_expr
+            } else {
+                "1"
+            };
             // `-framerate 1` avoids decoding & scaling static photos at 25fps before overlay/fps,
             // cutting photo-slideshow export time ~3× while keeping exact frame timing.
             args.extend([
                 "-framerate".to_owned(),
-                "1".to_owned(),
+                photo_fps.to_owned(),
                 "-loop".to_owned(),
                 "1".to_owned(),
                 "-t".to_owned(),
@@ -2792,16 +2890,38 @@ pub fn build_ffmpeg_video_args(
                 .cropped_dimensions(clip.source_w.max(1) as f32, clip.source_h.max(1) as f32);
             let src_ar = eff_src_w / eff_src_h.max(1.0);
             let out_ar = (out_w as f32) / (out_h as f32);
-            let (fit_w, fit_h) = if src_ar >= out_ar {
+            let (fit_w, fit_h) = if bfx.is_sticker {
+                // Exact CapCut `10.2.0.4372` Sticker `Scale = 100%` sizing (`player.rs::fit_clip_base_rect_in_canvas`):
+                // fits proportionally inside `42%` of the output canvas shorter edge.
+                let max_side = ((out_w.min(out_h) as f32) * 0.42).max(2.0);
+                if src_ar >= 1.0 {
+                    (max_side, (max_side / src_ar).max(2.0))
+                } else {
+                    ((max_side * src_ar).max(2.0), max_side)
+                }
+            } else if src_ar >= out_ar {
                 (out_w as f32, (out_w as f32) / src_ar)
             } else {
                 ((out_h as f32) * src_ar, out_h as f32)
             };
             let scaled_w = (((fit_w * sx).round() as u32).clamp(2, out_w * 4) + 1) & !1;
             let scaled_h = (((fit_h * sy).round() as u32).clamp(2, out_h * 4) + 1) & !1;
-            let unit = fit_w / eff_src_w.max(1.0);
-            let ox = (clip.transform.pos_x * unit).round() as i32;
-            let oy = (-clip.transform.pos_y * unit).round() as i32;
+            let (ox, oy) = if bfx.is_sticker {
+                // Exact CapCut `10.2.0.4372` Sticker half-extent coordinate mapping (`player.rs::clip_transform_position_units`).
+                let (cw, ch) = bfx.sticker_canvas_dims;
+                let ux = (out_w as f32) / (2.0 * cw.max(1.0));
+                let uy = (out_h as f32) / (2.0 * ch.max(1.0));
+                (
+                    (clip.transform.pos_x * ux).round() as i32,
+                    (-clip.transform.pos_y * uy).round() as i32,
+                )
+            } else {
+                let unit = fit_w / eff_src_w.max(1.0);
+                (
+                    (clip.transform.pos_x * unit).round() as i32,
+                    (-clip.transform.pos_y * unit).round() as i32,
+                )
+            };
 
             let start = clip.start_secs;
             let end = clip.start_secs + clip.duration_secs;
@@ -2904,6 +3024,7 @@ pub fn build_ffmpeg_video_args(
                 bfx.blend_mode == VideoBlendMode::Default && bfx.blend_opacity < 0.999;
             let has_rmbg_mask = bfx.auto_removal_mask.is_some();
             let clip_needs_alpha = use_rle_rgba
+                || bfx.is_sticker
                 || clip.transform.rotate_deg.abs() > 0.05
                 || clip_has_alpha_ext
                 || has_opacity_alpha
@@ -3005,6 +3126,15 @@ pub fn build_ffmpeg_video_args(
                     bfx.blend_opacity.clamp(0.0, 1.0)
                 ));
             }
+            if let Some((_, in_d)) = &bfx.sticker_in_anim {
+                let d = f64::from(*in_d).clamp(0.05, (clip.duration_secs * 0.9).max(0.05));
+                vf.push_str(&format!(",fade=t=in:st=0:d={d:.3}:alpha=1"));
+            }
+            if let Some((_, out_d)) = &bfx.sticker_out_anim {
+                let d = f64::from(*out_d).clamp(0.05, (clip.duration_secs * 0.9).max(0.05));
+                let st = (clip.duration_secs - d).max(0.0);
+                vf.push_str(&format!(",fade=t=out:st={st:.3}:d={d:.3}:alpha=1"));
+            }
             if (clip_speed - 1.0).abs() > 1e-3 && clip.kind == MediaAssetKind::Video {
                 vf.push_str(&format!(
                     ",setpts=(PTS-STARTPTS)/{clip_speed:.5}+{:.4}/TB[vc{idx}]",
@@ -3039,6 +3169,58 @@ pub fn build_ffmpeg_video_args(
                 };
                 x_expr.push_str(&format!("+{amp:.1}*sin(2*PI*(t-{start:.4})/{period:.2})"));
                 y_expr.push_str(&format!("+{:.1}*cos(2*PI*(t-{start:.4})/{:.2})", amp * 0.65, period * 1.15));
+            }
+            if let Some((ref in_id, in_d)) = bfx.sticker_in_anim
+                && let Some(spec) = ::timeline::find_text_animation(in_id)
+            {
+                let d = f64::from(in_d).clamp(0.05, (clip.duration_secs * 0.9).max(0.05));
+                let dx = (out_w as f32) * 0.28;
+                let dy = (out_h as f32) * 0.18;
+                let rem = format!("max(0\\,1-(t-{start:.4})/{d:.4})");
+                match spec.motion {
+                    ::timeline::TextAnimationMotion::SlideLeft => {
+                        x_expr.push_str(&format!("-{dx:.1}*{rem}"));
+                    }
+                    ::timeline::TextAnimationMotion::SlideRight => {
+                        x_expr.push_str(&format!("+{dx:.1}*{rem}"));
+                    }
+                    ::timeline::TextAnimationMotion::SlideUp => {
+                        y_expr.push_str(&format!("+{dy:.1}*{rem}"));
+                    }
+                    ::timeline::TextAnimationMotion::SlideDown
+                    | ::timeline::TextAnimationMotion::LiquidDrop => {
+                        y_expr.push_str(&format!("-{dy:.1}*{rem}"));
+                    }
+                    ::timeline::TextAnimationMotion::Bounce => {
+                        y_expr.push_str(&format!("-{:.1}*{rem}", (out_h as f32) * 0.14));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((ref loop_id, speed)) = bfx.sticker_loop_anim
+                && let Some(spec) = ::timeline::find_text_animation(loop_id)
+            {
+                let sp = f64::from(speed).clamp(0.1, 5.0);
+                let ax = (out_w as f32) * 0.03;
+                let ay = (out_h as f32) * 0.032;
+                match spec.motion {
+                    ::timeline::TextAnimationMotion::FloatDrift
+                    | ::timeline::TextAnimationMotion::WaveMotion => {
+                        y_expr.push_str(&format!("+{ay:.1}*sin(2*PI*(t-{start:.4})/{sp:.3})"));
+                    }
+                    ::timeline::TextAnimationMotion::Bounce => {
+                        y_expr.push_str(&format!(
+                            "-{:.1}*abs(sin(2*PI*(t-{start:.4})/{sp:.3}))",
+                            (out_h as f32) * 0.045
+                        ));
+                    }
+                    ::timeline::TextAnimationMotion::OrbitSpin
+                    | ::timeline::TextAnimationMotion::SpaceFlip => {
+                        x_expr.push_str(&format!("+{ax:.1}*cos(2*PI*(t-{start:.4})/{sp:.3})"));
+                        y_expr.push_str(&format!("+{ax:.1}*sin(2*PI*(t-{start:.4})/{sp:.3})"));
+                    }
+                    _ => {}
+                }
             }
             if bfx.blend_mode != VideoBlendMode::Default {
                 // Full-frame composite pad ensures identical `{out_w}x{out_h}` & pixel format for FFmpeg `blend`.

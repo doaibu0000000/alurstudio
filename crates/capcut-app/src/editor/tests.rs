@@ -41878,3 +41878,154 @@ fn capcut_10_2_stickers_continuous_overscroll_switches_categories_and_syncs_left
         ui_st.sticker_tree_scroll_y
     );
 }
+
+#[test]
+fn capcut_10_2_sticker_inspector_animation_tracking_context_menu_and_export_parity_e2e() {
+    use capcut_core::editor::StickerInspectorTab;
+
+    let ctx = egui::Context::default();
+    let mut icons = EditorIconTextures::load(&ctx);
+    let sb_icons = SidebarIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerParityAudit", "c:/tmp");
+    let mut ui_st = EditorUiState::default();
+
+    // 1. Add a 1080x1920 portrait photo on Main Track 0 + a 512x512 Sticker on Track 1.
+    let bg_path = std::env::temp_dir().join("alurstudio_sticker_audit_bg.png");
+    let stk_path = std::env::temp_dir().join("alurstudio_sticker_audit_stk.png");
+    let px_bg = vec![40u8; 16 * 16 * 4];
+    let px_stk = vec![220u8; 16 * 16 * 4];
+    assert!(super::write_rgba_png(&bg_path, 16, 16, &px_bg));
+    assert!(super::write_rgba_png(&stk_path, 16, 16, &px_stk));
+
+    let bg_mid = st.add_imported_media(
+        bg_path.to_string_lossy().into_owned(),
+        "bg.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let _bg_cid = st
+        .add_media_to_timeline_on_track(bg_mid, 0.0, 1.0, 0, 0.0, false, "12:00:00".to_owned())
+        .expect("bg clip");
+    let (_, stk_cid) = st
+        .add_sticker_overlay_clip_with_meta(
+            stk_path.to_string_lossy().into_owned(),
+            "Cat Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "Cat Meme".to_owned(),
+            Some("eff_audit_cat".to_owned()),
+            None,
+            None,
+        )
+        .expect("sticker clip");
+    st.select_single_timeline_clip(stk_cid);
+
+    // 2. Context menu parity (`TimeLineMenuViewModel` for `SegmentSticker`):
+    //    Copy/Cut/Delete/Edit(Mirror+Rotate)/Deactivate stay enabled, while Video/Photo-only items stay disabled.
+    let (flags, _) = super::timeline_context_menu::compute_timeline_clip_menu_state(
+        &st,
+        &[stk_cid],
+        None,
+        &[],
+        |_| true,
+    );
+    assert!(flags.copy && flags.cut && flags.delete && flags.copy_attributes && flags.edit);
+    assert!(flags.deactivate_clip);
+    assert!(!flags.generate_video, "Sticker must disable Generate video");
+    assert!(!flags.more_ai_tools, "Sticker must disable More AI tools");
+    assert!(!flags.restore_lut, "Sticker must disable Restore LUT");
+    assert!(!flags.open_file_location, "Sticker must disable Open file location");
+    assert!(!flags.export_selected_clips, "Sticker must disable Export selected clips");
+    assert!(!flags.replace_clip, "Sticker must disable Replace clip");
+    assert!(!flags.edit_live_photo, "Sticker must disable Apply as a LIVE photo");
+
+    // 3. Apply Sticker `In` + `Out` + `Loop` animations, `Mirror`, `Position X = 540`, and `Tracking`
+    //    and render both `Animation` & `Tracking` Inspector tabs + Player + Timeline without panicking.
+    let in_id = ::timeline::sticker_animations_matching(::timeline::TextAnimationKind::In, "")[0].1.id;
+    let out_id = ::timeline::sticker_animations_matching(::timeline::TextAnimationKind::Out, "")[0].1.id;
+    let loop_id = ::timeline::sticker_animations_matching(::timeline::TextAnimationKind::Loop, "")[0].1.id;
+    {
+        let c = st.timeline_clips.iter_mut().find(|c| c.id == stk_cid).unwrap();
+        c.transform.pos_x = 540.0;
+        c.transform.pos_y = -240.0;
+        c.quick_tools.mirror_h = true;
+        c.meta.basic_fx.camera_tracking_enabled = true;
+        c.meta.basic_fx.camera_tracking_applied = true;
+        let sm = c.meta.sticker_meta.as_mut().unwrap();
+        sm.apply_animation(::timeline::TextAnimationKind::In, Some(in_id));
+        sm.set_animation_duration(::timeline::TextAnimationKind::In, 0.5);
+        sm.apply_animation(::timeline::TextAnimationKind::Out, Some(out_id));
+        sm.set_animation_duration(::timeline::TextAnimationKind::Out, 0.5);
+        sm.apply_animation(::timeline::TextAnimationKind::Loop, Some(loop_id));
+        sm.set_animation_duration(::timeline::TextAnimationKind::Loop, 1.0);
+    }
+
+    for tab in [
+        StickerInspectorTab::Stickers,
+        StickerInspectorTab::Animation,
+        StickerInspectorTab::Tracking,
+    ] {
+        st.sticker_inspector_tab = tab;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(0.25),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                &mut st,
+                &mut ui_st,
+                None,
+                &sb_icons,
+                &mut icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    // 4. FFmpeg Export 1:1 Parity:
+    //    - Portrait 1080p export -> `1080×1920`, short side = `1080`.
+    //    - Sticker `Scale = 100%` fits `42%` of short side (`round(1080 * 0.42) = 454 -> 454×454`).
+    //    - Half-extent `Position X = +540` on `1080`-wide canvas -> `ox = +270` (`(W-w)/2+270`).
+    //    - `Mirror` -> `hflip`.
+    //    - Sticker `In` / `Out` animations -> `fade=t=in:st=0:d=0.500:alpha=1` & `fade=t=out:` + full 30fps base canvas.
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    let settings = crate::export_dialog::ExportSettings::default();
+    let audio_flags = vec![false; snap.clips.len()];
+    let out_mp4 = std::env::temp_dir().join("alurstudio_sticker_audit_out.mp4");
+    let args = crate::export_dialog::build_ffmpeg_video_args(&snap, &settings, &audio_flags, &out_mp4);
+    let joined = args.join(" ");
+    assert!(
+        joined.contains("scale=454:454:"),
+        "Sticker export Scale=100% must match Player 42% short-side (454x454), got:\n{joined}"
+    );
+    assert!(
+        joined.contains("(W-w)/2+270"),
+        "Sticker export Position X must use CapCut half-extent (+270), got:\n{joined}"
+    );
+    assert!(
+        joined.contains("hflip"),
+        "Mirrored sticker must emit hflip in export filtergraph, got:\n{joined}"
+    );
+    assert!(
+        joined.contains("fade=t=in:st=0:d=0.500:alpha=1") && joined.contains("fade=t=out:st=2.500:d=0.500:alpha=1"),
+        "Animated sticker must emit alpha In/Out fades in export filtergraph, got:\n{joined}"
+    );
+    assert!(
+        joined.contains("color=c=black:s=1080x1920:r=30"),
+        "Animated sticker must export at full 30fps instead of 1fps static photo path, got:\n{joined}"
+    );
+
+    let _ = std::fs::remove_file(&bg_path);
+    let _ = std::fs::remove_file(&stk_path);
+}

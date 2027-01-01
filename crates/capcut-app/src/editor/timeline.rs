@@ -5965,42 +5965,89 @@ pub(super) fn show_main_track_content(
             };
             ui.painter()
                 .rect_filled(bar_rect, CornerRadius::same(4), bar_fill);
-            let max_pill_w = (bar_rect.width() - 8.0).max(0.0);
-            if max_pill_w >= 8.0 {
-                let pill_bg = if is_sticker_drag {
-                    Color32::from_rgb(0xB8, 0x7A, 0x1E)
-                } else {
-                    Color32::from_rgb(0xA6, 0x5C, 0x4B)
-                };
-                let pill_fg = Color32::from_rgb(0xE5, 0xE5, 0xE5);
-                let tw = cleartype_text.measure_width(
-                    ui,
-                    text_label,
-                    10.0,
-                    CtWeight::Regular,
-                    pill_fg,
-                    pill_bg,
+            if let Some(ref drag_stk) = ui_state.dragging_sticker_item {
+                // CapCut `10.2.0.4372` `MainTimeLineSegmentSticker.qml`: paint crisp `14×14`
+                // sticker miniature at `leftMargin: 4` inside the `22px` amber drag bar.
+                let icon_size = 14.0_f32;
+                let icon_r = Rect::from_min_size(
+                    Pos2::new((bar_rect.min.x + 4.0).round(), (bar_rect.center().y - icon_size * 0.5).round()),
+                    Vec2::splat(icon_size),
                 );
-                let pill_r = Rect::from_min_size(
-                    Pos2::new((bar_rect.min.x + 4.0).round(), (bar_rect.min.y + 3.0).round()),
-                    Vec2::new((tw + 6.0).round().min(max_pill_w).max(8.0), 14.0),
-                );
-                ui.painter()
-                    .rect_filled(pill_r, CornerRadius::same(2), pill_bg);
-                let pill_clip = pill_r.intersect(canvas_clip);
-                if pill_clip.is_positive() {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(pill_clip), |ui| {
-                        ui.set_clip_rect(pill_clip);
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(pill_r.min.x + 3.0, pill_r.center().y.round()),
-                            text_label,
-                            10.0,
-                            CtWeight::Regular,
-                            pill_fg,
-                            pill_bg,
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                match drag_stk {
+                    super::stickers_panel_ui::StickerDragPayload::LiveCapCut {
+                        effect_id,
+                        thumb_path,
+                        ..
+                    } => {
+                        if let Some((tex, [tw, th])) =
+                            super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |c| {
+                                c.get_or_request_thumb(ui.ctx(), effect_id, thumb_path)
+                            })
+                        {
+                            let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+                            let (dw, dh) = if aspect >= 1.0 {
+                                (icon_size, (icon_size / aspect).max(1.0))
+                            } else {
+                                ((icon_size * aspect).max(1.0), icon_size)
+                            };
+                            let dst = Rect::from_center_size(icon_r.center(), Vec2::new(dw, dh));
+                            ui.painter().image(tex.id(), dst, uv, Color32::WHITE);
+                        } else {
+                            ui.painter().rect_filled(
+                                icon_r,
+                                CornerRadius::same(2),
+                                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 44),
+                            );
+                        }
+                    }
+                    super::stickers_panel_ui::StickerDragPayload::Builtin {
+                        motif,
+                        accent_rgb,
+                        ..
+                    } => {
+                        super::sticker_raster::paint_sticker_card_artwork(
+                            ui.painter(),
+                            icon_r,
+                            *motif,
+                            *accent_rgb,
                         );
-                    });
+                    }
+                }
+            } else {
+                let max_pill_w = (bar_rect.width() - 8.0).max(0.0);
+                if max_pill_w >= 8.0 {
+                    let pill_bg = Color32::from_rgb(0xA6, 0x5C, 0x4B);
+                    let pill_fg = Color32::from_rgb(0xE5, 0xE5, 0xE5);
+                    let tw = cleartype_text.measure_width(
+                        ui,
+                        text_label,
+                        10.0,
+                        CtWeight::Regular,
+                        pill_fg,
+                        pill_bg,
+                    );
+                    let pill_r = Rect::from_min_size(
+                        Pos2::new((bar_rect.min.x + 4.0).round(), (bar_rect.min.y + 3.0).round()),
+                        Vec2::new((tw + 6.0).round().min(max_pill_w).max(8.0), 14.0),
+                    );
+                    ui.painter()
+                        .rect_filled(pill_r, CornerRadius::same(2), pill_bg);
+                    let pill_clip = pill_r.intersect(canvas_clip);
+                    if pill_clip.is_positive() {
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(pill_clip), |ui| {
+                            ui.set_clip_rect(pill_clip);
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(pill_r.min.x + 3.0, pill_r.center().y.round()),
+                                text_label,
+                                10.0,
+                                CtWeight::Regular,
+                                pill_fg,
+                                pill_bg,
+                            );
+                        });
+                    }
                 }
             }
         });
@@ -6149,6 +6196,128 @@ pub(super) fn paint_timeline_clip(
                         icon_size * 0.34,
                         Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210)),
                     );
+                }
+
+                // CapCut `MainTimeLineSegmentSticker.qml:206-290`: inline `[Track]` and `[Group]`
+                // pill badges right after the `14×14` icon when active.
+                let mut badge_x = icon_r.max.x + 3.0;
+                let pill_bg = Color32::from_rgb(0xB8, 0x7A, 0x1E);
+                if clip.meta.basic_fx.camera_tracking_applied && badge_x + 34.0 < rect.max.x - 2.0 {
+                    let lbl = "Tracking";
+                    let tw = cleartype_text.measure_width(
+                        ui,
+                        lbl,
+                        9.0,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        pill_bg,
+                    );
+                    let pr = Rect::from_min_size(
+                        Pos2::new(badge_x.round(), (rect.center().y - 7.0).round()),
+                        Vec2::new((tw + 8.0).min((rect.max.x - badge_x - 2.0).max(0.0)), 14.0),
+                    );
+                    if pr.width() >= 18.0 {
+                        painter.rect_filled(pr, CornerRadius::same(2), pill_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(pr.min.x + 4.0, pr.center().y.round()),
+                            lbl,
+                            9.0,
+                            CtWeight::Regular,
+                            Color32::WHITE,
+                            pill_bg,
+                        );
+                        badge_x = pr.max.x + 3.0;
+                    }
+                }
+                if let Some(gid) = clip.meta.group_id
+                    && badge_x + 28.0 < rect.max.x - 2.0
+                {
+                    let lbl = format!("Combo {gid}");
+                    let tw = cleartype_text.measure_width(
+                        ui,
+                        &lbl,
+                        9.0,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        pill_bg,
+                    );
+                    let pr = Rect::from_min_size(
+                        Pos2::new(badge_x.round(), (rect.center().y - 7.0).round()),
+                        Vec2::new((tw + 8.0).min((rect.max.x - badge_x - 2.0).max(0.0)), 14.0),
+                    );
+                    if pr.width() >= 18.0 {
+                        painter.rect_filled(pr, CornerRadius::same(2), pill_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(pr.min.x + 4.0, pr.center().y.round()),
+                            &lbl,
+                            9.0,
+                            CtWeight::Regular,
+                            Color32::WHITE,
+                            pill_bg,
+                        );
+                    }
+                }
+
+                // CapCut `MainTimeLineSegmentSticker.qml:543-675`: bottom `1px` white animation
+                // duration lines (`inAnimationLoader` right arrow, `outAnimationLoader` left arrow,
+                // and `loopAnimationLoader` hollow circle-ended bar).
+                if let Some(ref sm) = clip.meta.sticker_meta
+                    && sm.has_animation()
+                    && rect.width() >= 14.0
+                {
+                    let dur = clip.duration_secs().max(0.05) as f32;
+                    let bar_y = (rect.max.y - 3.0).round();
+                    let white = Color32::WHITE;
+                    let mut in_w = 0.0_f32;
+                    let mut out_w = 0.0_f32;
+                    if sm.in_anim_id.is_some() {
+                        let frac = (sm.animation_duration(::timeline::TextAnimationKind::In) / dur)
+                            .clamp(0.05, 0.95);
+                        in_w = (frac * rect.width()).clamp(6.0, rect.width() - 4.0);
+                        let x0 = rect.min.x;
+                        let x1 = (rect.min.x + in_w).round();
+                        painter.line_segment([Pos2::new(x0, bar_y), Pos2::new(x1 - 3.0, bar_y)], Stroke::new(1.0, white));
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(x1, bar_y),
+                                Pos2::new(x1 - 4.0, bar_y - 2.5),
+                                Pos2::new(x1 - 4.0, bar_y + 2.5),
+                            ],
+                            white,
+                            Stroke::NONE,
+                        ));
+                    }
+                    if sm.out_anim_id.is_some() {
+                        let frac = (sm.animation_duration(::timeline::TextAnimationKind::Out) / dur)
+                            .clamp(0.05, 0.95);
+                        out_w = (frac * rect.width()).clamp(6.0, rect.width() - 4.0);
+                        let x0 = (rect.max.x - out_w).round();
+                        let x1 = rect.max.x;
+                        painter.line_segment([Pos2::new(x0 + 3.0, bar_y), Pos2::new(x1, bar_y)], Stroke::new(1.0, white));
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(x0, bar_y),
+                                Pos2::new(x0 + 4.0, bar_y - 2.5),
+                                Pos2::new(x0 + 4.0, bar_y + 2.5),
+                            ],
+                            white,
+                            Stroke::NONE,
+                        ));
+                    }
+                    if sm.loop_anim_id.is_some() {
+                        let lx = (rect.min.x + in_w + 3.0).min(rect.max.x - 4.0);
+                        let rx = (rect.max.x - out_w - 3.0).max(lx + 4.0);
+                        if rx - lx >= 6.0 {
+                            painter.line_segment(
+                                [Pos2::new(lx + 2.0, bar_y), Pos2::new(rx - 2.0, bar_y)],
+                                Stroke::new(1.0, white),
+                            );
+                            painter.circle_stroke(Pos2::new(lx, bar_y), 2.0, Stroke::new(1.0, white));
+                            painter.circle_stroke(Pos2::new(rx, bar_y), 2.0, Stroke::new(1.0, white));
+                        }
+                    }
                 }
             }
         }

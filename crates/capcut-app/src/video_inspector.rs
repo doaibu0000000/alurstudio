@@ -196,17 +196,25 @@ pub fn show_video_inspector_panel(
                 });
             }
             StickerInspectorTab::Animation => {
-                crate::inspector_animation::render_animation_inspector_tab(
+                crate::editor::text_animation_ui::show_sticker_animation_tab(
                     ui,
                     body_rect,
+                    state,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                );
+            }
+            StickerInspectorTab::Tracking => {
+                render_sticker_tracking_tab(
+                    ui,
+                    body_rect,
+                    state,
                     panel_bg,
                     editor_icons,
                     cleartype_text,
                     uv,
                 );
-            }
-            StickerInspectorTab::Tracking => {
-                render_sticker_tracking_tab(ui, body_rect, state, panel_bg, cleartype_text);
             }
         }
         return feedback;
@@ -1637,41 +1645,59 @@ fn render_auto_removal_section(
 }
 
 /// Renders CapCut `10.2.0.4372` Sticker Inspector `Tracking` tab (`Motion tracking`),
-/// wired directly to the selected sticker clip's `camera_tracking_*` fields.
+/// CapCut `10.2.0.4372` Sticker Inspector `Tracking` tab (`TrackerSettingsBaseView.qml` + `en.po`):
+/// - `PanelSettingsGroup` header: checkbox + `"Tracking"` (`track_p_c`) + right-aligned `↺` Reset
+/// - 2-card `VEGridView` (`62×69`, `16px` gap): `"None"` (`⊘`) | `"Motion tracking"` (`sport_track`)
+/// - When `Motion tracking` is selected:
+///   - `"Direction"` (`Both` / `Forward` / `Backward`, matching `TrackerSettingsBaseView.qml:182`)
+///   - `"Scale"` switch (`zoom_follow_selected_object_zoom`)
+///   - `"Distance"` switch (`distance_follow_selected_object_adjust_distance`)
+///   - `"Start"` / `"Restart"` CTA button (`start_tracking_pc` / `retrace_tracking`)
+#[allow(clippy::too_many_arguments)]
 fn render_sticker_tracking_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
     panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
 ) {
     let left_x = (body_rect.min.x + 12.0).round();
     let right_x = (body_rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
 
-    let (enabled, dir_idx, applied) = state.selected_timeline_clip().map_or(
-        (false, 2usize, false),
+    let (enabled, dir_idx, applied, track_scale, track_dist) = state.selected_timeline_clip().map_or(
+        (false, 0usize, false, true, true),
         |c| {
+            let (ts, td) = c
+                .meta
+                .sticker_meta
+                .as_ref()
+                .map_or((true, true), |sm| (sm.tracking_scale, sm.tracking_distance));
             (
                 c.meta.basic_fx.camera_tracking_enabled,
                 c.meta.basic_fx.camera_tracking_target_idx.min(2),
                 c.meta.basic_fx.camera_tracking_applied,
+                ts,
+                td,
             )
         },
     );
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
         ui.set_clip_rect(body_rect);
-        let mut y = (body_rect.min.y + 14.0).round();
+        let mut y = (body_rect.min.y + 16.0).round();
         let cyan = rgb(EditorPalette::BRAND_CYAN);
         let primary = rgb(EditorPalette::TEXT_PRIMARY);
         let secondary = rgb(EditorPalette::TEXT_SECONDARY);
 
-        // Header row: Motion tracking checkbox toggle
-        let row_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 24.0));
-        let toggle_r = Rect::from_min_size(Pos2::new(left_x, (y + 5.0).round()), Vec2::splat(14.0));
+        // 1. Header row: checkbox + `Tracking` (`track_p_c`) + right-aligned `↺` Reset icon.
+        let hdr_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 22.0));
+        let toggle_r = Rect::from_min_size(Pos2::new(left_x, (y + 4.0).round()), Vec2::splat(14.0));
+        let hdr_hit = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new((content_w - 28.0).max(80.0), 22.0));
         let toggle_resp = ui.interact(
-            row_r,
+            hdr_hit,
             egui::Id::NULL.with("ed_stk_track_toggle"),
             Sense::click(),
         );
@@ -1696,14 +1722,15 @@ fn render_sticker_tracking_tab(
         }
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(toggle_r.max.x + 8.0, row_r.center().y.round()),
-            "Motion tracking",
-            11.5,
-            CtWeight::Medium,
+            Pos2::new(toggle_r.max.x + 8.0, hdr_r.center().y.round()),
+            "Tracking",
+            12.0,
+            CtWeight::SemiBold,
             primary,
             panel_bg,
         );
         if toggle_resp.clicked() {
+            let prev = state.timeline_clips.clone();
             let next = !enabled;
             let sel_ids = state.selected_timeline_clip_ids_effective();
             for clip in &mut state.timeline_clips {
@@ -1714,27 +1741,143 @@ fn render_sticker_tracking_tab(
                     }
                 }
             }
+            state.record_timeline_undo_snapshot(prev);
+        }
+
+        if enabled || applied {
+            let reset_r = Rect::from_min_size(
+                Pos2::new((right_x - 18.0).round(), (hdr_r.center().y - 9.0).round()),
+                Vec2::splat(18.0),
+            );
+            let reset_resp = ui
+                .interact(reset_r, egui::Id::NULL.with("ed_stk_track_reset"), Sense::click())
+                .on_hover_text("Reset");
+            if reset_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().image(
+                editor_icons.insp_reset.id(),
+                reset_r,
+                uv,
+                if reset_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xC8, 0xC8, 0xCE) },
+            );
+            if reset_resp.clicked() {
+                let prev = state.timeline_clips.clone();
+                let sel_ids = state.selected_timeline_clip_ids_effective();
+                for clip in &mut state.timeline_clips {
+                    if sel_ids.contains(&clip.id) {
+                        clip.meta.basic_fx.camera_tracking_enabled = false;
+                        clip.meta.basic_fx.camera_tracking_applied = false;
+                        clip.meta.basic_fx.camera_tracking_target_idx = 0;
+                        clip.meta.basic_fx.camera_tracking_roi = [0.5, 0.42, 0.26, 0.30];
+                        if let Some(ref mut sm) = clip.meta.sticker_meta {
+                            sm.tracking_scale = true;
+                            sm.tracking_distance = true;
+                        }
+                    }
+                }
+                state.record_timeline_undo_snapshot(prev);
+            }
         }
         y += 32.0;
 
-        // Direction row: Forward / Backward / Both
+        // 2. CapCut `TrackerSettingsBaseView.qml` `trackTypeView`: `None` | `Motion tracking` tiles.
+        let tile_w = 62.0_f32;
+        let tile_box_h = 48.0_f32;
+        let tile_gap = 16.0_f32;
+        for (idx, tile_label) in ["None", "Motion tracking"].iter().enumerate() {
+            let tx = (left_x + (idx as f32) * (tile_w + tile_gap)).round();
+            let box_r = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tile_w, tile_box_h));
+            let hit_r = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tile_w, tile_box_h + 20.0));
+            let resp = ui.interact(
+                hit_r,
+                egui::Id::NULL.with(("ed_stk_track_type", idx)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let selected = (idx == 0 && !enabled) || (idx == 1 && enabled);
+            let bg = Color32::from_rgb(0x2C, 0x2C, 0x31);
+            let border = if selected {
+                Stroke::new(1.5, cyan)
+            } else if resp.hovered() {
+                Stroke::new(1.0, Color32::from_rgb(0x52, 0x52, 0x5C))
+            } else {
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40))
+            };
+            ui.painter().rect(box_r, CornerRadius::same(6), bg, border, StrokeKind::Inside);
+            let c = box_r.center();
+            let icon_col = if selected { cyan } else { Color32::from_rgb(0xB8, 0xB8, 0xC2) };
+            if idx == 0 {
+                // `None` (`⊘`)
+                ui.painter().circle_stroke(c, 9.0, Stroke::new(1.5, icon_col));
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - 6.2, c.y - 6.2), Pos2::new(c.x + 6.2, c.y + 6.2)],
+                    Stroke::new(1.5, icon_col),
+                );
+            } else {
+                // `Motion tracking` (`track_motion.svg` target reticle)
+                let r = 9.0_f32;
+                let arm = 4.0_f32;
+                let st = Stroke::new(1.5, icon_col);
+                for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let corner = Pos2::new(c.x + sx * r, c.y + sy * r);
+                    ui.painter().line_segment([corner, Pos2::new(corner.x - sx * arm, corner.y)], st);
+                    ui.painter().line_segment([corner, Pos2::new(corner.x, corner.y - sy * arm)], st);
+                }
+                ui.painter().circle_filled(c, 2.2, icon_col);
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(box_r.center().x, (box_r.max.y + 10.0).round()),
+                tile_label,
+                9.5,
+                if selected { CtWeight::Medium } else { CtWeight::Regular },
+                if selected { cyan } else { secondary },
+                panel_bg,
+            );
+            if resp.clicked() {
+                let want_enabled = idx == 1;
+                if want_enabled != enabled {
+                    let prev = state.timeline_clips.clone();
+                    let sel_ids = state.selected_timeline_clip_ids_effective();
+                    for clip in &mut state.timeline_clips {
+                        if sel_ids.contains(&clip.id) {
+                            clip.meta.basic_fx.camera_tracking_enabled = want_enabled;
+                            if !want_enabled {
+                                clip.meta.basic_fx.camera_tracking_applied = false;
+                            }
+                        }
+                    }
+                    state.record_timeline_undo_snapshot(prev);
+                }
+            }
+        }
+        y += tile_box_h + 32.0;
+
+        if !enabled {
+            return;
+        }
+
+        // 3. `Direction` (`Both` / `Forward` / `Backward`, exact `TrackerSettingsBaseView.qml:182` order).
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(left_x, (y + 10.0).round()),
             "Direction",
             11.0,
             CtWeight::Regular,
-            secondary,
+            primary,
             panel_bg,
         );
         y += 24.0;
-        let dirs = ["Forward", "Backward", "Both"];
+        let dirs = ["Both", "Forward", "Backward"];
         let gap = 6.0;
         let btn_w = ((content_w - gap * 2.0) / 3.0).max(48.0);
         for (i, label) in dirs.iter().enumerate() {
             let br = Rect::from_min_size(
                 Pos2::new((left_x + (i as f32) * (btn_w + gap)).round(), y),
-                Vec2::new(btn_w.round(), 26.0),
+                Vec2::new(btn_w.round(), 24.0),
             );
             let resp = ui.interact(br, egui::Id::NULL.with(("ed_stk_track_dir", i)), Sense::click());
             if resp.hovered() {
@@ -1775,7 +1918,65 @@ fn render_sticker_tracking_tab(
         }
         y += 38.0;
 
-        // Primary Start / Reset tracking button
+        // 4. `Scale` & `Distance` toggles (`TrackerSettingsBaseView.qml:197-225`).
+        for (row_idx, (row_label, checked_val)) in
+            [("Scale", track_scale), ("Distance", track_dist)].into_iter().enumerate()
+        {
+            let cy = (y + 11.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, cy),
+                row_label,
+                11.0,
+                CtWeight::Regular,
+                primary,
+                panel_bg,
+            );
+            let sw_r = Rect::from_min_size(
+                Pos2::new((right_x - 32.0).round(), (cy - 8.0).round()),
+                Vec2::new(32.0, 16.0),
+            );
+            let sw_resp = ui.interact(
+                sw_r,
+                egui::Id::NULL.with(("ed_stk_track_sw", row_idx)),
+                Sense::click(),
+            );
+            if sw_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let sw_bg = if checked_val {
+                cyan
+            } else {
+                Color32::from_rgb(0x44, 0x44, 0x4A)
+            };
+            ui.painter().rect_filled(sw_r, CornerRadius::same(8), sw_bg);
+            let knob_x = if checked_val {
+                sw_r.max.x - 8.0
+            } else {
+                sw_r.min.x + 8.0
+            };
+            ui.painter()
+                .circle_filled(Pos2::new(knob_x, sw_r.center().y), 6.0, Color32::WHITE);
+            if sw_resp.clicked() {
+                let next_v = !checked_val;
+                let sel_ids = state.selected_timeline_clip_ids_effective();
+                for clip in &mut state.timeline_clips {
+                    if sel_ids.contains(&clip.id)
+                        && let Some(ref mut sm) = clip.meta.sticker_meta
+                    {
+                        if row_idx == 0 {
+                            sm.tracking_scale = next_v;
+                        } else {
+                            sm.tracking_distance = next_v;
+                        }
+                    }
+                }
+            }
+            y += 32.0;
+        }
+        y += 6.0;
+
+        // 5. Primary `Start` / `Restart` button (`start_tracking_pc` / `retrace_tracking`).
         let cta_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 28.0));
         let cta_resp = ui.interact(
             cta_r,
@@ -1805,21 +2006,22 @@ fn render_sticker_tracking_tab(
         cleartype_text.paint_center_w(
             ui,
             cta_r.center(),
-            if applied { "Reset tracking" } else { "Start" },
+            if applied { "Restart" } else { "Start" },
             11.5,
             CtWeight::SemiBold,
             cta_fg,
             cta_bg,
         );
         if cta_resp.clicked() {
-            let next_applied = !applied;
+            let prev = state.timeline_clips.clone();
             let sel_ids = state.selected_timeline_clip_ids_effective();
             for clip in &mut state.timeline_clips {
                 if sel_ids.contains(&clip.id) {
-                    clip.meta.basic_fx.camera_tracking_enabled = next_applied;
-                    clip.meta.basic_fx.camera_tracking_applied = next_applied;
+                    clip.meta.basic_fx.camera_tracking_enabled = true;
+                    clip.meta.basic_fx.camera_tracking_applied = true;
                 }
             }
+            state.record_timeline_undo_snapshot(prev);
         }
     });
 }

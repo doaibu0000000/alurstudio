@@ -47,6 +47,8 @@ pub struct CopiedClipAttributes {
     pub speed_curve_points: Vec<SpeedCurvePoint>,
     pub restore_lut: Option<String>,
     pub active_effects: Vec<String>,
+    /// CapCut `10.2.0.4372` Sticker `In` / `Out` / `Loop` animations `(in_id, in_dur, out_id, out_dur, loop_id, loop_speed)`.
+    pub sticker_anim: Option<(Option<String>, f32, Option<String>, f32, Option<String>, f32)>,
 }
 
 impl CopiedClipAttributes {
@@ -65,6 +67,16 @@ impl CopiedClipAttributes {
             speed_curve_points: clip.meta.speed_curve_points.clone(),
             restore_lut: clip.meta.restore_lut.clone(),
             active_effects: clip.meta.active_effects.clone(),
+            sticker_anim: clip.meta.sticker_meta.as_ref().map(|sm| {
+                (
+                    sm.in_anim_id.clone(),
+                    sm.in_anim_duration_secs,
+                    sm.out_anim_id.clone(),
+                    sm.out_anim_duration_secs,
+                    sm.loop_anim_id.clone(),
+                    sm.loop_anim_speed_secs,
+                )
+            }),
         }
     }
 
@@ -537,30 +549,42 @@ impl EditorWorkspaceState {
                     sel.keyframe_timing,
                 );
             }
-            if sel.crop {
+            if sel.crop && !clip.is_sticker_clip() {
                 clip.meta.crop = attrs.crop;
             }
             if sel.visual_effects {
                 clip.quick_tools.mirror_h = attrs.quick_tools.mirror_h;
-                clip.quick_tools.auto_removal = attrs.quick_tools.auto_removal;
-                clip.quick_tools.auto_removal_feather = attrs.quick_tools.auto_removal_feather;
-                clip.quick_tools.auto_removal_expand = attrs.quick_tools.auto_removal_expand;
-                clip.quick_tools.auto_adjust = attrs.quick_tools.auto_adjust;
-                clip.quick_tools.auto_adjust_intensity = attrs.quick_tools.auto_adjust_intensity;
-                clip.quick_tools.color_match = attrs.quick_tools.color_match;
-                clip.quick_tools.color_match_intensity = attrs.quick_tools.color_match_intensity;
-                clip.quick_tools.stabilize = attrs.quick_tools.stabilize;
-                clip.quick_tools.stabilize_level = attrs.quick_tools.stabilize_level;
-                clip.quick_tools.enhance_quality = attrs.quick_tools.enhance_quality;
-                clip.quick_tools.enhance_quality_level = attrs.quick_tools.enhance_quality_level;
-                clip.quick_tools.reduce_image_noise = attrs.quick_tools.reduce_image_noise;
-                clip.quick_tools.reduce_image_noise_level =
-                    attrs.quick_tools.reduce_image_noise_level;
-                clip.quick_tools.optical_flow = attrs.quick_tools.optical_flow;
-                clip.quick_tools.optical_flow_fps = attrs.quick_tools.optical_flow_fps;
-                clip.meta.active_effects = attrs.active_effects.clone();
+                if let Some(ref mut sm) = clip.meta.sticker_meta {
+                    if let Some((in_id, in_d, out_id, out_d, loop_id, loop_s)) = &attrs.sticker_anim
+                    {
+                        sm.in_anim_id = in_id.clone();
+                        sm.in_anim_duration_secs = *in_d;
+                        sm.out_anim_id = out_id.clone();
+                        sm.out_anim_duration_secs = *out_d;
+                        sm.loop_anim_id = loop_id.clone();
+                        sm.loop_anim_speed_secs = *loop_s;
+                    }
+                } else {
+                    clip.quick_tools.auto_removal = attrs.quick_tools.auto_removal;
+                    clip.quick_tools.auto_removal_feather = attrs.quick_tools.auto_removal_feather;
+                    clip.quick_tools.auto_removal_expand = attrs.quick_tools.auto_removal_expand;
+                    clip.quick_tools.auto_adjust = attrs.quick_tools.auto_adjust;
+                    clip.quick_tools.auto_adjust_intensity = attrs.quick_tools.auto_adjust_intensity;
+                    clip.quick_tools.color_match = attrs.quick_tools.color_match;
+                    clip.quick_tools.color_match_intensity = attrs.quick_tools.color_match_intensity;
+                    clip.quick_tools.stabilize = attrs.quick_tools.stabilize;
+                    clip.quick_tools.stabilize_level = attrs.quick_tools.stabilize_level;
+                    clip.quick_tools.enhance_quality = attrs.quick_tools.enhance_quality;
+                    clip.quick_tools.enhance_quality_level = attrs.quick_tools.enhance_quality_level;
+                    clip.quick_tools.reduce_image_noise = attrs.quick_tools.reduce_image_noise;
+                    clip.quick_tools.reduce_image_noise_level =
+                        attrs.quick_tools.reduce_image_noise_level;
+                    clip.quick_tools.optical_flow = attrs.quick_tools.optical_flow;
+                    clip.quick_tools.optical_flow_fps = attrs.quick_tools.optical_flow_fps;
+                    clip.meta.active_effects = attrs.active_effects.clone();
+                }
             }
-            if sel.restore_lut {
+            if sel.restore_lut && !clip.is_sticker_clip() {
                 clip.meta.restore_lut = attrs.restore_lut.clone();
             }
             if sel.audio {
