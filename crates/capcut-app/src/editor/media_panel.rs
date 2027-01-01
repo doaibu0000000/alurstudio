@@ -2405,7 +2405,7 @@ pub(super) fn show_media_panel(
 
     if !(state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
-        && !state.imported_media.is_empty())
+        && state.has_visible_media_in_bin())
     {
         if ui_state.media_preview_axis_hover.is_some() {
             ui_state.media_preview_axis_hover = None;
@@ -2420,7 +2420,7 @@ pub(super) fn show_media_panel(
 
     if state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
-        && !state.imported_media.is_empty()
+        && state.has_visible_media_in_bin()
     {
         // CapCut 10.0 `LocalMediaImport.qml` populated toolbar:
         // Left: `+ Import` (`72×24`, `#3B3B3B`, dashed `[1,2]` -> `[2,1]` border, 12px cyan `+`, `5px` gap)
@@ -3048,6 +3048,9 @@ pub(super) fn show_media_panel(
             .iter()
             .enumerate()
             .filter(|(_, a)| {
+                if !state.is_media_visible_in_bin(a) {
+                    return false;
+                }
                 let folder_ok = active_folder_ids
                     .as_ref()
                     .is_none_or(|ids| ids.contains(&a.id));

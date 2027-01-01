@@ -65,6 +65,11 @@ pub struct EditorWorkspaceState {
     /// Customized project cover for the active timeline (`CoverEditorView.qml` / `draft_custom_cover.png`).
     pub project_cover: Option<crate::cover::ProjectCoverConfig>,
     pub imported_media: Vec<ImportedMediaAsset>,
+    /// Media asset IDs backing internal Stickers, standalone FX/Filter/Template overlays, or AI
+    /// Studio clips. Kept in `imported_media` so Timeline clips & Export resolve `media_id` cleanly,
+    /// but excluded from the user-facing `Import > Media` bin (`CapCut 10.2.0.4372` keeps stickers
+    /// in `materials.stickers`, never inside `draft_meta_info.draft_materials`).
+    pub internal_media_ids: HashSet<u64>,
     /// Single active Media bin asset shown in the Player preview (`None` while marquee/multi-selected
     /// so the Player remains on `"Player-Timeline 01"`, matching CapCut 10.0).
     pub selected_media_id: Option<u64>,
@@ -370,6 +375,7 @@ impl EditorWorkspaceState {
             timelines: crate::multi_timeline::MultiTimelineState::default(),
             project_cover: None,
             imported_media: Vec::new(),
+            internal_media_ids: HashSet::new(),
             selected_media_id: None,
             selected_media_ids: Vec::new(),
             timeline_clips: Vec::new(),
@@ -608,6 +614,7 @@ impl EditorWorkspaceState {
         saved_hms: String,
     ) -> (u64, bool) {
         if let Some(existing_id) = self.find_imported_media_by_path(&path) {
+            self.internal_media_ids.remove(&existing_id);
             let already_single_selected = self.selected_media_id == Some(existing_id)
                 && self.selected_media_ids.len() <= 1;
             self.clear_timeline_selection();
@@ -648,7 +655,12 @@ impl EditorWorkspaceState {
     pub fn select_imported_media_batch(&mut self, ids: Vec<u64>, saved_hms: String) {
         let mut unique: Vec<u64> = Vec::with_capacity(ids.len());
         for id in ids {
-            if self.imported_media.iter().any(|m| m.id == id) && !unique.contains(&id) {
+            if self
+                .imported_media
+                .iter()
+                .any(|m| m.id == id && self.is_media_visible_in_bin(m))
+                && !unique.contains(&id)
+            {
                 unique.push(id);
             }
         }
@@ -700,6 +712,84 @@ impl EditorWorkspaceState {
         .0
     }
 
+    /// Registers (or reuses) an internal backing media asset for Stickers, standalone FX/Filter
+    /// overlays, Templates, or AI Studio clips without surfacing it in `Import > Media` or
+    /// disturbing the user's Media bin selection (`CapCut 10.2.0.4372` separates `materials.stickers`
+    /// from `draft_meta_info.draft_materials`).
+    #[allow(clippy::too_many_arguments)]
+    fn add_internal_overlay_media(
+        &mut self,
+        path: String,
+        file_name: String,
+        kind: MediaAssetKind,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+    ) -> u64 {
+        if let Some(existing_id) = self.find_imported_media_by_path(&path) {
+            return existing_id;
+        }
+        let id = self.next_media_id;
+        self.next_media_id += 1;
+        let created_at_unix_ms = read_file_created_unix_ms(&path);
+        self.imported_media.push(ImportedMediaAsset {
+            id,
+            path,
+            file_name,
+            kind,
+            duration_secs,
+            width,
+            height,
+            fps,
+            created_at_unix_ms,
+        });
+        self.internal_media_ids.insert(id);
+        id
+    }
+
+    /// Returns `true` when `asset` is an internal sticker/FX/overlay backing asset that must stay
+    /// hidden from the user-facing `Import > Media` bin (`CapCut 10.2.0.4372` `LocalMediaImport2.qml`
+    /// / `draft_meta_info.json` never lists stickers in Local Media).
+    #[must_use]
+    pub fn is_internal_media_asset(&self, asset: &ImportedMediaAsset) -> bool {
+        if self.internal_media_ids.contains(&asset.id) {
+            return true;
+        }
+        let path_lc = asset.path.replace('\\', "/").to_ascii_lowercase();
+        if path_lc.starts_with("fx://") || path_lc.contains("/alurstudio_sticker_cache") {
+            return true;
+        }
+        let used_by_sticker = self
+            .timeline_clips
+            .iter()
+            .any(|c| c.media_id == asset.id && c.is_sticker_clip());
+        if used_by_sticker {
+            let used_by_non_sticker = self
+                .timeline_clips
+                .iter()
+                .any(|c| c.media_id == asset.id && !c.is_sticker_clip());
+            if !used_by_non_sticker {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when `asset` should appear inside the user-facing `Import > Media` bin.
+    #[must_use]
+    pub fn is_media_visible_in_bin(&self, asset: &ImportedMediaAsset) -> bool {
+        !self.is_internal_media_asset(asset)
+    }
+
+    /// Returns `true` when at least one user-visible media asset exists in `Import > Media`.
+    #[must_use]
+    pub fn has_visible_media_in_bin(&self) -> bool {
+        self.imported_media
+            .iter()
+            .any(|m| self.is_media_visible_in_bin(m))
+    }
+
     /// Refines an already-imported media asset's metadata in-place once background probing completes.
     pub fn update_imported_media_metadata(
         &mut self,
@@ -749,10 +839,19 @@ impl EditorWorkspaceState {
             .selected_media_ids
             .iter()
             .copied()
-            .filter(|id| self.imported_media.iter().any(|m| m.id == *id))
+            .filter(|id| {
+                self.imported_media
+                    .iter()
+                    .any(|m| m.id == *id && self.is_media_visible_in_bin(m))
+            })
             .collect();
         if let Some(id) = self.selected_media_id {
-            if self.imported_media.iter().any(|m| m.id == id) && !ids.contains(&id) {
+            if self
+                .imported_media
+                .iter()
+                .any(|m| m.id == id && self.is_media_visible_in_bin(m))
+                && !ids.contains(&id)
+            {
                 ids.push(id);
             }
         }
@@ -777,7 +876,12 @@ impl EditorWorkspaceState {
     pub fn set_media_box_selection(&mut self, media_ids: Vec<u64>) {
         self.selected_media_ids.clear();
         for id in media_ids {
-            if self.imported_media.iter().any(|m| m.id == id) && !self.selected_media_ids.contains(&id) {
+            if self
+                .imported_media
+                .iter()
+                .any(|m| m.id == id && self.is_media_visible_in_bin(m))
+                && !self.selected_media_ids.contains(&id)
+            {
                 self.selected_media_ids.push(id);
             }
         }
@@ -789,7 +893,11 @@ impl EditorWorkspaceState {
         let mut ids = self.selected_media_ids_effective();
         if let Some(pos) = ids.iter().position(|&id| id == media_id) {
             ids.remove(pos);
-        } else if self.imported_media.iter().any(|m| m.id == media_id) {
+        } else if self
+            .imported_media
+            .iter()
+            .any(|m| m.id == media_id && self.is_media_visible_in_bin(m))
+        {
             ids.push(media_id);
         }
         self.selected_media_ids = ids;
@@ -1229,6 +1337,7 @@ impl EditorWorkspaceState {
         }
         let before = self.imported_media.len();
         self.imported_media.retain(|m| !media_ids.contains(&m.id));
+        self.internal_media_ids.retain(|id| !media_ids.contains(id));
         let removed = before.saturating_sub(self.imported_media.len());
         if removed == 0 {
             return 0;
@@ -2918,7 +3027,7 @@ impl EditorWorkspaceState {
             .strip_suffix(".png")
             .unwrap_or(&file_name)
             .to_owned();
-        let mid = self.add_imported_media(
+        let mid = self.add_internal_overlay_media(
             path,
             file_name,
             MediaAssetKind::Photo,
@@ -2926,7 +3035,6 @@ impl EditorWorkspaceState {
             width,
             height,
             30.0,
-            saved_hms.clone(),
         );
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -3092,7 +3200,7 @@ impl EditorWorkspaceState {
 
         let dur = default_duration_secs.max(1.0);
         let media_path = preview_png_path.unwrap_or_else(|| format!("fx://{effect_id}.png"));
-        let mid = self.add_imported_media(
+        let mid = self.add_internal_overlay_media(
             media_path,
             format!("FX - {clean_title}.png"),
             MediaAssetKind::Photo,
@@ -3100,7 +3208,6 @@ impl EditorWorkspaceState {
             1920,
             1080,
             30.0,
-            saved_hms.clone(),
         );
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -3426,7 +3533,7 @@ impl EditorWorkspaceState {
         }
 
         let dur = 3.0_f64;
-        let mid = self.add_imported_media(
+        let mid = self.add_internal_overlay_media(
             format!("fx://filter/{fid}.png"),
             format!("FLT - {clean_title}.png"),
             MediaAssetKind::Photo,
@@ -3434,7 +3541,6 @@ impl EditorWorkspaceState {
             1920,
             1080,
             30.0,
-            saved_hms.clone(),
         );
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -3562,7 +3668,7 @@ impl EditorWorkspaceState {
 
         let mut asset_ids = Vec::with_capacity(usize::from(rendered_slots));
         for idx in 1..=rendered_slots {
-            let mid = self.add_imported_media(
+            let mid = self.add_internal_overlay_media(
                 format!("fx://template/{}_slot_{}.png", spec.id, idx),
                 format!("{} #{}.png", spec.title, idx),
                 MediaAssetKind::Photo,
@@ -3570,7 +3676,6 @@ impl EditorWorkspaceState {
                 w,
                 h,
                 30.0,
-                saved_hms.clone(),
             );
             asset_ids.push((idx, mid));
         }
@@ -3677,7 +3782,7 @@ impl EditorWorkspaceState {
         let start = playhead_secs.max(0.0);
         let garment = garment_name.trim();
         let display_garment = if garment.is_empty() { spec.pose } else { garment };
-        let mid = self.add_imported_media(
+        let mid = self.add_internal_overlay_media(
             format!("fx://ai_avatar/fashion/{}.png", spec.id),
             format!("{} - {}.png", spec.name, display_garment),
             MediaAssetKind::Photo,
@@ -3685,7 +3790,6 @@ impl EditorWorkspaceState {
             1080,
             1920,
             30.0,
-            saved_hms.clone(),
         );
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -3745,7 +3849,7 @@ impl EditorWorkspaceState {
         }
 
         let dur = 4.0_f64;
-        let mid = self.add_imported_media(
+        let mid = self.add_internal_overlay_media(
             format!("fx://ai_avatar/translate/{}.png", lang.code),
             format!("Translated ({}).png", lang.label),
             MediaAssetKind::Video,
@@ -3753,7 +3857,6 @@ impl EditorWorkspaceState {
             1920,
             1080,
             30.0,
-            saved_hms.clone(),
         );
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -3812,7 +3915,7 @@ impl EditorWorkspaceState {
         let mut prepared = Vec::with_capacity(lines.len());
         for (idx, line) in lines.iter().enumerate() {
             let speaker = if idx % 2 == 0 { spk_a } else { spk_b };
-            let mid = self.add_imported_media(
+            let mid = self.add_internal_overlay_media(
                 format!("fx://ai_avatar/dialogue/{}_{}.png", style.id, idx + 1),
                 format!("{} - Turn {}.png", speaker, idx + 1),
                 MediaAssetKind::Photo,
@@ -3820,7 +3923,6 @@ impl EditorWorkspaceState {
                 1920,
                 1080,
                 30.0,
-                saved_hms.clone(),
             );
             prepared.push((idx, speaker.to_owned(), line.clone(), mid));
         }

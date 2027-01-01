@@ -1043,7 +1043,9 @@ fn sync_effects_preview_selection_with_selected_clip(
     let cur = state.selected_timeline_clip().and_then(|c| {
         c.meta
             .active_effects
-            .last()
+            .iter()
+            .rev()
+            .find(|title| !title.starts_with("Sticker:"))
             .map(|title| (c.id, title.clone()))
     });
     match cur {
@@ -1370,6 +1372,9 @@ pub(super) fn paint_player_active_fx_overlay(
     let mut active_labels: Vec<String> = Vec::new();
     for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
         for label in &clip.meta.active_effects {
+            if label.starts_with("Sticker:") {
+                continue;
+            }
             if !active_labels.iter().any(|existing| existing == label) {
                 active_labels.push(label.clone());
             }
@@ -1548,10 +1553,17 @@ pub(crate) fn render_active_effects_inspector_strip(
     panel_bg: Color32,
 ) -> Rect {
     let Some((clip_id, effects)) = state.selected_timeline_clip().and_then(|c| {
-        if c.meta.active_effects.is_empty() {
+        let non_sticker: Vec<String> = c
+            .meta
+            .active_effects
+            .iter()
+            .filter(|e| !e.starts_with("Sticker:"))
+            .cloned()
+            .collect();
+        if non_sticker.is_empty() {
             None
         } else {
-            Some((c.id, c.meta.active_effects.clone()))
+            Some((c.id, non_sticker))
         }
     }) else {
         return body_rect;

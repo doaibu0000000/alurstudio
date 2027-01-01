@@ -1215,7 +1215,8 @@ pub(super) fn show_media_rename_dialog(
             };
             let duplicate = !trimmed.is_empty()
                 && state.imported_media.iter().any(|m| {
-                    m.id != ui_state.media_rename_dialog.media_id
+                    state.is_media_visible_in_bin(m)
+                        && m.id != ui_state.media_rename_dialog.media_id
                         && m.file_name.eq_ignore_ascii_case(&candidate_full)
                 });
             ui_state.media_rename_dialog.duplicate_warning = duplicate;

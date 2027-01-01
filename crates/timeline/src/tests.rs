@@ -5675,3 +5675,77 @@ fn toggle_enhance_audio_group_and_multi_clip_mixed_snapshot_match_capcut_sound_q
         .audio_extracted = true;
     assert_eq!(ws.toggle_enhance_audio_group(), (None, None, None));
 }
+
+#[test]
+fn sticker_and_internal_overlay_media_stay_hidden_from_media_bin_and_do_not_trigger_video_fx() {
+    let mut ws = EditorWorkspaceState::new_project("StickerBinIsolation", "C:/Drafts");
+    assert!(!ws.has_visible_media_in_bin());
+
+    // Inserting a sticker into an otherwise empty workspace must NOT make the Media bin populated.
+    let (stk_mid, stk_cid) = ws
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Users/agung/AppData/Local/Temp/alurstudio_sticker_cache_v3/cc_7585339314700094773.png"
+                .to_owned(),
+            "Pets EN - Pet Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:20:38".to_owned(),
+            Some("7585339314700094773".to_owned()),
+            None,
+            None,
+        )
+        .expect("insert sticker");
+    assert!(
+        !ws.has_visible_media_in_bin(),
+        "Stickers belong in materials.stickers, never in Import > Media"
+    );
+    let stk_asset = ws.media_by_id(stk_mid).expect("sticker asset resolves by id");
+    assert!(!ws.is_media_visible_in_bin(stk_asset));
+    let stk_clip = ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == stk_cid)
+        .expect("sticker clip");
+    assert!(stk_clip.is_sticker_clip());
+    assert!(
+        !stk_clip.has_active_effects(),
+        "Plain sticker clip must not report active Video Effects"
+    );
+
+    // User-imported photo MUST stay visible while sticker stays hidden even after sticker clip deletion.
+    let user_mid = ws.add_imported_media(
+        "C:/Users/agung/Pictures/download (4).jpg".to_owned(),
+        "download (4).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        736,
+        736,
+        30.0,
+        "18:20:40".to_owned(),
+    );
+    assert!(ws.has_visible_media_in_bin());
+    let visible_ids: Vec<u64> = ws
+        .imported_media
+        .iter()
+        .filter(|m| ws.is_media_visible_in_bin(m))
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(visible_ids, vec![user_mid]);
+
+    // Round-trip through project JSON preserves `internal_media_ids`.
+    let json = crate::project_store::serialize_workspace_json(&ws);
+    let parsed = crate::project_store::parse_json(&json).expect("parse json");
+    let mut reloaded =
+        crate::project_store::deserialize_workspace_json(&parsed, "C:/Drafts").expect("reload");
+    assert!(reloaded.internal_media_ids.contains(&stk_mid));
+    assert!(!reloaded.is_media_visible_in_bin(reloaded.media_by_id(stk_mid).unwrap()));
+    assert!(reloaded.is_media_visible_in_bin(reloaded.media_by_id(user_mid).unwrap()));
+
+    // Legacy saved draft compatibility: even if `internal_media_ids` is cleared (draft saved before
+    // this fix), sticker cache path / sticker-only clip still stays hidden from Import > Media.
+    reloaded.internal_media_ids.clear();
+    assert!(!reloaded.is_media_visible_in_bin(reloaded.media_by_id(stk_mid).unwrap()));
+    assert!(reloaded.is_media_visible_in_bin(reloaded.media_by_id(user_mid).unwrap()));
+}

@@ -457,6 +457,12 @@ impl EditorWorkspaceState {
             h.u32(m.height);
             h.f32(m.fps);
         }
+        let mut internal_ids: Vec<u64> = self.internal_media_ids.iter().copied().collect();
+        internal_ids.sort_unstable();
+        h.usize(internal_ids.len());
+        for id in internal_ids {
+            h.u64(id);
+        }
 
         h.usize(self.timeline_clips.len());
         for c in &self.timeline_clips {
@@ -1746,6 +1752,18 @@ pub fn serialize_workspace_json(state: &EditorWorkspaceState) -> String {
     }
     w.end_arr();
 
+    if !state.internal_media_ids.is_empty() {
+        let mut internal_ids: Vec<u64> = state.internal_media_ids.iter().copied().collect();
+        internal_ids.sort_unstable();
+        w.key("internal_media_ids");
+        w.begin_arr();
+        for id in internal_ids {
+            w.arr_sep();
+            w.u64_val(id);
+        }
+        w.end_arr();
+    }
+
     // 6. Timeline clips (recursive)
     w.key("timeline_clips");
     w.begin_arr();
@@ -2854,6 +2872,15 @@ pub fn deserialize_workspace_json(
                 fps: obj_f32(item, "fps").unwrap_or(30.0).max(1.0),
                 created_at_unix_ms: obj_i64(item, "created_at_unix_ms").unwrap_or(0),
             });
+        }
+    }
+    if let Some(arr) = obj_arr(v, "internal_media_ids") {
+        for item in arr {
+            if let Some(id) = item.as_u64() {
+                if id > 0 {
+                    state.internal_media_ids.insert(id);
+                }
+            }
         }
     }
 

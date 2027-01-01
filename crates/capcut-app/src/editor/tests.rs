@@ -41493,3 +41493,120 @@ fn capcut_10_2_sticker_hover_scrub_7btn_toolbar_portrait_coords_and_align_e2e() 
         base_rect.max.y
     );
 }
+
+#[test]
+fn capcut_10_2_sticker_stays_out_of_media_bin_and_never_paints_player_fx_overlay() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerCleanPlayerAndMediaBin", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    // User imports a single square photo (`download (4).jpg`) and adds it to Main track.
+    let photo_mid = st.add_imported_media(
+        "C:/Users/agung/Pictures/download (4).jpg".to_owned(),
+        "download (4).jpg".to_owned(),
+        capcut_core::editor::MediaAssetKind::Photo,
+        5.0,
+        736,
+        736,
+        30.0,
+        "18:20:38".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(photo_mid, 0.0, 1.0, 0, 0.0, false, "18:20:38".to_owned());
+
+    // User inserts a sticker (`Pets EN - Pet Meme`) on track 1 at 0.0s.
+    let (stk_mid, _stk_cid) = st
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Users/agung/AppData/Local/Temp/alurstudio_sticker_cache_v3/cc_7585339314700094773.png"
+                .to_owned(),
+            "Pets EN - Pet Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:20:38".to_owned(),
+            Some("7585339314700094773".to_owned()),
+            None,
+            None,
+        )
+        .expect("insert sticker");
+    st.timeline_playhead_secs = 0.86;
+
+    // 1. Media bin visibility: ONLY `download (4).jpg` is visible; sticker is excluded.
+    let visible_bin_ids: Vec<u64> = st
+        .imported_media
+        .iter()
+        .filter(|m| st.is_media_visible_in_bin(m))
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(visible_bin_ids, vec![photo_mid]);
+    assert!(!st.is_media_visible_in_bin(st.media_by_id(stk_mid).unwrap()));
+
+    // Render `Import > Media` panel and confirm it succeeds cleanly without crashing or selecting sticker.
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(470.0, 320.0));
+    st.active_media_tab = MediaMainTab::Media;
+    st.selected_tree_child = capcut_core::editor::MediaTreeChild::Media;
+    let mut out_media = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    );
+    out_media.textures_delta.clear();
+
+    // 2. Player FX overlay MUST paint ZERO shapes for a sticker clip (no `"FX: Sticker: ..."` pill,
+    //    no cyan frame border, no cyan center circle).
+    let base_rect = Rect::from_min_size(Pos2::new(860.0, 120.0), Vec2::new(380.0, 380.0));
+    let mut out_fx = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.2),
+            ..Default::default()
+        },
+        |ui| {
+            let p = ui.painter().with_clip_rect(base_rect);
+            super::effects_panel_ui::paint_player_active_fx_overlay(
+                ui,
+                &p,
+                base_rect,
+                st.timeline_playhead_secs,
+                &st,
+                &mut ct,
+            );
+        },
+    );
+    assert!(
+        out_fx.shapes.is_empty(),
+        "Sticker clip must NOT paint FX pill, cyan border, or cyan circle on Player (got {} shapes)",
+        out_fx.shapes.len()
+    );
+    out_fx.textures_delta.clear();
+
+    // 3. Active Effects Inspector strip MUST ignore `"Sticker: ..."` entries and leave `insp_rect` untouched.
+    let insp_rect = Rect::from_min_size(Pos2::new(480.0, 44.0), Vec2::new(360.0, 320.0));
+    let mut rem_rect = Rect::NOTHING;
+    let mut out_insp = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.3),
+            ..Default::default()
+        },
+        |ui| {
+            rem_rect = super::render_active_effects_inspector_strip(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut ct,
+                Color32::from_rgb(0x1E, 0x1E, 0x20),
+            );
+        },
+    );
+    out_insp.textures_delta.clear();
+    assert_eq!(rem_rect, insp_rect);
+}
