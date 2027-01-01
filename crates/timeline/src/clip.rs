@@ -1409,7 +1409,11 @@ impl TimelineClip {
             || self.quick_tools.reduce_image_noise
             || self.quick_tools.optical_flow
             || self.meta.restore_lut.is_some()
-            || !self.meta.active_effects.is_empty()
+            || self
+                .meta
+                .active_effects
+                .iter()
+                .any(|e| !e.starts_with("Sticker:"))
             || self.meta.in_transition.is_some()
             || self.meta.active_filter.is_some()
             || self.meta.active_template.is_some()

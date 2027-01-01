@@ -3807,7 +3807,7 @@ pub fn show_editor_workspace(
     }
     let media_grid_visible = state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
-        && !state.imported_media.is_empty();
+        && state.has_visible_media_in_bin();
     if !media_grid_visible {
         ui_state.media_lv_tooltip = None;
     }
