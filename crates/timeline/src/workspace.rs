@@ -3295,9 +3295,8 @@ impl EditorWorkspaceState {
         self.downloaded_filter_ids.contains(filter_id)
     }
 
-    /// Applies a CapCut 10.0 `Filters` preset onto the selected visual clip (or clip under
-    /// `playhead_secs`), or creates a standalone filter adjustment overlay clip when the Timeline
-    /// has no visual clip target. Returns `(clip_id, spawned_adjustment_clip)`.
+    /// Applies a built-in CapCut `Filters` preset onto the selected visual clip (or clip under
+    /// `playhead_secs`), or spawns a standalone filter adjustment overlay clip.
     pub fn apply_filter_to_timeline(
         &mut self,
         filter_id: &str,
@@ -3305,8 +3304,38 @@ impl EditorWorkspaceState {
         saved_hms: String,
     ) -> Option<(u64, bool)> {
         let spec = crate::filters_library::find_filter_preset(filter_id)?;
-        self.mark_filter_downloaded(spec.id);
+        self.apply_named_filter_to_timeline(
+            spec.id,
+            spec.title,
+            spec.default_intensity_pct,
+            playhead_secs,
+            saved_hms,
+        )
+    }
+
+    /// Applies any built-in or live CapCut `10.2.0.4372` `Filters` entry onto the selected visual
+    /// clip (or clip under `playhead_secs`), or creates a standalone filter adjustment overlay clip
+    /// when the Timeline has no visual clip target. Returns `(clip_id, spawned_adjustment_clip)`.
+    pub fn apply_named_filter_to_timeline(
+        &mut self,
+        filter_id: &str,
+        title: &str,
+        default_intensity_pct: f32,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, bool)> {
+        let fid = filter_id.trim();
+        let clean_title = title.trim();
+        if fid.is_empty() || clean_title.is_empty() {
+            return None;
+        }
+        self.mark_filter_downloaded(fid);
         let playhead = playhead_secs.max(0.0);
+        let safe_intensity = if default_intensity_pct.is_finite() {
+            default_intensity_pct.clamp(0.0, 100.0)
+        } else {
+            80.0
+        };
 
         let is_visual_eligible = |ws: &EditorWorkspaceState, c: &TimelineClip| -> bool {
             if ws.is_track_locked(c.track_index) || crate::track::is_audio_track_index(c.track_index)
@@ -3333,7 +3362,9 @@ impl EditorWorkspaceState {
                     .enumerate()
                     .rev()
                     .find(|(_, c)| {
-                        is_visual_eligible(self, c) && playhead >= c.start_secs && playhead < c.end_secs()
+                        is_visual_eligible(self, c)
+                            && playhead >= c.start_secs
+                            && playhead < c.end_secs()
                     })
                     .map(|(i, _)| i)
             });
@@ -3343,19 +3374,19 @@ impl EditorWorkspaceState {
             self.timeline_undo_stack.push(self.timeline_clips.clone());
             self.timeline_redo_stack.clear();
             self.timeline_clips[idx].meta.active_filter = Some(crate::clip::ClipFilterSpec {
-                preset_id: spec.id.to_owned(),
-                title: spec.title.to_owned(),
-                intensity_pct: spec.default_intensity_pct,
+                preset_id: fid.to_owned(),
+                title: clean_title.to_owned(),
+                intensity_pct: safe_intensity,
             });
-            self.timeline_clips[idx].meta.restore_lut = Some(spec.title.to_owned());
+            self.timeline_clips[idx].meta.restore_lut = Some(clean_title.to_owned());
             self.auto_saved_time = Some(saved_hms);
             return Some((clip_id, false));
         }
 
         let dur = 3.0_f64;
         let mid = self.add_imported_media(
-            format!("fx://filter/{}.png", spec.id),
-            format!("FLT - {}.png", spec.title),
+            format!("fx://filter/{fid}.png"),
+            format!("FLT - {clean_title}.png"),
             MediaAssetKind::Photo,
             dur,
             1920,
@@ -3370,13 +3401,13 @@ impl EditorWorkspaceState {
         self.next_timeline_clip_id += 1;
 
         let mut meta = crate::clip::ClipExtendedMeta::default();
-        meta.custom_label = Some(format!("Filter: {}", spec.title));
+        meta.custom_label = Some(format!("Filter: {clean_title}"));
         meta.active_filter = Some(crate::clip::ClipFilterSpec {
-            preset_id: spec.id.to_owned(),
-            title: spec.title.to_owned(),
-            intensity_pct: spec.default_intensity_pct,
+            preset_id: fid.to_owned(),
+            title: clean_title.to_owned(),
+            intensity_pct: safe_intensity,
         });
-        meta.restore_lut = Some(spec.title.to_owned());
+        meta.restore_lut = Some(clean_title.to_owned());
 
         self.timeline_clips.push(TimelineClip {
             id: clip_id,

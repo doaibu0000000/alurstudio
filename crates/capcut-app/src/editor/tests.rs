@@ -21656,14 +21656,14 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
     let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
     let grid_top = (search_bottom + 8.0).round();
 
-    // Star first Featured filter (`Cyber Horror`) + apply via cyan `+`
+    // Star first Featured filter (`Cyber Horror`, bottom-right beside `+`) + apply via cyan `+`
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + card_w - 35.0, grid_top + card_h - 13.0),
     );
     assert!(st.is_filter_favorite("flt_cyber_horror"));
 
@@ -22135,7 +22135,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
     let card_w = (((body_max_x - 44.0 - body_min_x - 24.0) / 3.0).floor()).clamp(68.0, 108.0);
     let card_h = (card_w * 0.98).round();
 
-    // 1. Star `Old DV` (col 2, row 0) & apply `Cyber Horror` (col 0, row 0) onto `c1`.
+    // 1. Star `Old DV` (col 2, row 0, bottom-right beside `+`) & apply `Cyber Horror` (col 0, row 0) onto `c1`.
     click_at(
         &ctx,
         &mut st,
@@ -22143,8 +22143,8 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         &mut ct,
         0.2,
         Pos2::new(
-            body_min_x + 2.0 * (card_w + 12.0) + card_w - 13.0,
-            grid_top + 13.0,
+            body_min_x + 2.0 * (card_w + 12.0) + card_w - 35.0,
+            grid_top + card_h - 13.0,
         ),
     );
     assert!(st.is_filter_favorite("flt_old_dv"));
@@ -22207,7 +22207,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         Some("Latte Flash")
     );
 
-    // 3. Visit `Favorites`, unstar `Old DV`, verify empty CTA jumps back to `Featured`.
+    // 3. Visit `Favorites`, unstar `Old DV` (bottom-right beside `+`), verify empty CTA jumps back to `Featured`.
     st.click_filter_group(FilterTreeGroup::Favorites);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
     let fav_list_top = body.min.y + 30.0;
@@ -22217,7 +22217,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.8,
-        Pos2::new(body_min_x + card_w - 13.0, fav_list_top + 13.0),
+        Pos2::new(body_min_x + card_w - 35.0, fav_list_top + card_h - 13.0),
     );
     assert!(!st.is_filter_favorite("flt_old_dv"));
     click_at(
@@ -22293,6 +22293,184 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
             .as_ref()
             .map(|f| f.title.as_str()),
         Some("Latte Flash")
+    );
+}
+
+#[test]
+fn capcut_10_2_filters_live_catalog_drag_to_timeline_favorites_search_and_tree_resize_e2e() {
+    use capcut_core::editor::{FilterTreeChild, FilterTreeGroup, FilterTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("Flt102E2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+
+    // Opt into live CapCut 10.2 `rp.db` + WIC catalog if installed on this machine.
+    ctx.data_mut(|d| {
+        let mut flt_ui = super::filters_panel_ui::FiltersUiState::default();
+        flt_ui.enable_live_capcut_in_test = true;
+        d.insert_temp(super::filters_panel_ui::filters_ui_state_id(), flt_ui);
+    });
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Resize left tree via `VEDragArea` divider (`96..=232px`).
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let tab_bar_h = 51.0_f32;
+    let div_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let div_y = panel_rect.min.y + tab_bar_h + 100.0;
+    let drag_start = Pos2::new(div_x, div_y);
+    let drag_end = Pos2::new(panel_rect.min.x + 176.0, div_y);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![egui::Event::PointerMoved(drag_end)],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.25,
+        vec![
+            egui::Event::PointerMoved(drag_end),
+            egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(ui_st.filter_tree_width, Some(176.0));
+
+    // 2. Reset width to default and drag card 0 onto Timeline -> attaches filter to `c1`!
+    ui_st.filter_tree_width = None;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let grid_top = panel_rect.min.y + tab_bar_h + 15.0 + 24.0 + 8.0;
+    let card_center = Pos2::new(body_min_x + 30.0, grid_top + 30.0);
+    let card_dragged = Pos2::new(body_min_x + 52.0, grid_top + 52.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.35,
+        vec![
+            egui::Event::PointerMoved(card_center),
+            egui::Event::PointerButton {
+                pos: card_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        vec![egui::Event::PointerMoved(card_dragged)],
+    );
+    let payload = ui_st
+        .dragging_filter_item
+        .take()
+        .expect("dragging a Filters card must populate dragging_filter_item");
+    let expected_title = payload.label().to_owned();
+    assert!(super::filters_panel_ui::drop_filter_payload_on_timeline(
+        payload, 1.0, &mut st, &mut ui_st, 0.45,
+    ));
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some(expected_title.as_str())
+    );
+
+    // 3. Verify live Player color-grade overlay renders cleanly for live/named filter titles!
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_ov = egui::RawInput::default();
+    raw_ov.screen_rect = Some(screen);
+    let mut out_ov = ctx.run_ui(raw_ov, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(
+            ui, &p, base_rect, 1.0, &st, &mut ct,
+        );
+    });
+    assert!(!out_ov.shapes.is_empty());
+    out_ov.textures_delta.clear();
+
+    // 4. Verify live CapCut favorite appears in `Favorites` and category switch works cleanly.
+    let live_cat = super::filter_catalog_win::capcut_filters_catalog();
+    if let Some(first_live) = live_cat.items_for_category(FilterTreeChild::Featured, false).first()
+    {
+        st.toggle_favorite_filter(&first_live.effect_id);
+        st.click_filter_group(FilterTreeGroup::Favorites);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+        assert!(st.is_filter_favorite(&first_live.effect_id));
+    }
+    st.select_filter_child(FilterTreeChild::Mono);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![]);
+    assert_eq!(
+        st.selected_filter_nav,
+        FilterTreeSelection::Category(FilterTreeChild::Mono)
     );
 }
 
