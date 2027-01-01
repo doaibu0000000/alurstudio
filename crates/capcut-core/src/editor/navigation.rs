@@ -90,8 +90,8 @@ impl MediaMainTab {
     ];
 
     /// Top category tabs currently shown in the Editor Material browser header
-    /// (`AiAvatar` is hidden per user preference).
-    pub const VISIBLE: [Self; 10] = [
+    /// (`Templates` and `AiAvatar` are hidden per user preference).
+    pub const VISIBLE: [Self; 9] = [
         Self::Media,
         Self::Audio,
         Self::Text,
@@ -101,7 +101,6 @@ impl MediaMainTab {
         Self::Captions,
         Self::Filters,
         Self::Adjustment,
-        Self::Templates,
     ];
 
     #[must_use]

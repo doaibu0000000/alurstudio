@@ -385,7 +385,8 @@ mod tests {
         assert!(!MediaTreeChild::Media.is_hidden_in_media_tree());
         assert!(!MediaTreeChild::Favorites.is_hidden_in_media_tree());
         assert!(!MediaTreeChild::Presets.is_hidden_in_media_tree());
-        assert_eq!(MediaMainTab::VISIBLE.len(), 10);
+        assert_eq!(MediaMainTab::VISIBLE.len(), 9);
+        assert!(!MediaMainTab::VISIBLE.contains(&MediaMainTab::Templates));
         assert!(!MediaMainTab::VISIBLE.contains(&MediaMainTab::AiAvatar));
     }
 
