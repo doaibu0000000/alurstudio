@@ -241,58 +241,54 @@ pub(crate) fn rasterize_parametric_shape_with_pad(
     let cy = fh * 0.5;
     let pad_frac = [pad_px / (bx * 2.0).max(1.0), pad_px / (by * 2.0).max(1.0)];
 
-    // Precompute polygon vertices (in centered coordinates) for polygonal shapes.
+    // Precompute exact polygon vertices + Minkowski tangent-arc inner fillet polygon (`P_inner`)
+    // so polygonal corner radii (`Triangle`, `Parallelogram`, `Trapezoid`, `Custom`) round corners
+    // with geometrically exact circular arcs while keeping every straight edge flush on `(W, H)`!
     let mut poly_verts: Vec<(f32, f32)> = Vec::new();
     let mut poly_cum: Vec<f32> = Vec::new();
-    match spec.kind {
-        StickerShapeKind::Triangle => {
-            poly_verts = vec![(0.0, -by), (bx, by), (-bx, by)];
-        }
-        StickerShapeKind::Parallelogram => {
-            // Exact CapCut `diamond_fundamental_shape.svg` proportions.
-            let skew = bx * 0.36;
-            poly_verts = vec![
-                (-bx + skew, -by),
-                (bx, -by),
-                (bx - skew, by),
-                (-bx, by),
-            ];
-        }
-        StickerShapeKind::Trapezoid => {
-            // Exact CapCut `trapezoid_fundamental_shape.svg` proportions.
-            let inset = bx * 0.26;
-            poly_verts = vec![
-                (-bx + inset, -by),
-                (bx - inset, -by),
-                (bx, by),
-                (-bx, by),
-            ];
-        }
-        StickerShapeKind::AnchorBox => {
-            let pts = if spec.custom_points.len() >= 3 {
-                spec.custom_points.as_slice()
-            } else {
-                &[[0.06, 0.06], [0.94, 0.06], [0.94, 0.44], [0.06, 0.94]]
-            };
-            poly_verts = pts
+    let mut fillet_r_px = 0.0_f32;
+    if matches!(
+        spec.kind,
+        StickerShapeKind::Triangle
+            | StickerShapeKind::Parallelogram
+            | StickerShapeKind::Trapezoid
+            | StickerShapeKind::AnchorBox
+    ) {
+        let (r_max, fillet_verts) = spec.polygon_fillet_geometry(bx, by);
+        let r_target = if spec.radius_enabled && spec.supports_corner_radius() {
+            (spec.corner_radius.clamp(0.0, 100.0) / 100.0) * r_max
+        } else {
+            0.0
+        };
+        if r_target > 0.25 && !fillet_verts.is_empty() {
+            fillet_r_px = r_target;
+            poly_verts = fillet_verts
                 .iter()
-                .map(|p| ((p[0] * 2.0 - 1.0) * bx, (p[1] * 2.0 - 1.0) * by))
+                .map(|&(v, bis, sin_ht)| {
+                    let shift = r_target / sin_ht.max(0.05);
+                    (v[0] + bis[0] * shift, v[1] + bis[1] * shift)
+                })
+                .collect();
+        } else {
+            poly_verts = spec
+                .polygon_vertices_local(bx, by)
+                .into_iter()
+                .map(|v| (v[0], v[1]))
                 .collect();
         }
-        _ => {}
-    }
-    if !poly_verts.is_empty() {
-        let mut acc = 0.0_f32;
-        poly_cum.push(0.0);
-        for i in 0..poly_verts.len() {
-            let (ax, ay) = poly_verts[i];
-            let (nx, ny) = poly_verts[(i + 1) % poly_verts.len()];
-            acc += (nx - ax).hypot(ny - ay);
-            poly_cum.push(acc);
+        if !poly_verts.is_empty() {
+            let mut acc = 0.0_f32;
+            poly_cum.push(0.0);
+            for i in 0..poly_verts.len() {
+                let (ax, ay) = poly_verts[i];
+                let (nx, ny) = poly_verts[(i + 1) % poly_verts.len()];
+                acc += (nx - ax).hypot(ny - ay);
+                poly_cum.push(acc);
+            }
         }
     }
 
-    // Corner radius in pixels (clamped cleanly to half the shorter shape extent).
+    // Corner radius in pixels for Rectangle (`sd_rounded_box`).
     let max_rad = bx.min(by).max(0.0);
     let corner_px = if spec.radius_enabled && spec.supports_corner_radius() {
         (spec.corner_radius.clamp(0.0, 100.0) / 100.0) * max_rad
@@ -350,18 +346,10 @@ pub(crate) fn rasterize_parametric_shape_with_pad(
             | StickerShapeKind::Parallelogram
             | StickerShapeKind::Trapezoid
             | StickerShapeKind::AnchorBox => {
-                let (d_raw, s) = sd_polygon_with_perim(x, y, &poly_verts, &poly_cum);
-                // Smooth inset rounding for polygonal shapes via offset SDF.
-                let r_eff = corner_px.min(max_rad * 0.42);
-                let d = if r_eff > 0.5 {
-                    let scale = ((bx - r_eff) / bx.max(1.0)).max(0.35);
-                    let (ds, s2) =
-                        sd_polygon_with_perim(x / scale, y / scale, &poly_verts, &poly_cum);
-                    return (ds * scale - r_eff, s2 * scale);
-                } else {
-                    d_raw
-                };
-                (d, s)
+                // Exact Minkowski offset `P_inner ⊕ Disk(fillet_r_px)` yields geometrically exact
+                // circular tangent-arc fillets at every vertex with zero straight-edge shrinkage!
+                let (d_inner, s) = sd_polygon_with_perim(x, y, &poly_verts, &poly_cum);
+                (d_inner - fillet_r_px, s)
             }
             StickerShapeKind::Line | StickerShapeKind::Arrow => (1e6, 0.0),
         }
