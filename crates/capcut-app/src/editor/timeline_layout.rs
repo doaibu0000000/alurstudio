@@ -1061,6 +1061,7 @@ pub(super) fn compute_timeline_drag_target_for_kind(
                     };
                 }
                 if !state.is_track_locked(ov.track_index)
+                    && !state.is_sticker_overlay_track(ov.track_index)
                     && !state.has_overlap_on_track(ov.track_index, snapped_start, clip_dur_secs, None)
                 {
                     let sx = (origin_x + (snapped_start as f32) * px_per_sec).round();
@@ -1071,6 +1072,14 @@ pub(super) fn compute_timeline_drag_target_for_kind(
                             Pos2::new(sx, ov.clip_min_y),
                             Vec2::new(w, ov.clip_h),
                         ),
+                        snap_line_x,
+                    };
+                }
+                if ov_vis_max_y == ov.lane.max.y && pointer.y > ov.lane.center().y {
+                    return TimelineDragTarget::InsertOverlayTrack {
+                        insert_track_index: ov.track_index,
+                        start_secs: snapped_start,
+                        insert_line_y: (ov.lane.max.y + 1.0).round(),
                         snap_line_x,
                     };
                 }
@@ -1329,6 +1338,7 @@ pub(super) fn compute_clip_group_drag_target_and_float(
         .collect();
     other_main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
     let any_dragged_on_main = movable.iter().any(|c| c.track_index == 0);
+    let any_sticker = movable.iter().any(|c| c.is_sticker_clip());
     let can_leave_main = !any_dragged_on_main || !other_main_clips.is_empty();
 
     let group_fits_on_overlay = |target_ov_track: usize| -> bool {
@@ -1340,6 +1350,13 @@ pub(super) fn compute_clip_group_drag_target_and_float(
                 (c.track_index as isize + track_delta).max(1) as usize
             };
             if state.is_track_locked(dst) {
+                return false;
+            }
+            if state.timeline_clips.iter().any(|other| {
+                !effective_ids.contains(&other.id)
+                    && other.track_index == dst
+                    && other.is_sticker_clip() != c.is_sticker_clip()
+            }) {
                 return false;
             }
             let s = (c.start_secs + commit_delta_secs).max(0.0);
@@ -1411,7 +1428,13 @@ pub(super) fn compute_clip_group_drag_target_and_float(
         }
     };
 
-    if !state.is_track_locked(0) && (probe_y >= stack.main.lane.min.y || !can_leave_main) {
+    // CapCut `10.2.0.4372` (`TRACK type=sticker`): Sticker clips never drop onto Main Track 0.
+    // Dragging a sticker onto or below Main Track clamps to `InsertOverlayTrack(1)` with the
+    // `#004D52` horizontal track-insertion line directly above Main Track (`t_1_3` / `t_6_0` / `t_8_0`).
+    if !any_sticker
+        && !state.is_track_locked(0)
+        && (probe_y >= stack.main.lane.min.y || !can_leave_main)
+    {
         return (
             float_rect,
             float_dx_px,
@@ -1422,7 +1445,7 @@ pub(super) fn compute_clip_group_drag_target_and_float(
     }
 
     if stack.bottom_adsorb_rect.is_some() && probe_y >= stack.overlay_clip_max_y {
-        if !state.is_track_locked(0) && probe_y >= stack.main.lane.min.y - 4.0 {
+        if !any_sticker && !state.is_track_locked(0) && probe_y >= stack.main.lane.min.y - 4.0 {
             return (
                 float_rect,
                 float_dx_px,
@@ -1509,6 +1532,20 @@ pub(super) fn compute_clip_group_drag_target_and_float(
                                 Pos2::new(sx, ov.clip_min_y),
                                 Vec2::new(clip_w, ov.clip_h),
                             ),
+                            snap_line_x,
+                        },
+                    );
+                }
+                if ov_vis_max_y == ov.lane.max.y && probe_y > ov.lane.center().y {
+                    return (
+                        float_rect,
+                        float_dx_px,
+                        float_dy_px,
+                        commit_delta_secs,
+                        TimelineDragTarget::InsertOverlayTrack {
+                            insert_track_index: ov.track_index,
+                            start_secs: snapped_anchor_start,
+                            insert_line_y: (ov.lane.max.y + 1.0).round(),
                             snap_line_x,
                         },
                     );

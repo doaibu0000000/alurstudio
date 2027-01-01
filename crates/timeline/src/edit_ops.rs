@@ -2537,9 +2537,13 @@ impl EditorWorkspaceState {
         if self.is_track_locked(old_track) || (!insert_new_track && self.is_track_locked(new_track_index)) {
             return false;
         }
-        // Keep Audio clips strictly inside dedicated Audio tracks (`>= AUDIO_TRACK_INDEX_BASE`)
-        // and Visual clips strictly inside Main/Overlay video tracks (`0..AUDIO_TRACK_INDEX_BASE`).
+        // Keep Audio clips strictly inside dedicated Audio tracks (`>= AUDIO_TRACK_INDEX_BASE`),
+        // Sticker clips strictly inside overlay tracks (`1..AUDIO_TRACK_INDEX_BASE`, CapCut 10.2
+        // `TRACK type=sticker`), and Visual clips inside Main/Overlay video tracks.
         if is_audio_track_index(old_track) != is_audio_track_index(new_track_index) {
+            return false;
+        }
+        if self.timeline_clips[idx].is_sticker_clip() && !is_overlay_track_index(new_track_index) {
             return false;
         }
         let dur = self.timeline_clips[idx].duration_secs();
@@ -2630,6 +2634,14 @@ impl EditorWorkspaceState {
         }
 
         if new_track_index > 0 {
+            let moving_is_sticker = self.timeline_clips[idx].is_sticker_clip();
+            if self.timeline_clips.iter().any(|c| {
+                c.id != clip_id
+                    && c.track_index == new_track_index
+                    && c.is_sticker_clip() != moving_is_sticker
+            }) {
+                return false;
+            }
             if self.has_overlap_on_track(new_track_index, target_start, dur, Some(clip_id)) {
                 return false;
             }
@@ -2806,7 +2818,11 @@ impl EditorWorkspaceState {
                 if !self.is_track_locked(0) {
                     let has_dragged_main = movable.iter().any(|c| c.track_index == 0);
                     if has_dragged_main {
-                        if self.timeline.main_track_magnet {
+                        if movable.iter().any(TimelineClip::is_sticker_clip) {
+                return false;
+            }
+
+            if self.timeline.main_track_magnet {
                             let mut dragged_main: Vec<TimelineClip> = self
                                 .timeline_clips
                                 .iter()
@@ -2874,6 +2890,10 @@ impl EditorWorkspaceState {
                     }
                 }
                 return true;
+            }
+
+            if movable.iter().any(TimelineClip::is_sticker_clip) {
+                return false;
             }
 
             if self.timeline.main_track_magnet {
@@ -3026,6 +3046,13 @@ impl EditorWorkspaceState {
             };
             max_dst_track = max_dst_track.max(dst_track);
             if self.is_track_locked(dst_track) {
+                return false;
+            }
+            if self.timeline_clips.iter().any(|other| {
+                !movable_ids.contains(&other.id)
+                    && other.track_index == dst_track
+                    && other.is_sticker_clip() != c.is_sticker_clip()
+            }) {
                 return false;
             }
             let s = (c.start_secs + eff_delta).max(0.0);

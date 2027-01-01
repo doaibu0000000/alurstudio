@@ -41610,3 +41610,162 @@ fn capcut_10_2_sticker_stays_out_of_media_bin_and_never_paints_player_fx_overlay
     out_insp.textures_delta.clear();
     assert_eq!(rem_rect, insp_rect);
 }
+
+#[test]
+fn capcut_10_2_sticker_2d_drag_never_drops_on_main_track_and_reorders_layers_e2e() {
+    let mut st = EditorWorkspaceState::new_project("StickerDragParity", "C:/Drafts");
+    let photo_mid = st.add_imported_media(
+        "C:/Users/agung/Pictures/download (4).jpg".to_owned(),
+        "download (4).jpg".to_owned(),
+        capcut_core::editor::MediaAssetKind::Photo,
+        5.0,
+        736,
+        736,
+        30.0,
+        "18:40:43".to_owned(),
+    );
+    let main_cid = st
+        .add_media_to_timeline_on_track(photo_mid, 0.0, 1.0, 0, 0.0, false, "18:40:43".to_owned())
+        .expect("main photo");
+    let (_, cat_cid) = st
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Temp/alurstudio_sticker_cache_v3/cc_cat.png".to_owned(),
+            "Pets EN - Pet Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:40:43".to_owned(),
+            Some("cat".to_owned()),
+            None,
+            None,
+        )
+        .expect("cat");
+    let (_, skull_cid) = st
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Temp/alurstudio_sticker_cache_v3/cc_skull.png".to_owned(),
+            "Epic King Skull EN.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:40:43".to_owned(),
+            Some("skull".to_owned()),
+            None,
+            None,
+        )
+        .expect("skull");
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(1252.0, 290.0));
+    let tb_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), 34.0));
+    let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+    let origin_x = canvas.playhead_min_x;
+    let pps = 28.0_f32;
+    let build_stack = |w: &EditorWorkspaceState| {
+        let ov_h = w.overlay_track_heights();
+        let au_h = w.audio_track_heights();
+        compute_timeline_track_stack_with_heights_and_captions(
+            panel_rect,
+            &canvas,
+            TrackHeightMode::Default.clip_height_px(),
+            &ov_h,
+            &au_h,
+            0,
+            0.0,
+            0.0,
+        )
+    };
+
+    // 1. Drag Skull (Track 2) DOWN over Main Track (`download (4).jpg`) -> MUST target
+    //    `InsertOverlayTrack(1)` (never Main Track 0), swapping Skull below Cat!
+    let stack = build_stack(&st);
+    assert_eq!(stack.overlays.len(), 2);
+    assert_eq!(stack.overlays[0].clip_h, 22.0);
+    assert_eq!(stack.overlays[1].clip_h, 22.0);
+    let (_, _, _, delta1, t1) = compute_clip_group_drag_target_and_float(
+        Pos2::new(origin_x + 40.0, stack.main.lane.center().y),
+        Pos2::new(origin_x + 40.0, stack.overlays[1].lane.center().y),
+        40.0,
+        11.0,
+        22.0,
+        skull_cid,
+        &[skull_cid],
+        origin_x,
+        pps,
+        &stack,
+        &st,
+    );
+    assert!(
+        matches!(t1, TimelineDragTarget::InsertOverlayTrack { insert_track_index: 1, .. }),
+        "Dragging sticker over Main Track must clamp to InsertOverlayTrack(1), got {t1:?}"
+    );
+    assert!(st.move_timeline_clips_group(&[skull_cid], skull_cid, 1, delta1, true));
+    st.finish_clip_move_cleanup();
+    let order1: Vec<u64> = st
+        .active_visible_video_clips_at(0.7)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(order1, vec![main_cid, skull_cid, cat_cid]);
+
+    // 2. Drag Skull (Track 1) DOWN below Main Track and RIGHT to ~4.8s (`t_6_0.png` -> `t_6_4.png`):
+    //    still targets `InsertOverlayTrack(1)` and leaves Main Track `download (4).jpg` untouched!
+    let stack2 = build_stack(&st);
+    let (_, _, _, delta2, t2) = compute_clip_group_drag_target_and_float(
+        Pos2::new(origin_x + 40.0 + 4.8 * pps, stack2.main.lane.max.y + 12.0),
+        Pos2::new(origin_x + 40.0, stack2.overlays[0].lane.center().y),
+        40.0,
+        11.0,
+        22.0,
+        skull_cid,
+        &[skull_cid],
+        origin_x,
+        pps,
+        &stack2,
+        &st,
+    );
+    assert!(matches!(
+        t2,
+        TimelineDragTarget::InsertOverlayTrack { insert_track_index: 1, .. }
+    ));
+    assert!(st.move_timeline_clips_group(&[skull_cid], skull_cid, 1, delta2, true));
+    st.finish_clip_move_cleanup();
+    assert_eq!(st.overlay_track_count(), 2);
+    assert_eq!(st.timeline_clips.iter().find(|c| c.id == cat_cid).unwrap().track_index, 2);
+    let skull_moved = st.timeline_clips.iter().find(|c| c.id == skull_cid).unwrap();
+    assert_eq!(skull_moved.track_index, 1);
+    assert!((skull_moved.start_secs - 4.8).abs() < 0.25);
+    assert!((st.timeline_clips.iter().find(|c| c.id == main_cid).unwrap().start_secs).abs() < 1e-4);
+
+    // 3. Drag Skull back LEFT to 0.0s below Main Track (`t_8_0.png`), then drag Cat (Track 2) into
+    //    lower half of Skull (Track 1, `t_10_0.png`) -> Skull returns to Track 2 IN FRONT of Cat!
+    assert!(st.move_timeline_clip(skull_cid, 1, 0.0, true));
+    st.finish_clip_move_cleanup();
+    let stack3 = build_stack(&st);
+    let skull_lower_half_y = stack3.overlays[0].lane.center().y + 3.0;
+    let (_, _, _, delta3, t3) = compute_clip_group_drag_target_and_float(
+        Pos2::new(origin_x + 40.0, skull_lower_half_y),
+        Pos2::new(origin_x + 40.0, stack3.overlays[1].lane.center().y),
+        40.0,
+        11.0,
+        22.0,
+        cat_cid,
+        &[cat_cid],
+        origin_x,
+        pps,
+        &stack3,
+        &st,
+    );
+    assert!(
+        matches!(t3, TimelineDragTarget::InsertOverlayTrack { insert_track_index: 1, .. }),
+        "Dragging Cat into lower half of overlapping Skull must insert below at Track 1, got {t3:?}"
+    );
+    assert!(st.move_timeline_clips_group(&[cat_cid], cat_cid, 1, delta3, true));
+    st.finish_clip_move_cleanup();
+    let order3: Vec<u64> = st
+        .active_visible_video_clips_at(0.7)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(order3, vec![main_cid, cat_cid, skull_cid]);
+}
