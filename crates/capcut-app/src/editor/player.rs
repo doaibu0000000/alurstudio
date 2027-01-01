@@ -6727,7 +6727,12 @@ fn paint_timeline_composited_layers(
                 );
             }
         }
-        let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
+        let preview_tex: Option<egui::TextureHandle> = if let Some(shape) = clip.shape_spec() {
+            // Live parametric CapCut `10.2.0.4372` Fundamental Shape GPU texture (updates at 60 FPS
+            // as user edits Size, Fill, Gradient, Stroke, Caps, Corner Radius, Shadow, or Opacity).
+            let (tex, _) = super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
+            Some(tex)
+        } else if asset.kind == MediaAssetKind::Photo {
             let animated_sticker_tex = if clip.is_sticker_clip()
                 && let Some(ref sm) = clip.meta.sticker_meta
                 && let Some(ref anim_p) = sm.anim_source_path
@@ -6828,7 +6833,9 @@ fn paint_timeline_composited_layers(
                 .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
         };
 
-        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+        let (src_w, src_h) = if let Some(shape) = clip.shape_spec() {
+            shape.effective_dimensions()
+        } else if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
         } else if let Some(ref tex) = preview_tex {
             let ts = tex.resolution_vec2();
@@ -7380,8 +7387,22 @@ fn paint_previewing_sticker_overlay(
         let dst = Rect::from_center_size(target_rect.center(), Vec2::new(w, h));
         painter.image(tex.id(), dst, uv, Color32::WHITE);
     } else if let Some((motif, accent)) = preview.builtin_motif {
-        let dst = Rect::from_center_size(target_rect.center(), Vec2::splat(max_side));
-        super::sticker_raster::paint_sticker_card_artwork(painter, dst, motif, accent);
+        if let ::timeline::StickerVisualMotif::ShapeOutline(shape_kind) = motif {
+            let spec = ::timeline::ClipShapeSpec::default_for(shape_kind);
+            let (tex, [tw, th]) =
+                super::shape_render::resolve_shape_texture(ui.ctx(), u64::MAX - 7, &spec);
+            let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+            let (w, h) = if aspect >= 1.0 {
+                (max_side, (max_side / aspect).max(1.0))
+            } else {
+                ((max_side * aspect).max(1.0), max_side)
+            };
+            let dst = Rect::from_center_size(target_rect.center(), Vec2::new(w, h));
+            painter.image(tex.id(), dst, uv, Color32::WHITE);
+        } else {
+            let dst = Rect::from_center_size(target_rect.center(), Vec2::splat(max_side));
+            super::sticker_raster::paint_sticker_card_artwork(painter, dst, motif, accent);
+        }
     }
 }
 

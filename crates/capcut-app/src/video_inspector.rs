@@ -106,12 +106,24 @@ pub fn show_video_inspector_panel(
                 .is_some_and(|c| c.is_sticker_clip())
         });
     if is_sticker_selection {
+        let is_shape_selection = selected_ids.iter().all(|&cid| {
+            state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_some_and(|c| c.is_shape_clip())
+        });
         let tab_gap = 22.0;
         let tab_cy = header_rect.center().y.round();
         let mut tx = header_rect.min.x + 12.0;
         for &tab in StickerInspectorTab::ALL.iter() {
             let active = state.sticker_inspector_tab == tab;
-            let label = tab.label();
+            // CapCut `10.2.0.4372` `DraftInspectorShape` (`pc_shape_property_tab_shape => "Shapes"`).
+            let label = if is_shape_selection && tab == StickerInspectorTab::Stickers {
+                "Shapes"
+            } else {
+                tab.label()
+            };
             let tw = cleartype_text.measure_width(
                 ui,
                 label,
@@ -161,6 +173,21 @@ pub fn show_video_inspector_panel(
                 let Some(summary) = state.transform_inspector_summary() else {
                     return feedback;
                 };
+                if is_shape_selection {
+                    crate::shape_inspector_ui::render_shape_inspector_basic_tab(
+                        ui,
+                        scroll_rect,
+                        state,
+                        summary,
+                        scroll_y,
+                        panel_bg,
+                        editor_icons,
+                        cleartype_text,
+                        uv,
+                        &mut feedback,
+                    );
+                    return feedback;
+                }
                 let total_h =
                     estimate_transform_section_height(state.transform_expanded, summary.uniform_state)
                         + 28.0;

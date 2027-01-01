@@ -553,7 +553,7 @@ pub const STICKER_CATALOG: &[StickerItemSpec] = &[
 pub const SHAPE_CATALOG: &[StickerItemSpec] = &[
     StickerItemSpec {
         id: "shp_square",
-        title: "Square",
+        title: "Rectangle",
         keywords: "square box rectangle shape",
         kind: StickerCatalogKind::Shape,
         categories: &[],
@@ -644,8 +644,8 @@ pub const SHAPE_CATALOG: &[StickerItemSpec] = &[
     },
     StickerItemSpec {
         id: "shp_pen_frame",
-        title: "Frame Box",
-        keywords: "frame anchor pen mask shape",
+        title: "Custom",
+        keywords: "custom frame anchor pen mask polygon shape",
         kind: StickerCatalogKind::Shape,
         categories: &[],
         pro: false,

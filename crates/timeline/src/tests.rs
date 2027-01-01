@@ -5958,3 +5958,135 @@ fn sticker_animations_evaluate_persist_and_copy_paste_cleanly() {
     assert!(clip_b.meta.crop.is_full());
     assert!(clip_b.meta.restore_lut.is_none());
 }
+
+#[test]
+fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
+    use crate::project_store::{deserialize_workspace_json, parse_json, serialize_workspace_json};
+
+    // 1. Exact CapCut 10.2.0.4372 8-shape catalog titles & metadata (`en.po` + `VECreator.dll`).
+    assert_eq!(SHAPE_CATALOG.len(), 8);
+    assert_eq!(SHAPE_CATALOG[0].id, "shp_square");
+    assert_eq!(SHAPE_CATALOG[0].title, "Rectangle");
+    assert_eq!(SHAPE_CATALOG[7].id, "shp_pen_frame");
+    assert_eq!(SHAPE_CATALOG[7].title, "Custom");
+
+    // 2. Per-shape defaults & capability invariants (`Line`/`Arrow` vs closed shapes vs `Custom`).
+    let rect = ClipShapeSpec::default_for(StickerShapeKind::Square);
+    assert!(!rect.is_line_shape());
+    assert!(rect.supports_corner_radius());
+    assert!(rect.supports_per_corner_radius());
+    assert!(!rect.supports_endpoint_caps());
+    assert_eq!(rect.timeline_tag_label(), "Shapes");
+    assert!(!rect.is_custom_shape());
+
+    let circle = ClipShapeSpec::default_for(StickerShapeKind::Circle);
+    assert!(!circle.supports_corner_radius());
+    assert!(!circle.supports_per_corner_radius());
+
+    let arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
+    assert!(arrow.is_line_shape());
+    assert!(!arrow.fill_enabled);
+    assert!(arrow.stroke_enabled);
+    assert!(arrow.supports_endpoint_caps());
+    assert_eq!(arrow.stroke_start_cap, ShapeEndpointCap::None);
+    assert_eq!(arrow.stroke_end_cap, ShapeEndpointCap::Arrow);
+
+    let custom = ClipShapeSpec::default_for(StickerShapeKind::AnchorBox);
+    assert!(custom.is_custom_shape());
+    assert_eq!(custom.timeline_tag_label(), "Custom shape");
+    assert!(custom.custom_points.len() >= 4);
+
+    // 3. `content_hash` changes whenever any visual parameter changes.
+    let h0 = rect.content_hash();
+    let mut rect_mod = rect.clone();
+    rect_mod.fill_mode = ShapeFillMode::Gradient;
+    rect_mod.fill_gradient_end_rgb = [0x00, 0xC1, 0xCD];
+    rect_mod.fill_gradient_angle_deg = 45.0;
+    rect_mod.stroke_style = ShapeStrokeStyle::Dashed;
+    rect_mod.stroke_weight = 14.0;
+    rect_mod.radius_enabled = true;
+    rect_mod.per_corner_enabled = true;
+    rect_mod.corner_radii = [10.0, 25.0, 40.0, 5.0];
+    rect_mod.shadow_enabled = true;
+    rect_mod.shadow_distance = 35.0;
+    rect_mod.shadow_angle_deg = 120.0;
+    rect_mod.shadow_opacity_pct = 55.0;
+    rect_mod.opacity_pct = 88.0;
+    assert_ne!(h0, rect_mod.content_hash());
+
+    // 4. Add two Shape overlay clips, edit Shape A, persist JSON round-trip, and verify Copy/Paste attributes.
+    let mut ws = EditorWorkspaceState::new_project("ShapesReaParity", "c:/tmp");
+    let (_, cid_a) = ws
+        .add_shape_overlay_clip(
+            "c:/tmp/rect.png".to_owned(),
+            "Rectangle.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "12:00:00".to_owned(),
+            "shp_square".to_owned(),
+            StickerShapeKind::Square,
+        )
+        .expect("shape A");
+    let (_, cid_b) = ws
+        .add_shape_overlay_clip(
+            "c:/tmp/custom.png".to_owned(),
+            "Custom.png".to_owned(),
+            3.0,
+            512,
+            512,
+            3.0,
+            "12:00:01".to_owned(),
+            "shp_pen_frame".to_owned(),
+            StickerShapeKind::AnchorBox,
+        )
+        .expect("shape B");
+
+    // Shape clips stay invisible in Import > Media bin (CapCut overlay invariant).
+    assert!(
+        !ws.has_visible_media_in_bin(),
+        "Shapes must stay out of Import > Media bin"
+    );
+    {
+        let ca = ws.timeline_clips.iter_mut().find(|c| c.id == cid_a).unwrap();
+        assert!(ca.is_shape_clip());
+        *ca.shape_spec_mut().expect("shape_spec") = rect_mod.clone();
+    }
+
+    let json = serialize_workspace_json(&ws);
+    let val = parse_json(&json).expect("valid json");
+    let reloaded = deserialize_workspace_json(&val, "c:/tmp").expect("reloaded");
+    let rel_a = reloaded.timeline_clips.iter().find(|c| c.id == cid_a).unwrap();
+    let rel_sh = rel_a.shape_spec().expect("persisted shape");
+    assert_eq!(rel_sh.kind, StickerShapeKind::Square);
+    assert_eq!(rel_sh.fill_mode, ShapeFillMode::Gradient);
+    assert_eq!(rel_sh.fill_gradient_end_rgb, [0x00, 0xC1, 0xCD]);
+    assert_eq!(rel_sh.stroke_style, ShapeStrokeStyle::Dashed);
+    assert!(rel_sh.per_corner_enabled);
+    assert_eq!(rel_sh.corner_radii, [10.0, 25.0, 40.0, 5.0]);
+    assert!(rel_sh.shadow_enabled);
+    assert!((rel_sh.opacity_pct - 88.0).abs() < 1e-3);
+
+    let rel_b = reloaded.timeline_clips.iter().find(|c| c.id == cid_b).unwrap();
+    assert!(rel_b.shape_spec().unwrap().is_custom_shape());
+
+    // Copy attributes from Rectangle A -> Paste onto Custom B transfers Fill/Stroke/Shadow/Opacity
+    // while keeping Custom B's own shape kind & geometry intact!
+    ws.select_single_timeline_clip(cid_a);
+    let copied = ws.copy_selected_clip_attributes().expect("copy shape attrs");
+    assert!(copied.shape_style.is_some());
+    ws.select_single_timeline_clip(cid_b);
+    assert_eq!(
+        ws.paste_attributes_to_selected_clips(&copied, PasteAttributesSelection::default()),
+        1
+    );
+    let cb = ws.timeline_clips.iter().find(|c| c.id == cid_b).unwrap();
+    let sb = cb.shape_spec().unwrap();
+    assert_eq!(sb.kind, StickerShapeKind::AnchorBox, "Paste attributes must preserve target shape kind");
+    assert_eq!(sb.fill_mode, ShapeFillMode::Gradient);
+    assert_eq!(sb.fill_gradient_end_rgb, [0x00, 0xC1, 0xCD]);
+    assert_eq!(sb.stroke_style, ShapeStrokeStyle::Dashed);
+    assert!(sb.shadow_enabled);
+    assert!((sb.opacity_pct - 88.0).abs() < 1e-3);
+}

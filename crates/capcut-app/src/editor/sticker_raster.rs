@@ -644,6 +644,66 @@ pub(super) fn insert_sticker_png_to_overlay_track_at(
     )
 }
 
+/// Inserts a parametric CapCut `10.2.0.4372` Fundamental Shape clip (`ClipShapeSpec`) onto the
+/// timeline overlay track (`track_index >= 1`) at `start_secs`, backed by a crisp high-res PNG.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_shape_to_overlay_track(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    effect_id: &str,
+    title: &str,
+    shape_kind: StickerShapeKind,
+    duration_secs: f64,
+    start_secs: f64,
+    now: f64,
+) -> bool {
+    let default_spec = timeline::ClipShapeSpec::default_for(shape_kind);
+    let (png_path, width, height) = if let Some((p, w, h)) =
+        super::shape_render::ensure_shape_export_png(&default_spec, 512)
+    {
+        (p.to_string_lossy().replace('\\', "/"), w, h)
+    } else if let Some(fb) = ensure_sticker_png(
+        effect_id,
+        StickerVisualMotif::ShapeOutline(shape_kind),
+        [0xE0, 0xE0, 0xE0],
+    ) {
+        fb
+    } else {
+        return false;
+    };
+
+    let was_empty = state.timeline_clips.is_empty();
+    let eff_start = if was_empty { 0.0 } else { start_secs.max(0.0) };
+    let ts = media_import::local_time_hms();
+    if state
+        .add_shape_overlay_clip(
+            png_path,
+            format!("{title}.png"),
+            duration_secs,
+            width,
+            height,
+            eff_start,
+            ts,
+            effect_id.to_owned(),
+            shape_kind,
+        )
+        .is_some()
+    {
+        if was_empty {
+            let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+            state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+            ui_state.timeline_scroll_x = 0.0;
+        }
+        ui_state.previewing_sticker = None;
+        ui_state.hover_preview_sticker = None;
+        ui_state.reset_player_cache();
+        ui_state.show_toast(format!("Added shape \"{title}\" to track"), now);
+        true
+    } else {
+        false
+    }
+}
+
 /// Inserts a sticker PNG file with CapCut `10.2.0.4372` sticker metadata (`effect_id`,
 /// optional animated `.awebp` path, optional thumbnail path) onto the timeline overlay track.
 #[allow(clippy::too_many_arguments)]
@@ -807,7 +867,8 @@ pub(super) fn paint_sticker_card_artwork(
                     ));
                 }
                 StickerShapeKind::AnchorBox => {
-                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg`: folded 4-vertex polygon + corner handles + pointer cursor.
+                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg`: folded 4-vertex polygon
+                    // + 4 `#E0E0E0` vertex dots + bottom-right fountain pen nib (`#636363` fill, `#E0E0E0` outline).
                     let tl = Pos2::new(c.x - r * 0.78, c.y - r * 0.78);
                     let tr = Pos2::new(c.x + r * 0.78, c.y - r * 0.78);
                     let mr = Pos2::new(c.x + r * 0.78, c.y - r * 0.14);
@@ -816,17 +877,28 @@ pub(super) fn paint_sticker_card_artwork(
                     for pt in [tl, tr, mr, bl] {
                         painter.circle_filled(pt, 2.5, shape_ink);
                     }
-                    // Small bottom-right vector selection pointer matching CapCut 10.2's multi-point glyph.
-                    let ptr_tip = Pos2::new(c.x + r * 0.18, c.y + r * 0.18);
+                    // Fountain pen nib (`M44.1 44.1 L54.3 46.9 ...` in 86×86 viewBox).
+                    let tip = Pos2::new(c.x + r * 0.04, c.y + r * 0.04);
+                    let nib_r = Pos2::new(c.x + r * 0.72, c.y + r * 0.34);
+                    let nib_end = Pos2::new(c.x + r * 0.68, c.y + r * 0.68);
+                    let nib_l = Pos2::new(c.x + r * 0.34, c.y + r * 0.72);
+                    let nib_bg = Color32::from_rgb(0x63, 0x63, 0x63);
                     painter.add(egui::Shape::convex_polygon(
-                        vec![
-                            ptr_tip,
-                            Pos2::new(ptr_tip.x + r * 0.50, ptr_tip.y + r * 0.22),
-                            Pos2::new(ptr_tip.x + r * 0.18, ptr_tip.y + r * 0.54),
-                        ],
-                        shape_ink,
-                        Stroke::NONE,
+                        vec![tip, nib_r, nib_end, nib_l],
+                        nib_bg,
+                        Stroke::new(1.4, shape_ink),
                     ));
+                    // Pen split line + center eyelet hole + handle cuff.
+                    let eye = Pos2::new(c.x + r * 0.39, c.y + r * 0.39);
+                    painter.line_segment([tip, eye], Stroke::new(1.2, shape_ink));
+                    painter.circle_filled(eye, 2.1, shape_ink);
+                    painter.line_segment(
+                        [
+                            Pos2::new(c.x + r * 0.56, c.y + r * 0.80),
+                            Pos2::new(c.x + r * 0.80, c.y + r * 0.56),
+                        ],
+                        Stroke::new(2.2, shape_ink),
+                    );
                 }
             }
         }

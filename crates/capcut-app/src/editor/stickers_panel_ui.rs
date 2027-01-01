@@ -30,7 +30,7 @@ use super::sticker_catalog_win::{
     with_sticker_anim_cache, with_sticker_texture_cache,
 };
 use super::sticker_raster::{
-    ensure_sticker_png, insert_sticker_png_to_overlay_track,
+    ensure_sticker_png, insert_shape_to_overlay_track, insert_sticker_png_to_overlay_track,
     insert_sticker_png_to_overlay_track_with_meta, paint_sticker_card_artwork,
 };
 use super::text_yours_ui::{
@@ -136,6 +136,18 @@ pub(super) fn drop_sticker_payload_on_timeline(
             duration_secs,
         } => {
             state.mark_sticker_downloaded(id);
+            if let StickerVisualMotif::ShapeOutline(shape_kind) = motif {
+                return insert_shape_to_overlay_track(
+                    state,
+                    ui_state,
+                    id,
+                    title,
+                    shape_kind,
+                    duration_secs,
+                    drop_secs,
+                    now,
+                );
+            }
             if let Some((png_path, w, h)) = ensure_sticker_png(id, motif, accent_rgb) {
                 let fname = format!("{title}.png");
                 return insert_sticker_png_to_overlay_track_with_meta(
@@ -2108,11 +2120,22 @@ fn paint_sticker_entry_grid<'a>(
             } else {
                 active_preview_elapsed
             };
+            let is_shape_card = matches!(
+                entry,
+                StickerGridEntry::Builtin(spec)
+                    if matches!(spec.motif, StickerVisualMotif::ShapeOutline(_))
+            );
             let is_selected = selected_id == Some(eid) || active_preview_elapsed.is_some();
+            // Exact CapCut `10.2.0.4372` `FundamentalShapeInfoView.qml`: `LVColor.Fill_Background_Level5` (`#3B3B3B`).
+            let card_bg = if is_shape_card {
+                Color32::from_rgb(0x3B, 0x3B, 0x3B)
+            } else {
+                tile_bg
+            };
             ui.painter().rect_filled(
                 cr,
                 CornerRadius::same(StickerPanelMetrics::CARD_CORNER_RADIUS),
-                tile_bg,
+                card_bg,
             );
 
             let art_r = cr.shrink(StickerPanelMetrics::CARD_ART_INSET);
@@ -2212,21 +2235,35 @@ fn paint_sticker_entry_grid<'a>(
 
             let is_fav = state.is_sticker_favorite(eid);
             let downloaded = state.is_sticker_downloaded(eid);
-            paint_catalog_card_overlay_controls(
-                ui.painter(),
-                cr,
-                star_r,
-                act_r,
-                editor_icons,
-                uv,
-                entry.pro(),
-                allow_star,
-                is_fav,
-                downloaded,
-                hovered,
-                is_selected,
-                act_resp.hovered(),
-            );
+            if is_shape_card {
+                // Fundamental Shapes are built-in local vectors (never show a `↓` download circle
+                // at rest; paint the cyan `+` quick-add button cleanly on hover/select).
+                if hovered || is_selected {
+                    let bcol = if act_resp.hovered() {
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().circle_filled(act_r.center(), 9.0, bcol);
+                    ui.painter().image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
+                }
+            } else {
+                paint_catalog_card_overlay_controls(
+                    ui.painter(),
+                    cr,
+                    star_r,
+                    act_r,
+                    editor_icons,
+                    uv,
+                    entry.pro(),
+                    allow_star,
+                    is_fav,
+                    downloaded,
+                    hovered,
+                    is_selected,
+                    act_resp.hovered(),
+                );
+            }
 
             if card_resp.dragged()
                 && ui_state.dragging_sticker_item.is_none()

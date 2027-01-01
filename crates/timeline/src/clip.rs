@@ -1219,6 +1219,354 @@ pub struct ClipTemplateSpec {
     pub overlay_text: String,
 }
 
+/// CapCut `10.2.0.4372` `FundamentalShapeEditSubView.qml` Fill mode (`pc_shape_color_panel_pure` /
+/// `pc_shape_color_panel_gradient`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeFillMode {
+    Solid,
+    Gradient,
+}
+
+impl ShapeFillMode {
+    pub const ALL: [Self; 2] = [Self::Solid, Self::Gradient];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Solid => 0,
+            Self::Gradient => 1,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Gradient,
+            _ => Self::Solid,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Gradient => "Gradient",
+        }
+    }
+}
+
+/// CapCut `10.2.0.4372` `FundamentalShapeEditSubView.qml` Stroke line style
+/// (`pc_shape_property_stroke_style_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeStrokeStyle {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl ShapeStrokeStyle {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::Dashed, Self::Dotted];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Solid => 0,
+            Self::Dashed => 1,
+            Self::Dotted => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Dashed,
+            2 => Self::Dotted,
+            _ => Self::Solid,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Dashed => "Dashed",
+            Self::Dotted => "Dotted",
+        }
+    }
+}
+
+/// CapCut `10.2.0.4372` `FundamentalShapeEditSubView.qml` Line/Arrow endpoint cap style
+/// (`pc_shape_property_stroke_endpoints_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeEndpointCap {
+    None,
+    Arrow,
+    Round,
+}
+
+impl ShapeEndpointCap {
+    pub const ALL: [Self; 3] = [Self::None, Self::Arrow, Self::Round];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Arrow => 1,
+            Self::Round => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Arrow,
+            2 => Self::Round,
+            _ => Self::None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Arrow => "Arrow",
+            Self::Round => "Round",
+        }
+    }
+}
+
+/// Parametric vector descriptor for CapCut `10.2.0.4372` Fundamental Shapes
+/// (`FundamentalShapeEditSubView.qml` + `MainTimeLineSegmentShape.qml`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipShapeSpec {
+    pub kind: crate::sticker_library::StickerShapeKind,
+    /// Logical width in pixels (`pc_shape_property_basic_size_x`, `1..=9999`).
+    pub width_px: f32,
+    /// Logical height in pixels (`pc_shape_property_basic_size_y`, `0..=9999` on Line/Arrow, `1..=9999` otherwise).
+    pub height_px: f32,
+    /// Aspect-ratio lock between `W` and `H` (`lockSrc`).
+    pub lock_aspect: bool,
+    /// Overall shape opacity (`pc_shape_property_basic_opacity`, `0..=100`).
+    pub opacity_pct: f32,
+    /// `Fill` section (`pc_shape_property_fill`, hidden for Line/Arrow).
+    pub fill_enabled: bool,
+    pub fill_mode: ShapeFillMode,
+    pub fill_color_rgb: [u8; 3],
+    pub fill_gradient_end_rgb: [u8; 3],
+    pub fill_gradient_angle_deg: f32,
+    pub fill_opacity_pct: f32,
+    /// `Stroke` section (`pc_shape_property_stroke`).
+    pub stroke_enabled: bool,
+    pub stroke_style: ShapeStrokeStyle,
+    pub stroke_start_cap: ShapeEndpointCap,
+    pub stroke_end_cap: ShapeEndpointCap,
+    pub stroke_color_rgb: [u8; 3],
+    pub stroke_weight: f32,
+    pub stroke_opacity_pct: f32,
+    /// `Corner radius` section (`pc_shape_property_rounded`).
+    pub radius_enabled: bool,
+    pub corner_radius: f32,
+    pub per_corner_enabled: bool,
+    /// Independent `[TopLeft, TopRight, BottomRight, BottomLeft]` corner radii for Rectangle.
+    pub corner_radii: [f32; 4],
+    /// `Shadow` section (`pc_shape_property_shadow`).
+    pub shadow_enabled: bool,
+    pub shadow_color_rgb: [u8; 3],
+    pub shadow_distance: f32,
+    pub shadow_angle_deg: f32,
+    pub shadow_opacity_pct: f32,
+    /// Normalized `[0..=1, 0..=1]` polygon vertices for `Custom` (`AnchorBox` / multi-point) shapes.
+    pub custom_points: Vec<[f32; 2]>,
+}
+
+impl ClipShapeSpec {
+    #[must_use]
+    pub fn shape_kind_code(kind: crate::sticker_library::StickerShapeKind) -> u8 {
+        use crate::sticker_library::StickerShapeKind;
+        match kind {
+            StickerShapeKind::Square => 0,
+            StickerShapeKind::Circle => 1,
+            StickerShapeKind::Triangle => 2,
+            StickerShapeKind::Parallelogram => 3,
+            StickerShapeKind::Trapezoid => 4,
+            StickerShapeKind::Line => 5,
+            StickerShapeKind::Arrow => 6,
+            StickerShapeKind::AnchorBox => 7,
+        }
+    }
+
+    #[must_use]
+    pub fn shape_kind_from_code(code: u8) -> crate::sticker_library::StickerShapeKind {
+        use crate::sticker_library::StickerShapeKind;
+        match code {
+            1 => StickerShapeKind::Circle,
+            2 => StickerShapeKind::Triangle,
+            3 => StickerShapeKind::Parallelogram,
+            4 => StickerShapeKind::Trapezoid,
+            5 => StickerShapeKind::Line,
+            6 => StickerShapeKind::Arrow,
+            7 => StickerShapeKind::AnchorBox,
+            _ => StickerShapeKind::Square,
+        }
+    }
+
+    /// CapCut `10.2.0.4372` `FundamentalShapeGridViewModel` defaults for each of the 8 shapes.
+    #[must_use]
+    pub fn default_for(kind: crate::sticker_library::StickerShapeKind) -> Self {
+        use crate::sticker_library::StickerShapeKind;
+        let is_line = matches!(kind, StickerShapeKind::Line | StickerShapeKind::Arrow);
+        let custom_points = if kind == StickerShapeKind::AnchorBox {
+            // Exact `multi_point_fundamental_shape.svg` normalized 4-vertex polygon.
+            vec![[0.06, 0.06], [0.94, 0.06], [0.94, 0.44], [0.06, 0.94]]
+        } else {
+            Vec::new()
+        };
+        Self {
+            kind,
+            width_px: if is_line { 420.0 } else { 400.0 },
+            height_px: if is_line { 0.0 } else { 400.0 },
+            lock_aspect: true,
+            opacity_pct: 100.0,
+            fill_enabled: !is_line,
+            fill_mode: ShapeFillMode::Solid,
+            fill_color_rgb: [0xFF, 0xFF, 0xFF],
+            fill_gradient_end_rgb: [0x00, 0xC1, 0xCD],
+            fill_gradient_angle_deg: 0.0,
+            fill_opacity_pct: 100.0,
+            stroke_enabled: is_line,
+            stroke_style: ShapeStrokeStyle::Solid,
+            stroke_start_cap: ShapeEndpointCap::None,
+            stroke_end_cap: if kind == StickerShapeKind::Arrow {
+                ShapeEndpointCap::Arrow
+            } else {
+                ShapeEndpointCap::None
+            },
+            stroke_color_rgb: if is_line {
+                [0xFF, 0xFF, 0xFF]
+            } else {
+                [0x00, 0x00, 0x00]
+            },
+            stroke_weight: if is_line { 24.0 } else { 10.0 },
+            stroke_opacity_pct: 100.0,
+            radius_enabled: !is_line && kind != StickerShapeKind::Circle,
+            corner_radius: 0.0,
+            per_corner_enabled: false,
+            corner_radii: [0.0, 0.0, 0.0, 0.0],
+            shadow_enabled: false,
+            shadow_color_rgb: [0x00, 0x00, 0x00],
+            shadow_distance: 30.0,
+            shadow_angle_deg: 45.0,
+            shadow_opacity_pct: 30.0,
+            custom_points,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_line_shape(&self) -> bool {
+        matches!(
+            self.kind,
+            crate::sticker_library::StickerShapeKind::Line
+                | crate::sticker_library::StickerShapeKind::Arrow
+        )
+    }
+
+    #[must_use]
+    pub const fn supports_corner_radius(&self) -> bool {
+        !self.is_line_shape()
+            && !matches!(self.kind, crate::sticker_library::StickerShapeKind::Circle)
+    }
+
+    #[must_use]
+    pub const fn supports_per_corner_radius(&self) -> bool {
+        matches!(self.kind, crate::sticker_library::StickerShapeKind::Square)
+    }
+
+    #[must_use]
+    pub const fn supports_endpoint_caps(&self) -> bool {
+        self.is_line_shape()
+    }
+
+    /// Exact CapCut `10.2.0.4372` `MainTimeLineSegmentShape.qml` segment pill title
+    /// (`pc_shape_timeline_tag_shape => "Shapes"`, `pc_shape_timeline_tag_custom => "Custom shape"`).
+    #[must_use]
+    pub const fn timeline_tag_label(&self) -> &'static str {
+        if matches!(self.kind, crate::sticker_library::StickerShapeKind::AnchorBox) {
+            "Custom shape"
+        } else {
+            "Shapes"
+        }
+    }
+
+    #[must_use]
+    pub const fn is_custom_shape(&self) -> bool {
+        matches!(self.kind, crate::sticker_library::StickerShapeKind::AnchorBox)
+    }
+
+    /// Effective `(width, height)` ratio for Player/Export texture allocation.
+    #[must_use]
+    pub fn effective_dimensions(&self) -> (f32, f32) {
+        if self.is_line_shape() {
+            let w = self.width_px.clamp(40.0, 9999.0);
+            let h = self.height_px.max(w * 0.24).clamp(64.0, 9999.0);
+            (w, h)
+        } else {
+            (
+                self.width_px.clamp(1.0, 9999.0),
+                self.height_px.clamp(1.0, 9999.0),
+            )
+        }
+    }
+
+    /// Deterministic FNV-1a content fingerprint used by Player GPU texture cache & Export PNG cache.
+    #[must_use]
+    pub fn content_hash(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &[Self::shape_kind_code(self.kind)]);
+        mix(&mut h, &self.width_px.to_bits().to_le_bytes());
+        mix(&mut h, &self.height_px.to_bits().to_le_bytes());
+        mix(&mut h, &self.opacity_pct.to_bits().to_le_bytes());
+        mix(&mut h, &[u8::from(self.fill_enabled), self.fill_mode.code()]);
+        mix(&mut h, &self.fill_color_rgb);
+        mix(&mut h, &self.fill_gradient_end_rgb);
+        mix(&mut h, &self.fill_gradient_angle_deg.to_bits().to_le_bytes());
+        mix(&mut h, &self.fill_opacity_pct.to_bits().to_le_bytes());
+        mix(
+            &mut h,
+            &[
+                u8::from(self.stroke_enabled),
+                self.stroke_style.code(),
+                self.stroke_start_cap.code(),
+                self.stroke_end_cap.code(),
+            ],
+        );
+        mix(&mut h, &self.stroke_color_rgb);
+        mix(&mut h, &self.stroke_weight.to_bits().to_le_bytes());
+        mix(&mut h, &self.stroke_opacity_pct.to_bits().to_le_bytes());
+        mix(&mut h, &[u8::from(self.radius_enabled), u8::from(self.per_corner_enabled)]);
+        mix(&mut h, &self.corner_radius.to_bits().to_le_bytes());
+        for r in self.corner_radii {
+            mix(&mut h, &r.to_bits().to_le_bytes());
+        }
+        mix(&mut h, &[u8::from(self.shadow_enabled)]);
+        mix(&mut h, &self.shadow_color_rgb);
+        mix(&mut h, &self.shadow_distance.to_bits().to_le_bytes());
+        mix(&mut h, &self.shadow_angle_deg.to_bits().to_le_bytes());
+        mix(&mut h, &self.shadow_opacity_pct.to_bits().to_le_bytes());
+        mix(&mut h, &(self.custom_points.len() as u32).to_le_bytes());
+        for pt in &self.custom_points {
+            mix(&mut h, &pt[0].to_bits().to_le_bytes());
+            mix(&mut h, &pt[1].to_bits().to_le_bytes());
+        }
+        h
+    }
+}
+
 /// Active CapCut `10.2.0.4372` Sticker metadata attached to a sticker overlay clip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipStickerSpec {
@@ -1241,6 +1589,8 @@ pub struct ClipStickerSpec {
     pub tracking_scale: bool,
     /// CapCut `10.2.0.4372` `TrackerSettingsBaseView.qml`: `Distance` (`distance_follow_selected_object_adjust_distance`).
     pub tracking_distance: bool,
+    /// Parametric CapCut `10.2.0.4372` Fundamental Shape properties (`Some` for Shapes, `None` for image/animated stickers).
+    pub shape: Option<ClipShapeSpec>,
 }
 
 impl ClipStickerSpec {
@@ -1265,6 +1615,7 @@ impl ClipStickerSpec {
             loop_anim_speed_secs: 1.0,
             tracking_scale: true,
             tracking_distance: true,
+            shape: None,
         }
     }
 
@@ -1498,6 +1849,27 @@ impl TimelineClip {
                 .active_effects
                 .iter()
                 .any(|e| e.starts_with("Sticker:"))
+    }
+
+    /// Returns `true` when this clip is a CapCut `10.2.0.4372` parametric Fundamental Shape clip
+    /// (`MainTimeLineSegmentShape.qml` / `FundamentalShapeEditSubView.qml`).
+    #[must_use]
+    pub fn is_shape_clip(&self) -> bool {
+        self.meta
+            .sticker_meta
+            .as_ref()
+            .is_some_and(|sm| sm.shape.is_some())
+    }
+
+    /// Returns the parametric [`ClipShapeSpec`] when this clip is a Fundamental Shape.
+    #[must_use]
+    pub fn shape_spec(&self) -> Option<&ClipShapeSpec> {
+        self.meta.sticker_meta.as_ref()?.shape.as_ref()
+    }
+
+    /// Returns mutable access to the parametric [`ClipShapeSpec`] when this clip is a Fundamental Shape.
+    pub fn shape_spec_mut(&mut self) -> Option<&mut ClipShapeSpec> {
+        self.meta.sticker_meta.as_mut()?.shape.as_mut()
     }
 
     /// Returns `true` when this clip wraps nested child clips (`Create compound clip (subproject)`).
