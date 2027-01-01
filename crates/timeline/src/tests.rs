@@ -5982,7 +5982,7 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert!(!rect.lock_aspect);
     assert!(!rect.stroke_enabled);
     assert_eq!(rect.stroke_color_rgb, [0xCC, 0xCC, 0xCC]);
-    assert!((rect.stroke_weight - 8.0).abs() < 1e-4);
+    assert!((rect.stroke_weight - 4.0).abs() < 1e-4);
     assert!((rect.shadow_distance - 10.0).abs() < 1e-4);
     assert!((rect.shadow_opacity_pct - 50.0).abs() < 1e-4);
     assert!(!rect.is_custom_shape());
@@ -6014,8 +6014,8 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert!(line.is_line_shape());
     assert!(!line.fill_enabled);
     assert!(line.stroke_enabled);
-    assert_eq!(line.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
-    assert!((line.stroke_weight - 8.0).abs() < 1e-4);
+    assert_eq!(line.stroke_color_rgb, [0x94, 0x94, 0x94]);
+    assert!((line.stroke_weight - 4.0).abs() < 1e-4);
     assert_eq!((line.width_px, line.height_px), (569.0, 0.0));
     assert_eq!(line.line_vector_px(), (569.0, 0.0));
     assert_eq!(line.effective_dimensions(), (569.0, 0.0));
@@ -6024,8 +6024,8 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert!(arrow.is_line_shape());
     assert!(!arrow.fill_enabled);
     assert!(arrow.stroke_enabled);
-    assert_eq!(arrow.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
-    assert!((arrow.stroke_weight - 8.0).abs() < 1e-4);
+    assert_eq!(arrow.stroke_color_rgb, [0x94, 0x94, 0x94]);
+    assert!((arrow.stroke_weight - 4.0).abs() < 1e-4);
     assert_eq!((arrow.width_px, arrow.height_px), (569.0, 0.0));
     assert!(arrow.supports_endpoint_caps());
     assert_eq!(arrow.stroke_start_cap, ShapeEndpointCap::None);

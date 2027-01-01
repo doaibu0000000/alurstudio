@@ -7484,7 +7484,9 @@ fn shape_gizmo_axes(rot_deg: f32) -> (Vec2, Vec2) {
     (Vec2::new(rad.cos(), rad.sin()), Vec2::new(-rad.sin(), rad.cos()))
 }
 
-const LINE_ROT_BTN_OFFSET: f32 = 22.0;
+/// Exact CapCut `10.2.0.4372` `ContourVectorBrush::paint` (`VECreator.dll` `0x182611d48`):
+/// `QRectF(-8.0, 16.0, 16.0, 16.0)` -> center sits `24.0px` perpendicular (`+90° CW`) from midpoint.
+const LINE_ROT_BTN_OFFSET: f32 = 24.0;
 
 /// Computes `(p0_screen, p1_screen, rot_btn_center)` for CapCut `10.2.0.4372` two-point
 /// `Line` / `Arrow` (`isTwoPointsLine`), matching `frame_004` / `frame_016` / `frame_021`.
@@ -8664,9 +8666,11 @@ pub(super) fn paint_player_edit_control_overlay(
     if let Some(shape) = sel.shape_spec()
         && shape.is_line_shape()
     {
-        // Exact CapCut `10.2.0.4372` two-point `Line`/`Arrow` (`isTwoPointsLine`, `frame_004`/`016`/`021`):
-        // NO rectangular box, ONLY 1px white segment `[p0, p1]`, 2 white circular endpoint handles,
-        // and 1 perpendicular white `16×16` Rotate button (`rotation.svg`)!
+        // Exact CapCut `10.2.0.4372` `ContourVectorBrush::paint` (`VECreator.dll` `0x1826119d0..0x182611e05`):
+        // NO rectangular box; draws 1.0px white spine `[p0, p1]`, two 9.0px (`r = 4.5px`) white
+        // endpoint dots (hiding the actively dragged endpoint under the 4-way Move cursor so the tip
+        // stays cleanly visible as in `frame_009`/`frame_015`), and a 16×16 white Rotate button at
+        // `24.0px` perpendicular from midpoint rotated by `atan2(p1.y - p0.y, p1.x - p0.x)`.
         let sel_eff = sel.effective_transform_at(sample_secs);
         let (p0, p1, rot_btn_center) = compute_line_endpoints_screen(
             geom.center,
@@ -8676,11 +8680,29 @@ pub(super) fn paint_player_edit_control_overlay(
             canvas_h,
             &sel_eff,
         );
+        let dragging_ep = ui_state.player_edit_drag.as_ref().and_then(|d| {
+            if d.clip_id == sel.id {
+                match d.mode {
+                    PlayerEditDragMode::ShapeLineEndpoint { endpoint_idx, .. } => Some(endpoint_idx),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
         let handle_outline = Stroke::new(0.75, Color32::from_black_alpha(90));
         edit_painter.line_segment([p0, p1], Stroke::new(1.0, PLAYER_EDIT_BORDER_COLOR));
-        for pt in [p0, p1] {
-            edit_painter.circle(pt, 4.0, Color32::WHITE, handle_outline);
+        for (idx, pt) in [(0u8, p0), (1u8, p1)] {
+            if dragging_ep != Some(idx) {
+                edit_painter.circle(pt, 4.5, Color32::WHITE, handle_outline);
+            }
         }
+        let seg = p1 - p0;
+        let seg_rot_rad = if seg.length_sq() > 1e-4 {
+            seg.y.atan2(seg.x)
+        } else {
+            rot_rad
+        };
         edit_painter.circle_filled(
             rot_btn_center,
             PLAYER_EDIT_ROT_BTN_WIDTH * 0.5,
@@ -8691,7 +8713,7 @@ pub(super) fn paint_player_edit_control_overlay(
             editor_icons.player_edit_rotate.id(),
             rot_btn_center,
             Vec2::splat(PLAYER_EDIT_ROT_BTN_WIDTH),
-            rot_rad,
+            seg_rot_rad,
             Color32::WHITE,
         );
     } else if let Some(shape) = sel.shape_spec() {

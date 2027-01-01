@@ -449,18 +449,28 @@ fn rasterize_two_point_line_rgba(
     let (dx, dy) = spec.line_vector_px();
     let log_w = dx.abs();
     let log_h = dy.abs();
+    let seg_len_c = dx.hypot(dy).max(1.0);
     let max_d = max_dim.clamp(64, 1024) as f32;
-    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0);
+    // Exact CapCut `10.2.0.4372` `border_width` scaling (`720p -> 1920p` = `2.6667x`):
+    // default `border_width = 4.0` renders `10.67` canvas px (`2.0px` on a `357px` preview canvas)
+    // and `Arrow` cap renders a sleek `1:1` base-to-length triangle (`53.3 × 53.3` canvas px =
+    // `10px × 10px` on preview) whose tip meets `P1` while remaining clearly visible outside the
+    // `9px` white endpoint handle (`VECreator.dll` `0x182ee694e` + `frame_007.png` pixel scan).
+    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
     let has_arrow = spec.stroke_start_cap == ShapeEndpointCap::Arrow
         || spec.stroke_end_cap == ShapeEndpointCap::Arrow;
     let has_round = spec.stroke_start_cap == ShapeEndpointCap::Round
         || spec.stroke_end_cap == ShapeEndpointCap::Round;
+    let cap_len_max_c = (seg_len_c * 0.48).max(4.0);
+    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(12.0), cap_len_max_c);
+    let cap_half_h_c = (cap_len_c * 0.5).max(stroke_canvas * 0.85);
+    let r_dot_c = (stroke_canvas * 1.4).max(6.0);
     let cap_pad_c = if has_arrow {
-        (stroke_canvas * 2.4).max(20.0)
+        (cap_half_h_c + 8.0).max(24.0)
     } else if has_round {
-        (stroke_canvas * 1.6).max(14.0)
+        (r_dot_c + 8.0).max(16.0)
     } else {
-        (stroke_canvas * 0.8).max(10.0)
+        (stroke_canvas * 0.8 + 6.0).max(14.0)
     };
     let shadow_dist_c = if spec.shadow_enabled {
         spec.shadow_distance.clamp(0.0, 100.0) * 1.2
@@ -490,18 +500,17 @@ fn rasterize_two_point_line_rgba(
 
     let stroke_px = (stroke_canvas * scale).max(2.2);
     let half_stroke = stroke_px * 0.5;
-    let cap_len_max = (seg_len * 0.45).max(1.0);
-    let cap_len = (stroke_px * 3.0).clamp(cap_len_max.min(6.0), cap_len_max);
-    let cap_half_h = (stroke_px * 1.65).max(3.5);
-    let r_dot = (half_stroke * 1.9).max(3.0);
+    let cap_len = (cap_len_c * scale).max(4.0);
+    let cap_half_h = (cap_half_h_c * scale).max(3.5);
+    let r_dot = (r_dot_c * scale).max(3.0);
 
     let shaft_p0 = if spec.stroke_start_cap == ShapeEndpointCap::Arrow {
-        (p0.0 + tx * cap_len * 0.72, p0.1 + ty * cap_len * 0.72)
+        (p0.0 + tx * cap_len * 0.92, p0.1 + ty * cap_len * 0.92)
     } else {
         p0
     };
     let shaft_p1 = if spec.stroke_end_cap == ShapeEndpointCap::Arrow {
-        (p1.0 - tx * cap_len * 0.72, p1.1 - ty * cap_len * 0.72)
+        (p1.0 - tx * cap_len * 0.92, p1.1 - ty * cap_len * 0.92)
     } else {
         p1
     };
@@ -636,7 +645,7 @@ pub(crate) fn resolve_shape_texture(
     spec: &ClipShapeSpec,
 ) -> (TextureHandle, [u32; 2], [f32; 2]) {
     let hash = spec.content_hash();
-    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v3");
+    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v4");
     let cell = ctx.data_mut(|d| {
         d.get_temp_mut_or_insert_with::<Arc<Mutex<ShapeTextureCache>>>(id, || {
             Arc::new(Mutex::new(ShapeTextureCache::default()))
@@ -678,7 +687,7 @@ pub(crate) fn ensure_shape_export_png(
     max_dim: u32,
 ) -> Option<(PathBuf, u32, u32, [f32; 2])> {
     let hash = spec.content_hash();
-    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v3");
+    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v4");
     let _ = std::fs::create_dir_all(&dir);
     let (rw, rh, canvas_draw_dims, rgba) = rasterize_parametric_shape_with_dims(spec, max_dim);
     let path = dir.join(format!("shape_{hash:016x}_{rw}x{rh}.png"));
