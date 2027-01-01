@@ -266,12 +266,34 @@ impl EditorWorkspaceState {
         }
     }
 
+    /// Returns true when `track_index` is an overlay track whose active clips are all stickers
+    /// (drives CapCut `10.2.0.4372`'s compact `24px` amber sticker track & `sticker.svg` header).
+    #[must_use]
+    pub fn is_sticker_overlay_track(&self, track_index: usize) -> bool {
+        if !is_overlay_track_index(track_index) {
+            return false;
+        }
+        let mut any = false;
+        for c in &self.timeline_clips {
+            if c.track_index == track_index {
+                any = true;
+                if !c.is_sticker_clip() {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
     /// Collects the ordered `TrackHeightMode` for each active overlay track (`track_index = 1..=N`).
     #[must_use]
     pub fn overlay_track_heights(&self) -> Vec<TrackHeightMode> {
         let count = self.overlay_track_count();
         (0..count)
             .map(|i| {
+                if self.is_sticker_overlay_track(i + 1) {
+                    return TrackHeightMode::Short;
+                }
                 self.overlay_tracks
                     .get(i)
                     .map_or(TrackHeightMode::Default, |t| t.height_mode)

@@ -1489,14 +1489,22 @@ pub(super) fn show_player_panel(
             });
         }
     }
+    if state.is_playing || ui_state.playhead_scrubbing || selected_asset.is_some() {
+        ui_state.previewing_sticker = None;
+    }
     let text_card_previewing =
         selected_asset.is_none() && ui_state.default_text_card_hovered && !ui_state.dragging_default_text;
     let audio_audition_previewing = selected_asset.is_none()
         && !text_card_previewing
         && super::audio_library_ui::is_audio_audition_active(ui.ctx());
+    let sticker_card_previewing = selected_asset.is_none()
+        && !text_card_previewing
+        && !audio_audition_previewing
+        && ui_state.previewing_sticker.is_some();
     let show_task_center = selected_asset.is_none()
         && !text_card_previewing
         && !audio_audition_previewing
+        && !sticker_card_previewing
         && (!tc_tasks.is_empty() || ui_state.task_center_last_finished.is_some());
     if !show_task_center {
         ui_state.task_center_popup_open = false;
@@ -1520,6 +1528,8 @@ pub(super) fn show_player_panel(
     } else {
         let header_title: &str = if text_card_previewing {
             "Previewing — Text"
+        } else if sticker_card_previewing {
+            "Previewing — Stickers"
         } else if audio_audition_previewing {
             "Previewing — Audio"
         } else {
@@ -1527,15 +1537,38 @@ pub(super) fn show_player_panel(
                 .as_ref()
                 .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label())
         };
+        let title_pos = Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round());
+        let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round()),
+            title_pos,
             header_title,
             12.0,
             CtWeight::Regular,
-            rgb(EditorPalette::TEXT_PRIMARY),
+            title_fg,
             header_bg,
         );
+        if sticker_card_previewing
+            && ui_state
+                .previewing_sticker
+                .as_ref()
+                .is_some_and(|p| p.pro)
+        {
+            let tw = cleartype_text.measure_width(
+                ui,
+                header_title,
+                12.0,
+                CtWeight::Regular,
+                title_fg,
+                header_bg,
+            );
+            let badge_r = Rect::from_center_size(
+                Pos2::new((title_pos.x + tw + 11.0).round(), title_pos.y),
+                Vec2::splat(13.0),
+            );
+            ui.painter()
+                .image(editor_icons.pro_diamond.id(), badge_r, uv, Color32::WHITE);
+        }
     }
     // Player More Menu (`Player.qml` L477-501: `width: 30`, `rightMargin: 8`, `topMargin: 5`, `bottomMargin: 5`, `opacity: 0.5` when idle/empty).
     let menu_rect = Rect::from_min_size(
@@ -2041,23 +2074,39 @@ pub(super) fn show_player_panel(
                 cleartype_text,
             );
 
-            // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
-            // rotated `1px #FFFFFF` selection frame, `16×16` top-left delete button (`close2.svg`),
-            // `9×9` corner scale dots (`dotRT/dotLB/dotRB`), `16×16` bottom rotate handle (`rotation.svg`),
-            // `70×24` white rotation angle pill, and custom rotated `30×20` `cursor_shape.svg` cursor.
-            paint_player_edit_control_overlay(
-                ui,
-                canvas_rect,
-                base_rect,
-                canvas_w,
-                canvas_h,
-                display_timeline_sample_secs,
-                state,
-                ui_state,
-                edit_hovered_corner,
-                editor_icons,
-                cleartype_text,
-            );
+            // CapCut `10.2.0.4372` live sticker card preview (`frame_006.png`): composite the
+            // animated/static sticker centered over the current video frame and suppress EditControl
+            // handles while previewing from Panel 1.
+            if let Some(ref preview) = ui_state.previewing_sticker
+                && sticker_card_previewing
+            {
+                paint_previewing_sticker_overlay(
+                    ui,
+                    &canvas_painter,
+                    base_rect,
+                    preview,
+                    now,
+                    uv,
+                );
+            } else {
+                // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
+                // rotated `1px #FFFFFF` selection frame, `16×16` top-left delete button (`close2.svg`),
+                // `9×9` corner scale dots (`dotRT/dotLB/dotRB`), `16×16` bottom rotate handle (`rotation.svg`),
+                // `70×24` white rotation angle pill, and custom rotated `30×20` `cursor_shape.svg` cursor.
+                paint_player_edit_control_overlay(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    canvas_w,
+                    canvas_h,
+                    display_timeline_sample_secs,
+                    state,
+                    ui_state,
+                    edit_hovered_corner,
+                    editor_icons,
+                    cleartype_text,
+                );
+            }
 
             // CapCut `MainTimeLineMainTrackInnerHeader.qml:531-543` (`viewModel.showCoverPreview()`):
             // hovering the Timeline `Cover` tile while a custom cover is set displays the live cover
@@ -2071,6 +2120,22 @@ pub(super) fn show_player_panel(
         } else {
             ui_state.player_edit_drag = None;
             ui_state.player_caption_edit_drag = None;
+        }
+    } else if sticker_card_previewing {
+        ui_state.player_edit_drag = None;
+        ui_state.player_caption_edit_drag = None;
+        if canvas_rect.is_positive()
+            && let Some(ref preview) = ui_state.previewing_sticker
+        {
+            let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+            let (pw, ph) = state
+                .timeline_canvas_dimensions()
+                .map_or((1920.0_f32, 1080.0_f32), |(w, h)| (w as f32, h as f32));
+            let (preview_rect, _) =
+                compute_player_frame_rect_zoomed(canvas_rect, pw, ph, 1.0, ppp);
+            let frame_painter = ui.painter().with_clip_rect(preview_rect.intersect(canvas_rect));
+            frame_painter.rect_filled(preview_rect, CornerRadius::ZERO, Color32::BLACK);
+            paint_previewing_sticker_overlay(ui, &frame_painter, preview_rect, preview, now, uv);
         }
     } else {
         ui_state.player_edit_drag = None;
@@ -2092,7 +2157,17 @@ pub(super) fn show_player_panel(
         }
     }
 
-    let timecode_spec: Option<(f64, f64, f32)> = if let Some(ref asset) = selected_asset {
+    let timecode_spec: Option<(f64, f64, f32)> = if sticker_card_previewing
+        && let Some(ref preview) = ui_state.previewing_sticker
+    {
+        let dur = preview.duration_secs.max(1.0);
+        let cur = (now - preview.started_at).max(0.0) % dur;
+        if !cfg!(test) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        Some((cur, dur, 30.0))
+    } else if let Some(ref asset) = selected_asset {
         Some((display_media_secs, asset.duration_secs, asset.fps))
     } else if has_timeline {
         let fps = active_timeline
@@ -6646,12 +6721,37 @@ fn paint_timeline_composited_layers(
             }
         }
         let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
-            custom_rmbg_sig
-                .and_then(|s| {
-                    ui_state
-                        .custom_removal_photo_textures
-                        .get(&(clip.id, s))
-                        .cloned()
+            let animated_sticker_tex = if clip.is_sticker_clip()
+                && let Some(ref sm) = clip.meta.sticker_meta
+                && let Some(ref anim_p) = sm.anim_source_path
+            {
+                let local_secs = (display_sample_secs - clip.start_secs).max(0.0);
+                super::sticker_catalog_win::with_sticker_anim_cache(ui.ctx(), |ac| {
+                    ac.sample_frame(
+                        ui.ctx(),
+                        &sm.effect_id,
+                        std::path::Path::new(anim_p),
+                        local_secs,
+                    )
+                })
+                .map(|(tex, _, is_multi)| {
+                    if is_multi && state.is_playing && !cfg!(test) {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(33));
+                    }
+                    tex
+                })
+            } else {
+                None
+            };
+            animated_sticker_tex
+                .or_else(|| {
+                    custom_rmbg_sig.and_then(|s| {
+                        ui_state
+                            .custom_removal_photo_textures
+                            .get(&(clip.id, s))
+                            .cloned()
+                    })
                 })
                 .or_else(|| {
                     rmbg_sig.and_then(|s| {
@@ -6665,6 +6765,27 @@ fn paint_timeline_composited_layers(
                     fx_sig.and_then(|s| ui_state.video_fx_photo_textures.get(&(clip.id, s)).cloned())
                 })
                 .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
+                .or_else(|| {
+                    if clip.is_sticker_clip() {
+                        let key = clip
+                            .meta
+                            .sticker_meta
+                            .as_ref()
+                            .map_or_else(|| format!("clip_{}", clip.id), |sm| sm.effect_id.clone());
+                        let src_path = clip
+                            .meta
+                            .sticker_meta
+                            .as_ref()
+                            .and_then(|sm| sm.thumb_source_path.as_deref())
+                            .unwrap_or(asset.path.as_str());
+                        super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |c| {
+                            c.get_or_request_thumb(ui.ctx(), &key, std::path::Path::new(src_path))
+                        })
+                        .map(|(tex, _)| tex)
+                    } else {
+                        None
+                    }
+                })
         } else {
             ui_state
                 .timeline_clip_textures
@@ -6694,7 +6815,7 @@ fn paint_timeline_composited_layers(
 
         let crop = clip.meta.crop.clamped();
         let (eff_src_w, eff_src_h) = crop.cropped_dimensions(src_w, src_h);
-        let media_fit = fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h);
+        let media_fit = fit_clip_base_rect_in_canvas(clip, base_rect, eff_src_w, eff_src_h);
         let mut eff_tf = clip.effective_transform_at(display_sample_secs);
         // Compose procedural `Video > Basic > AI movement` curve live during scrub & playback.
         let ai_mv = ::timeline::effective_ai_movement_offset(clip, display_sample_secs);
@@ -7086,6 +7207,77 @@ pub(super) fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> 
     active_visible_clips_at(state, state.timeline_playhead_secs)
 }
 
+/// Computes the base canvas rect for `clip` at `Scale = 100%`:
+/// - Regular Video/Photo layers preserve aspect ratio to fill `base_rect`.
+/// - CapCut `10.2.0.4372` Sticker clips (`frame_006.png`, `frame_011.png`) fit proportionally
+///   within `42%` of `base_rect`'s shorter side so `Scale = 100%` is natural compact size and
+///   the white `EditControl.qml` selection frame hugs the sticker tightly.
+pub(super) fn fit_clip_base_rect_in_canvas(
+    clip: &TimelineClip,
+    base_rect: Rect,
+    eff_src_w: f32,
+    eff_src_h: f32,
+) -> Rect {
+    if clip.is_sticker_clip() {
+        let max_side = (base_rect.width().min(base_rect.height()) * 0.42).max(24.0);
+        let aspect = eff_src_w.max(1.0) / eff_src_h.max(1.0);
+        let (w, h) = if aspect >= 1.0 {
+            (max_side, (max_side / aspect).max(1.0))
+        } else {
+            ((max_side * aspect).max(1.0), max_side)
+        };
+        return Rect::from_center_size(base_rect.center(), Vec2::new(w, h));
+    }
+    fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h)
+}
+
+/// Paints the live CapCut `10.2.0.4372` single-clicked Sticker card preview (`Previewing — Stickers`)
+/// centered inside `target_rect` at `42%` of the frame short side, animating `.awebp` frames live.
+fn paint_previewing_sticker_overlay(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    target_rect: Rect,
+    preview: &super::stickers_panel_ui::StickerPreviewState,
+    now: f64,
+    uv: Rect,
+) {
+    let max_side = (target_rect.width().min(target_rect.height()) * 0.42).max(28.0);
+    let elapsed = (now - preview.started_at).max(0.0);
+
+    let anim_tex = preview.anim_path.as_deref().and_then(|ap| {
+        super::sticker_catalog_win::with_sticker_anim_cache(ui.ctx(), |ac| {
+            ac.sample_frame(ui.ctx(), &preview.id, ap, elapsed)
+        })
+        .map(|(tex, sz, is_multi)| {
+            if is_multi && !cfg!(test) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            (tex, sz)
+        })
+    });
+    let resolved = anim_tex.or_else(|| {
+        let tp = preview.thumb_path.as_deref()?;
+        super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |tc| {
+            tc.get_or_request_thumb(ui.ctx(), &preview.id, tp)
+        })
+    });
+
+    if let Some((tex, [tw, th])) = resolved {
+        let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+        let (w, h) = if aspect >= 1.0 {
+            (max_side, (max_side / aspect).max(1.0))
+        } else {
+            ((max_side * aspect).max(1.0), max_side)
+        };
+        let dst = Rect::from_center_size(target_rect.center(), Vec2::new(w, h));
+        painter.image(tex.id(), dst, uv, Color32::WHITE);
+    } else if let Some((motif, accent)) = preview.builtin_motif {
+        let dst = Rect::from_center_size(target_rect.center(), Vec2::splat(max_side));
+        super::sticker_raster::paint_sticker_card_artwork(painter, dst, motif, accent);
+    }
+}
+
 /// Resolves a clip's `(src_w, media_fit, draw_rect, geometry)` on the Player canvas at
 /// `sample_secs` (evaluating any active Transform keyframes).
 pub(super) fn resolve_clip_edit_layout(
@@ -7101,7 +7293,7 @@ pub(super) fn resolve_clip_edit_layout(
         .filter(|a| a.width > 0 && a.height > 0)
         .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
     let (eff_src_w, eff_src_h) = clip.meta.crop.cropped_dimensions(src_w, src_h);
-    let media_fit = fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h);
+    let media_fit = fit_clip_base_rect_in_canvas(clip, base_rect, eff_src_w, eff_src_h);
     let eff_tf = clip.effective_transform_at(sample_secs);
     let draw_rect = apply_video_transform_rect(media_fit, eff_src_w, &eff_tf);
     let geom = compute_player_edit_geometry(draw_rect, eff_tf.rotate_deg);

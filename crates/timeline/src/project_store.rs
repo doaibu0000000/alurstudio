@@ -24,7 +24,8 @@ use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use crate::clip::{
     AiRemoveBrushStroke, AudioBasicSettings, CaptionBackgroundWrapMode, CaptionCaseMode,
     CaptionClip, CaptionGlowStyle, CaptionStyle, CaptionTextAlignment, ClipCropRect,
-    ClipExtendedMeta, ClipFilterSpec, ClipQuickTools, ClipTemplateSpec, ClipTransitionSpec,
+    ClipExtendedMeta, ClipFilterSpec, ClipQuickTools, ClipStickerSpec, ClipTemplateSpec,
+    ClipTransitionSpec,
     RelightLightSlot, SavedTextPreset, SpeedCurvePoint, TextMotionTrackKeyframe, TextOverlayKind,
     TextTrackingDirection, TextTrackingMode, TimelineClip, VideoBasicEffects,
 };
@@ -805,6 +806,15 @@ fn hash_clip(h: &mut Fnv1a, c: &TimelineClip) {
         h.u8(1);
         h.str(&tp.template_id);
         h.str(&tp.overlay_text);
+    } else {
+        h.u8(0);
+    }
+    if let Some(sm) = &m.sticker_meta {
+        h.u8(1);
+        h.str(&sm.effect_id);
+        h.str(&sm.title);
+        h.opt_str(sm.anim_source_path.as_deref());
+        h.opt_str(sm.thumb_source_path.as_deref());
     } else {
         h.u8(0);
     }
@@ -2255,6 +2265,15 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
         w.field_str("overlay_text", &tp.overlay_text);
         w.end_obj();
     }
+    if let Some(sm) = &m.sticker_meta {
+        w.key("sticker_meta");
+        w.begin_obj();
+        w.field_str("effect_id", &sm.effect_id);
+        w.field_str("title", &sm.title);
+        w.field_opt_str("anim_source_path", sm.anim_source_path.as_deref());
+        w.field_opt_str("thumb_source_path", sm.thumb_source_path.as_deref());
+        w.end_obj();
+    }
 
     // AudioBasicSettings
     let ab = &m.audio_basic;
@@ -3407,6 +3426,20 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
                     slot_index: obj_u64(tp, "slot_index").unwrap_or(0) as u16,
                     total_slots: obj_u64(tp, "total_slots").unwrap_or(1) as u16,
                     overlay_text: obj_str(tp, "overlay_text").unwrap_or("").to_owned(),
+                });
+            }
+        }
+        if let Some(sm) = obj_get(m, "sticker_meta") {
+            if let Some(eid) = obj_str(sm, "effect_id") {
+                meta.sticker_meta = Some(ClipStickerSpec {
+                    effect_id: eid.to_owned(),
+                    title: obj_str(sm, "title").unwrap_or(eid).to_owned(),
+                    anim_source_path: obj_str(sm, "anim_source_path")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    thumb_source_path: obj_str(sm, "thumb_source_path")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
                 });
             }
         }

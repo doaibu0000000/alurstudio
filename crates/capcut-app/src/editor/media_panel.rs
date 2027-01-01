@@ -1943,6 +1943,9 @@ pub(super) fn show_media_panel(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if resp.clicked() {
+                if tab != MediaMainTab::Stickers {
+                    ui_state.previewing_sticker = None;
+                }
                 state.active_media_tab = tab;
                 if needs_scroll {
                     let vis_left = header_rect.min.x + 26.0;

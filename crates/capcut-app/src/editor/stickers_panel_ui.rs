@@ -27,11 +27,11 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use super::media_import;
 use super::sticker_catalog_win::{
     CapCutStickerEntry, capcut_sticker_catalog, ensure_capcut_sticker_png,
-    with_sticker_texture_cache,
+    with_sticker_anim_cache, with_sticker_texture_cache,
 };
 use super::sticker_raster::{
     ensure_sticker_png, insert_sticker_png_to_overlay_track,
-    insert_sticker_png_to_overlay_track_at, paint_sticker_card_artwork,
+    insert_sticker_png_to_overlay_track_with_meta, paint_sticker_card_artwork,
 };
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_brand_empty_space_panel, paint_catalog_card_overlay_controls,
@@ -41,6 +41,20 @@ use super::text_yours_ui::{
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
+/// Live Player card-preview state triggered by single-clicking a sticker in Panel 1
+/// (`Previewing — Stickers`, looping smoothly for `3.0s` over the active Player video frame).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct StickerPreviewState {
+    pub id: String,
+    pub title: String,
+    pub pro: bool,
+    pub thumb_path: Option<PathBuf>,
+    pub anim_path: Option<PathBuf>,
+    pub builtin_motif: Option<(StickerVisualMotif, [u8; 3])>,
+    pub started_at: f64,
+    pub duration_secs: f64,
+}
+
 /// Drag-to-timeline payload initiated from `Stickers`, `Shapes`, `GIPHY`, or `Yours > Favorites`
 /// (`OnlineResourceInfoView.qml` `Drag.supportedActions: Qt.CopyAction`).
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +63,7 @@ pub(super) enum StickerDragPayload {
         effect_id: String,
         title: String,
         thumb_path: PathBuf,
+        anim_path: Option<PathBuf>,
         duration_secs: f64,
     },
     Builtin {
@@ -84,12 +99,15 @@ pub(super) fn drop_sticker_payload_on_timeline(
             effect_id,
             title,
             thumb_path,
+            anim_path,
             duration_secs,
         } => {
             state.mark_sticker_downloaded(&effect_id);
             if let Some((png_path, w, h)) = ensure_capcut_sticker_png(&effect_id, &thumb_path) {
                 let fname = format!("{title}.png");
-                return insert_sticker_png_to_overlay_track_at(
+                let anim_str = anim_path.map(|p| p.to_string_lossy().replace('\\', "/"));
+                let thumb_str = Some(thumb_path.to_string_lossy().replace('\\', "/"));
+                return insert_sticker_png_to_overlay_track_with_meta(
                     state,
                     ui_state,
                     png_path,
@@ -99,6 +117,9 @@ pub(super) fn drop_sticker_payload_on_timeline(
                     h,
                     drop_secs,
                     &title,
+                    Some(effect_id),
+                    anim_str,
+                    thumb_str,
                     now,
                 );
             }
@@ -114,7 +135,7 @@ pub(super) fn drop_sticker_payload_on_timeline(
             state.mark_sticker_downloaded(id);
             if let Some((png_path, w, h)) = ensure_sticker_png(id, motif, accent_rgb) {
                 let fname = format!("{title}.png");
-                return insert_sticker_png_to_overlay_track_at(
+                return insert_sticker_png_to_overlay_track_with_meta(
                     state,
                     ui_state,
                     png_path,
@@ -124,6 +145,9 @@ pub(super) fn drop_sticker_payload_on_timeline(
                     h,
                     drop_secs,
                     title,
+                    Some(id.to_owned()),
+                    None,
+                    None,
                     now,
                 );
             }
@@ -642,6 +666,7 @@ impl StickerGridEntry<'_> {
                 effect_id: e.effect_id.clone(),
                 title: e.title.clone(),
                 thumb_path: e.thumb_path.clone(),
+                anim_path: e.anim_path.clone(),
                 duration_secs: e.default_duration_secs,
             },
             Self::Builtin(s) => StickerDragPayload::Builtin {
@@ -650,6 +675,31 @@ impl StickerGridEntry<'_> {
                 motif: s.motif,
                 accent_rgb: s.accent_rgb,
                 duration_secs: s.default_duration_secs,
+            },
+        }
+    }
+
+    fn to_preview_state(&self, now: f64) -> StickerPreviewState {
+        match self {
+            Self::Live(e) => StickerPreviewState {
+                id: e.effect_id.clone(),
+                title: e.title.clone(),
+                pro: e.pro,
+                thumb_path: Some(e.thumb_path.clone()),
+                anim_path: e.anim_path.clone(),
+                builtin_motif: None,
+                started_at: now,
+                duration_secs: e.default_duration_secs.max(1.0),
+            },
+            Self::Builtin(s) => StickerPreviewState {
+                id: s.id.to_owned(),
+                title: s.title.to_owned(),
+                pro: s.pro,
+                thumb_path: None,
+                anim_path: None,
+                builtin_motif: Some((s.motif, s.accent_rgb)),
+                started_at: now,
+                duration_secs: s.default_duration_secs.max(1.0),
             },
         }
     }
@@ -1660,6 +1710,7 @@ fn paint_sticker_entry_grid<'a>(
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
+    let mut preview_state_clicked: Option<StickerPreviewState> = None;
     let mut toggle_fav_id: Option<String> = None;
     let mut insert_entry: Option<StickerDragPayload> = None;
     let mut advance_category: Option<StickerTreeChild> = None;
@@ -1722,7 +1773,12 @@ fn paint_sticker_entry_grid<'a>(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let eid = entry.id();
-            let is_selected = selected_id == Some(eid);
+            let active_preview_elapsed = ui_state
+                .previewing_sticker
+                .as_ref()
+                .filter(|p| p.id == eid)
+                .map(|p| (now - p.started_at).max(0.0));
+            let is_selected = selected_id == Some(eid) || active_preview_elapsed.is_some();
             ui.painter().rect_filled(
                 cr,
                 CornerRadius::same(StickerPanelMetrics::CARD_CORNER_RADIUS),
@@ -1732,8 +1788,25 @@ fn paint_sticker_entry_grid<'a>(
             let art_r = cr.shrink(StickerPanelMetrics::CARD_ART_INSET);
             match entry {
                 StickerGridEntry::Live(live_e) => {
-                    let thumb = with_sticker_texture_cache(ui.ctx(), |cache| {
-                        cache.get_or_request_thumb(ui.ctx(), &live_e.effect_id, &live_e.thumb_path)
+                    let animated_tex = active_preview_elapsed.and_then(|elapsed| {
+                        let anim_p = live_e.anim_path.as_deref()?;
+                        let res = with_sticker_anim_cache(ui.ctx(), |ac| {
+                            ac.sample_frame(ui.ctx(), &live_e.effect_id, anim_p, elapsed)
+                        });
+                        if let Some((tex, sz, _)) = res {
+                            Some((tex, sz))
+                        } else {
+                            None
+                        }
+                    });
+                    let thumb = animated_tex.or_else(|| {
+                        with_sticker_texture_cache(ui.ctx(), |cache| {
+                            cache.get_or_request_thumb(
+                                ui.ctx(),
+                                &live_e.effect_id,
+                                &live_e.thumb_path,
+                            )
+                        })
                     });
                     if let Some((tex, [tw, th])) = thumb {
                         // Exact `OnlineResourceInfoView.qml` `Image.PreserveAspectFit`.
@@ -1757,6 +1830,26 @@ fn paint_sticker_entry_grid<'a>(
                 }
                 StickerGridEntry::Builtin(spec) => {
                     paint_sticker_card_artwork(ui.painter(), art_r, spec.motif, spec.accent_rgb);
+                }
+            }
+
+            // CapCut `10.2.0.4372` live sticker preview sweep bar across active previewed card (`frame_006.png`):
+            // crisp `#F2C921` vertical line sweeping left-to-right synced with Player's `00:00:03:00` loop.
+            if let Some(elapsed) = active_preview_elapsed {
+                let dur = ui_state
+                    .previewing_sticker
+                    .as_ref()
+                    .map_or(3.0, |p| p.duration_secs.max(0.5));
+                let frac = ((elapsed % dur) / dur) as f32;
+                let sweep_x = (cr.min.x + cr.width() * frac).clamp(cr.min.x + 1.5, cr.max.x - 1.5);
+                ui.painter().vline(
+                    sweep_x.round(),
+                    (cr.min.y + 1.5)..=(cr.max.y - 1.5),
+                    Stroke::new(1.5, Color32::from_rgb(0xF2, 0xC9, 0x21)),
+                );
+                if !cfg!(test) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
                 }
             }
 
@@ -1803,6 +1896,7 @@ fn paint_sticker_entry_grid<'a>(
                 preview_clicked = Some(eid.to_owned());
             } else if card_resp.clicked() {
                 preview_clicked = Some(eid.to_owned());
+                preview_state_clicked = Some(entry.to_preview_state(now));
             }
 
             if let Some(sr) = star_resp {
@@ -1860,6 +1954,10 @@ fn paint_sticker_entry_grid<'a>(
     } else if let Some(payload) = insert_entry {
         let playhead = state.timeline_playhead_secs;
         let _ = drop_sticker_payload_on_timeline(payload, playhead, state, ui_state, now);
+    } else if let Some(preview_st) = preview_state_clicked {
+        state.is_playing = false;
+        state.selected_media_id = None;
+        ui_state.previewing_sticker = Some(preview_st);
     }
 
     (preview_clicked, advance_category)

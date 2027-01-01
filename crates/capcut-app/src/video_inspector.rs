@@ -6,7 +6,8 @@
 //! `Position X/Y`, `Rotate` + dial, and alignment buttons).
 
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorPalette, MediaAssetKind, VideoBasicSubTab, VideoInspectorTab,
+    EditorLayoutMetrics, EditorPalette, MediaAssetKind, StickerInspectorTab, VideoBasicSubTab,
+    VideoInspectorTab,
 };
 use timeline::{EditorWorkspaceState, RelightPresetRecord};
 use eframe::egui::{
@@ -93,9 +94,126 @@ pub fn show_video_inspector_panel(
     );
 
     // --- Top Inspector Tabs ---
+    // CapCut `10.2.0.4372` Sticker Inspector (`frame_011.png`): dedicated 3-tab header
+    // `Stickers | Animation | Tracking` when every selected Timeline clip is a Sticker/Shape/GIPHY.
+    let selected_ids = state.selected_timeline_clip_ids_effective();
+    let is_sticker_selection = !selected_ids.is_empty()
+        && selected_ids.iter().all(|&cid| {
+            state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .is_some_and(|c| c.is_sticker_clip())
+        });
+    if is_sticker_selection {
+        let tab_gap = 22.0;
+        let tab_cy = header_rect.center().y.round();
+        let mut tx = header_rect.min.x + 12.0;
+        for &tab in StickerInspectorTab::ALL.iter() {
+            let active = state.sticker_inspector_tab == tab;
+            let label = tab.label();
+            let tw = cleartype_text.measure_width(
+                ui,
+                label,
+                12.0,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                header_bg,
+            );
+            let trect = Rect::from_min_size(
+                Pos2::new((tx - 4.0).round(), header_rect.min.y + 4.0),
+                Vec2::new((tw + 8.0).round(), header_rect.height() - 8.0),
+            );
+            let resp = ui.interact(
+                trect.intersect(header_rect),
+                egui::Id::NULL.with(("ed_stkinsp_tab", tab as u8)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let fg = if active {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                rgb(EditorPalette::TEXT_PRIMARY)
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx.round(), tab_cy),
+                label,
+                12.0,
+                if active { CtWeight::SemiBold } else { CtWeight::Regular },
+                fg,
+                header_bg,
+            );
+            if resp.clicked() {
+                state.sticker_inspector_tab = tab;
+            }
+            tx += tw + tab_gap;
+        }
+
+        match state.sticker_inspector_tab {
+            StickerInspectorTab::Stickers => {
+                let scroll_rect = Rect::from_min_max(
+                    Pos2::new(body_rect.min.x, body_rect.min.y + 4.0),
+                    Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(body_rect.min.y + 4.0)),
+                );
+                let Some(summary) = state.transform_inspector_summary() else {
+                    return feedback;
+                };
+                let total_h =
+                    estimate_transform_section_height(state.transform_expanded, summary.uniform_state)
+                        + 28.0;
+                let max_scroll = (total_h - scroll_rect.height()).max(0.0);
+                if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
+                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                    if dy.abs() > 0.1 {
+                        *scroll_y = (*scroll_y - dy).clamp(0.0, max_scroll);
+                    }
+                } else {
+                    *scroll_y = scroll_y.clamp(0.0, max_scroll);
+                }
+                let left_x = (scroll_rect.min.x + 12.0).round();
+                let right_x = (scroll_rect.max.x - 12.0).round();
+                let content_w = (right_x - left_x).max(120.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+                    ui.set_clip_rect(scroll_rect);
+                    let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
+                    render_transform_section(
+                        ui,
+                        state,
+                        summary,
+                        left_x,
+                        right_x,
+                        content_w,
+                        &mut y,
+                        panel_bg,
+                        editor_icons,
+                        cleartype_text,
+                        uv,
+                        &mut feedback,
+                    );
+                });
+            }
+            StickerInspectorTab::Animation => {
+                crate::inspector_animation::render_animation_inspector_tab(
+                    ui,
+                    body_rect,
+                    panel_bg,
+                    editor_icons,
+                    cleartype_text,
+                    uv,
+                );
+            }
+            StickerInspectorTab::Tracking => {
+                render_sticker_tracking_tab(ui, body_rect, state, panel_bg, cleartype_text);
+            }
+        }
+        return feedback;
+    }
+
     // CapCut 10.0 (`f_032` Video 6-tab vs `f_078`/`f_082`/`f_100` Photo 4-tab `[Video, Animation,
     // Adjust, AI stylize]` hiding `Audio` & `Speed`; multi-clip selection hides `Animation` & `AI`).
-    let selected_ids = state.selected_timeline_clip_ids_effective();
     let multi_select = selected_ids.len() > 1;
     let is_photo = !selected_ids.is_empty()
         && selected_ids.iter().all(|&cid| {
@@ -1516,6 +1634,194 @@ fn render_auto_removal_section(
 
     *y += row_h;
     is_checked
+}
+
+/// Renders CapCut `10.2.0.4372` Sticker Inspector `Tracking` tab (`Motion tracking`),
+/// wired directly to the selected sticker clip's `camera_tracking_*` fields.
+fn render_sticker_tracking_tab(
+    ui: &mut egui::Ui,
+    body_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    panel_bg: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let left_x = (body_rect.min.x + 12.0).round();
+    let right_x = (body_rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+
+    let (enabled, dir_idx, applied) = state.selected_timeline_clip().map_or(
+        (false, 2usize, false),
+        |c| {
+            (
+                c.meta.basic_fx.camera_tracking_enabled,
+                c.meta.basic_fx.camera_tracking_target_idx.min(2),
+                c.meta.basic_fx.camera_tracking_applied,
+            )
+        },
+    );
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
+        let mut y = (body_rect.min.y + 14.0).round();
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        let primary = rgb(EditorPalette::TEXT_PRIMARY);
+        let secondary = rgb(EditorPalette::TEXT_SECONDARY);
+
+        // Header row: Motion tracking checkbox toggle
+        let row_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 24.0));
+        let toggle_r = Rect::from_min_size(Pos2::new(left_x, (y + 5.0).round()), Vec2::splat(14.0));
+        let toggle_resp = ui.interact(
+            row_r,
+            egui::Id::NULL.with("ed_stk_track_toggle"),
+            Sense::click(),
+        );
+        if toggle_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().rect(
+            toggle_r,
+            CornerRadius::same(3),
+            if enabled { cyan } else { Color32::from_rgb(0x2F, 0x2F, 0x34) },
+            Stroke::new(
+                1.0,
+                if enabled { cyan } else { Color32::from_rgb(0x52, 0x52, 0x5A) },
+            ),
+            StrokeKind::Inside,
+        );
+        if enabled {
+            let c = toggle_r.center();
+            let st = Stroke::new(1.5, Color32::from_rgb(0x0E, 0x16, 0x18));
+            ui.painter().line_segment([Pos2::new(c.x - 3.2, c.y), Pos2::new(c.x - 0.8, c.y + 2.6)], st);
+            ui.painter().line_segment([Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.6)], st);
+        }
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(toggle_r.max.x + 8.0, row_r.center().y.round()),
+            "Motion tracking",
+            11.5,
+            CtWeight::Medium,
+            primary,
+            panel_bg,
+        );
+        if toggle_resp.clicked() {
+            let next = !enabled;
+            let sel_ids = state.selected_timeline_clip_ids_effective();
+            for clip in &mut state.timeline_clips {
+                if sel_ids.contains(&clip.id) {
+                    clip.meta.basic_fx.camera_tracking_enabled = next;
+                    if !next {
+                        clip.meta.basic_fx.camera_tracking_applied = false;
+                    }
+                }
+            }
+        }
+        y += 32.0;
+
+        // Direction row: Forward / Backward / Both
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, (y + 10.0).round()),
+            "Direction",
+            11.0,
+            CtWeight::Regular,
+            secondary,
+            panel_bg,
+        );
+        y += 24.0;
+        let dirs = ["Forward", "Backward", "Both"];
+        let gap = 6.0;
+        let btn_w = ((content_w - gap * 2.0) / 3.0).max(48.0);
+        for (i, label) in dirs.iter().enumerate() {
+            let br = Rect::from_min_size(
+                Pos2::new((left_x + (i as f32) * (btn_w + gap)).round(), y),
+                Vec2::new(btn_w.round(), 26.0),
+            );
+            let resp = ui.interact(br, egui::Id::NULL.with(("ed_stk_track_dir", i)), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let active = dir_idx == i;
+            let bg = if active {
+                Color32::from_rgb(0x22, 0x3F, 0x42)
+            } else if resp.hovered() {
+                Color32::from_rgb(0x34, 0x34, 0x3A)
+            } else {
+                Color32::from_rgb(0x2C, 0x2C, 0x30)
+            };
+            let border = if active {
+                Stroke::new(1.0, cyan)
+            } else {
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42))
+            };
+            ui.painter().rect(br, CornerRadius::same(5), bg, border, StrokeKind::Inside);
+            cleartype_text.paint_center_w(
+                ui,
+                br.center(),
+                label,
+                11.0,
+                if active { CtWeight::Medium } else { CtWeight::Regular },
+                if active { cyan } else { primary },
+                bg,
+            );
+            if resp.clicked() {
+                let sel_ids = state.selected_timeline_clip_ids_effective();
+                for clip in &mut state.timeline_clips {
+                    if sel_ids.contains(&clip.id) {
+                        clip.meta.basic_fx.camera_tracking_enabled = true;
+                        clip.meta.basic_fx.camera_tracking_target_idx = i;
+                    }
+                }
+            }
+        }
+        y += 38.0;
+
+        // Primary Start / Reset tracking button
+        let cta_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 28.0));
+        let cta_resp = ui.interact(
+            cta_r,
+            egui::Id::NULL.with("ed_stk_track_start"),
+            Sense::click(),
+        );
+        if cta_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cta_bg = if applied {
+            if cta_resp.hovered() {
+                Color32::from_rgb(0x3A, 0x3A, 0x40)
+            } else {
+                Color32::from_rgb(0x30, 0x30, 0x36)
+            }
+        } else if cta_resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            cyan
+        };
+        let cta_fg = if applied {
+            primary
+        } else {
+            Color32::from_rgb(0x0E, 0x16, 0x18)
+        };
+        ui.painter().rect_filled(cta_r, CornerRadius::same(6), cta_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            cta_r.center(),
+            if applied { "Reset tracking" } else { "Start" },
+            11.5,
+            CtWeight::SemiBold,
+            cta_fg,
+            cta_bg,
+        );
+        if cta_resp.clicked() {
+            let next_applied = !applied;
+            let sel_ids = state.selected_timeline_clip_ids_effective();
+            for clip in &mut state.timeline_clips {
+                if sel_ids.contains(&clip.id) {
+                    clip.meta.basic_fx.camera_tracking_enabled = next_applied;
+                    clip.meta.basic_fx.camera_tracking_applied = next_applied;
+                }
+            }
+        }
+    });
 }
 
 /// Exact CapCut 9.9 `Video > Basic` collapsible section stack below `Transform`.

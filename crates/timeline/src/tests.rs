@@ -3905,7 +3905,8 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
         .find(|c| c.id == scid)
         .expect("sticker clip");
     assert_eq!(sclip.track_index, 1);
-    assert!((sclip.transform.scale_x - 38.0).abs() < 0.01);
+    assert!(sclip.is_sticker_clip());
+    assert!((sclip.transform.scale_x - 100.0).abs() < 0.01);
     assert_eq!(sclip.meta.custom_label.as_deref(), Some("Panah Neon Arrow"));
     assert_eq!(sclip.active_effect_badges(), vec!["Sticker: Panah Neon Arrow"]);
     assert!(ws_av.undo_timeline());

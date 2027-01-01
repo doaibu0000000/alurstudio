@@ -524,4 +524,15 @@ mod tests {
             Some("asetrate=16000.0,aresample=8000")
         );
     }
+
+    #[test]
+    fn sticker_inspector_tabs_match_capcut_10_2_three_tab_layout() {
+        assert_eq!(StickerInspectorTab::ALL.len(), 3);
+        assert_eq!(StickerInspectorTab::ALL[0], StickerInspectorTab::Stickers);
+        assert_eq!(StickerInspectorTab::ALL[1], StickerInspectorTab::Animation);
+        assert_eq!(StickerInspectorTab::ALL[2], StickerInspectorTab::Tracking);
+        assert_eq!(StickerInspectorTab::Stickers.label(), "Stickers");
+        assert_eq!(StickerInspectorTab::Animation.label(), "Animation");
+        assert_eq!(StickerInspectorTab::Tracking.label(), "Tracking");
+    }
 }

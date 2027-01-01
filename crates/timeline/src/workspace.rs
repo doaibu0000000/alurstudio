@@ -5,7 +5,8 @@ use capcut_core::editor::{
     AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
     FilterTreeChild, FilterTreeGroup, FilterTreeSelection, ImportedMediaAsset, MediaAssetKind,
     MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab,
-    StickerTreeChild, StickerTreeGroup, StickerTreeSelection, TemplateTreeChild, TemplateTreeGroup,
+    StickerInspectorTab, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
+    TemplateTreeChild, TemplateTreeGroup,
     TemplateTreeSelection, TextTreeChild, TextTreeGroup, TextTreeSelection, TransitionTreeChild,
     TransitionTreeGroup, TransitionTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
@@ -161,6 +162,7 @@ pub struct EditorWorkspaceState {
     pub audio_tracks: Vec<AudioTrackHeaderState>,
     pub video_inspector_tab: VideoInspectorTab,
     pub video_sub_tab: VideoBasicSubTab,
+    pub sticker_inspector_tab: StickerInspectorTab,
     pub audio_inspector_tab: AudioInspectorTab,
     pub project_inspector_tab: ProjectInspectorTab,
     pub global_edits: [bool; 6],
@@ -426,6 +428,7 @@ impl EditorWorkspaceState {
             audio_tracks: Vec::new(),
             video_inspector_tab: VideoInspectorTab::Video,
             video_sub_tab: VideoBasicSubTab::Basic,
+            sticker_inspector_tab: StickerInspectorTab::Stickers,
             audio_inspector_tab: AudioInspectorTab::Basic,
             project_inspector_tab: ProjectInspectorTab::Project,
             global_edits: [false; 6],
@@ -2865,7 +2868,8 @@ impl EditorWorkspaceState {
     }
 
     /// Places a Sticker/Shape/GIPHY PNG onto the lowest free overlay track (`track_index >= 1`)
-    /// at `start_secs`, with undo history, centered overlay scale, and player focus.
+    /// at `start_secs`, with undo history, `Scale = 100%` (CapCut `10.2.0.4372` Sticker Inspector),
+    /// and player focus.
     #[allow(clippy::too_many_arguments)]
     pub fn add_sticker_overlay_clip(
         &mut self,
@@ -2876,6 +2880,37 @@ impl EditorWorkspaceState {
         height: u32,
         start_secs: f64,
         saved_hms: String,
+    ) -> Option<(u64, u64)> {
+        self.add_sticker_overlay_clip_with_meta(
+            path,
+            file_name,
+            duration_secs,
+            width,
+            height,
+            start_secs,
+            saved_hms,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Places a Sticker/Shape/GIPHY clip with explicit CapCut `10.2.0.4372` sticker metadata
+    /// (`effect_id`, optional animated `.awebp` path, optional thumbnail path) onto the lowest free
+    /// overlay track (`track_index >= 1`) at `start_secs`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_sticker_overlay_clip_with_meta(
+        &mut self,
+        path: String,
+        file_name: String,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        start_secs: f64,
+        saved_hms: String,
+        effect_id: Option<String>,
+        anim_source_path: Option<String>,
+        thumb_source_path: Option<String>,
     ) -> Option<(u64, u64)> {
         let dur = duration_secs.max(1.0);
         let placed_start = start_secs.max(0.0);
@@ -2901,12 +2936,18 @@ impl EditorWorkspaceState {
         let clip_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
         let mut transform = capcut_core::editor::VideoTransform::default();
-        transform.scale_x = 38.0;
-        transform.scale_y = 38.0;
+        transform.scale_x = 100.0;
+        transform.scale_y = 100.0;
 
         let mut meta = crate::clip::ClipExtendedMeta::default();
         meta.custom_label = Some(display_name.clone());
         meta.active_effects.push(format!("Sticker: {display_name}"));
+        meta.sticker_meta = Some(crate::clip::ClipStickerSpec {
+            effect_id: effect_id.unwrap_or_else(|| display_name.clone()),
+            title: display_name,
+            anim_source_path,
+            thumb_source_path,
+        });
 
         self.timeline_clips.push(TimelineClip {
             id: clip_id,
@@ -2926,6 +2967,7 @@ impl EditorWorkspaceState {
         self.sync_overlay_tracks();
         self.select_single_timeline_clip(clip_id);
         self.is_playing = false;
+        self.sticker_inspector_tab = StickerInspectorTab::Stickers;
         self.video_inspector_tab = VideoInspectorTab::Video;
         self.video_sub_tab = VideoBasicSubTab::Basic;
         self.auto_saved_time = Some(saved_hms);

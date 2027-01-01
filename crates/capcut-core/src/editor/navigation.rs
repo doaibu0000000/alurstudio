@@ -511,6 +511,28 @@ impl VideoInspectorTab {
     }
 }
 
+/// Top-level tabs inside CapCut `10.2.0.4372`'s Sticker Clip Inspector (`Stickers | Animation | Tracking`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StickerInspectorTab {
+    #[default]
+    Stickers,
+    Animation,
+    Tracking,
+}
+
+impl StickerInspectorTab {
+    pub const ALL: [Self; 3] = [Self::Stickers, Self::Animation, Self::Tracking];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stickers => "Stickers",
+            Self::Animation => "Animation",
+            Self::Tracking => "Tracking",
+        }
+    }
+}
+
 /// Sub-tabs inside the `Video` tab (`VideoSettingSubView.qml`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VideoBasicSubTab {
