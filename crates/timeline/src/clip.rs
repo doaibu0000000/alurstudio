@@ -1448,11 +1448,11 @@ impl ClipShapeSpec {
                 ShapeEndpointCap::None
             },
             stroke_color_rgb: if is_line {
-                [0xFF, 0xFF, 0xFF]
+                [0x94, 0x94, 0x94]
             } else {
                 [0xCC, 0xCC, 0xCC]
             },
-            stroke_weight: 8.0,
+            stroke_weight: 4.0,
             stroke_opacity_pct: 100.0,
             radius_enabled: !is_line && kind != StickerShapeKind::Circle,
             corner_radius: 0.0,

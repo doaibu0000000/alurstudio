@@ -42422,7 +42422,7 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         &l_tf0,
     );
     assert!((p0_0.y - p1_0.y).abs() < 1e-3, "Default Line H=0 must be horizontal");
-    assert!((rot_0.y - (lg0.center.y + 22.0)).abs() < 1e-2, "Rotate button starts 22px below midpoint");
+    assert!((rot_0.y - (lg0.center.y + 24.0)).abs() < 1e-2, "Rotate button starts 24px below midpoint per VECreator.dll");
 
     let target_p0 = p0_0 + Vec2::new(-40.0, 50.0);
     run_gizmo_drag(&ctx, &mut line_st, &mut line_ui, p0_0, target_p0);
@@ -42459,6 +42459,17 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         p0_1.distance(target_p0) < 0.75,
         "Dragged Start endpoint P0 must follow pointer: expected={target_p0:?} got={p0_1:?}"
     );
+
+    // Default CapCut 10.2 `Arrow` (`#949494`, `border_width = 4.0`, `569x0`) renders a crisp
+    // `#949494` `1:1` base-to-length arrowhead clearly visible outside the `9px` endpoint dot!
+    let def_arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
+    let (daw, dah, dadims, dargba) = super::shape_render::rasterize_parametric_shape_with_dims(&def_arrow, 512);
+    assert!(daw >= 256 && dah >= 32 && dadims[0] > 569.0 && dadims[1] > 40.0);
+    let head_pixels = dargba
+        .chunks_exact(4)
+        .filter(|px| px[3] > 200 && px[0] == 0x94 && px[1] == 0x94 && px[2] == 0x94)
+        .count();
+    assert!(head_pixels > 2500, "Default Arrow must render crisp #949494 shaft + visible arrowhead, got {head_pixels} px");
 
     let mut diag_arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
     diag_arrow.line_dx = -360.0;
