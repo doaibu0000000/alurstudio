@@ -1694,6 +1694,8 @@ enum ShapeGizmoHandle {
     Edge(u8),
     /// `0` = TL, `1` = TR, `2` = BR, `3` = BL interior corner-radius dot.
     CornerRadius(u8),
+    /// `0` = Start (`P0`), `1` = End (`P1`) endpoint handle for two-point `Line` / `Arrow` (`isTwoPointsLine`).
+    LineEndpoint(u8),
 }
 
 /// Active hovered/dragged handle returned by `update_player_edit_control_interaction`.
@@ -1748,6 +1750,13 @@ enum PlayerEditDragMode {
     ShapeCornerRadius {
         corner_idx: u8,
         per_corner: bool,
+        moved: bool,
+    },
+    ShapeLineEndpoint {
+        endpoint_idx: u8,
+        anchor_screen: Pos2,
+        scale_x_ratio: f32,
+        scale_y_ratio: f32,
         moved: bool,
     },
 }

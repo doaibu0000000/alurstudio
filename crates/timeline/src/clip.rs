@@ -1340,10 +1340,14 @@ impl ShapeEndpointCap {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipShapeSpec {
     pub kind: crate::sticker_library::StickerShapeKind,
-    /// Logical width in pixels (`pc_shape_property_basic_size_x`, `1..=9999`).
+    /// Logical width in pixels (`pc_shape_property_basic_size_x`, `0..=9999` on Line/Arrow, `1..=9999` otherwise).
     pub width_px: f32,
     /// Logical height in pixels (`pc_shape_property_basic_size_y`, `0..=9999` on Line/Arrow, `1..=9999` otherwise).
     pub height_px: f32,
+    /// Signed 2D vector `(dx, dy)` in local canvas pixels from Start endpoint `P0` to End endpoint `P1`
+    /// for two-point `Line` / `Arrow` shapes (`isTwoPointsLine`: `|dx| == width_px`, `|dy| == height_px`).
+    pub line_dx: f32,
+    pub line_dy: f32,
     /// Aspect-ratio lock between `W` and `H` (`lockSrc`).
     pub lock_aspect: bool,
     /// Overall shape opacity (`pc_shape_property_basic_opacity`, `0..=100`).
@@ -1425,6 +1429,8 @@ impl ClipShapeSpec {
             kind,
             width_px: 569.0,
             height_px: if is_line { 0.0 } else { 569.0 },
+            line_dx: 569.0,
+            line_dy: 0.0,
             lock_aspect: false,
             opacity_pct: 100.0,
             fill_enabled: !is_line,
@@ -1442,11 +1448,11 @@ impl ClipShapeSpec {
                 ShapeEndpointCap::None
             },
             stroke_color_rgb: if is_line {
-                [0x94, 0x94, 0x94]
+                [0xFF, 0xFF, 0xFF]
             } else {
                 [0xCC, 0xCC, 0xCC]
             },
-            stroke_weight: if is_line { 12.0 } else { 8.0 },
+            stroke_weight: 8.0,
             stroke_opacity_pct: 100.0,
             radius_enabled: !is_line && kind != StickerShapeKind::Circle,
             corner_radius: 0.0,
@@ -1502,13 +1508,43 @@ impl ClipShapeSpec {
         matches!(self.kind, crate::sticker_library::StickerShapeKind::AnchorBox)
     }
 
-    /// Effective `(width, height)` ratio for Player/Export texture allocation.
+    /// Signed 2D endpoint vector `(dx, dy)` in local canvas pixels from `P0` to `P1` for
+    /// `Line` / `Arrow` (`isTwoPointsLine`), always keeping non-zero segment length.
+    #[must_use]
+    pub fn line_vector_px(&self) -> (f32, f32) {
+        let dx = if self.line_dx.is_finite() {
+            self.line_dx.clamp(-9999.0, 9999.0)
+        } else {
+            self.width_px.clamp(0.0, 9999.0)
+        };
+        let dy = if self.line_dy.is_finite() {
+            self.line_dy.clamp(-9999.0, 9999.0)
+        } else {
+            self.height_px.clamp(0.0, 9999.0)
+        };
+        if dx.hypot(dy) < 1.0 {
+            (self.width_px.max(1.0), 0.0)
+        } else {
+            (dx, dy)
+        }
+    }
+
+    /// Updates `width_px` / `height_px` and preserves endpoint orientation sign on `Line` / `Arrow`.
+    pub fn sync_line_vector_from_size(&mut self) {
+        if self.is_line_shape() {
+            let sx = if self.line_dx < 0.0 { -1.0 } else { 1.0 };
+            let sy = if self.line_dy < 0.0 { -1.0 } else { 1.0 };
+            self.line_dx = sx * self.width_px.clamp(0.0, 9999.0);
+            self.line_dy = sy * self.height_px.clamp(0.0, 9999.0);
+        }
+    }
+
+    /// Effective `(width, height)` in project canvas pixels.
     #[must_use]
     pub fn effective_dimensions(&self) -> (f32, f32) {
         if self.is_line_shape() {
-            let w = self.width_px.clamp(40.0, 9999.0);
-            let h = self.height_px.max(w * 0.24).clamp(64.0, 9999.0);
-            (w, h)
+            let (dx, dy) = self.line_vector_px();
+            (dx.abs().clamp(0.0, 9999.0), dy.abs().clamp(0.0, 9999.0))
         } else {
             (
                 self.width_px.clamp(1.0, 9999.0),
@@ -1656,6 +1692,10 @@ impl ClipShapeSpec {
         mix(&mut h, &[Self::shape_kind_code(self.kind)]);
         mix(&mut h, &self.width_px.to_bits().to_le_bytes());
         mix(&mut h, &self.height_px.to_bits().to_le_bytes());
+        if self.is_line_shape() {
+            mix(&mut h, &self.line_dx.to_bits().to_le_bytes());
+            mix(&mut h, &self.line_dy.to_bits().to_le_bytes());
+        }
         mix(&mut h, &self.opacity_pct.to_bits().to_le_bytes());
         mix(&mut h, &[u8::from(self.fill_enabled), self.fill_mode.code()]);
         mix(&mut h, &self.fill_color_rgb);

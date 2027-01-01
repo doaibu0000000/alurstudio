@@ -6010,13 +6010,36 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
         assert!(rm > 40.0);
     }
 
+    let line = ClipShapeSpec::default_for(StickerShapeKind::Line);
+    assert!(line.is_line_shape());
+    assert!(!line.fill_enabled);
+    assert!(line.stroke_enabled);
+    assert_eq!(line.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
+    assert!((line.stroke_weight - 8.0).abs() < 1e-4);
+    assert_eq!((line.width_px, line.height_px), (569.0, 0.0));
+    assert_eq!(line.line_vector_px(), (569.0, 0.0));
+    assert_eq!(line.effective_dimensions(), (569.0, 0.0));
+
     let arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
     assert!(arrow.is_line_shape());
     assert!(!arrow.fill_enabled);
     assert!(arrow.stroke_enabled);
+    assert_eq!(arrow.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
+    assert!((arrow.stroke_weight - 8.0).abs() < 1e-4);
+    assert_eq!((arrow.width_px, arrow.height_px), (569.0, 0.0));
     assert!(arrow.supports_endpoint_caps());
     assert_eq!(arrow.stroke_start_cap, ShapeEndpointCap::None);
     assert_eq!(arrow.stroke_end_cap, ShapeEndpointCap::Arrow);
+
+    // Editing W/H on a negative diagonal line preserves endpoint direction sign!
+    let mut diag_line = line.clone();
+    diag_line.line_dx = -424.0;
+    diag_line.line_dy = -593.0;
+    diag_line.width_px = 500.0;
+    diag_line.height_px = 300.0;
+    diag_line.sync_line_vector_from_size();
+    assert_eq!(diag_line.line_vector_px(), (-500.0, -300.0));
+    assert_ne!(line.content_hash(), diag_line.content_hash());
 
     let custom = ClipShapeSpec::default_for(StickerShapeKind::AnchorBox);
     assert!(custom.is_custom_shape());
@@ -6069,6 +6092,19 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
             StickerShapeKind::AnchorBox,
         )
         .expect("shape B");
+    let (_, cid_line) = ws
+        .add_shape_overlay_clip(
+            "c:/tmp/line.png".to_owned(),
+            "Line.png".to_owned(),
+            3.0,
+            512,
+            512,
+            6.0,
+            "12:00:02".to_owned(),
+            "shp_line".to_owned(),
+            StickerShapeKind::Line,
+        )
+        .expect("shape Line");
 
     // Shape clips stay invisible in Import > Media bin (CapCut overlay invariant).
     assert!(
@@ -6079,11 +6115,21 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
         let ca = ws.timeline_clips.iter_mut().find(|c| c.id == cid_a).unwrap();
         assert!(ca.is_shape_clip());
         *ca.shape_spec_mut().expect("shape_spec") = rect_mod.clone();
+        let cl = ws.timeline_clips.iter_mut().find(|c| c.id == cid_line).unwrap();
+        let sl = cl.shape_spec_mut().expect("line spec");
+        sl.line_dx = -424.0;
+        sl.line_dy = 593.0;
+        sl.width_px = 424.0;
+        sl.height_px = 593.0;
     }
 
     let json = serialize_workspace_json(&ws);
     let val = parse_json(&json).expect("valid json");
     let reloaded = deserialize_workspace_json(&val, "c:/tmp").expect("reloaded");
+    let rel_line = reloaded.timeline_clips.iter().find(|c| c.id == cid_line).unwrap();
+    let rel_line_sh = rel_line.shape_spec().expect("persisted line");
+    assert_eq!(rel_line_sh.line_vector_px(), (-424.0, 593.0));
+    assert_eq!(rel_line_sh.effective_dimensions(), (424.0, 593.0));
     let rel_a = reloaded.timeline_clips.iter().find(|c| c.id == cid_a).unwrap();
     let rel_sh = rel_a.shape_spec().expect("persisted shape");
     assert_eq!(rel_sh.kind, StickerShapeKind::Square);
