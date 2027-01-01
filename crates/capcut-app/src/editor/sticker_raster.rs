@@ -686,6 +686,7 @@ pub(super) fn insert_sticker_png_to_overlay_track_with_meta(
             ui_state.timeline_scroll_x = 0.0;
         }
         ui_state.previewing_sticker = None;
+        ui_state.hover_preview_sticker = None;
         ui_state.reset_player_cache();
         ui_state.show_toast(format!("Added sticker \"{toast_title}\" to track"), now);
         true

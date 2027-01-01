@@ -1,6 +1,7 @@
 use super::*;
 
 /// Applies a clip's `Transform` (`Scale`, `Position X/Y`) to the fitted Player frame rect.
+#[cfg(test)]
 pub(super) fn apply_video_transform_rect(base: Rect, src_w: f32, tf: &VideoTransform) -> Rect {
     let sx = tf.scale_x / 100.0;
     let sy = if tf.uniform_scale { sx } else { tf.scale_y / 100.0 };
@@ -1491,7 +1492,12 @@ pub(super) fn show_player_panel(
     }
     if state.is_playing || ui_state.playhead_scrubbing || selected_asset.is_some() {
         ui_state.previewing_sticker = None;
+        ui_state.hover_preview_sticker = None;
     }
+    let active_sticker_preview = ui_state
+        .hover_preview_sticker
+        .clone()
+        .or_else(|| ui_state.previewing_sticker.clone());
     let text_card_previewing =
         selected_asset.is_none() && ui_state.default_text_card_hovered && !ui_state.dragging_default_text;
     let audio_audition_previewing = selected_asset.is_none()
@@ -1500,7 +1506,7 @@ pub(super) fn show_player_panel(
     let sticker_card_previewing = selected_asset.is_none()
         && !text_card_previewing
         && !audio_audition_previewing
-        && ui_state.previewing_sticker.is_some();
+        && active_sticker_preview.is_some();
     let show_task_center = selected_asset.is_none()
         && !text_card_previewing
         && !audio_audition_previewing
@@ -1549,10 +1555,7 @@ pub(super) fn show_player_panel(
             header_bg,
         );
         if sticker_card_previewing
-            && ui_state
-                .previewing_sticker
-                .as_ref()
-                .is_some_and(|p| p.pro)
+            && active_sticker_preview.as_ref().is_some_and(|p| p.pro)
         {
             let tw = cleartype_text.measure_width(
                 ui,
@@ -2074,10 +2077,10 @@ pub(super) fn show_player_panel(
                 cleartype_text,
             );
 
-            // CapCut `10.2.0.4372` live sticker card preview (`frame_006.png`): composite the
-            // animated/static sticker centered over the current video frame and suppress EditControl
-            // handles while previewing from Panel 1.
-            if let Some(ref preview) = ui_state.previewing_sticker
+            // CapCut `10.2.0.4372` live sticker card preview (`frame_002.png`, `frame_006.png`):
+            // composite hovered or clicked sticker centered over the current video frame and suppress
+            // EditControl handles while previewing or actively trimming a clip edge (`frame_004..014`).
+            if let Some(ref preview) = active_sticker_preview
                 && sticker_card_previewing
             {
                 paint_previewing_sticker_overlay(
@@ -2088,7 +2091,7 @@ pub(super) fn show_player_panel(
                     now,
                     uv,
                 );
-            } else {
+            } else if !trim_previewing {
                 // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
                 // rotated `1px #FFFFFF` selection frame, `16×16` top-left delete button (`close2.svg`),
                 // `9×9` corner scale dots (`dotRT/dotLB/dotRB`), `16×16` bottom rotate handle (`rotation.svg`),
@@ -2125,7 +2128,7 @@ pub(super) fn show_player_panel(
         ui_state.player_edit_drag = None;
         ui_state.player_caption_edit_drag = None;
         if canvas_rect.is_positive()
-            && let Some(ref preview) = ui_state.previewing_sticker
+            && let Some(ref preview) = active_sticker_preview
         {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
             let (pw, ph) = state
@@ -2158,14 +2161,18 @@ pub(super) fn show_player_panel(
     }
 
     let timecode_spec: Option<(f64, f64, f32)> = if sticker_card_previewing
-        && let Some(ref preview) = ui_state.previewing_sticker
+        && let Some(ref preview) = active_sticker_preview
     {
         let dur = preview.duration_secs.max(1.0);
-        let cur = (now - preview.started_at).max(0.0) % dur;
-        if !cfg!(test) {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
-        }
+        let cur = if let Some(s) = preview.scrub_secs {
+            s.clamp(0.0, dur)
+        } else {
+            if !cfg!(test) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            (now - preview.started_at).max(0.0) % dur
+        };
         Some((cur, dur, 30.0))
     } else if let Some(ref asset) = selected_asset {
         Some((display_media_secs, asset.duration_secs, asset.fps))
@@ -6767,6 +6774,27 @@ fn paint_timeline_composited_layers(
                 .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
                 .or_else(|| {
                     if clip.is_sticker_clip() {
+                        // Hydrate full-resolution (`512px`) transparent sticker PNG directly into
+                        // `media_textures` so both static stickers and frame-0 animated stickers
+                        // render razor-sharp on the first frame (never blurry card thumbnails).
+                        if std::path::Path::new(&asset.path).is_file()
+                            && let Some(dec) = super::font_preview_wic::decode_image_rgba_fitted(
+                                std::path::Path::new(&asset.path),
+                                512,
+                            )
+                        {
+                            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                [dec.width, dec.height],
+                                &dec.rgba,
+                            );
+                            let tex = ui.ctx().load_texture(
+                                format!("ed_sticker_hi_{}", asset.id),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            ui_state.media_textures.insert(asset.id, tex.clone());
+                            return Some(tex);
+                        }
                         let key = clip
                             .meta
                             .sticker_meta
@@ -6829,7 +6857,15 @@ fn paint_timeline_composited_layers(
         let eff_blend = clip.effective_blend_at(display_sample_secs);
         let eff_mode = eff_blend.effective_mode();
         let eff_opacity = eff_blend.effective_opacity();
-        let eff_draw_rect = apply_video_transform_rect(media_fit, eff_src_w, &eff_tf);
+        let eff_draw_rect = apply_clip_transform_rect(
+            clip,
+            media_fit,
+            base_rect,
+            eff_src_w,
+            canvas_w,
+            canvas_h,
+            &eff_tf,
+        );
         let mut crop_uv_corners = if crop.is_full() {
             [
                 (uv.min.x, uv.min.y),
@@ -7231,8 +7267,51 @@ pub(super) fn fit_clip_base_rect_in_canvas(
     fit_media_rect_in_canvas(base_rect, eff_src_w, eff_src_h)
 }
 
-/// Paints the live CapCut `10.2.0.4372` single-clicked Sticker card preview (`Previewing — Stickers`)
-/// centered inside `target_rect` at `42%` of the frame short side, animating `.awebp` frames live.
+/// Returns `(unit_x, unit_y)` screen pixels per Inspector `Position X/Y` unit for `clip`:
+/// - CapCut `10.2.0.4372` Sticker clips (`draft_content.json`: `pos_x = transform.x * canvas_w`,
+///   where `transform.x = ±1.0` maps to half-canvas extent `±base_rect.width()/2`) use exact
+///   canvas half-extent units `(base_rect.width() / (2 * canvas_w), base_rect.height() / (2 * canvas_h))`.
+/// - Regular Video/Photo clips use `media_fit.width() / eff_src_w`.
+pub(super) fn clip_transform_position_units(
+    clip: &TimelineClip,
+    media_fit: Rect,
+    base_rect: Rect,
+    eff_src_w: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> (f32, f32) {
+    if clip.is_sticker_clip() {
+        let ux = (base_rect.width() / (2.0 * canvas_w.max(1.0))).max(1e-5);
+        let uy = (base_rect.height() / (2.0 * canvas_h.max(1.0))).max(1e-5);
+        (ux, uy)
+    } else {
+        let u = (media_fit.width() / eff_src_w.max(1.0)).max(1e-5);
+        (u, u)
+    }
+}
+
+/// Applies a clip's `Transform` (`Scale`, `Position X/Y`) respecting CapCut's exact coordinate
+/// units for both regular Video/Photo layers and Sticker clips.
+pub(super) fn apply_clip_transform_rect(
+    clip: &TimelineClip,
+    media_fit: Rect,
+    base_rect: Rect,
+    eff_src_w: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+    tf: &VideoTransform,
+) -> Rect {
+    let sx = tf.scale_x / 100.0;
+    let sy = if tf.uniform_scale { sx } else { tf.scale_y / 100.0 };
+    let (ux, uy) =
+        clip_transform_position_units(clip, media_fit, base_rect, eff_src_w, canvas_w, canvas_h);
+    let center = media_fit.center() + Vec2::new(tf.pos_x * ux, -tf.pos_y * uy);
+    Rect::from_center_size(center, Vec2::new(media_fit.width() * sx, media_fit.height() * sy))
+}
+
+/// Paints the live CapCut `10.2.0.4372` hovered or single-clicked Sticker card preview
+/// (`Previewing — Stickers`) centered inside `target_rect` at `42%` of the frame short side,
+/// scrubbing or animating `.awebp` frames live.
 fn paint_previewing_sticker_overlay(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -7242,14 +7321,16 @@ fn paint_previewing_sticker_overlay(
     uv: Rect,
 ) {
     let max_side = (target_rect.width().min(target_rect.height()) * 0.42).max(28.0);
-    let elapsed = (now - preview.started_at).max(0.0);
+    let elapsed = preview
+        .scrub_secs
+        .unwrap_or_else(|| (now - preview.started_at).max(0.0));
 
     let anim_tex = preview.anim_path.as_deref().and_then(|ap| {
         super::sticker_catalog_win::with_sticker_anim_cache(ui.ctx(), |ac| {
             ac.sample_frame(ui.ctx(), &preview.id, ap, elapsed)
         })
         .map(|(tex, sz, is_multi)| {
-            if is_multi && !cfg!(test) {
+            if is_multi && preview.scrub_secs.is_none() && !cfg!(test) {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -7295,7 +7376,15 @@ pub(super) fn resolve_clip_edit_layout(
     let (eff_src_w, eff_src_h) = clip.meta.crop.cropped_dimensions(src_w, src_h);
     let media_fit = fit_clip_base_rect_in_canvas(clip, base_rect, eff_src_w, eff_src_h);
     let eff_tf = clip.effective_transform_at(sample_secs);
-    let draw_rect = apply_video_transform_rect(media_fit, eff_src_w, &eff_tf);
+    let draw_rect = apply_clip_transform_rect(
+        clip,
+        media_fit,
+        base_rect,
+        eff_src_w,
+        canvas_w,
+        canvas_h,
+        &eff_tf,
+    );
     let geom = compute_player_edit_geometry(draw_rect, eff_tf.rotate_deg);
     (eff_src_w, media_fit, draw_rect, geom)
 }
@@ -7366,7 +7455,14 @@ pub(super) fn update_player_edit_control_interaction(
                     canvas_w,
                     canvas_h,
                 );
-                let unit = (media_fit.width() / src_w.max(1.0)).max(1e-5);
+                let (unit_x, unit_y) = clip_transform_position_units(
+                    &clip_snap,
+                    media_fit,
+                    base_rect,
+                    src_w,
+                    canvas_w,
+                    canvas_h,
+                );
                 let uniform_scale = eff_tf.uniform_scale;
                 let cur_rot = eff_tf.rotate_deg;
 
@@ -7391,9 +7487,9 @@ pub(super) fn update_player_edit_control_interaction(
                             if let Some(c) =
                                 state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
                             {
-                                let nx = ((snapped_center.x - media_fit.center().x) / unit)
+                                let nx = ((snapped_center.x - media_fit.center().x) / unit_x)
                                     .clamp(-9999.0, 9999.0);
-                                let ny = (-(snapped_center.y - media_fit.center().y) / unit)
+                                let ny = (-(snapped_center.y - media_fit.center().y) / unit_y)
                                     .clamp(-9999.0, 9999.0);
                                 ::timeline::write_clip_transform_channel(
                                     c,

@@ -994,14 +994,35 @@ fn selected_video_has_embedded_audio(state: &EditorWorkspaceState) -> bool {
 /// - Photo (`VECreator.dll @ 0x182a45cf9`): hides `RemoveBackground` (`0x89`) when multiple
 ///   photo clips are selected simultaneously (`selected_count > 1`).
 fn build_timeline_left_items_for_state(state: &EditorWorkspaceState) -> Vec<TimelineLeftItem> {
+    let sel_ids = state.selected_timeline_clip_ids_effective();
+    if !sel_ids.is_empty()
+        && sel_ids.iter().all(|cid| {
+            state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == *cid)
+                .is_some_and(|c| c.is_sticker_clip())
+        })
+    {
+        // Exact CapCut `10.2.0.4372` Sticker segment Timeline left toolbar (`frame_006`, `frame_025`,
+        // `frame_030`, `frame_036`): 7 buttons (`Undo, Redo, Split, DeleteLeft, DeleteRight, Delete, Mirror`).
+        use TimelineLeftItem as I;
+        return vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Mirror,
+        ];
+    }
     let selected_kind = state.selected_timeline_clip_kind();
     let mut items = build_timeline_left_items(selected_kind);
     if selected_kind == Some(MediaAssetKind::Video) && !selected_video_has_embedded_audio(state) {
         items.retain(|it| *it != TimelineLeftItem::EnhanceAudio);
     }
-    if selected_kind == Some(MediaAssetKind::Photo)
-        && state.selected_timeline_clip_ids_effective().len() > 1
-    {
+    if selected_kind == Some(MediaAssetKind::Photo) && sel_ids.len() > 1 {
         items.retain(|it| *it != TimelineLeftItem::RemoveBackground);
     }
     items
@@ -1236,6 +1257,8 @@ pub struct EditorUiState {
     dragging_sticker_item: Option<stickers_panel_ui::StickerDragPayload>,
     /// Active single-clicked sticker card previewing live in the Player (`Previewing — Stickers`).
     previewing_sticker: Option<stickers_panel_ui::StickerPreviewState>,
+    /// Live pointer-hover sticker preview scrubbed by `#F2C921` `previewLine` when `Preview axis (S)` is ON.
+    hover_preview_sticker: Option<stickers_panel_ui::StickerPreviewState>,
     /// Active drag payload from `Effects` (`Video effects`, `Body effects`, `Favorites`) onto the Timeline.
     dragging_effect_item: Option<effects_panel_ui::EffectDragPayload>,
     /// Active drag payload from `Transitions` (`Transitions`, `Favorites`) onto the Timeline.

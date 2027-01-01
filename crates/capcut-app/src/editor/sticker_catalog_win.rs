@@ -377,7 +377,7 @@ impl StickerAnimCache {
             .name("alur-sticker-anim-wic".to_owned())
             .spawn(move || {
                 while let Ok((key, path, ctx)) = rx.recv() {
-                    let decoded = decode_animated_image_frames_fitted(&path, 360, 60);
+                    let decoded = decode_animated_image_frames_fitted(&path, 512, 60);
                     let _ = rtx.send((key, decoded));
                     ctx.request_repaint();
                 }
