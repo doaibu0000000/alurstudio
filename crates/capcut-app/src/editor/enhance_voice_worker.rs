@@ -244,6 +244,7 @@ pub(super) fn sync_and_poll_enhance_voice(
                 waveform_peaks,
             } => {
                 ui_state.enhance_voice_cache.insert(sig, output_path);
+                ui_state.enhance_voice_failed.remove(&clip_id);
                 if !waveform_peaks.is_empty() {
                     ui_state.enhance_voice_waveforms.insert(sig, waveform_peaks);
                 }
@@ -271,6 +272,7 @@ pub(super) fn sync_and_poll_enhance_voice(
                 if matches {
                     ui_state.enhance_voice_in_flight.remove(&clip_id);
                     ui_state.enhance_voice_progress.remove(&clip_id);
+                    ui_state.enhance_voice_failed.insert(clip_id, sig);
                 }
             }
         }
@@ -301,11 +303,16 @@ pub(super) fn sync_and_poll_enhance_voice(
         if let Some(cached) = ui_state.enhance_voice_cache.get(&sig) {
             if is_valid_cached_wav(cached) {
                 ui_state.enhance_voice_progress.remove(&clip.id);
+                ui_state.enhance_voice_failed.remove(&clip.id);
                 if let Some((_, flag)) = ui_state.enhance_voice_in_flight.remove(&clip.id) {
                     flag.store(true, Ordering::Relaxed);
                 }
                 continue;
             }
+        }
+
+        if ui_state.enhance_voice_failed.get(&clip.id) == Some(&sig) {
+            continue;
         }
 
         if let Some((cur_sig, flag)) = ui_state.enhance_voice_in_flight.get(&clip.id) {
@@ -347,6 +354,9 @@ pub(super) fn sync_and_poll_enhance_voice(
     }
     ui_state
         .enhance_voice_progress
+        .retain(|cid, _| wanted.contains(cid));
+    ui_state
+        .enhance_voice_failed
         .retain(|cid, _| wanted.contains(cid));
 
     // 3. Spawn background neural `Kim_Vocal_2 + GTCRN` studio-voice workers (with offline FFmpeg fallback).
