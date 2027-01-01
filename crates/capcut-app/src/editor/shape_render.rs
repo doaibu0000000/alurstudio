@@ -310,9 +310,13 @@ pub(crate) fn rasterize_parametric_shape_with_pad(
         [0.0; 4]
     };
 
-    // Line / Arrow endpoint geometry.
-    let cap_len = (stroke_px * 2.2).clamp(10.0, bx * 0.45);
-    let cap_half_h = (stroke_px * 1.25).clamp(6.0, by * 0.88);
+    // Line / Arrow endpoint geometry (safe for extreme narrow/flat shapes like `50×660` or `1×9999`).
+    let cap_len_max = (bx * 0.45).max(1.0);
+    let cap_len = (stroke_px * 2.2).clamp(cap_len_max.min(10.0), cap_len_max);
+    let cap_half_h_max = (by * 0.88).max(1.0);
+    let cap_half_h = (stroke_px * 1.25).clamp(cap_half_h_max.min(6.0), cap_half_h_max);
+    let r_dot_max = (by * 0.75).max(1.0);
+    let r_dot_val = (half_stroke * 1.85).clamp(r_dot_max.min(4.0), r_dot_max);
     let line_x0 = -bx + if spec.stroke_start_cap == ShapeEndpointCap::Arrow { cap_len * 0.72 } else { 0.0 };
     let line_x1 = bx - if spec.stroke_end_cap == ShapeEndpointCap::Arrow { cap_len * 0.72 } else { 0.0 };
 
@@ -373,8 +377,7 @@ pub(crate) fn rasterize_parametric_shape_with_pad(
                 cap_d = cap_d.min(tri);
             }
             ShapeEndpointCap::Round => {
-                let r_dot = (half_stroke * 1.85).clamp(4.0, by * 0.75);
-                cap_d = cap_d.min((x + bx - r_dot).hypot(y) - r_dot);
+                cap_d = cap_d.min((x + bx - r_dot_val).hypot(y) - r_dot_val);
             }
             ShapeEndpointCap::None => {}
         }
@@ -390,8 +393,7 @@ pub(crate) fn rasterize_parametric_shape_with_pad(
                 cap_d = cap_d.min(tri);
             }
             ShapeEndpointCap::Round => {
-                let r_dot = (half_stroke * 1.85).clamp(4.0, by * 0.75);
-                cap_d = cap_d.min((x - bx + r_dot).hypot(y) - r_dot);
+                cap_d = cap_d.min((x - bx + r_dot_val).hypot(y) - r_dot_val);
             }
             ShapeEndpointCap::None => {}
         }
@@ -567,7 +569,8 @@ fn eval_line_sdf_raw(
             ));
         }
         ShapeEndpointCap::Round => {
-            let r_dot = (half_stroke * 1.85).clamp(4.0, by * 0.75);
+            let r_dot_max = (by * 0.75).max(1.0);
+            let r_dot = (half_stroke * 1.85).clamp(r_dot_max.min(4.0), r_dot_max);
             cap_d = cap_d.min((x + bx - r_dot).hypot(y) - r_dot);
         }
         ShapeEndpointCap::None => {}
@@ -583,7 +586,8 @@ fn eval_line_sdf_raw(
             ));
         }
         ShapeEndpointCap::Round => {
-            let r_dot = (half_stroke * 1.85).clamp(4.0, by * 0.75);
+            let r_dot_max = (by * 0.75).max(1.0);
+            let r_dot = (half_stroke * 1.85).clamp(r_dot_max.min(4.0), r_dot_max);
             cap_d = cap_d.min((x - bx + r_dot).hypot(y) - r_dot);
         }
         ShapeEndpointCap::None => {}

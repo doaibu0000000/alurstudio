@@ -42088,6 +42088,24 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
     let (_, _, px_arrow) = super::shape_render::rasterize_parametric_shape_rgba(&arrow, 128);
     assert!(px_arrow.chunks_exact(4).any(|px| px[3] > 200));
 
+    // Extreme narrow/flat aspect ratios (including exact crash repro `Parallelogram 50x660` plus
+    // `1x9999`, `9999x1`, `1x1` with Stroke, Round caps, Corner radius, and Shadow) must NEVER panic!
+    for kind in all_kinds {
+        for (ew, eh) in [(50.0_f32, 660.0_f32), (1.0, 9999.0), (9999.0, 1.0), (1.0, 1.0)] {
+            let mut ext = ClipShapeSpec::default_for(kind);
+            ext.width_px = ew;
+            ext.height_px = eh;
+            ext.stroke_enabled = true;
+            ext.stroke_start_cap = ShapeEndpointCap::Round;
+            ext.stroke_end_cap = ShapeEndpointCap::Arrow;
+            ext.radius_enabled = true;
+            ext.corner_radius = 50.0;
+            ext.shadow_enabled = true;
+            let (rw, rh, _, buf) = super::shape_render::rasterize_parametric_shape_with_pad(&ext, 512);
+            assert!(rw >= 32 && rh >= 32 && buf.len() == (rw as usize) * (rh as usize) * 4);
+        }
+    }
+
     // 2. Full Workspace E2E: insert Rectangle, Arrow, and Custom shapes onto Timeline, edit via
     //    `Shapes` / `Animation` / `Tracking` Inspector tabs, render Player + Timeline (`MainTimeLineSegmentShape`)
     //    without panicking, and verify high-res Export PNG + FFmpeg filtergraph 1:1 parity!
