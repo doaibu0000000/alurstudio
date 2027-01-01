@@ -549,9 +549,24 @@ pub fn render_transform_section(
             SegmentAlignment::DistributeVertically,
         ),
     ];
+    let is_sticker_sel = {
+        let sel_ids = state.selected_timeline_clip_ids_effective();
+        !sel_ids.is_empty()
+            && sel_ids.iter().all(|cid| {
+                state
+                    .timeline_clips
+                    .iter()
+                    .find(|c| c.id == *cid)
+                    .is_some_and(|c| c.is_sticker_clip())
+            })
+    };
+    let show_distribute = !is_sticker_sel || summary.can_distribute;
     let divider_gap = 6.0;
     let slot_w = ((align_bar.width() - 12.0 - divider_gap) / 8.0).max(16.0);
     for (idx, (tex, align)) in align_icons.into_iter().enumerate() {
+        if idx >= 6 && !show_distribute {
+            continue;
+        }
         let extra_x = if idx >= 6 { divider_gap } else { 0.0 };
         if idx == 6 {
             let sx = (align_bar.min.x + 6.0 + 6.0 * slot_w + divider_gap * 0.5).round();

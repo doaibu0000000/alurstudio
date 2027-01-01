@@ -703,10 +703,11 @@ impl EditorWorkspaceState {
         if self.timeline_clips.is_empty() {
             return None;
         }
-        let pick_dim = |track_filter: Option<usize>| -> Option<(u32, u32)> {
+        let pick_dim = |track_filter: Option<usize>, skip_stickers: bool| -> Option<(u32, u32)> {
             self.timeline_clips
                 .iter()
                 .filter(|c| track_filter.is_none_or(|t| c.track_index == t))
+                .filter(|c| !skip_stickers || !c.is_sticker_clip())
                 .filter_map(|c| self.media_by_id(c.media_id))
                 .find(|a| {
                     matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
@@ -715,7 +716,9 @@ impl EditorWorkspaceState {
                 })
                 .map(|a| (a.width, a.height))
         };
-        let orig = pick_dim(Some(0)).or_else(|| pick_dim(None));
+        let orig = pick_dim(Some(0), true)
+            .or_else(|| pick_dim(None, true))
+            .or_else(|| pick_dim(Some(0), false));
         if let Some(override_dims) = self.details.aspect_ratio_dimensions() {
             return Some(override_dims);
         }

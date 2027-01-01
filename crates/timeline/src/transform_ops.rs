@@ -462,8 +462,26 @@ impl EditorWorkspaceState {
                 .filter(|a| a.width > 0 && a.height > 0)
                 .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
             let tf = clip.effective_transform_at(t);
-            let (aabb_w_f, aabb_h_f, fit_scale_f) =
-                clip_canvas_aabb(canvas_w, canvas_h, src_w, src_h, &tf);
+            let (aabb_w_f, aabb_h_f, fit_scale_f) = if clip.is_sticker_clip() {
+                // Exact CapCut `10.2.0.4372` Sticker canvas sizing & half-extent coordinates
+                // (`draft_content.json`: `pos_x = transform.x * canvas_w`, `cx = pos_x * 0.5`).
+                let max_side = (canvas_w.min(canvas_h) * 0.42).max(1.0);
+                let aspect = src_w.max(1.0) / src_h.max(1.0);
+                let (base_w, base_h) = if aspect >= 1.0 {
+                    (max_side, (max_side / aspect).max(1.0))
+                } else {
+                    ((max_side * aspect).max(1.0), max_side)
+                };
+                let (sx, sy) = tf.effective_scales();
+                let w = base_w * (sx / 100.0);
+                let h = base_h * (sy / 100.0);
+                let rad = tf.rotate_deg.to_radians();
+                let c = rad.cos().abs();
+                let s = rad.sin().abs();
+                (w * c + h * s, w * s + h * c, 0.5_f32)
+            } else {
+                clip_canvas_aabb(canvas_w, canvas_h, src_w, src_h, &tf)
+            };
             let fit_scale = f64::from(fit_scale_f).max(1e-6);
             let cx = f64::from(tf.pos_x) * fit_scale;
             let cy = f64::from(tf.pos_y) * fit_scale;

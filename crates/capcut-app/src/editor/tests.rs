@@ -41342,3 +41342,154 @@ fn capcut_10_2_animated_sticker_preview_timeline_bar_gizmo_and_inspector_e2e() {
             Some("C:/Cache/image/e04ef10637c3607efc15d75977bade4e")
         );
 }
+
+#[test]
+fn capcut_10_2_sticker_hover_scrub_7btn_toolbar_portrait_coords_and_align_e2e() {
+    use capcut_core::editor::SegmentAlignment;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CapCut102StickerPolish", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.timeline.preview_axis = true;
+
+    // Seed a 9:16 portrait 1080x1920 53.5s video clip matching CapCut draft `0101 (1)`.
+    let vid_mid = st.add_imported_media(
+        "C:/Videos/portrait.mp4".to_owned(),
+        "portrait.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        53.53,
+        1080,
+        1920,
+        30.0,
+        "18:00:43".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(vid_mid, 0.0, 1.0, 0, 0.0, false, "18:00:43".to_owned());
+    st.clear_timeline_selection();
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 320.0));
+    let player_rect = Rect::from_min_size(Pos2::new(904.0, 44.0), Vec2::new(356.0, 668.0));
+
+    // 1. Hovering a sticker card with Preview axis ON sets `hover_preview_sticker` with live
+    //    `scrub_secs` matching cursor X (`frame_002.png`), and leaving clears it immediately.
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let card0_mid = Pos2::new(content_min_x + 48.0, content_min_y + 15.0 + 52.0 + 44.0);
+    let step_hover = |t: f64,
+                      pos: Pos2,
+                      st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      ct: &mut ClearTypeTextCache| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            player::show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    step_hover(0.0, Pos2::new(4.0, 4.0), &mut st, &mut ui_st, &mut ct);
+    assert!(ui_st.hover_preview_sticker.is_none());
+    step_hover(0.1, card0_mid, &mut st, &mut ui_st, &mut ct);
+    let hp = ui_st
+        .hover_preview_sticker
+        .as_ref()
+        .expect("Hovering sticker card with Preview axis ON must activate live hover preview");
+    let scrub_t = hp.scrub_secs.expect("Hover preview must populate scrub_secs");
+    assert!(scrub_t > 0.2 && scrub_t < 2.8, "Expected mid-card scrub time, got {scrub_t}");
+    step_hover(0.2, Pos2::new(4.0, 4.0), &mut st, &mut ui_st, &mut ct);
+    assert!(
+        ui_st.hover_preview_sticker.is_none(),
+        "Leaving sticker card must immediately clear hover preview"
+    );
+
+    // 2. Insert a 512x512 sticker at 0.0s -> verify exact 7-button CapCut Sticker Timeline toolbar
+    //    and preserved 1080x1920 portrait canvas dimensions even when stretched past 53.53s.
+    let (_, stk_id) = st
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Temp/cat_confused.png".to_owned(),
+            "Pets EN - Pet Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:00:58".to_owned(),
+            Some("7585339314700094773".to_owned()),
+            None,
+            None,
+        )
+        .expect("insert sticker");
+    let tb_items = build_timeline_left_items_for_state(&st);
+    assert_eq!(
+        tb_items,
+        vec![
+            TimelineLeftItem::Undo,
+            TimelineLeftItem::Redo,
+            TimelineLeftItem::Split,
+            TimelineLeftItem::DeleteLeft,
+            TimelineLeftItem::DeleteRight,
+            TimelineLeftItem::Delete,
+            TimelineLeftItem::Mirror,
+        ],
+        "Sticker selection must show exact 7-button CapCut 10.2 Timeline left toolbar"
+    );
+    assert!(st.trim_timeline_clip(stk_id, false, 54.8));
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1080, 1920)));
+
+    // 3. Verify CapCut `draft_content.json` Sticker `Position X/Y` half-extent coordinate mapping:
+    //    `X = -526, Y = -1264` on 1080x1920 places sticker at `-24.35%` X and `+32.92%` Y below center.
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(270.0, 480.0));
+    {
+        let c = st
+            .timeline_clips
+            .iter_mut()
+            .find(|c| c.id == stk_id)
+            .expect("sticker clip");
+        c.transform.pos_x = -526.0;
+        c.transform.pos_y = -1264.0;
+    }
+    let stk_snap = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == stk_id)
+        .unwrap()
+        .clone();
+    let (_, _, draw_rect, _) =
+        player::resolve_clip_edit_layout(&st, &stk_snap, 12.0, base_rect, 1080.0, 1920.0);
+    let expected_cx = base_rect.center().x + (-526.0 / 2160.0) * base_rect.width();
+    let expected_cy = base_rect.center().y + (1264.0 / 3840.0) * base_rect.height();
+    assert!((draw_rect.center().x - expected_cx).abs() < 0.5);
+    assert!((draw_rect.center().y - expected_cy).abs() < 0.5);
+
+    // 4. Verify `Align Left` and `Align Bottom` place the 42% sticker flush against canvas edges!
+    assert!(st.apply_segment_alignment(SegmentAlignment::Left));
+    assert!(st.apply_segment_alignment(SegmentAlignment::Bottom));
+    let aligned = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == stk_id)
+        .unwrap()
+        .clone();
+    let (_, _, aligned_rect, _) =
+        player::resolve_clip_edit_layout(&st, &aligned, 12.0, base_rect, 1080.0, 1920.0);
+    assert!(
+        (aligned_rect.min.x - base_rect.min.x).abs() < 0.75,
+        "Align Left must place sticker flush with canvas left edge: {} vs {}",
+        aligned_rect.min.x,
+        base_rect.min.x
+    );
+    assert!(
+        (aligned_rect.max.y - base_rect.max.y).abs() < 0.75,
+        "Align Bottom must place sticker flush with canvas bottom edge: {} vs {}",
+        aligned_rect.max.y,
+        base_rect.max.y
+    );
+}

@@ -41,8 +41,8 @@ use super::text_yours_ui::{
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
-/// Live Player card-preview state triggered by single-clicking a sticker in Panel 1
-/// (`Previewing — Stickers`, looping smoothly for `3.0s` over the active Player video frame).
+/// Live Player card-preview state triggered by hovering (`Preview axis (S)`) or single-clicking
+/// a sticker in Panel 1 (`Previewing — Stickers`, overlaid live on the active Player video frame).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct StickerPreviewState {
     pub id: String,
@@ -53,6 +53,9 @@ pub(super) struct StickerPreviewState {
     pub builtin_motif: Option<(StickerVisualMotif, [u8; 3])>,
     pub started_at: f64,
     pub duration_secs: f64,
+    /// When `Some(secs)`, driven directly by pointer hover X (`OnlineResourceInfoView.qml` +
+    /// `Preview axis (S)` yellow `previewLine` scrub); when `None`, loops automatically from `started_at`.
+    pub scrub_secs: Option<f64>,
 }
 
 /// Drag-to-timeline payload initiated from `Stickers`, `Shapes`, `GIPHY`, or `Yours > Favorites`
@@ -517,6 +520,7 @@ pub(super) fn show_stickers_panel_content(
         .ctx()
         .data(|d| d.get_temp::<StickersUiState>(st_id))
         .unwrap_or_default();
+    ui_state.hover_preview_sticker = None;
 
     match state.selected_sticker_nav {
         StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::Favorites) => {
@@ -690,6 +694,7 @@ impl StickerGridEntry<'_> {
                 builtin_motif: None,
                 started_at: now,
                 duration_secs: e.default_duration_secs.max(1.0),
+                scrub_secs: None,
             },
             Self::Builtin(s) => StickerPreviewState {
                 id: s.id.to_owned(),
@@ -700,6 +705,7 @@ impl StickerGridEntry<'_> {
                 builtin_motif: Some((s.motif, s.accent_rgb)),
                 started_at: now,
                 duration_secs: s.default_duration_secs.max(1.0),
+                scrub_secs: None,
             },
         }
     }
@@ -1773,11 +1779,35 @@ fn paint_sticker_entry_grid<'a>(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let eid = entry.id();
+            let hover_scrub_frac = if hovered && ui_state.dragging_sticker_item.is_none() {
+                ui.input(|i| i.pointer.hover_pos())
+                    .map(|p| ((p.x - cr.min.x) / cr.width().max(1.0)).clamp(0.0, 1.0))
+            } else {
+                None
+            };
+            let hover_preview_active = hover_scrub_frac.is_some() && state.timeline.preview_axis;
             let active_preview_elapsed = ui_state
                 .previewing_sticker
                 .as_ref()
                 .filter(|p| p.id == eid)
                 .map(|p| (now - p.started_at).max(0.0));
+            let card_anim_elapsed = if let Some(frac) = hover_scrub_frac {
+                let dur = match entry {
+                    StickerGridEntry::Live(e) => e.default_duration_secs.max(1.0),
+                    StickerGridEntry::Builtin(s) => s.default_duration_secs.max(1.0),
+                };
+                if state.timeline.preview_axis {
+                    let scrub_t = f64::from(frac) * dur;
+                    let mut hp = entry.to_preview_state(now);
+                    hp.scrub_secs = Some(scrub_t);
+                    ui_state.hover_preview_sticker = Some(hp);
+                    Some(scrub_t)
+                } else {
+                    Some(now.max(0.0))
+                }
+            } else {
+                active_preview_elapsed
+            };
             let is_selected = selected_id == Some(eid) || active_preview_elapsed.is_some();
             ui.painter().rect_filled(
                 cr,
@@ -1788,12 +1818,16 @@ fn paint_sticker_entry_grid<'a>(
             let art_r = cr.shrink(StickerPanelMetrics::CARD_ART_INSET);
             match entry {
                 StickerGridEntry::Live(live_e) => {
-                    let animated_tex = active_preview_elapsed.and_then(|elapsed| {
+                    let animated_tex = card_anim_elapsed.and_then(|elapsed| {
                         let anim_p = live_e.anim_path.as_deref()?;
                         let res = with_sticker_anim_cache(ui.ctx(), |ac| {
                             ac.sample_frame(ui.ctx(), &live_e.effect_id, anim_p, elapsed)
                         });
-                        if let Some((tex, sz, _)) = res {
+                        if let Some((tex, sz, is_multi)) = res {
+                            if is_multi && hovered && !state.timeline.preview_axis && !cfg!(test) {
+                                ui.ctx()
+                                    .request_repaint_after(std::time::Duration::from_millis(33));
+                            }
                             Some((tex, sz))
                         } else {
                             None
@@ -1833,9 +1867,18 @@ fn paint_sticker_entry_grid<'a>(
                 }
             }
 
-            // CapCut `10.2.0.4372` live sticker preview sweep bar across active previewed card (`frame_006.png`):
-            // crisp `#F2C921` vertical line sweeping left-to-right synced with Player's `00:00:03:00` loop.
-            if let Some(elapsed) = active_preview_elapsed {
+            // CapCut `10.2.0.4372` yellow `#F2C921` vertical `previewLine`:
+            // tracks hover pointer X live (`frame_002.png`), or sweeps smoothly while click-previewing (`frame_006.png`).
+            if hover_preview_active
+                && let Some(frac) = hover_scrub_frac
+            {
+                let sweep_x = (cr.min.x + cr.width() * frac).clamp(cr.min.x + 1.5, cr.max.x - 1.5);
+                ui.painter().vline(
+                    sweep_x.round(),
+                    (cr.min.y + 1.5)..=(cr.max.y - 1.5),
+                    Stroke::new(1.5, Color32::from_rgb(0xF2, 0xC9, 0x21)),
+                );
+            } else if let Some(elapsed) = active_preview_elapsed {
                 let dur = ui_state
                     .previewing_sticker
                     .as_ref()
@@ -1853,8 +1896,10 @@ fn paint_sticker_entry_grid<'a>(
                 }
             }
 
-            let border_stroke = if hovered || is_selected {
+            let border_stroke = if is_selected {
                 Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
+            } else if hovered {
+                Stroke::new(1.0, Color32::from_rgb(0x4C, 0x4C, 0x54))
             } else {
                 Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x38))
             };
@@ -1887,11 +1932,15 @@ fn paint_sticker_entry_grid<'a>(
                 && ui_state.dragging_sticker_item.is_none()
                 && card_resp.drag_delta().length() > 4.0
             {
+                ui_state.hover_preview_sticker = None;
+                ui_state.previewing_sticker = None;
                 ui_state.dragging_sticker_item = Some(entry.to_drag_payload());
                 preview_clicked = Some(eid.to_owned());
             } else if star_resp.as_ref().is_some_and(egui::Response::clicked) {
                 toggle_fav_id = Some(eid.to_owned());
             } else if act_resp.clicked() || card_resp.double_clicked() {
+                ui_state.hover_preview_sticker = None;
+                ui_state.previewing_sticker = None;
                 insert_entry = Some(entry.to_drag_payload());
                 preview_clicked = Some(eid.to_owned());
             } else if card_resp.clicked() {

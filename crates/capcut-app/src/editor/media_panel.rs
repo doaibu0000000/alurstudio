@@ -1945,6 +1945,7 @@ pub(super) fn show_media_panel(
             if resp.clicked() {
                 if tab != MediaMainTab::Stickers {
                     ui_state.previewing_sticker = None;
+                    ui_state.hover_preview_sticker = None;
                 }
                 state.active_media_tab = tab;
                 if needs_scroll {

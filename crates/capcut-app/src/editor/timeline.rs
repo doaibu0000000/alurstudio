@@ -2364,34 +2364,38 @@ pub(super) fn show_timeline_clips_pass(
         // Keep the active trim widget alive even if the cursor passes over the adjacent fade anchor
         // or the edge auto-scrolls outside `clip_bounds`, so `<|>` stays locked and drag never drops.
         let mut edge_hovered = false;
+        let can_show_trim_edges = (is_currently_selected && clip_rect.width() >= 4.0)
+            || clip_rect.width() >= 8.0
+            || trimming_this_clip;
         if !split_mode
             && !track_locked
             && !marquee_in_progress
             && (!fade_anchor_hovered || trimming_this_clip)
-            && (clip_rect.width() >= 14.0 || trimming_this_clip)
+            && can_show_trim_edges
             && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
             && !group_drag_active
         {
+            let inner_w = (clip_rect.width() * 0.35).clamp(2.0, 6.0);
             for is_left in [true, false] {
                 let trimming_this_edge = ui_state.trimming_clip == Some((clip.id, is_left));
                 let edge_rect = if is_currently_selected {
                     if is_left {
                         Rect::from_min_size(
                             Pos2::new(clip_rect.min.x - TIMELINE_RANGE_SLIDER_W, clip_rect.min.y),
-                            Vec2::new(TIMELINE_RANGE_SLIDER_W + 6.0, clip_rect.height()),
+                            Vec2::new(TIMELINE_RANGE_SLIDER_W + inner_w, clip_rect.height()),
                         )
                     } else {
                         Rect::from_min_size(
-                            Pos2::new(clip_rect.max.x - 6.0, clip_rect.min.y),
-                            Vec2::new(6.0 + TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
+                            Pos2::new(clip_rect.max.x - inner_w, clip_rect.min.y),
+                            Vec2::new(inner_w + TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
                         )
                     }
                 } else if is_left {
-                    Rect::from_min_size(clip_rect.min, Vec2::new(6.0, clip_rect.height()))
+                    Rect::from_min_size(clip_rect.min, Vec2::new(inner_w, clip_rect.height()))
                 } else {
                     Rect::from_min_size(
-                        Pos2::new(clip_rect.max.x - 6.0, clip_rect.min.y),
-                        Vec2::new(6.0, clip_rect.height()),
+                        Pos2::new(clip_rect.max.x - inner_w, clip_rect.min.y),
+                        Vec2::new(inner_w, clip_rect.height()),
                     )
                 };
                 let raw_edge_vis = edge_rect.intersect(clip_bounds);
@@ -2942,6 +2946,7 @@ pub(super) fn show_main_track_content(
     });
     if primary_pressed && pointer.is_some_and(|p| panel_rect.contains(p)) {
         ui_state.previewing_sticker = None;
+        ui_state.hover_preview_sticker = None;
     }
     let select_tool = state.timeline.select_tool;
     let split_mode = select_tool == TimelineSelectTool::Split;
