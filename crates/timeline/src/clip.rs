@@ -5118,7 +5118,8 @@ pub fn evaluate_sticker_animation(
     let loop_spec = spec.loop_anim_id.as_deref().and_then(find_text_animation);
 
     let in_dur = in_spec.map_or(0.0, |_| {
-        f64::from(spec.animation_duration(TextAnimationKind::In)).clamp(0.05, clip_len * 0.9)
+        f64::from(spec.animation_duration(TextAnimationKind::In))
+            .clamp(0.05, (clip_len * 0.9).max(0.05))
     });
     let out_dur = out_spec.map_or(0.0, |_| {
         f64::from(spec.animation_duration(TextAnimationKind::Out))
@@ -5171,8 +5172,9 @@ pub fn evaluate_text_animation(
     let out_spec = style.out_anim_id.as_deref().and_then(find_text_animation);
     let loop_spec = style.loop_anim_id.as_deref().and_then(find_text_animation);
 
-    let in_dur = in_spec
-        .map_or(0.0, |_| (style.in_anim_duration_secs as f64).clamp(0.05, clip_len * 0.9));
+    let in_dur = in_spec.map_or(0.0, |_| {
+        (style.in_anim_duration_secs as f64).clamp(0.05, (clip_len * 0.9).max(0.05))
+    });
     let out_dur = out_spec.map_or(0.0, |_| {
         (style.out_anim_duration_secs as f64).clamp(0.05, (clip_len - in_dur * 0.5).max(0.05))
     });
