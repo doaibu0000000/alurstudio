@@ -24,6 +24,99 @@ pub struct DecodedFontPreview {
     pub rgba: Vec<u8>,
 }
 
+/// One decoded composited RGBA8 animation frame (from animated WebP `.awebp` or GIF) with its
+/// playback duration in milliseconds.
+#[derive(Clone, Debug)]
+pub struct DecodedAnimFrame {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+    pub duration_ms: u32,
+}
+
+/// Parses exact per-frame millisecond durations from RFC 9649 WebP `ANMF` chunks.
+#[must_use]
+pub fn parse_webp_anmf_durations_ms(bytes: &[u8]) -> Vec<u32> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let tag = &bytes[pos..pos + 4];
+        let sz = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let payload_start = pos + 8;
+        let payload_end = payload_start.saturating_add(sz).min(bytes.len());
+        if tag == b"ANMF" && payload_end >= payload_start + 16 {
+            let p = &bytes[payload_start..payload_start + 16];
+            let raw_dur = u32::from(p[12]) | (u32::from(p[13]) << 8) | (u32::from(p[14]) << 16);
+            let dur = if raw_dur == 0 {
+                100
+            } else {
+                raw_dur.clamp(16, 5000)
+            };
+            out.push(dur);
+        }
+        let step = 8usize.saturating_add(sz).saturating_add(sz & 1);
+        if step == 0 {
+            break;
+        }
+        pos = pos.saturating_add(step);
+    }
+    out
+}
+
+/// Decodes all frames (up to `max_frames`) of an animated WebP (`.awebp`) or GIF via Windows WIC,
+/// area-downsampling each frame to fit within `max_dim × max_dim` while preserving transparency
+/// and exact per-frame millisecond durations.
+#[must_use]
+pub fn decode_animated_image_frames_fitted(
+    path: &Path,
+    max_dim: usize,
+    max_frames: usize,
+) -> Option<Vec<DecodedAnimFrame>> {
+    let raw_frames = decode_rgba_frames_via_wic(path, max_frames.clamp(1, 90))?;
+    if raw_frames.is_empty() {
+        return None;
+    }
+    let anmf_durs = std::fs::read(path)
+        .ok()
+        .map(|b| parse_webp_anmf_durations_ms(&b))
+        .unwrap_or_default();
+    let limit = max_dim.max(32);
+    let mut out = Vec::with_capacity(raw_frames.len());
+    for (idx, (w, h, rgba)) in raw_frames.into_iter().enumerate() {
+        let src_w = w as usize;
+        let src_h = h as usize;
+        let dur_ms = anmf_durs.get(idx).copied().unwrap_or(100);
+        if src_w <= limit && src_h <= limit {
+            out.push(DecodedAnimFrame {
+                width: src_w,
+                height: src_h,
+                rgba,
+                duration_ms: dur_ms,
+            });
+        } else {
+            let scale = (limit as f64) / (src_w.max(src_h) as f64);
+            let dst_w = ((src_w as f64) * scale).round().max(1.0) as usize;
+            let dst_h = ((src_h as f64) * scale).round().max(1.0) as usize;
+            let res = resample_rgba_area_premul(src_w, src_h, &rgba, dst_w, dst_h);
+            out.push(DecodedAnimFrame {
+                width: res.width,
+                height: res.height,
+                rgba: res.rgba,
+                duration_ms: dur_ms,
+            });
+        }
+    }
+    Some(out)
+}
+
 /// Decodes any PNG or WebP `fontImage` file into straight RGBA8 using Windows Imaging Component
 /// (WIC), preserving CapCut's centered `3:1` canvas and downsampling via separable premultiplied
 /// exact area integration to `target_height_px` (exact physical display pixels for `28pt` rows).
@@ -588,6 +681,229 @@ fn decode_rgba_via_wic(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
         release(factory);
     }
     out
+}
+
+#[cfg(target_os = "windows")]
+fn decode_rgba_frames_via_wic(path: &Path, max_frames: usize) -> Option<Vec<(u32, u32, Vec<u8>)>> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+
+    const CLSID_WIC_IMAGING_FACTORY: Guid = Guid {
+        d1: 0xCACAF262,
+        d2: 0x9370,
+        d3: 0x4615,
+        d4: [0xA1, 0x3B, 0x9F, 0x55, 0x39, 0xDA, 0x4C, 0x0A],
+    };
+    const IID_IWIC_IMAGING_FACTORY: Guid = Guid {
+        d1: 0xEC5EC8A9,
+        d2: 0xC395,
+        d3: 0x4314,
+        d4: [0x9C, 0x77, 0x54, 0xD7, 0xA9, 0x35, 0xFF, 0x70],
+    };
+    const GUID_WIC_PIXEL_FORMAT_32BPP_RGBA: Guid = Guid {
+        d1: 0xF5C7AD2D,
+        d2: 0x6A8D,
+        d3: 0x43DD,
+        d4: [0xA7, 0xA8, 0xA2, 0x99, 0x35, 0x26, 0x1A, 0xE9],
+    };
+    const GUID_WIC_PIXEL_FORMAT_32BPP_BGRA: Guid = Guid {
+        d1: 0x6FDDC324,
+        d2: 0x4E03,
+        d3: 0x4BFE,
+        d4: [0xB1, 0x85, 0x3D, 0x77, 0x76, 0x8D, 0xC9, 0x0F],
+    };
+    const CLSCTX_INPROC_SERVER: u32 = 1;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const WIC_DECODE_METADATA_CACHE_ON_LOAD: u32 = 1;
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    #[inline]
+    unsafe fn vtable_fn(obj: *mut c_void, slot: usize) -> *const c_void {
+        let vt = unsafe { *(obj as *const *const *const c_void) };
+        unsafe { *vt.add(slot) }
+    }
+
+    #[inline]
+    unsafe fn release(obj: *mut c_void) {
+        if !obj.is_null() {
+            let f: extern "system" fn(*mut c_void) -> u32 =
+                unsafe { std::mem::transmute(vtable_fn(obj, 2)) };
+            f(obj);
+        }
+    }
+
+    let _ = unsafe { CoInitializeEx(std::ptr::null_mut(), 0) };
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        CoCreateInstance(
+            &CLSID_WIC_IMAGING_FACTORY,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IWIC_IMAGING_FACTORY,
+            &mut factory,
+        )
+    };
+    if hr < 0 || factory.is_null() {
+        return None;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut decoder: *mut c_void = std::ptr::null_mut();
+    let mut frames_out: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+
+    // IWICImagingFactory::CreateDecoderFromFilename (slot 3)
+    let create_dec: extern "system" fn(
+        *mut c_void,
+        *const u16,
+        *const Guid,
+        u32,
+        u32,
+        *mut *mut c_void,
+    ) -> i32 = unsafe { std::mem::transmute(vtable_fn(factory, 3)) };
+
+    if create_dec(
+        factory,
+        wide.as_ptr(),
+        std::ptr::null(),
+        GENERIC_READ,
+        WIC_DECODE_METADATA_CACHE_ON_LOAD,
+        &mut decoder,
+    ) >= 0
+        && !decoder.is_null()
+    {
+        // IWICBitmapDecoder::GetFrameCount (slot 12) & GetFrame (slot 13)
+        let get_cnt: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(decoder, 12)) };
+        let get_frame: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(decoder, 13)) };
+        let create_conv: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(factory, 10)) };
+
+        let mut total_count = 0u32;
+        if get_cnt(decoder, &mut total_count) >= 0 && total_count > 0 {
+            let take = (total_count as usize).min(max_frames.max(1));
+            for idx in 0..take {
+                let mut frame: *mut c_void = std::ptr::null_mut();
+                let mut converter: *mut c_void = std::ptr::null_mut();
+                if get_frame(decoder, idx as u32, &mut frame) >= 0
+                    && !frame.is_null()
+                    && create_conv(factory, &mut converter) >= 0
+                    && !converter.is_null()
+                {
+                    let init_conv: extern "system" fn(
+                        *mut c_void,
+                        *mut c_void,
+                        *const Guid,
+                        u32,
+                        *mut c_void,
+                        f64,
+                        u32,
+                    ) -> i32 = unsafe { std::mem::transmute(vtable_fn(converter, 8)) };
+                    let (ok, is_bgra) = if init_conv(
+                        converter,
+                        frame,
+                        &GUID_WIC_PIXEL_FORMAT_32BPP_RGBA,
+                        0,
+                        std::ptr::null_mut(),
+                        0.0,
+                        0,
+                    ) >= 0
+                    {
+                        (true, false)
+                    } else if init_conv(
+                        converter,
+                        frame,
+                        &GUID_WIC_PIXEL_FORMAT_32BPP_BGRA,
+                        0,
+                        std::ptr::null_mut(),
+                        0.0,
+                        0,
+                    ) >= 0
+                    {
+                        (true, true)
+                    } else {
+                        (false, false)
+                    };
+                    if ok {
+                        let get_size: extern "system" fn(*mut c_void, *mut u32, *mut u32) -> i32 =
+                            unsafe { std::mem::transmute(vtable_fn(converter, 3)) };
+                        let copy_pixels: extern "system" fn(
+                            *mut c_void,
+                            *const c_void,
+                            u32,
+                            u32,
+                            *mut u8,
+                        ) -> i32 = unsafe { std::mem::transmute(vtable_fn(converter, 7)) };
+                        let mut w = 0u32;
+                        let mut h = 0u32;
+                        if get_size(converter, &mut w, &mut h) >= 0
+                            && w > 0
+                            && h > 0
+                            && w <= 4096
+                            && h <= 4096
+                        {
+                            let stride = w * 4;
+                            let buf_len = (stride as usize) * (h as usize);
+                            let mut buf = vec![0u8; buf_len];
+                            if copy_pixels(
+                                converter,
+                                std::ptr::null(),
+                                stride,
+                                buf_len as u32,
+                                buf.as_mut_ptr(),
+                            ) >= 0
+                            {
+                                if is_bgra {
+                                    for px in buf.chunks_exact_mut(4) {
+                                        px.swap(0, 2);
+                                    }
+                                }
+                                frames_out.push((w, h, buf));
+                            }
+                        }
+                    }
+                }
+                unsafe {
+                    release(converter);
+                    release(frame);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        release(decoder);
+        release(factory);
+    }
+    (!frames_out.is_empty()).then_some(frames_out)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn decode_rgba_frames_via_wic(_path: &Path, _max_frames: usize) -> Option<Vec<(u32, u32, Vec<u8>)>> {
+    None
 }
 
 #[cfg(not(target_os = "windows"))]

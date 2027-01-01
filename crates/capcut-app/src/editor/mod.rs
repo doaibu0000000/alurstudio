@@ -1234,6 +1234,8 @@ pub struct EditorUiState {
     dragging_text_item: Option<text_yours_ui::TextYoursDragPayload>,
     /// Active drag payload from `Stickers` (`Stickers`, `Shapes`, `GIPHY`, `Favorites`) onto the Timeline.
     dragging_sticker_item: Option<stickers_panel_ui::StickerDragPayload>,
+    /// Active single-clicked sticker card previewing live in the Player (`Previewing — Stickers`).
+    previewing_sticker: Option<stickers_panel_ui::StickerPreviewState>,
     /// Active drag payload from `Effects` (`Video effects`, `Body effects`, `Favorites`) onto the Timeline.
     dragging_effect_item: Option<effects_panel_ui::EffectDragPayload>,
     /// Active drag payload from `Transitions` (`Transitions`, `Favorites`) onto the Timeline.

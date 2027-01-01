@@ -1219,6 +1219,17 @@ pub struct ClipTemplateSpec {
     pub overlay_text: String,
 }
 
+/// Active CapCut `10.2.0.4372` Sticker metadata attached to a sticker overlay clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipStickerSpec {
+    pub effect_id: String,
+    pub title: String,
+    /// Optional path to a multi-frame animated WebP (`.awebp`) or GIF source in CapCut's local cache.
+    pub anim_source_path: Option<String>,
+    /// Optional path to a crisp static thumbnail image (used for the `14×14` Timeline bar icon).
+    pub thumb_source_path: Option<String>,
+}
+
 /// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
 /// `Video > Basic` per-clip inspector effects.
 #[derive(Debug, Clone, PartialEq)]
@@ -1252,6 +1263,8 @@ pub struct ClipExtendedMeta {
     pub active_filter: Option<ClipFilterSpec>,
     /// Active CapCut 10.0 `Templates` slot binding (`template_id`, title, slot/total).
     pub active_template: Option<ClipTemplateSpec>,
+    /// Active CapCut `10.2.0.4372` `Stickers` overlay clip descriptor (`MainTimeLineSegmentSticker.qml`).
+    pub sticker_meta: Option<ClipStickerSpec>,
     /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
     /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
     pub basic_fx: VideoBasicEffects,
@@ -1276,6 +1289,7 @@ impl Default for ClipExtendedMeta {
             in_transition: None,
             active_filter: None,
             active_template: None,
+            sticker_meta: None,
             basic_fx: VideoBasicEffects::default(),
             audio_basic: AudioBasicSettings::default(),
         }
@@ -1302,6 +1316,7 @@ impl ClipExtendedMeta {
             in_transition: None,
             active_filter: self.active_filter.clone(),
             active_template: self.active_template.clone(),
+            sticker_meta: self.sticker_meta.clone(),
             basic_fx: self.basic_fx.clone(),
             audio_basic: AudioBasicSettings {
                 basic_enabled: self.audio_basic.basic_enabled,
@@ -1361,6 +1376,17 @@ pub struct TimelineClip {
 }
 
 impl TimelineClip {
+    /// Returns `true` when this clip is an overlay Sticker/Shape/GIPHY clip (`MainTimeLineSegmentSticker.qml`).
+    #[must_use]
+    pub fn is_sticker_clip(&self) -> bool {
+        self.meta.sticker_meta.is_some()
+            || self
+                .meta
+                .active_effects
+                .iter()
+                .any(|e| e.starts_with("Sticker:"))
+    }
+
     /// Returns `true` when this clip wraps nested child clips (`Create compound clip (subproject)`).
     #[must_use]
     pub fn is_compound(&self) -> bool {

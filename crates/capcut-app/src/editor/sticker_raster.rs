@@ -627,11 +627,46 @@ pub(super) fn insert_sticker_png_to_overlay_track_at(
     toast_title: &str,
     now: f64,
 ) -> bool {
+    insert_sticker_png_to_overlay_track_with_meta(
+        state,
+        ui_state,
+        path,
+        file_name,
+        duration_secs,
+        width,
+        height,
+        start_secs,
+        toast_title,
+        None,
+        None,
+        None,
+        now,
+    )
+}
+
+/// Inserts a sticker PNG file with CapCut `10.2.0.4372` sticker metadata (`effect_id`,
+/// optional animated `.awebp` path, optional thumbnail path) onto the timeline overlay track.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_sticker_png_to_overlay_track_with_meta(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    path: String,
+    file_name: String,
+    duration_secs: f64,
+    width: u32,
+    height: u32,
+    start_secs: f64,
+    toast_title: &str,
+    effect_id: Option<String>,
+    anim_source_path: Option<String>,
+    thumb_source_path: Option<String>,
+    now: f64,
+) -> bool {
     let was_empty = state.timeline_clips.is_empty();
     let eff_start = if was_empty { 0.0 } else { start_secs.max(0.0) };
     let ts = media_import::local_time_hms();
     if state
-        .add_sticker_overlay_clip(
+        .add_sticker_overlay_clip_with_meta(
             path,
             file_name,
             duration_secs,
@@ -639,6 +674,9 @@ pub(super) fn insert_sticker_png_to_overlay_track_at(
             height,
             eff_start,
             ts,
+            effect_id,
+            anim_source_path,
+            thumb_source_path,
         )
         .is_some()
     {
@@ -647,6 +685,7 @@ pub(super) fn insert_sticker_png_to_overlay_track_at(
             state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
             ui_state.timeline_scroll_x = 0.0;
         }
+        ui_state.previewing_sticker = None;
         ui_state.reset_player_cache();
         ui_state.show_toast(format!("Added sticker \"{toast_title}\" to track"), now);
         true

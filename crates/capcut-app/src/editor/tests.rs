@@ -40901,6 +40901,7 @@ fn capcut_10_2_stickers_live_catalog_drag_to_timeline_favorites_search_and_tree_
             effect_id: first.effect_id.clone(),
             title: first.title.clone(),
             thumb_path: first.thumb_path.clone(),
+            anim_path: first.anim_path.clone(),
             duration_secs: first.default_duration_secs,
         };
         assert!(super::stickers_panel_ui::drop_sticker_payload_on_timeline(
@@ -41113,4 +41114,231 @@ fn capcut_10_2_effects_live_catalog_drag_to_timeline_favorites_search_and_tree_r
         out_fx.textures_delta.clear();
         assert!(st.undo_timeline());
     }
+}
+
+#[test]
+fn capcut_10_2_animated_sticker_preview_timeline_bar_gizmo_and_inspector_e2e() {
+        use capcut_core::editor::StickerInspectorTab;
+
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("CapCut102StickerWorkflow", "C:/Drafts");
+        let mut ui_st = EditorUiState::default();
+        st.active_media_tab = MediaMainTab::Stickers;
+
+        // Seed a 16:9 base video clip on Main Track (0..20s).
+        let base_mid = st.add_imported_media(
+            "C:/Videos/base.mp4".to_owned(),
+            "base.mp4".to_owned(),
+            capcut_core::editor::MediaAssetKind::Video,
+            20.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        st.add_media_to_timeline_on_track(base_mid, 0.0, 1.0, 0, 0.0, false, "12:00:01".to_owned());
+        st.select_single_timeline_clip(1);
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+        let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 320.0));
+        let insp_rect = Rect::from_min_size(Pos2::new(576.0, 44.0), Vec2::new(320.0, 320.0));
+        let player_rect = Rect::from_min_size(Pos2::new(904.0, 44.0), Vec2::new(356.0, 668.0));
+        let tl_rect = Rect::from_min_size(Pos2::new(8.0, 372.0), Vec2::new(888.0, 340.0));
+
+        // 1. Single-clicking a Sticker card activates live `"Previewing — Stickers"` in Player.
+        let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+        let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+        let card0_center = Pos2::new(content_min_x + 48.0, content_min_y + 15.0 + 52.0 + 44.0);
+        let run_panel = |t: f64,
+                         events: Vec<egui::Event>,
+                         st: &mut EditorWorkspaceState,
+                         ui_st: &mut EditorUiState,
+                         ct: &mut ClearTypeTextCache| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            raw.focused = true;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+                player::show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            });
+            out.textures_delta.clear();
+        };
+        run_panel(0.0, vec![], &mut st, &mut ui_st, &mut ct);
+        run_panel(
+            0.10,
+            vec![
+                egui::Event::PointerMoved(card0_center),
+                egui::Event::PointerButton {
+                    pos: card0_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+        );
+        run_panel(
+            0.15,
+            vec![
+                egui::Event::PointerMoved(card0_center),
+                egui::Event::PointerButton {
+                    pos: card0_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+        );
+        assert!(
+            ui_st.previewing_sticker.is_some(),
+            "Single-clicking a sticker card must activate live Player sticker preview"
+        );
+        run_panel(0.50, vec![], &mut st, &mut ui_st, &mut ct);
+
+        // 2. Inserting a sticker clip with metadata clears preview, defaults to Scale = 100%,
+        //    sets compact Short (24px) sticker track height, and supports arbitrary right-edge stretch.
+        let (_, stk_clip_id) = st
+            .add_sticker_overlay_clip_with_meta(
+                "C:/Temp/cat_confused.png".to_owned(),
+                "Confused Cat.png".to_owned(),
+                3.0,
+                512,
+                512,
+                0.5,
+                "12:00:02".to_owned(),
+                Some("7585339314700094773".to_owned()),
+                Some("C:/Cache/image/e04ef10637c3607efc15d75977bade4e".to_owned()),
+                Some("C:/Cache/image/thumb_cat".to_owned()),
+            )
+            .expect("insert sticker clip");
+        ui_st.previewing_sticker = None;
+        let stk_clip = st
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == stk_clip_id)
+            .expect("sticker clip present")
+            .clone();
+        assert!(stk_clip.is_sticker_clip());
+        assert_eq!(stk_clip.transform.scale_x, 100.0);
+        assert_eq!(stk_clip.transform.scale_y, 100.0);
+        assert!(st.is_sticker_overlay_track(stk_clip.track_index));
+        assert_eq!(
+            st.overlay_track_heights()[stk_clip.track_index - 1],
+            ::timeline::TrackHeightMode::Short
+        );
+        assert!(st.trim_timeline_clip(stk_clip_id, false, 12.0));
+        let stretched_dur = st
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == stk_clip_id)
+            .expect("stretched clip")
+            .duration_secs();
+        assert!(
+            (stretched_dur - 15.0).abs() < 1e-3,
+            "Sticker bar must stretch smoothly beyond initial 3s, got {stretched_dur}"
+        );
+
+        // 3. Tight 100%-scale Player bounding box (`42%` of canvas short side, preserving aspect).
+        let base_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(320.0, 180.0));
+        let (_, media_fit, draw_rect, _) =
+            player::resolve_clip_edit_layout(&st, &stk_clip, 1.0, base_rect, 1920.0, 1080.0);
+        let expected_side = 180.0 * 0.42;
+        assert!((media_fit.width() - expected_side).abs() < 0.5);
+        assert!((media_fit.height() - expected_side).abs() < 0.5);
+        assert!((draw_rect.width() - expected_side).abs() < 0.5);
+        assert!(draw_rect.width() < base_rect.width() * 0.5);
+
+        // 4. Dedicated 3-tab Sticker Inspector (`Stickers | Animation | Tracking`) + Timeline/Player render.
+        assert_eq!(st.sticker_inspector_tab, StickerInspectorTab::Stickers);
+        let mut raw_full = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        raw_full.focused = true;
+        let mut out_full = ctx.run_ui(raw_full, |ui| {
+            crate::video_inspector::show_video_inspector_panel(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut ui_st.video_inspector_scroll_y,
+                &mut ui_st.video_inspector_tab_scroll_x,
+                &[],
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &icons,
+                &mut ct,
+            );
+            player::show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+            timeline::show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        assert!(!out_full.shapes.is_empty());
+        out_full.textures_delta.clear();
+
+        // Switch through Animation and Tracking tabs cleanly.
+        for tab in StickerInspectorTab::ALL {
+            st.sticker_inspector_tab = tab;
+            let raw_tab = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                ..Default::default()
+            };
+            let mut out_tab = ctx.run_ui(raw_tab, |ui| {
+                crate::video_inspector::show_video_inspector_panel(
+                    ui,
+                    insp_rect,
+                    &mut st,
+                    &mut ui_st.video_inspector_scroll_y,
+                    &mut ui_st.video_inspector_tab_scroll_x,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &icons,
+                    &mut ct,
+                );
+            });
+            assert!(!out_tab.shapes.is_empty());
+            out_tab.textures_delta.clear();
+        }
+
+        // 5. Project JSON round-trip preserves `sticker_meta` (`anim_source_path`, `effect_id`).
+        let json = ::timeline::serialize_workspace_json(&st);
+        let parsed = ::timeline::project_store::parse_json(&json).expect("parse workspace json");
+        let reloaded =
+            ::timeline::deserialize_workspace_json(&parsed, "C:/Drafts").expect("reload workspace");
+        let re_stk = reloaded
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == stk_clip_id)
+            .expect("reloaded sticker clip");
+        assert!(re_stk.is_sticker_clip());
+        let sm = re_stk.meta.sticker_meta.as_ref().expect("sticker_meta round-trip");
+        assert_eq!(sm.effect_id, "7585339314700094773");
+        assert_eq!(
+            sm.anim_source_path.as_deref(),
+            Some("C:/Cache/image/e04ef10637c3607efc15d75977bade4e")
+        );
 }

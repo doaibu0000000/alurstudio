@@ -243,6 +243,7 @@ pub struct EditorIconTextures {
     pub th_video: TextureHandle,
     pub th_audio: TextureHandle,
     pub th_text: TextureHandle,
+    pub th_sticker: TextureHandle,
     pub th_lock_off: TextureHandle,
     pub th_lock_on: TextureHandle,
     pub th_hide_off: TextureHandle,
@@ -648,6 +649,7 @@ impl EditorIconTextures {
             th_video: upload("ed_th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
             th_audio: upload("ed_th_audio", 16.0, 16.0, 16, 16, OPS_TH_AUDIO),
             th_text: upload("ed_th_text", 16.0, 16.0, 16, 16, OPS_TH_TEXT),
+            th_sticker: upload("ed_th_sticker", 16.0, 16.0, 16, 16, OPS_TH_STICKER),
             th_lock_off: upload("ed_th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
             th_lock_on: upload("ed_th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
             th_hide_off: upload("ed_th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),
@@ -2562,6 +2564,20 @@ const OPS_TH_TEXT: &[DrawOp] = &[
     },
     DrawOp::FillNonZero {
         path: "M7.46496 12.9239V12.6392C6.82368 12.593 6.40813 12.4968 6.21831 12.3506C6.02849 12.2044 5.93358 11.826 5.93358 11.2155V4.30938H6.81085C7.72403 4.30938 8.32299 4.43635 8.60771 4.6903C8.89244 4.94424 9.12715 5.4919 9.31184 6.33326H9.68891L9.60426 3.65527H0.700743L0.608398 6.33326H0.993166C1.1522 5.48677 1.38948 4.93783 1.70499 4.68645C2.0205 4.43507 2.61432 4.30938 3.48646 4.30938H4.36373V11.0308C4.36373 11.7132 4.28165 12.139 4.11748 12.3083C3.95331 12.4776 3.53776 12.5879 2.87083 12.6392V12.9239H7.46496Z",
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
+
+// CapCut 10.2 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/sticker.svg` (`16×16`, `#808080`)
+const OPS_TH_STICKER: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M7.89596 2.38379C10.73624 2.38379 13.03874 4.68629 13.03874 7.52657C13.03874 10.36685 10.73624 12.66935 7.89596 12.66935C5.05568 12.66935 2.75318 10.36685 2.75318 7.52657C2.75318 4.68629 5.05568 2.38379 7.89596 2.38379Z",
+        width: 1.09,
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+    DrawOp::Stroke {
+        path: "M7.896 2.38379C7.896 2.38379 7.96677 5.39989 9.53885 6.95491C11.1109 8.50994 13.0388 7.83822 13.0388 7.83822",
+        width: 1.09,
         color: Color32::from_rgb(0x80, 0x80, 0x80),
     },
 ];

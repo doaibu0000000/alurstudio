@@ -2940,6 +2940,9 @@ pub(super) fn show_main_track_content(
             i.modifiers.alt,
         )
     });
+    if primary_pressed && pointer.is_some_and(|p| panel_rect.contains(p)) {
+        ui_state.previewing_sticker = None;
+    }
     let select_tool = state.timeline.select_tool;
     let split_mode = select_tool == TimelineSelectTool::Split;
     let directional_mode = matches!(
@@ -3462,11 +3465,19 @@ pub(super) fn show_main_track_content(
                         ui_state.track_more_submenu = None;
                         ui_state.track_fold_menu_open = false;
                     }
+                    let is_sticker_track = state.is_sticker_overlay_track(ov.track_index);
                     let ov_locked = state.is_track_locked(ov.track_index);
                     let ov_hidden = state.is_track_hidden(ov.track_index);
                     let ov_muted = state.is_track_muted(ov.track_index);
                     let ov_icons: [(&egui::TextureHandle, u8); 5] = [
-                        (&editor_icons.th_video, 0),
+                        (
+                            if is_sticker_track {
+                                &editor_icons.th_sticker
+                            } else {
+                                &editor_icons.th_video
+                            },
+                            0,
+                        ),
                         (if ov_locked { &editor_icons.th_lock_on } else { &editor_icons.th_lock_off }, 1),
                         (if ov_hidden { &editor_icons.th_hide_on } else { &editor_icons.th_hide_off }, 2),
                         (if ov_muted { &editor_icons.th_mute_on } else { &editor_icons.th_mute_off }, 3),
@@ -3475,6 +3486,9 @@ pub(super) fn show_main_track_content(
                     ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_header_clip), |ui| {
                         ui.set_clip_rect(overlay_header_clip);
                         for (tex, code) in ov_icons {
+                            if is_sticker_track && (code == 3 || code == 4) {
+                                continue;
+                            }
                             let r = ov.header_icons[code as usize];
                             if !r.intersect(overlay_header_clip).is_positive() {
                                 continue;
@@ -5902,7 +5916,8 @@ pub(super) fn show_main_track_content(
         let bar_w = (::timeline::DEFAULT_TEXT_DURATION_SECS as f32 * px_per_sec)
             .round()
             .max(24.0);
-        let bar_h = 20.0_f32;
+        let is_sticker_drag = ui_state.dragging_sticker_item.is_some();
+        let bar_h = if is_sticker_drag { 22.0_f32 } else { 20.0_f32 };
         let max_bar_y = (insert_line_y - bar_h - 4.0).max(canvas_clip.min.y + 4.0);
         let bar_y = (p.y - 13.0).clamp(canvas_clip.min.y + 4.0, max_bar_y).round();
         let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_y), Vec2::new(bar_w, bar_h));
@@ -5938,12 +5953,20 @@ pub(super) fn show_main_track_content(
                     );
                 }
             }
-            let bar_fill = Color32::from_rgb(0x9C, 0x49, 0x37);
+            let bar_fill = if is_sticker_drag {
+                Color32::from_rgb(0xD4, 0x91, 0x2A)
+            } else {
+                Color32::from_rgb(0x9C, 0x49, 0x37)
+            };
             ui.painter()
                 .rect_filled(bar_rect, CornerRadius::same(4), bar_fill);
             let max_pill_w = (bar_rect.width() - 8.0).max(0.0);
             if max_pill_w >= 8.0 {
-                let pill_bg = Color32::from_rgb(0xA6, 0x5C, 0x4B);
+                let pill_bg = if is_sticker_drag {
+                    Color32::from_rgb(0xB8, 0x7A, 0x1E)
+                } else {
+                    Color32::from_rgb(0xA6, 0x5C, 0x4B)
+                };
                 let pill_fg = Color32::from_rgb(0xE5, 0xE5, 0xE5);
                 let tw = cleartype_text.measure_width(
                     ui,
@@ -6060,6 +6083,81 @@ pub(super) fn paint_timeline_clip(
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    // CapCut `10.2.0.4372` `MainTimeLineSegmentSticker.qml`: compact `22px` warm amber `#D4912A`
+    // sticker bar with crisp `14×14` sticker miniature at `leftMargin: 4` (no filmstrip/waveform).
+    if clip.is_sticker_clip() {
+        const STICKER_CLIP_BG: Color32 = Color32::from_rgb(0xD4, 0x91, 0x2A);
+        let full_radius = if selected {
+            CornerRadius::ZERO
+        } else {
+            CornerRadius::same(4)
+        };
+        ui.painter().rect_filled(rect, full_radius, STICKER_CLIP_BG);
+
+        let vis_clip = rect.intersect(ui.clip_rect());
+        if vis_clip.is_positive() && rect.width() >= 12.0 {
+            let icon_size = 14.0_f32.min((rect.height() - 4.0).max(8.0));
+            let icon_x = (rect.min.x.max(vis_clip.min.x) + 4.0)
+                .min((rect.max.x - icon_size - 2.0).max(rect.min.x + 2.0))
+                .round();
+            let icon_y = (rect.center().y - icon_size * 0.5).round();
+            let icon_r = Rect::from_min_size(Pos2::new(icon_x, icon_y), Vec2::splat(icon_size));
+            let icon_clip = icon_r.intersect(vis_clip);
+            if icon_clip.is_positive() {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let thumb_tex = ui_state
+                    .media_textures
+                    .get(&asset.id)
+                    .map(|t| {
+                        let s = t.resolution();
+                        (t.clone(), [s[0], s[1]])
+                    })
+                    .or_else(|| {
+                        let sm = clip.meta.sticker_meta.as_ref()?;
+                        let tp = sm.thumb_source_path.as_deref()?;
+                        super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |c| {
+                            c.get_or_request_thumb(
+                                ui.ctx(),
+                                &sm.effect_id,
+                                std::path::Path::new(tp),
+                            )
+                        })
+                    });
+                let painter = ui.painter().with_clip_rect(vis_clip);
+                if let Some((tex, [tw, th])) = thumb_tex {
+                    let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+                    let (dw, dh) = if aspect >= 1.0 {
+                        (icon_size, (icon_size / aspect).max(1.0))
+                    } else {
+                        ((icon_size * aspect).max(1.0), icon_size)
+                    };
+                    let dst = Rect::from_center_size(icon_r.center(), Vec2::new(dw, dh));
+                    painter.image(tex.id(), dst, uv, Color32::WHITE);
+                } else {
+                    painter.rect_filled(
+                        icon_r,
+                        CornerRadius::same(2),
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 38),
+                    );
+                    painter.circle_stroke(
+                        icon_r.center(),
+                        icon_size * 0.34,
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210)),
+                    );
+                }
+            }
+        }
+
+        if clip.disabled && vis_clip.is_positive() {
+            ui.painter().rect_filled(
+                vis_clip,
+                full_radius,
+                Color32::from_rgba_unmultiplied(0x1B, 0x1B, 0x1C, 155),
+            );
+        }
+        return;
+    }
+
     let minimal_mode = TrackHeightMode::is_minimal_clip_height(rect.height());
     let is_audio_only =
         clip.quick_tools.is_extracted_audio || asset.kind == MediaAssetKind::Audio;

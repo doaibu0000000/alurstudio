@@ -29,7 +29,10 @@ use super::bubble_catalog_win::{
 use super::bubble_catalog_win::{
     extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
 };
-use super::font_preview_wic::{DecodedFontPreview, decode_image_rgba_fitted};
+use super::font_preview_wic::{
+    DecodedAnimFrame, DecodedFontPreview, decode_animated_image_frames_fitted,
+    decode_image_rgba_fitted,
+};
 use super::sticker_raster::write_rgba_png;
 
 /// One real CapCut Desktop `10.2.0.4372` `Stickers` catalog entry (`effect_type = 2`).
@@ -42,6 +45,9 @@ pub struct CapCutStickerEntry {
     pub category_ids: Vec<String>,
     pub category_keywords: String,
     pub thumb_path: PathBuf,
+    /// Optional local animated `.awebp` (`small` cover with `ANIM`/`ANMF` chunks) for live
+    /// multi-frame playback in Player preview and Timeline compositing.
+    pub anim_path: Option<PathBuf>,
     pub default_duration_secs: f64,
 }
 
@@ -130,6 +136,37 @@ pub fn uri_tail_md5_hex(url: &str) -> Option<String> {
     Some(md5_hex(tail.as_bytes()))
 }
 
+fn resolve_cached_url_path(image_cache_dir: &Path, url: &str) -> Option<PathBuf> {
+    if url.is_empty() {
+        return None;
+    }
+    if let Some(tail_hash) = uri_tail_md5_hex(url) {
+        let p = image_cache_dir.join(tail_hash);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let full_hash = md5_hex(url.as_bytes());
+    let p = image_cache_dir.join(full_hash);
+    p.is_file().then_some(p)
+}
+
+fn is_animated_webp_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 512];
+    let Ok(n) = f.read(&mut buf) else {
+        return false;
+    };
+    let slice = &buf[..n];
+    slice.len() >= 20
+        && &slice[0..4] == b"RIFF"
+        && &slice[8..12] == b"WEBP"
+        && (slice.windows(4).any(|w| w == b"ANMF") || slice.windows(4).any(|w| w == b"ANIM"))
+}
+
 fn resolve_cached_cover_path(
     image_cache_dir: &Path,
     static_url: Option<&str>,
@@ -138,18 +175,7 @@ fn resolve_cached_cover_path(
     // Prefer `static_img` (full-resolution 600..800px transparent static WebP) over animated
     // `small` (`.awebp`) so both card thumbnails and inserted Timeline PNGs decode crisply.
     for url in [static_url, small_url].into_iter().flatten() {
-        if url.is_empty() {
-            continue;
-        }
-        if let Some(tail_hash) = uri_tail_md5_hex(url) {
-            let p = image_cache_dir.join(tail_hash);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let full_hash = md5_hex(url.as_bytes());
-        let p = image_cache_dir.join(full_hash);
-        if p.is_file() {
+        if let Some(p) = resolve_cached_url_path(image_cache_dir, url) {
             return Some(p);
         }
     }
@@ -308,6 +334,164 @@ pub fn with_sticker_texture_cache<R>(
     f(&mut guard)
 }
 
+struct CachedStickerAnim {
+    frames: Vec<(TextureHandle, u32)>,
+    size: [usize; 2],
+    total_ms: u32,
+}
+
+const STICKER_ANIM_LRU_MAX: usize = 24;
+
+/// Background-threaded LRU GPU animation frame cache for animated CapCut `.awebp` stickers
+/// (`small` cover with `ANMF` chunks decoded natively via Windows WIC multi-frame compositor).
+pub struct StickerAnimCache {
+    anims: HashMap<String, CachedStickerAnim>,
+    lru: VecDeque<String>,
+    in_flight: HashSet<String>,
+    failed: HashSet<String>,
+    req_tx: Option<mpsc::Sender<(String, PathBuf, egui::Context)>>,
+    res_rx: Option<mpsc::Receiver<(String, Option<Vec<DecodedAnimFrame>>)>>,
+}
+
+impl Default for StickerAnimCache {
+    fn default() -> Self {
+        Self {
+            anims: HashMap::new(),
+            lru: VecDeque::new(),
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+            req_tx: None,
+            res_rx: None,
+        }
+    }
+}
+
+impl StickerAnimCache {
+    fn ensure_worker(&mut self) {
+        if self.req_tx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel::<(String, PathBuf, egui::Context)>();
+        let (rtx, rrx) = mpsc::channel::<(String, Option<Vec<DecodedAnimFrame>>)>();
+        std::thread::Builder::new()
+            .name("alur-sticker-anim-wic".to_owned())
+            .spawn(move || {
+                while let Ok((key, path, ctx)) = rx.recv() {
+                    let decoded = decode_animated_image_frames_fitted(&path, 360, 60);
+                    let _ = rtx.send((key, decoded));
+                    ctx.request_repaint();
+                }
+            })
+            .ok();
+        self.req_tx = Some(tx);
+        self.res_rx = Some(rrx);
+    }
+
+    pub fn poll_uploads(&mut self, ctx: &egui::Context) {
+        let mut uploaded = 0usize;
+        if let Some(rx) = &self.res_rx {
+            while uploaded < 4 {
+                let Ok((key, decoded)) = rx.try_recv() else {
+                    break;
+                };
+                self.in_flight.remove(&key);
+                if let Some(raw_frames) = decoded
+                    && !raw_frames.is_empty()
+                {
+                    let size = [raw_frames[0].width, raw_frames[0].height];
+                    let mut total_ms = 0u32;
+                    let mut frames = Vec::with_capacity(raw_frames.len());
+                    for (idx, fr) in raw_frames.into_iter().enumerate() {
+                        let color = ColorImage::from_rgba_unmultiplied(
+                            [fr.width, fr.height],
+                            &fr.rgba,
+                        );
+                        let tex = ctx.load_texture(
+                            format!("capcut_sticker_anim_{key}_{idx}"),
+                            color,
+                            TextureOptions::LINEAR,
+                        );
+                        let dur = fr.duration_ms.max(16);
+                        total_ms = total_ms.saturating_add(dur);
+                        frames.push((tex, dur));
+                    }
+                    self.anims.insert(
+                        key.clone(),
+                        CachedStickerAnim {
+                            frames,
+                            size,
+                            total_ms: total_ms.max(16),
+                        },
+                    );
+                    self.lru.retain(|k| k != &key);
+                    self.lru.push_back(key);
+                    while self.lru.len() > STICKER_ANIM_LRU_MAX {
+                        if let Some(old) = self.lru.pop_front() {
+                            self.anims.remove(&old);
+                        }
+                    }
+                    uploaded += 1;
+                } else {
+                    self.failed.insert(key);
+                }
+            }
+        }
+    }
+
+    /// Samples the animated sticker frame at `elapsed_secs` (looping seamlessly across all
+    /// `ANMF` frames). Returns `(texture, [width, height], is_multi_frame)` when decoded, or
+    /// schedules an async WIC decode and returns `None`.
+    pub fn sample_frame(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        anim_path: &Path,
+        elapsed_secs: f64,
+    ) -> Option<(TextureHandle, [usize; 2], bool)> {
+        if let Some(anim) = self.anims.get(key) {
+            let total = u64::from(anim.total_ms.max(1));
+            let ms = ((elapsed_secs.max(0.0) * 1000.0) as u64) % total;
+            let mut acc = 0u64;
+            for (tex, dur) in &anim.frames {
+                acc += u64::from(*dur);
+                if ms < acc {
+                    return Some((tex.clone(), anim.size, anim.frames.len() > 1));
+                }
+            }
+            return anim
+                .frames
+                .last()
+                .map(|(tex, _)| (tex.clone(), anim.size, anim.frames.len() > 1));
+        }
+        if self.failed.contains(key) || self.in_flight.contains(key) {
+            return None;
+        }
+        self.ensure_worker();
+        if let Some(tx) = &self.req_tx {
+            self.in_flight.insert(key.to_owned());
+            let _ = tx.send((key.to_owned(), anim_path.to_path_buf(), ctx.clone()));
+        }
+        None
+    }
+}
+
+/// Global thread-safe helper to poll/sample animated CapCut `.awebp` sticker frames in `egui::Context`.
+pub fn with_sticker_anim_cache<R>(
+    ctx: &egui::Context,
+    f: impl FnOnce(&mut StickerAnimCache) -> R,
+) -> R {
+    let id = egui::Id::NULL.with("ed_capcut_sticker_anim_cache_v1");
+    let cell = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with::<Arc<Mutex<StickerAnimCache>>>(id, || {
+            Arc::new(Mutex::new(StickerAnimCache::default()))
+        })
+        .clone()
+    });
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    guard.poll_uploads(ctx);
+    f(&mut guard)
+}
+
 // ============================================================================
 // Pure-Rust CapCut `10.2.0.4372` Sticker JSON parser & `rp.db` loader
 // ============================================================================
@@ -440,7 +624,20 @@ pub fn parse_capcut_sticker_items_from_json(
                 };
                 p
             } else {
-                PathBuf::from(static_url.or(small_url).unwrap_or_default())
+                PathBuf::from(static_url.as_deref().or(small_url.as_deref()).unwrap_or_default())
+            };
+            let anim_path = if let Some(dir) = image_cache_dir {
+                [small_url.as_deref(), static_url.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|u| {
+                        resolve_cached_url_path(dir, u).filter(|p| is_animated_webp_file(p))
+                    })
+            } else {
+                small_url
+                    .as_deref()
+                    .filter(|u| u.split('?').next().is_some_and(|b| b.ends_with(".awebp")))
+                    .map(PathBuf::from)
             };
 
             let mut category_ids = extract_json_category_ids(obj);
@@ -466,6 +663,7 @@ pub fn parse_capcut_sticker_items_from_json(
                 category_ids,
                 category_keywords: kw_parts.join(" "),
                 thumb_path,
+                anim_path,
                 default_duration_secs: 3.0,
             });
         }
@@ -498,8 +696,11 @@ fn push_entries_into_catalog(
         }
 
         let idx = if let Some(&existing_idx) = catalog.by_id.get(&entry.effect_id) {
-            // Merge any newly discovered category memberships + keywords.
+            // Merge any newly discovered category memberships + keywords + anim_path.
             if let Some(existing) = catalog.all.get_mut(existing_idx) {
+                if existing.anim_path.is_none() && entry.anim_path.is_some() {
+                    existing.anim_path = entry.anim_path.clone();
+                }
                 for cid in &target_cats {
                     if !existing.category_ids.iter().any(|c| c == cid) {
                         existing.category_ids.push(cid.clone());
@@ -649,5 +850,32 @@ mod tests {
         assert!(w >= 32 && h >= 32 && w <= 512 && h <= 512);
         let bytes = std::fs::read(&png_path).expect("PNG readable");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn capcut_10_2_animated_awebp_sticker_decodes_multiple_frames_when_installed() {
+        let cat = capcut_sticker_catalog();
+        if cat.is_empty() {
+            return;
+        }
+        let Some(anim_entry) = cat.all.iter().find(|e| e.anim_path.is_some()) else {
+            return;
+        };
+        let anim_path = anim_entry.anim_path.as_ref().expect("anim path");
+        assert!(anim_path.is_file());
+        let frames = decode_animated_image_frames_fitted(anim_path, 360, 60)
+            .expect("WIC animated .awebp decode");
+        assert!(
+            frames.len() > 1,
+            "Expected multi-frame animated WebP for {}, got {} frame(s)",
+            anim_entry.effect_id,
+            frames.len()
+        );
+        for fr in &frames {
+            assert!(fr.width > 0 && fr.width <= 360);
+            assert!(fr.height > 0 && fr.height <= 360);
+            assert_eq!(fr.rgba.len(), fr.width * fr.height * 4);
+            assert!(fr.duration_ms >= 16 && fr.duration_ms <= 5000);
+        }
     }
 }
