@@ -218,6 +218,83 @@ pub fn ensure_capcut_sticker_png(
     Some((png_path.to_string_lossy().replace('\\', "/"), w, h))
 }
 
+/// Decodes a multi-frame animated CapCut sticker (`.awebp` / GIF) into a cached raw RGBA stream
+/// resampled at a uniform `20.0 fps` grid (`50ms` step) so FFmpeg Export loops animated stickers
+/// with exact timing and 100% alpha transparency (bypassing FFmpeg's single-frame WebP demuxer).
+/// Returns `None` for single-frame/static stickers so Export stays on the fast static PNG path.
+#[must_use]
+pub fn ensure_animated_sticker_export_rawvideo(
+    effect_id: &str,
+    anim_path: &Path,
+) -> Option<(PathBuf, u32, u32, f32)> {
+    if !anim_path.is_file() {
+        return None;
+    }
+    let frames = decode_animated_image_frames_fitted(anim_path, 512, 60)?;
+    if frames.len() < 2 {
+        return None;
+    }
+    let w = (frames[0].width as u32).max(2);
+    let h = (frames[0].height as u32).max(2);
+    let total_ms: u32 = frames
+        .iter()
+        .map(|f| f.duration_ms.max(16))
+        .fold(0u32, u32::saturating_add)
+        .max(100);
+    const EXPORT_FPS: f32 = 20.0;
+    const STEP_MS: u32 = 50;
+    let out_count = ((total_ms + STEP_MS / 2) / STEP_MS).clamp(2, 160) as usize;
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let expected_len = (out_count * frame_bytes) as u64;
+
+    let dir = std::env::temp_dir().join("alurstudio_sticker_export_cache_v1");
+    let _ = std::fs::create_dir_all(&dir);
+    let safe_id: String = effect_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let raw_path = dir.join(format!("stk_{safe_id}_{w}x{h}_{out_count}f.rgba"));
+    if std::fs::metadata(&raw_path).is_ok_and(|m| m.is_file() && m.len() == expected_len) {
+        return Some((raw_path, w, h, EXPORT_FPS));
+    }
+
+    let mut buf = Vec::with_capacity(out_count * frame_bytes);
+    for out_idx in 0..out_count {
+        let sample_ms = ((out_idx as u32) * STEP_MS) % total_ms;
+        let mut acc = 0u32;
+        let mut chosen = frames.last().unwrap_or(&frames[0]);
+        for fr in &frames {
+            acc = acc.saturating_add(fr.duration_ms.max(16));
+            if sample_ms < acc {
+                chosen = fr;
+                break;
+            }
+        }
+        if chosen.rgba.len() == frame_bytes {
+            buf.extend_from_slice(&chosen.rgba);
+        } else {
+            // Pad/truncate defensively if a malformed frame differs in size.
+            let take = chosen.rgba.len().min(frame_bytes);
+            buf.extend_from_slice(&chosen.rgba[..take]);
+            if take < frame_bytes {
+                buf.resize(buf.len() + (frame_bytes - take), 0);
+            }
+        }
+    }
+
+    let tmp_path = dir.join(format!("stk_{safe_id}_{}.tmp", std::process::id()));
+    if std::fs::write(&tmp_path, &buf).is_ok() {
+        if std::fs::rename(&tmp_path, &raw_path).is_err() {
+            let _ = std::fs::write(&raw_path, &buf);
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        if std::fs::metadata(&raw_path).is_ok_and(|m| m.is_file() && m.len() == expected_len) {
+            return Some((raw_path, w, h, EXPORT_FPS));
+        }
+    }
+    None
+}
+
 /// Background-threaded LRU GPU texture cache for live CapCut `10.2.0.4372` sticker card thumbnails
 /// (`178px` = exact 2× Retina for `89×89` cards).
 pub struct StickerTextureCache {

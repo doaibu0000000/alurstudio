@@ -551,10 +551,17 @@ where
             .is_some_and(|a| !a.path.is_empty() && file_exists_fn(&a.path))
     });
     let any_visual = clips.iter().any(|c| {
-        matches!(
-            state.effective_clip_kind(c),
-            Some(MediaAssetKind::Video | MediaAssetKind::Photo)
-        )
+        !c.is_sticker_clip()
+            && matches!(
+                state.effective_clip_kind(c),
+                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+            )
+    });
+    let any_non_sticker_online = clips.iter().any(|c| {
+        !c.is_sticker_clip()
+            && state
+                .media_by_id(c.media_id)
+                .is_some_and(|a| !a.path.is_empty() && file_exists_fn(&a.path))
     });
     let any_audible_kind = clips.iter().any(|c| {
         matches!(
@@ -581,8 +588,9 @@ where
         hide_speed_curve: is_single && expanded_speed_clips.contains(&lead.id),
     };
 
-    let lead_is_video = lead_kind == Some(MediaAssetKind::Video);
-    let lead_is_photo = lead_kind == Some(MediaAssetKind::Photo);
+    let lead_is_sticker = lead.is_sticker_clip();
+    let lead_is_video = lead_kind == Some(MediaAssetKind::Video) && !lead_is_sticker;
+    let lead_is_photo = lead_kind == Some(MediaAssetKind::Photo) && !lead_is_sticker;
     let lead_is_visual = lead_is_video || lead_is_photo;
 
     let flags = TimelineClipMenuEnableFlags {
@@ -592,7 +600,10 @@ where
         copy_attributes: is_single,
         paste_attributes: copied_attrs.is_some() && any_unlocked,
         delete: any_unlocked,
-        edit: is_single && lead_unlocked && lead_is_visual,
+        // CapCut `TimeLineMenuViewModel`: Sticker segments support `Edit > Mirror` & `Rotate`
+        // while keeping video/photo-only actions (`Crop`, `LIVE photo`, `Restore LUT`, AI tools,
+        // `Open file location`, `Export selected clips`) cleanly disabled.
+        edit: is_single && lead_unlocked && (lead_is_visual || lead_is_sticker),
         generate_video: is_single && lead_is_visual && lead_online,
         // CapCut 10.0 `pc_ai_extend_toast_image`: "Select a video over 2s to extend"
         ai_extend: is_single
@@ -613,13 +624,13 @@ where
         save_preset: is_single,
         group: state.can_group_selected_clips(),
         ungroup: state.can_ungroup_selected_clips(),
-        export_selected_clips: any_online,
+        export_selected_clips: any_non_sticker_online,
         deactivate_clip: any_unlocked,
         trim_clip: is_single && state.can_trim_clip_dialog(lead.id),
-        replace_clip: is_single && lead_unlocked,
+        replace_clip: is_single && lead_unlocked && !lead_is_sticker,
         restore_lut: any_unlocked && any_visual && !any_missing,
         link_to_media: any_missing,
-        open_file_location: is_single && lead_online,
+        open_file_location: is_single && lead_online && !lead_is_sticker,
         edit_effects: is_single && lead.has_active_effects(),
         show_variable_speed_animation: is_single && lead.has_variable_speed(),
         range: true,
@@ -1458,12 +1469,13 @@ fn show_active_timeline_submenu(
             let can_reverse = state.can_reverse_selected_timeline_clip()
                 && ui_state.reverse_clip_job.is_none();
             let can_transform = state.can_mirror_or_rotate_selected_timeline_clip();
+            let can_crop = can_transform && !lead_clip.as_ref().is_some_and(|c| c.is_sticker_clip());
             let mut r = vec![
                 SubRow { label: "Freeze".to_owned(), enabled: can_freeze, checked: false, shortcut_id: Some("tl_freeze"), divider_before: false },
                 SubRow { label: "Reverse".to_owned(), enabled: can_reverse, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.reversed), shortcut_id: Some("tl_reverse"), divider_before: false },
                 SubRow { label: "Mirror".to_owned(), enabled: can_transform, checked: lead_clip.as_ref().is_some_and(|c| c.quick_tools.mirror_h), shortcut_id: Some("tl_mirror"), divider_before: false },
                 SubRow { label: "Rotate".to_owned(), enabled: can_transform, checked: false, shortcut_id: Some("tl_rotate"), divider_before: false },
-                SubRow { label: "Crop".to_owned(), enabled: can_transform, checked: lead_clip.as_ref().is_some_and(|c| !c.meta.crop.is_full()), shortcut_id: Some("tl_crop"), divider_before: false },
+                SubRow { label: "Crop".to_owned(), enabled: can_crop, checked: lead_clip.as_ref().is_some_and(|c| !c.meta.crop.is_full()), shortcut_id: Some("tl_crop"), divider_before: false },
                 SubRow { label: "Apply as a LIVE photo".to_owned(), enabled: flags.edit_live_photo, checked: false, shortcut_id: Some("tl_live_photo"), divider_before: false },
             ];
             if let Some(ref mc) = lead_clip

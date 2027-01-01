@@ -1220,7 +1220,7 @@ pub struct ClipTemplateSpec {
 }
 
 /// Active CapCut `10.2.0.4372` Sticker metadata attached to a sticker overlay clip.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClipStickerSpec {
     pub effect_id: String,
     pub title: String,
@@ -1228,6 +1228,119 @@ pub struct ClipStickerSpec {
     pub anim_source_path: Option<String>,
     /// Optional path to a crisp static thumbnail image (used for the `14×14` Timeline bar icon).
     pub thumb_source_path: Option<String>,
+    /// CapCut `10.2.0.4372` `StickerAnimationSettingSubView.qml`: `In` (`ruchang`) animation ID + duration.
+    pub in_anim_id: Option<String>,
+    pub in_anim_duration_secs: f32,
+    /// CapCut `10.2.0.4372` `StickerAnimationSettingSubView.qml`: `Out` (`chuchang`) animation ID + duration.
+    pub out_anim_id: Option<String>,
+    pub out_anim_duration_secs: f32,
+    /// CapCut `10.2.0.4372` `StickerAnimationSettingSubView.qml`: `Loop` (`xunhuan`) animation ID + speed period.
+    pub loop_anim_id: Option<String>,
+    pub loop_anim_speed_secs: f32,
+    /// CapCut `10.2.0.4372` `TrackerSettingsBaseView.qml`: `Scale` (`zoom_follow_selected_object_zoom`).
+    pub tracking_scale: bool,
+    /// CapCut `10.2.0.4372` `TrackerSettingsBaseView.qml`: `Distance` (`distance_follow_selected_object_adjust_distance`).
+    pub tracking_distance: bool,
+}
+
+impl ClipStickerSpec {
+    /// Creates a sticker descriptor with CapCut `10.2.0.4372` defaults (`0.5s` In/Out, `1.0s` Loop).
+    #[must_use]
+    pub fn new(
+        effect_id: String,
+        title: String,
+        anim_source_path: Option<String>,
+        thumb_source_path: Option<String>,
+    ) -> Self {
+        Self {
+            effect_id,
+            title,
+            anim_source_path,
+            thumb_source_path,
+            in_anim_id: None,
+            in_anim_duration_secs: 0.5,
+            out_anim_id: None,
+            out_anim_duration_secs: 0.5,
+            loop_anim_id: None,
+            loop_anim_speed_secs: 1.0,
+            tracking_scale: true,
+            tracking_distance: true,
+        }
+    }
+
+    /// Sets or clears the active sticker `In` / `Out` / `Loop` animation.
+    pub fn apply_animation(&mut self, kind: TextAnimationKind, anim_id: Option<&str>) {
+        let next = anim_id.map(str::to_owned);
+        match kind {
+            TextAnimationKind::In => {
+                self.in_anim_id = next;
+                if self.in_anim_id.is_some()
+                    && (!self.in_anim_duration_secs.is_finite() || self.in_anim_duration_secs < 0.1)
+                {
+                    self.in_anim_duration_secs = 0.5;
+                }
+            }
+            TextAnimationKind::Out => {
+                self.out_anim_id = next;
+                if self.out_anim_id.is_some()
+                    && (!self.out_anim_duration_secs.is_finite()
+                        || self.out_anim_duration_secs < 0.1)
+                {
+                    self.out_anim_duration_secs = 0.5;
+                }
+            }
+            TextAnimationKind::Loop => {
+                self.loop_anim_id = next;
+                if self.loop_anim_id.is_some()
+                    && (!self.loop_anim_speed_secs.is_finite() || self.loop_anim_speed_secs < 0.1)
+                {
+                    self.loop_anim_speed_secs = 1.0;
+                }
+            }
+        }
+    }
+
+    /// Sets the duration (`In`/`Out`) or speed period (`Loop`) in seconds, clamped to `0.1..=5.0`.
+    pub fn set_animation_duration(&mut self, kind: TextAnimationKind, secs: f32) {
+        let clamped = if secs.is_finite() {
+            secs.clamp(0.1, 5.0)
+        } else {
+            0.5
+        };
+        match kind {
+            TextAnimationKind::In => self.in_anim_duration_secs = clamped,
+            TextAnimationKind::Out => self.out_anim_duration_secs = clamped,
+            TextAnimationKind::Loop => self.loop_anim_speed_secs = clamped,
+        }
+    }
+
+    #[must_use]
+    pub fn active_animation_id(&self, kind: TextAnimationKind) -> Option<&str> {
+        match kind {
+            TextAnimationKind::In => self.in_anim_id.as_deref(),
+            TextAnimationKind::Out => self.out_anim_id.as_deref(),
+            TextAnimationKind::Loop => self.loop_anim_id.as_deref(),
+        }
+    }
+
+    #[must_use]
+    pub fn animation_duration(&self, kind: TextAnimationKind) -> f32 {
+        let raw = match kind {
+            TextAnimationKind::In => self.in_anim_duration_secs,
+            TextAnimationKind::Out => self.out_anim_duration_secs,
+            TextAnimationKind::Loop => self.loop_anim_speed_secs,
+        };
+        if raw.is_finite() {
+            raw.clamp(0.1, 5.0)
+        } else {
+            0.5
+        }
+    }
+
+    #[must_use]
+    pub fn has_animation(&self) -> bool {
+        self.in_anim_id.is_some() || self.out_anim_id.is_some() || self.loop_anim_id.is_some()
+    }
 }
 
 /// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
@@ -4466,6 +4579,82 @@ impl Default for TextAnimationFrame {
             show_typewriter_cursor: false,
         }
     }
+}
+
+/// Returns sticker-compatible `In` / `Out` / `Loop` animation presets (excluding text-only
+/// character typewriter reveals so every Sticker Animation card produces visible visual motion).
+#[must_use]
+pub fn sticker_animations_matching(
+    kind: TextAnimationKind,
+    query: &str,
+) -> Vec<(usize, &'static TextAnimationSpec)> {
+    text_animations_matching(kind, query, false)
+        .into_iter()
+        .filter(|(_, spec)| {
+            !matches!(
+                spec.motion,
+                TextAnimationMotion::Typewriter | TextAnimationMotion::TypewriterCursor
+            )
+        })
+        .collect()
+}
+
+/// Evaluates CapCut `10.2.0.4372` Sticker `In`, `Out`, and `Loop` animations at `playhead_secs`
+/// inside `[start_secs, end_secs]`.
+#[must_use]
+pub fn evaluate_sticker_animation(
+    start_secs: f64,
+    end_secs: f64,
+    playhead_secs: f64,
+    spec: &ClipStickerSpec,
+) -> TextAnimationFrame {
+    let mut frame = TextAnimationFrame::default();
+    if !spec.has_animation() {
+        return frame;
+    }
+    let clip_len = (end_secs - start_secs).max(0.05);
+    let t = (playhead_secs - start_secs).clamp(0.0, clip_len);
+
+    let in_spec = spec.in_anim_id.as_deref().and_then(find_text_animation);
+    let out_spec = spec.out_anim_id.as_deref().and_then(find_text_animation);
+    let loop_spec = spec.loop_anim_id.as_deref().and_then(find_text_animation);
+
+    let in_dur = in_spec.map_or(0.0, |_| {
+        f64::from(spec.animation_duration(TextAnimationKind::In)).clamp(0.05, clip_len * 0.9)
+    });
+    let out_dur = out_spec.map_or(0.0, |_| {
+        f64::from(spec.animation_duration(TextAnimationKind::Out))
+            .clamp(0.05, (clip_len - in_dur * 0.5).max(0.05))
+    });
+
+    if let Some(in_s) = in_spec
+        && t < in_dur
+    {
+        let p = (t / in_dur).clamp(0.0, 1.0) as f32;
+        apply_endpoint_motion(in_s.motion, p, &mut frame);
+    }
+
+    let out_start = (clip_len - out_dur).max(0.0);
+    if let Some(out_s) = out_spec
+        && t > out_start
+    {
+        let rem = ((clip_len - t) / out_dur.max(1e-4)).clamp(0.0, 1.0) as f32;
+        let mut out_frame = TextAnimationFrame::default();
+        apply_endpoint_motion(out_s.motion, rem, &mut out_frame);
+        frame.alpha_mul = (frame.alpha_mul * out_frame.alpha_mul).clamp(0.0, 1.0);
+        frame.offset_norm[0] -= out_frame.offset_norm[0];
+        frame.offset_norm[1] += out_frame.offset_norm[1];
+        frame.scale_mul *= out_frame.scale_mul;
+        frame.rotation_delta_deg -= out_frame.rotation_delta_deg;
+    }
+
+    if let Some(loop_s) = loop_spec {
+        let speed = f64::from(spec.animation_duration(TextAnimationKind::Loop)).clamp(0.1, 5.0);
+        let phase = ((t / speed).fract() as f32) * std::f32::consts::TAU;
+        apply_loop_motion(loop_s.motion, phase, &mut frame);
+    }
+
+    frame
 }
 
 /// Evaluates `In`, `Out`, and `Loop` text animations cleanly at `playhead_secs` inside `[start_secs, end_secs]`.
