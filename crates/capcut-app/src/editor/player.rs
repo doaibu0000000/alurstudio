@@ -6727,10 +6727,12 @@ fn paint_timeline_composited_layers(
                 );
             }
         }
+        let mut shape_pad_frac = [0.0_f32; 2];
         let preview_tex: Option<egui::TextureHandle> = if let Some(shape) = clip.shape_spec() {
             // Live parametric CapCut `10.2.0.4372` Fundamental Shape GPU texture (updates at 60 FPS
             // as user edits Size, Fill, Gradient, Stroke, Caps, Corner Radius, Shadow, or Opacity).
-            let (tex, _) = super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
+            let (tex, _, pad) = super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
+            shape_pad_frac = pad;
             Some(tex)
         } else if asset.kind == MediaAssetKind::Photo {
             let animated_sticker_tex = if clip.is_sticker_clip()
@@ -6850,7 +6852,14 @@ fn paint_timeline_composited_layers(
 
         let crop = clip.meta.crop.clamped();
         let (eff_src_w, eff_src_h) = crop.cropped_dimensions(src_w, src_h);
-        let media_fit = fit_clip_base_rect_in_canvas(clip, base_rect, eff_src_w, eff_src_h);
+        let media_fit = fit_clip_base_rect_in_canvas(
+            clip,
+            base_rect,
+            eff_src_w,
+            eff_src_h,
+            canvas_w,
+            canvas_h,
+        );
         let mut eff_tf = clip.effective_transform_at(display_sample_secs);
         // Compose procedural `Video > Basic > AI movement` curve live during scrub & playback.
         let ai_mv = ::timeline::effective_ai_movement_offset(clip, display_sample_secs);
@@ -7199,6 +7208,14 @@ fn paint_timeline_composited_layers(
                     )
                 };
                 let total_rotate_deg = eff_tf.rotate_deg + stab_roll_deg;
+                let paint_draw_rect = if shape_pad_frac[0] > 0.0 || shape_pad_frac[1] > 0.0 {
+                    eff_draw_rect.expand2(Vec2::new(
+                        eff_draw_rect.width() * shape_pad_frac[0],
+                        eff_draw_rect.height() * shape_pad_frac[1],
+                    ))
+                } else {
+                    eff_draw_rect
+                };
                 if total_rotate_deg.abs() < 1e-4
                     && crop.rotate_deg.abs() < 1e-4
                     && !clip.quick_tools.mirror_h
@@ -7207,17 +7224,17 @@ fn paint_timeline_composited_layers(
                         Pos2::new(crop_uv_corners[0].0, crop_uv_corners[0].1),
                         Pos2::new(crop_uv_corners[2].0, crop_uv_corners[2].1),
                     );
-                    clip_painter.image(paint_tex_id, eff_draw_rect, axis_uv, paint_tint);
+                    clip_painter.image(paint_tex_id, paint_draw_rect, axis_uv, paint_tint);
                 } else if stab_roll_deg.abs() > 1e-3 {
                     let roll_rad = stab_roll_deg.to_radians().abs();
                     let roll_scale = 1.0 + roll_rad * 0.75;
-                    let roll_clip = visible_canvas_clip.intersect(eff_draw_rect);
+                    let roll_clip = visible_canvas_clip.intersect(paint_draw_rect);
                     let roll_painter = ui.painter().with_clip_rect(roll_clip);
                     paint_rotated_image_quad_uv(
                         &roll_painter,
                         paint_tex_id,
-                        eff_draw_rect.center(),
-                        eff_draw_rect.size() * roll_scale,
+                        paint_draw_rect.center(),
+                        paint_draw_rect.size() * roll_scale,
                         total_rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
                         crop_uv_corners,
@@ -7227,8 +7244,8 @@ fn paint_timeline_composited_layers(
                     paint_rotated_image_quad_uv(
                         &clip_painter,
                         paint_tex_id,
-                        eff_draw_rect.center(),
-                        eff_draw_rect.size(),
+                        paint_draw_rect.center(),
+                        paint_draw_rect.size(),
                         total_rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
                         crop_uv_corners,
@@ -7286,7 +7303,17 @@ pub(super) fn fit_clip_base_rect_in_canvas(
     base_rect: Rect,
     eff_src_w: f32,
     eff_src_h: f32,
+    canvas_w: f32,
+    canvas_h: f32,
 ) -> Rect {
+    if let Some(shape) = clip.shape_spec() {
+        // Exact CapCut `10.2.0.4372` `Vector image` (`ContourVectorView`) 1:1 canvas-pixel sizing:
+        // e.g. `569×569` on `1920×1080` renders at `569/1920` width × `569/1080` height at `Scale = 100%`.
+        let (sw, sh) = shape.effective_dimensions();
+        let w = ((sw / canvas_w.max(1.0)) * base_rect.width()).max(2.0);
+        let h = ((sh / canvas_h.max(1.0)) * base_rect.height()).max(2.0);
+        return Rect::from_center_size(base_rect.center(), Vec2::new(w, h));
+    }
     if clip.is_sticker_clip() {
         let max_side = (base_rect.width().min(base_rect.height()) * 0.42).max(24.0);
         let aspect = eff_src_w.max(1.0) / eff_src_h.max(1.0);
@@ -7389,7 +7416,7 @@ fn paint_previewing_sticker_overlay(
     } else if let Some((motif, accent)) = preview.builtin_motif {
         if let ::timeline::StickerVisualMotif::ShapeOutline(shape_kind) = motif {
             let spec = ::timeline::ClipShapeSpec::default_for(shape_kind);
-            let (tex, [tw, th]) =
+            let (tex, [tw, th], _) =
                 super::shape_render::resolve_shape_texture(ui.ctx(), u64::MAX - 7, &spec);
             let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
             let (w, h) = if aspect >= 1.0 {
@@ -7416,12 +7443,23 @@ pub(super) fn resolve_clip_edit_layout(
     canvas_w: f32,
     canvas_h: f32,
 ) -> (f32, Rect, Rect, PlayerEditControlGeometry) {
-    let (src_w, src_h) = state
-        .media_by_id(clip.media_id)
-        .filter(|a| a.width > 0 && a.height > 0)
-        .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
+    let (src_w, src_h) = if let Some(shape) = clip.shape_spec() {
+        shape.effective_dimensions()
+    } else {
+        state
+            .media_by_id(clip.media_id)
+            .filter(|a| a.width > 0 && a.height > 0)
+            .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32))
+    };
     let (eff_src_w, eff_src_h) = clip.meta.crop.cropped_dimensions(src_w, src_h);
-    let media_fit = fit_clip_base_rect_in_canvas(clip, base_rect, eff_src_w, eff_src_h);
+    let media_fit = fit_clip_base_rect_in_canvas(
+        clip,
+        base_rect,
+        eff_src_w,
+        eff_src_h,
+        canvas_w,
+        canvas_h,
+    );
     let eff_tf = clip.effective_transform_at(sample_secs);
     let draw_rect = apply_clip_transform_rect(
         clip,
@@ -7436,9 +7474,104 @@ pub(super) fn resolve_clip_edit_layout(
     (eff_src_w, media_fit, draw_rect, geom)
 }
 
-/// Runs CapCut 10.0 `EditControl.qml` pointer interaction (drag-move, corner scale, rotate,
-/// top-left close/delete, and canvas click-to-select/deselect). Returns the active or hovered
-/// scale corner `(corner, clip_rotation_deg)` for drawing the custom `30×20` `cursor_shape.svg`.
+/// Helper geometry for CapCut `10.2.0.4372` `ContourVectorView` Shape gizmo handles.
+#[inline]
+fn shape_gizmo_axes(rot_deg: f32) -> (Vec2, Vec2) {
+    let rad = rot_deg.to_radians();
+    (Vec2::new(rad.cos(), rad.sin()), Vec2::new(-rad.sin(), rad.cos()))
+}
+
+#[inline]
+fn shape_gizmo_corner_pos(geom: PlayerEditControlGeometry, corner_idx: u8) -> Pos2 {
+    match corner_idx {
+        0 => geom.lt,
+        1 => geom.rt,
+        2 => geom.rb,
+        _ => geom.lb,
+    }
+}
+
+#[inline]
+fn shape_gizmo_edge_pos(geom: PlayerEditControlGeometry, edge_idx: u8) -> Pos2 {
+    match edge_idx {
+        0 => Pos2::new((geom.lt.x + geom.rt.x) * 0.5, (geom.lt.y + geom.rt.y) * 0.5),
+        1 => Pos2::new((geom.rt.x + geom.rb.x) * 0.5, (geom.rt.y + geom.rb.y) * 0.5),
+        2 => Pos2::new((geom.lb.x + geom.rb.x) * 0.5, (geom.lb.y + geom.rb.y) * 0.5),
+        _ => Pos2::new((geom.lt.x + geom.lb.x) * 0.5, (geom.lt.y + geom.lb.y) * 0.5),
+    }
+}
+
+/// Computes the exact screen position of one of the 4 interior corner-radius white dots on a
+/// CapCut `10.2.0.4372` `ContourVectorView` Shape gizmo (moving smoothly along the 45° corner
+/// diagonal from `min_inset` at `0` to `min(w, h) * 0.5` at `100`, where adjacent dots merge on
+/// full-pill capsules!).
+#[inline]
+fn shape_gizmo_corner_radius_dot(
+    geom: PlayerEditControlGeometry,
+    corner_idx: u8,
+    radius_pct: f32,
+) -> Pos2 {
+    let (ux, uy) = shape_gizmo_axes(geom.rotation_deg);
+    let sx = if corner_idx == 0 || corner_idx == 3 { -1.0 } else { 1.0 };
+    let sy = if corner_idx == 0 || corner_idx == 1 { -1.0 } else { 1.0 };
+    let half_w = geom.size.x * 0.5;
+    let half_h = geom.size.y * 0.5;
+    let max_r = half_w.min(half_h);
+    let min_inset = 18.0_f32.min(max_r * 0.42);
+    let frac = (radius_pct / 100.0).clamp(0.0, 1.0);
+    let inset = min_inset + frac * (max_r - min_inset).max(0.0);
+    let lx = sx * (half_w - inset);
+    let ly = sy * (half_h - inset);
+    geom.center + ux * lx + uy * ly
+}
+
+/// Returns the active radius percentage (`0..=100`) for corner `corner_idx` (`0=TL, 1=TR, 2=BR, 3=BL`).
+#[inline]
+fn shape_corner_radius_for(spec: &::timeline::ClipShapeSpec, corner_idx: u8) -> f32 {
+    if !spec.radius_enabled {
+        0.0
+    } else if spec.supports_per_corner_radius() && spec.per_corner_enabled {
+        spec.corner_radii[(corner_idx as usize).min(3)].clamp(0.0, 100.0)
+    } else {
+        spec.corner_radius.clamp(0.0, 100.0)
+    }
+}
+
+/// Paints a rotated rounded capsule pill (`w × h`, `r = min(w,h)/2`) for `ContourVectorView`
+/// edge midpoint resize handles (`frame_005`, `frame_023`, `frame_024`, `frame_026`).
+fn paint_rotated_capsule_pill(
+    painter: &egui::Painter,
+    center: Pos2,
+    width: f32,
+    height: f32,
+    rot_deg: f32,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    if rot_deg.abs() < 1e-3 {
+        let r = Rect::from_center_size(center, Vec2::new(width, height));
+        let cr = CornerRadius::same((width.min(height) * 0.5).round().max(1.0) as u8);
+        painter.rect_filled(r, cr, fill);
+        if stroke.width > 0.0 {
+            painter.rect_stroke(r, cr, stroke, StrokeKind::Outside);
+        }
+        return;
+    }
+    let (ux, uy) = shape_gizmo_axes(rot_deg);
+    let hw = width * 0.5;
+    let hh = height * 0.5;
+    let pts = vec![
+        center - ux * hw - uy * hh,
+        center + ux * hw - uy * hh,
+        center + ux * hw + uy * hh,
+        center - ux * hw + uy * hh,
+    ];
+    painter.add(Shape::convex_polygon(pts, fill, stroke));
+}
+
+/// Runs CapCut 10.0 `EditControl.qml` + `10.2.0.4372` `ContourVectorView` pointer interaction
+/// (drag-move, corner/edge resize, interior corner-radius dots, rotate, top-left close/delete on
+/// non-shape clips, and canvas click-to-select/deselect).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_player_edit_control_interaction(
     ui: &egui::Ui,
@@ -7449,18 +7582,21 @@ pub(super) fn update_player_edit_control_interaction(
     minimap_rect: Option<Rect>,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-) -> Option<(PlayerEditCorner, f32)> {
-    let (pointer_pos, primary_pressed, primary_down, ctrl_held, esc_pressed) = ui.input(|i| {
-        (
-            i.pointer.latest_pos(),
-            i.pointer.primary_pressed(),
-            i.pointer.primary_down(),
-            i.modifiers.ctrl || i.modifiers.command,
-            i.key_pressed(egui::Key::Escape),
-        )
-    });
+) -> Option<PlayerEditHoverTarget> {
+    let (pointer_pos, primary_pressed, primary_down, ctrl_held, shift_held, alt_held, esc_pressed) =
+        ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.modifiers.ctrl || i.modifiers.command,
+                i.modifiers.shift,
+                i.modifiers.alt,
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
 
-    // 1. Continue, cancel, or commit an active Player EditControl drag.
+    // 1. Continue, cancel, or commit an active Player EditControl / ContourVectorView drag.
     if let Some(mut drag) = ui_state.player_edit_drag.take() {
         if esc_pressed {
             state.timeline_clips = drag.undo_snapshot;
@@ -7475,7 +7611,10 @@ pub(super) fn update_player_edit_control_interaction(
             let moved = match drag.mode {
                 PlayerEditDragMode::Move { moved, .. }
                 | PlayerEditDragMode::Scale { moved, .. }
-                | PlayerEditDragMode::Rotate { moved, .. } => moved,
+                | PlayerEditDragMode::Rotate { moved, .. }
+                | PlayerEditDragMode::ShapeResizeCorner { moved, .. }
+                | PlayerEditDragMode::ShapeResizeEdge { moved, .. }
+                | PlayerEditDragMode::ShapeCornerRadius { moved, .. } => moved,
             };
             if moved && state.timeline_clips != drag.undo_snapshot {
                 state.timeline_undo_stack.push(drag.undo_snapshot);
@@ -7494,7 +7633,7 @@ pub(super) fn update_player_edit_control_interaction(
             if let Some(clip_snap) = clip_snapshot {
                 let playhead_t = state.timeline_playhead_secs;
                 let eff_tf = clip_snap.effective_transform_at(playhead_t);
-                let (src_w, media_fit, draw_rect, _) = resolve_clip_edit_layout(
+                let (src_w, media_fit, draw_rect, geom) = resolve_clip_edit_layout(
                     state,
                     &clip_snap,
                     playhead_t,
@@ -7641,24 +7780,219 @@ pub(super) fn update_player_edit_control_interaction(
                             }
                         }
                     }
+                    PlayerEditDragMode::ShapeResizeCorner {
+                        center_pos,
+                        start_w_px,
+                        start_h_px,
+                        scale_x_ratio,
+                        scale_y_ratio,
+                        lock_aspect,
+                        moved,
+                        ..
+                    } => {
+                        // Exact CapCut `ContourVectorView` symmetric corner resize:
+                        // directly updates `Size W / H` while keeping `Scale = 100%` & `Position` pinned!
+                        let (ux, uy) = shape_gizmo_axes(cur_rot);
+                        let rel = pos - *center_pos;
+                        let mut half_w_scr = rel.dot(ux).abs().max(2.0);
+                        let mut half_h_scr = rel.dot(uy).abs().max(2.0);
+                        let mut guides = PlayerEditSnapGuides::default();
+                        if !ctrl_held && cur_rot.abs() < 1e-3 {
+                            let snap_eps = 4.5_f32;
+                            if ((center_pos.x - half_w_scr) - base_rect.min.x).abs() <= snap_eps {
+                                half_w_scr = (center_pos.x - base_rect.min.x).abs().max(2.0);
+                                guides.line_l = true;
+                            } else if ((center_pos.x + half_w_scr) - base_rect.max.x).abs() <= snap_eps {
+                                half_w_scr = (base_rect.max.x - center_pos.x).abs().max(2.0);
+                                guides.line_r = true;
+                            }
+                            if ((center_pos.y - half_h_scr) - base_rect.min.y).abs() <= snap_eps {
+                                half_h_scr = (center_pos.y - base_rect.min.y).abs().max(2.0);
+                                guides.line_t = true;
+                            } else if ((center_pos.y + half_h_scr) - base_rect.max.y).abs() <= snap_eps {
+                                half_h_scr = (base_rect.max.y - center_pos.y).abs().max(2.0);
+                                guides.line_b = true;
+                            }
+                            if (center_pos.x - base_rect.center().x).abs() <= 1.5 {
+                                guides.line_v = guides.line_l || guides.line_r;
+                            }
+                            if (center_pos.y - base_rect.center().y).abs() <= 1.5 {
+                                guides.line_h = guides.line_t || guides.line_b;
+                            }
+                        }
+                        drag.guides = guides;
+                        let px_per_cx = ((base_rect.width() / canvas_w.max(1.0)) * *scale_x_ratio).max(1e-5);
+                        let px_per_cy = ((base_rect.height() / canvas_h.max(1.0)) * *scale_y_ratio).max(1e-5);
+                        let mut new_w = (2.0 * half_w_scr / px_per_cx).clamp(1.0, 9999.0);
+                        let mut new_h = (2.0 * half_h_scr / px_per_cy).clamp(1.0, 9999.0);
+                        if *lock_aspect || shift_held {
+                            let ar = (*start_w_px / start_h_px.max(1.0)).max(0.01);
+                            if (new_w / start_w_px.max(1.0) - 1.0).abs()
+                                >= (new_h / start_h_px.max(1.0) - 1.0).abs()
+                            {
+                                new_h = (new_w / ar).clamp(1.0, 9999.0);
+                            } else {
+                                new_w = (new_h * ar).clamp(1.0, 9999.0);
+                            }
+                        }
+                        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                            && let Some(sh) = c.shape_spec_mut()
+                        {
+                            let rw = new_w.round().clamp(1.0, 9999.0);
+                            let rh = new_h.round().clamp(1.0, 9999.0);
+                            if (sh.width_px - rw).abs() > 0.5 || (sh.height_px - rh).abs() > 0.5 {
+                                sh.width_px = rw;
+                                sh.height_px = rh;
+                                *moved = true;
+                            }
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    PlayerEditDragMode::ShapeResizeEdge {
+                        edge_idx,
+                        center_pos,
+                        scale_x_ratio,
+                        scale_y_ratio,
+                        moved,
+                    } => {
+                        // Exact CapCut `ContourVectorView` edge pill resize:
+                        // Top/Bottom updates `H` only; Left/Right updates `W` only; `Scale` stays `100%`!
+                        let (ux, uy) = shape_gizmo_axes(cur_rot);
+                        let rel = pos - *center_pos;
+                        let mut guides = PlayerEditSnapGuides::default();
+                        let is_vertical = *edge_idx == 0 || *edge_idx == 2;
+                        if is_vertical {
+                            let mut half_h_scr = rel.dot(uy).abs().max(2.0);
+                            if !ctrl_held && cur_rot.abs() < 1e-3 {
+                                let snap_eps = 4.5_f32;
+                                if ((center_pos.y - half_h_scr) - base_rect.min.y).abs() <= snap_eps {
+                                    half_h_scr = (center_pos.y - base_rect.min.y).abs().max(2.0);
+                                    guides.line_t = true;
+                                } else if ((center_pos.y + half_h_scr) - base_rect.max.y).abs() <= snap_eps {
+                                    half_h_scr = (base_rect.max.y - center_pos.y).abs().max(2.0);
+                                    guides.line_b = true;
+                                }
+                                if (center_pos.y - base_rect.center().y).abs() <= 1.5 {
+                                    guides.line_h = true;
+                                }
+                            }
+                            drag.guides = guides;
+                            let px_per_cy =
+                                ((base_rect.height() / canvas_h.max(1.0)) * *scale_y_ratio).max(1e-5);
+                            let rh = (2.0 * half_h_scr / px_per_cy).round().clamp(1.0, 9999.0);
+                            if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                                && let Some(sh) = c.shape_spec_mut()
+                                && (sh.height_px - rh).abs() > 0.5
+                            {
+                                sh.height_px = rh;
+                                *moved = true;
+                            }
+                        } else {
+                            let mut half_w_scr = rel.dot(ux).abs().max(2.0);
+                            if !ctrl_held && cur_rot.abs() < 1e-3 {
+                                let snap_eps = 4.5_f32;
+                                if ((center_pos.x - half_w_scr) - base_rect.min.x).abs() <= snap_eps {
+                                    half_w_scr = (center_pos.x - base_rect.min.x).abs().max(2.0);
+                                    guides.line_l = true;
+                                } else if ((center_pos.x + half_w_scr) - base_rect.max.x).abs() <= snap_eps {
+                                    half_w_scr = (base_rect.max.x - center_pos.x).abs().max(2.0);
+                                    guides.line_r = true;
+                                }
+                                if (center_pos.x - base_rect.center().x).abs() <= 1.5 {
+                                    guides.line_v = true;
+                                }
+                            }
+                            drag.guides = guides;
+                            let px_per_cx =
+                                ((base_rect.width() / canvas_w.max(1.0)) * *scale_x_ratio).max(1e-5);
+                            let rw = (2.0 * half_w_scr / px_per_cx).round().clamp(1.0, 9999.0);
+                            if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                                && let Some(sh) = c.shape_spec_mut()
+                                && (sh.width_px - rw).abs() > 0.5
+                            {
+                                sh.width_px = rw;
+                                *moved = true;
+                            }
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    PlayerEditDragMode::ShapeCornerRadius {
+                        corner_idx,
+                        per_corner,
+                        moved,
+                    } => {
+                        // Exact CapCut `ContourVectorView` interior corner-radius dot drag (`0..=100`).
+                        let (ux, uy) = shape_gizmo_axes(cur_rot);
+                        let rel = pos - geom.center;
+                        let loc_x = rel.dot(ux);
+                        let loc_y = rel.dot(uy);
+                        let sx = if *corner_idx == 0 || *corner_idx == 3 { -1.0 } else { 1.0 };
+                        let sy = if *corner_idx == 0 || *corner_idx == 1 { -1.0 } else { 1.0 };
+                        let half_w = geom.size.x * 0.5;
+                        let half_h = geom.size.y * 0.5;
+                        let max_r = half_w.min(half_h);
+                        let min_inset = 18.0_f32.min(max_r * 0.42);
+                        let dx_in = half_w - sx * loc_x;
+                        let dy_in = half_h - sy * loc_y;
+                        let proj = (dx_in + dy_in) * 0.5;
+                        let frac = ((proj - min_inset) / (max_r - min_inset).max(1.0)).clamp(0.0, 1.0);
+                        let new_rad = (frac * 100.0).round().clamp(0.0, 100.0);
+                        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                            && let Some(sh) = c.shape_spec_mut()
+                        {
+                            sh.radius_enabled = true;
+                            if *per_corner && sh.supports_per_corner_radius() {
+                                if !sh.per_corner_enabled {
+                                    sh.corner_radii = [sh.corner_radius; 4];
+                                    sh.per_corner_enabled = true;
+                                }
+                                let idx = (*corner_idx as usize).min(3);
+                                if (sh.corner_radii[idx] - new_rad).abs() > 0.5 {
+                                    sh.corner_radii[idx] = new_rad;
+                                    *moved = true;
+                                }
+                            } else {
+                                sh.per_corner_enabled = false;
+                                if (sh.corner_radius - new_rad).abs() > 0.5 {
+                                    sh.corner_radius = new_rad;
+                                    sh.corner_radii = [new_rad; 4];
+                                    *moved = true;
+                                }
+                            }
+                        }
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
         }
 
-        let active_cursor = match drag.mode {
-            PlayerEditDragMode::Scale { corner, .. } => state
-                .timeline_clips
-                .iter()
-                .find(|c| c.id == drag.clip_id)
-                .map(|c| {
-                    (
-                        corner,
-                        c.effective_transform_at(state.timeline_playhead_secs)
-                            .rotate_deg,
-                    )
-                }),
-            _ => None,
-        };
+        let active_cursor = state
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == drag.clip_id)
+            .and_then(|c| {
+                let rot = c
+                    .effective_transform_at(state.timeline_playhead_secs)
+                    .rotate_deg;
+                match drag.mode {
+                    PlayerEditDragMode::Scale { corner, .. } => {
+                        Some(PlayerEditHoverTarget::ScaleCorner(corner, rot))
+                    }
+                    PlayerEditDragMode::ShapeResizeCorner { corner_idx, .. } => Some(
+                        PlayerEditHoverTarget::ShapeHandle(ShapeGizmoHandle::Corner(corner_idx), rot),
+                    ),
+                    PlayerEditDragMode::ShapeResizeEdge { edge_idx, .. } => Some(
+                        PlayerEditHoverTarget::ShapeHandle(ShapeGizmoHandle::Edge(edge_idx), rot),
+                    ),
+                    PlayerEditDragMode::ShapeCornerRadius { corner_idx, .. } => Some(
+                        PlayerEditHoverTarget::ShapeHandle(
+                            ShapeGizmoHandle::CornerRadius(corner_idx),
+                            rot,
+                        ),
+                    ),
+                    _ => None,
+                }
+            });
         ui_state.player_edit_drag = Some(drag);
         return active_cursor;
     }
@@ -7705,7 +8039,7 @@ pub(super) fn update_player_edit_control_interaction(
     let close_hit_r = PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5 + 2.0;
     let rot_hit_r = PLAYER_EDIT_ROT_BTN_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
 
-    let mut hovered_corner: Option<(PlayerEditCorner, f32)> = None;
+    let mut hovered_target: Option<PlayerEditHoverTarget> = None;
     if let Some(ref sel) = selected_clip {
         if !state.is_track_locked(sel.track_index) {
             let (_, _, _, geom) = resolve_clip_edit_layout(
@@ -7716,14 +8050,61 @@ pub(super) fn update_player_edit_control_interaction(
                 canvas_w,
                 canvas_h,
             );
-            if geom.dots_visible && pos.distance(geom.lt) > close_hit_r {
+            if let Some(shape) = sel.shape_spec() {
+                // CapCut `10.2.0.4372` `ContourVectorView` handle hit-test priority:
+                // 1) All 4 corners (`TL`, `TR`, `BR`, `BL`), 2) 4 edge midpoint pills,
+                // 3) 4 interior corner-radius white dots.
+                for cidx in 0..4u8 {
+                    if pos.distance(shape_gizmo_corner_pos(geom, cidx)) <= dot_hit_r {
+                        hovered_target = Some(PlayerEditHoverTarget::ShapeHandle(
+                            ShapeGizmoHandle::Corner(cidx),
+                            geom.rotation_deg,
+                        ));
+                        break;
+                    }
+                }
+                if hovered_target.is_none() && geom.dots_visible {
+                    for eidx in 0..4u8 {
+                        let ep = shape_gizmo_edge_pos(geom, eidx);
+                        let pill_sz = if eidx == 0 || eidx == 2 {
+                            Vec2::new(20.0, 12.0)
+                        } else {
+                            Vec2::new(12.0, 20.0)
+                        };
+                        if point_in_rotated_box(pos, ep, pill_sz, geom.rotation_deg) {
+                            hovered_target = Some(PlayerEditHoverTarget::ShapeHandle(
+                                ShapeGizmoHandle::Edge(eidx),
+                                geom.rotation_deg,
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if hovered_target.is_none()
+                    && shape.supports_corner_radius()
+                    && geom.size.x.min(geom.size.y) >= 24.0
+                {
+                    for cidx in 0..4u8 {
+                        let rad = shape_corner_radius_for(shape, cidx);
+                        let dp = shape_gizmo_corner_radius_dot(geom, cidx, rad);
+                        if pos.distance(dp) <= 8.5 {
+                            hovered_target = Some(PlayerEditHoverTarget::ShapeHandle(
+                                ShapeGizmoHandle::CornerRadius(cidx),
+                                geom.rotation_deg,
+                            ));
+                            break;
+                        }
+                    }
+                }
+            } else if geom.dots_visible && pos.distance(geom.lt) > close_hit_r {
                 for corner in [
                     PlayerEditCorner::Rb,
                     PlayerEditCorner::Rt,
                     PlayerEditCorner::Lb,
                 ] {
                     if pos.distance(geom.corner_pos(corner)) <= dot_hit_r {
-                        hovered_corner = Some((corner, geom.rotation_deg));
+                        hovered_target =
+                            Some(PlayerEditHoverTarget::ScaleCorner(corner, geom.rotation_deg));
                         break;
                     }
                 }
@@ -7732,7 +8113,7 @@ pub(super) fn update_player_edit_control_interaction(
     }
 
     if !primary_pressed {
-        return hovered_corner;
+        return hovered_target;
     }
 
     let pause_playback = |state: &mut EditorWorkspaceState, ui_state: &mut EditorUiState| {
@@ -7744,8 +8125,7 @@ pub(super) fn update_player_edit_control_interaction(
         }
     };
 
-    // Priority 1–3: active selected clip's handles (`dotLT` delete, scale corners, `rotationBtn`).
-    // Handles float above all video layers (`EditControl.qml:1546-1902`).
+    // Priority 1–3: active selected clip's handles (`ContourVectorView` for Shapes; `EditControl` for others).
     if let Some(ref sel) = selected_clip {
         let (_, _, _, geom) = resolve_clip_edit_layout(
             state,
@@ -7757,53 +8137,98 @@ pub(super) fn update_player_edit_control_interaction(
         );
         let locked = state.is_track_locked(sel.track_index);
 
-        if !locked && pos.distance(geom.lt) <= close_hit_r {
-            // CapCut `EditControl.qml:1574`: top-left `×` button deletes selected clip with undo.
-            if state.delete_selected_timeline_clip() {
-                if state.timeline_clips.is_empty() {
-                    pause_playback(state, ui_state);
-                }
-                ui_state.clear_timeline_still_keys();
-                ui.ctx().request_repaint();
-            }
-            return None;
-        }
-
-        if !locked && geom.dots_visible {
-            if let Some((corner, rot_deg)) = hovered_corner {
+        if let Some(shape) = sel.shape_spec() {
+            if !locked && let Some(PlayerEditHoverTarget::ShapeHandle(handle, rot_deg)) = hovered_target {
                 pause_playback(state, ui_state);
-                let d = pos - geom.center;
-                let overturn = Vec2::new(
-                    if d.x > 0.0 { 1.0 } else { -1.0 },
-                    if d.y > 0.0 { 1.0 } else { -1.0 },
-                );
-                let mut offset = Vec2::new(d.x.abs(), d.y.abs());
-                if offset.x > offset.y {
-                    offset.y += offset.x;
-                } else {
-                    offset.x += offset.y;
-                }
-                offset.x = offset.x.max(1.0);
-                offset.y = offset.y.max(1.0);
                 let sel_eff = sel.effective_transform_at(state.timeline_playhead_secs);
                 let (eff_sx, eff_sy) = sel_eff.effective_scales();
+                let sx_r = (eff_sx / 100.0).max(0.01);
+                let sy_r = (eff_sy / 100.0).max(0.01);
+                let (sw, sh) = shape.effective_dimensions();
+                let mode = match handle {
+                    ShapeGizmoHandle::Corner(corner_idx) => PlayerEditDragMode::ShapeResizeCorner {
+                        corner_idx,
+                        center_pos: geom.center,
+                        start_w_px: sw,
+                        start_h_px: sh,
+                        scale_x_ratio: sx_r,
+                        scale_y_ratio: sy_r,
+                        lock_aspect: shape.lock_aspect,
+                        moved: false,
+                    },
+                    ShapeGizmoHandle::Edge(edge_idx) => PlayerEditDragMode::ShapeResizeEdge {
+                        edge_idx,
+                        center_pos: geom.center,
+                        scale_x_ratio: sx_r,
+                        scale_y_ratio: sy_r,
+                        moved: false,
+                    },
+                    ShapeGizmoHandle::CornerRadius(corner_idx) => {
+                        PlayerEditDragMode::ShapeCornerRadius {
+                            corner_idx,
+                            per_corner: alt_held && shape.supports_per_corner_radius(),
+                            moved: false,
+                        }
+                    }
+                };
                 ui_state.player_edit_drag = Some(PlayerEditDragState {
                     clip_id: sel.id,
                     undo_snapshot: state.timeline_clips.clone(),
-                    mode: PlayerEditDragMode::Scale {
-                        corner,
-                        start_pos: pos,
-                        center_pos: geom.center,
-                        offset_pos: offset,
-                        overturn,
-                        start_scale_x: eff_sx,
-                        start_scale_y: eff_sy,
-                        moved: false,
-                    },
+                    mode,
                     guides: PlayerEditSnapGuides::default(),
                 });
                 ui.ctx().request_repaint();
-                return Some((corner, rot_deg));
+                return Some(PlayerEditHoverTarget::ShapeHandle(handle, rot_deg));
+            }
+        } else {
+            if !locked && pos.distance(geom.lt) <= close_hit_r {
+                // CapCut `EditControl.qml:1574`: top-left `×` button deletes selected clip with undo.
+                if state.delete_selected_timeline_clip() {
+                    if state.timeline_clips.is_empty() {
+                        pause_playback(state, ui_state);
+                    }
+                    ui_state.clear_timeline_still_keys();
+                    ui.ctx().request_repaint();
+                }
+                return None;
+            }
+
+            if !locked && geom.dots_visible {
+                if let Some(PlayerEditHoverTarget::ScaleCorner(corner, rot_deg)) = hovered_target {
+                    pause_playback(state, ui_state);
+                    let d = pos - geom.center;
+                    let overturn = Vec2::new(
+                        if d.x > 0.0 { 1.0 } else { -1.0 },
+                        if d.y > 0.0 { 1.0 } else { -1.0 },
+                    );
+                    let mut offset = Vec2::new(d.x.abs(), d.y.abs());
+                    if offset.x > offset.y {
+                        offset.y += offset.x;
+                    } else {
+                        offset.x += offset.y;
+                    }
+                    offset.x = offset.x.max(1.0);
+                    offset.y = offset.y.max(1.0);
+                    let sel_eff = sel.effective_transform_at(state.timeline_playhead_secs);
+                    let (eff_sx, eff_sy) = sel_eff.effective_scales();
+                    ui_state.player_edit_drag = Some(PlayerEditDragState {
+                        clip_id: sel.id,
+                        undo_snapshot: state.timeline_clips.clone(),
+                        mode: PlayerEditDragMode::Scale {
+                            corner,
+                            start_pos: pos,
+                            center_pos: geom.center,
+                            offset_pos: offset,
+                            overturn,
+                            start_scale_x: eff_sx,
+                            start_scale_y: eff_sy,
+                            moved: false,
+                        },
+                        guides: PlayerEditSnapGuides::default(),
+                    });
+                    ui.ctx().request_repaint();
+                    return Some(PlayerEditHoverTarget::ScaleCorner(corner, rot_deg));
+                }
             }
         }
 
@@ -7879,10 +8304,7 @@ pub(super) fn update_player_edit_control_interaction(
     None
 }
 
-/// Paints CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides, rotated
-/// `1px #FFFFFF` selection box, top-left `16×16` delete circle (`close2.svg`), `9×9` scale corner
-/// dots (hiding non-dragged corners while scaling), `16×16` bottom rotate handle (`rotation.svg`),
-/// `70×24` white rotation angle pill, and custom rotated `30×20` `cursor_shape.svg` pointer.
+/// Paints CapCut 10.0 `EditControl.qml` + `10.2.0.4372` `ContourVectorView` overlays on the Player.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_player_edit_control_overlay(
     ui: &egui::Ui,
@@ -7893,7 +8315,7 @@ pub(super) fn paint_player_edit_control_overlay(
     sample_secs: f64,
     state: &EditorWorkspaceState,
     ui_state: &EditorUiState,
-    hovered_corner: Option<(PlayerEditCorner, f32)>,
+    hovered_target: Option<PlayerEditHoverTarget>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -7964,9 +8386,7 @@ pub(super) fn paint_player_edit_control_overlay(
         }
     }
 
-    // 2. Active selected visible clip bounding frame & handles (`EditControl.qml:1003-1908`),
-    // evaluated at `sample_secs` so yellow `preview_axis` hover shows the box live over active
-    // spans (`f_009`, `f_016`, `f_021`) and hides it when leaving back to inactive spans (`f_023`).
+    // 2. Active selected visible clip bounding frame & handles (`EditControl.qml` / `ContourVectorView`).
     let active_ids = active_visible_clips_at(state, sample_secs);
     let selected_clip = active_ids
         .iter()
@@ -7995,60 +8415,116 @@ pub(super) fn paint_player_edit_control_overlay(
         ));
     }
 
-    let dragging_scale_corner = ui_state.player_edit_drag.as_ref().and_then(|d| {
-        if d.clip_id == sel.id {
-            match d.mode {
-                PlayerEditDragMode::Scale { corner, .. } => Some(corner),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    });
     let dragging_rotate = ui_state.player_edit_drag.as_ref().is_some_and(|d| {
         d.clip_id == sel.id && matches!(d.mode, PlayerEditDragMode::Rotate { .. })
     });
 
-    // Top-left `dotLT`: `16×16` `#E0E0E0` circle + `10×10` `close2.svg` (always visible, `EditControl.qml:1546-1579`).
-    edit_painter.circle_filled(
-        geom.lt,
-        PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5,
-        PLAYER_EDIT_DOT_COLOR,
-    );
-    paint_rotated_image(
-        &edit_painter,
-        editor_icons.player_edit_close.id(),
-        geom.lt,
-        Vec2::splat(PLAYER_EDIT_CLOSE_ICON_SIZE),
-        rot_rad,
-        Color32::WHITE,
-    );
+    if let Some(shape) = sel.shape_spec() {
+        // Exact CapCut `10.2.0.4372` `ContourVectorView` Shape gizmo:
+        // - 4 white circular corner resize dots (NO top-left `×` button!)
+        // - 4 white rounded capsule edge midpoint handles (`14×4` / `4×14`)
+        // - 4 interior white corner-radius dots (merging smoothly to 2 horizontal dots at `100%`)
+        // - Active corner/edge drag hides all other handles and turns ONLY the active handle `#00C1CD`!
+        // - Hovering or dragging a corner-radius dot shows `#00000099` `"Corner radius N"` pill!
+        let active_shape_drag = ui_state.player_edit_drag.as_ref().and_then(|d| {
+            if d.clip_id == sel.id {
+                match d.mode {
+                    PlayerEditDragMode::ShapeResizeCorner { corner_idx, .. } => {
+                        Some(ShapeGizmoHandle::Corner(corner_idx))
+                    }
+                    PlayerEditDragMode::ShapeResizeEdge { edge_idx, .. } => {
+                        Some(ShapeGizmoHandle::Edge(edge_idx))
+                    }
+                    PlayerEditDragMode::ShapeCornerRadius { corner_idx, .. } => {
+                        Some(ShapeGizmoHandle::CornerRadius(corner_idx))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+        let hovered_cr_dot = match active_shape_drag {
+            Some(ShapeGizmoHandle::CornerRadius(cidx)) => Some(cidx),
+            None => match hovered_target {
+                Some(PlayerEditHoverTarget::ShapeHandle(
+                    ShapeGizmoHandle::CornerRadius(cidx),
+                    _,
+                )) => Some(cidx),
+                _ => None,
+            },
+            _ => None,
+        };
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        let handle_outline = Stroke::new(0.75, Color32::from_black_alpha(90));
 
-    // 3 corner scale dots (`dotRT`, `dotLB`, `dotRB`, `9×9` `#E0E0E0`): while dragging ONE corner,
-    // hide the other 2 corners (`EditControl.qml:1581-1624` + `changeDotState`).
-    if geom.dots_visible {
-        for corner in [
-            PlayerEditCorner::Rt,
-            PlayerEditCorner::Lb,
-            PlayerEditCorner::Rb,
-        ] {
-            let visible = match dragging_scale_corner {
-                Some(active) => active == corner,
+        // 4 Corner dots (`frame_005`, `frame_007`, `frame_008`, `frame_013`).
+        for cidx in 0..4u8 {
+            let show = match active_shape_drag {
                 None => true,
+                Some(ShapeGizmoHandle::Corner(active)) => active == cidx,
+                Some(ShapeGizmoHandle::Edge(_)) | Some(ShapeGizmoHandle::CornerRadius(_)) => false,
             };
-            if visible {
-                edit_painter.circle_filled(
-                    geom.corner_pos(corner),
-                    PLAYER_EDIT_DOT_WIDTH * 0.5,
-                    PLAYER_EDIT_DOT_COLOR,
+            if show {
+                let is_active = active_shape_drag == Some(ShapeGizmoHandle::Corner(cidx));
+                let pos = shape_gizmo_corner_pos(geom, cidx);
+                let fill = if is_active { cyan } else { Color32::WHITE };
+                edit_painter.circle(
+                    pos,
+                    if is_active { 4.2 } else { 3.6 },
+                    fill,
+                    if is_active { Stroke::NONE } else { handle_outline },
                 );
             }
         }
-    }
 
-    // Bottom-center `rotationBtn` (`16×16` `#FFFFFF` circle + `rotation.svg`, `EditControl.qml:1876-1902`):
-    // hidden while dragging a scale corner dot (`!root.duringDotPressed`).
-    if dragging_scale_corner.is_none() {
+        // 4 Edge midpoint capsule pills (`frame_005`, `frame_013`, `frame_023`, `frame_024`, `frame_026`).
+        if geom.dots_visible {
+            for eidx in 0..4u8 {
+                let show = match active_shape_drag {
+                    None => true,
+                    Some(ShapeGizmoHandle::Edge(active)) => active == eidx,
+                    Some(ShapeGizmoHandle::Corner(_)) | Some(ShapeGizmoHandle::CornerRadius(_)) => {
+                        false
+                    }
+                };
+                if show {
+                    let is_active = active_shape_drag == Some(ShapeGizmoHandle::Edge(eidx));
+                    let ep = shape_gizmo_edge_pos(geom, eidx);
+                    let (pw, ph) = if eidx == 0 || eidx == 2 {
+                        (14.0, 4.0)
+                    } else {
+                        (4.0, 14.0)
+                    };
+                    paint_rotated_capsule_pill(
+                        &edit_painter,
+                        ep,
+                        pw,
+                        ph,
+                        geom.rotation_deg,
+                        if is_active { cyan } else { Color32::WHITE },
+                        if is_active { Stroke::NONE } else { handle_outline },
+                    );
+                }
+            }
+        }
+
+        // 4 Interior Corner-Radius white dots (`frame_005`, `frame_013`, `frame_017`, `frame_021`, `frame_026`, `frame_031`).
+        let show_cr_dots = shape.supports_corner_radius()
+            && geom.size.x.min(geom.size.y) >= 24.0
+            && matches!(
+                active_shape_drag,
+                None | Some(ShapeGizmoHandle::CornerRadius(_))
+            );
+        if show_cr_dots {
+            for cidx in 0..4u8 {
+                let rad = shape_corner_radius_for(shape, cidx);
+                let dp = shape_gizmo_corner_radius_dot(geom, cidx, rad);
+                edit_painter.circle(dp, 3.2, Color32::WHITE, handle_outline);
+            }
+        }
+
+        // Bottom-center rotate handle (`rotation.svg`) stays visible on Shapes (`frame_007`, `frame_023`).
         edit_painter.circle_filled(
             geom.rot_btn_center,
             PLAYER_EDIT_ROT_BTN_WIDTH * 0.5,
@@ -8062,10 +8538,112 @@ pub(super) fn paint_player_edit_control_overlay(
             rot_rad,
             Color32::WHITE,
         );
+
+        // Exact CapCut `ContourVectorView` `roundnessInfo` dark translucent pill (`Corner radius N`):
+        // `#000000` at 60% opacity (`alpha 153`), `radius: 4`, `#CCCCCC` 10px text, `20px` above active dot.
+        if let Some(cidx) = hovered_cr_dot {
+            let rad_val = shape_corner_radius_for(shape, cidx).round() as i32;
+            let dot_pos = shape_gizmo_corner_radius_dot(geom, cidx, rad_val as f32);
+            let pill_label = format!("Corner radius {rad_val}");
+            let pill_bg = Color32::from_black_alpha(153);
+            let pill_fg = Color32::from_rgb(0xCC, 0xCC, 0xCC);
+            let tw = cleartype_text.measure_width(
+                ui,
+                &pill_label,
+                10.0,
+                CtWeight::Regular,
+                pill_fg,
+                Color32::from_rgb(0x28, 0x28, 0x28),
+            );
+            let pw = (tw + 16.0).max(42.0).round();
+            let ph = 18.0_f32;
+            let px = (dot_pos.x - pw * 0.5)
+                .clamp(canvas_rect.min.x + 4.0, (canvas_rect.max.x - pw - 4.0).max(canvas_rect.min.x + 4.0))
+                .round();
+            let py = (dot_pos.y - ph - 20.0)
+                .clamp(canvas_rect.min.y + 4.0, (canvas_rect.max.y - ph - 4.0).max(canvas_rect.min.y + 4.0))
+                .round();
+            let pill_r = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, ph));
+            edit_painter.rect_filled(pill_r, CornerRadius::same(4), pill_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                pill_r.center(),
+                &pill_label,
+                10.0,
+                CtWeight::Regular,
+                pill_fg,
+                Color32::from_rgb(0x28, 0x28, 0x28),
+            );
+        }
+    } else {
+        let dragging_scale_corner = ui_state.player_edit_drag.as_ref().and_then(|d| {
+            if d.clip_id == sel.id {
+                match d.mode {
+                    PlayerEditDragMode::Scale { corner, .. } => Some(corner),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+
+        // Top-left `dotLT`: `16×16` `#E0E0E0` circle + `10×10` `close2.svg` (always visible, `EditControl.qml:1546-1579`).
+        edit_painter.circle_filled(
+            geom.lt,
+            PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5,
+            PLAYER_EDIT_DOT_COLOR,
+        );
+        paint_rotated_image(
+            &edit_painter,
+            editor_icons.player_edit_close.id(),
+            geom.lt,
+            Vec2::splat(PLAYER_EDIT_CLOSE_ICON_SIZE),
+            rot_rad,
+            Color32::WHITE,
+        );
+
+        // 3 corner scale dots (`dotRT`, `dotLB`, `dotRB`, `9×9` `#E0E0E0`): while dragging ONE corner,
+        // hide the other 2 corners (`EditControl.qml:1581-1624` + `changeDotState`).
+        if geom.dots_visible {
+            for corner in [
+                PlayerEditCorner::Rt,
+                PlayerEditCorner::Lb,
+                PlayerEditCorner::Rb,
+            ] {
+                let visible = match dragging_scale_corner {
+                    Some(active) => active == corner,
+                    None => true,
+                };
+                if visible {
+                    edit_painter.circle_filled(
+                        geom.corner_pos(corner),
+                        PLAYER_EDIT_DOT_WIDTH * 0.5,
+                        PLAYER_EDIT_DOT_COLOR,
+                    );
+                }
+            }
+        }
+
+        // Bottom-center `rotationBtn` (`16×16` `#FFFFFF` circle + `rotation.svg`, `EditControl.qml:1876-1902`):
+        // hidden while dragging a scale corner dot (`!root.duringDotPressed`).
+        if dragging_scale_corner.is_none() {
+            edit_painter.circle_filled(
+                geom.rot_btn_center,
+                PLAYER_EDIT_ROT_BTN_WIDTH * 0.5,
+                Color32::WHITE,
+            );
+            paint_rotated_image(
+                &edit_painter,
+                editor_icons.player_edit_rotate.id(),
+                geom.rot_btn_center,
+                Vec2::splat(PLAYER_EDIT_ROT_BTN_WIDTH),
+                rot_rad,
+                Color32::WHITE,
+            );
+        }
     }
 
-    // 3. Floating white rotation angle pill (`rotationInfo`, `EditControl.qml:2163-2184`):
-    // `70×24`, `radius: 12`, `#FFFFFF` fill, `#000000` `12px` Regular text at `topMargin: 12`.
+    // 3. Floating white rotation angle pill (`rotationInfo`, `EditControl.qml:2163-2184` / `ContourVectorView`).
     if dragging_rotate {
         let label = format_capcut_player_rotation(geom.rotation_deg);
         let text_w = cleartype_text.measure_width(
@@ -8096,24 +8674,69 @@ pub(super) fn paint_player_edit_control_overlay(
         );
     }
 
-    // 4. Custom rotated `30×20` diagonal double-arrow cursor (`cursor_shape.svg`, `EditControl.qml:1522-1543`):
-    // replaces the OS cursor (`CursorIcon::None`) on scale-dot hover and throughout scale dragging.
-    if let Some((corner, clip_rot_deg)) = hovered_corner {
-        if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
-            ui.ctx().set_cursor_icon(CursorIcon::None);
-            let cursor_deg = clip_rot_deg + if corner.is_diag_nwse() { 45.0 } else { -45.0 };
-            let cursor_painter = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Tooltip,
-                egui::Id::NULL.with("ed_player_edit_cursor"),
-            ));
-            paint_rotated_image(
-                &cursor_painter,
-                editor_icons.player_edit_cursor_scale.id(),
-                Pos2::new(pointer.x.round(), pointer.y.round()),
-                Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
-                cursor_deg.to_radians(),
-                Color32::WHITE,
-            );
+    // 4. Custom cursors for scale corners, shape edge pills, and shape corner-radius dots.
+    if let Some(target) = hovered_target
+        && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+    {
+        let cursor_painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::NULL.with("ed_player_edit_cursor"),
+        ));
+        match target {
+            PlayerEditHoverTarget::ScaleCorner(corner, clip_rot_deg) => {
+                ui.ctx().set_cursor_icon(CursorIcon::None);
+                let cursor_deg =
+                    clip_rot_deg + if corner.is_diag_nwse() { 45.0 } else { -45.0 };
+                paint_rotated_image(
+                    &cursor_painter,
+                    editor_icons.player_edit_cursor_scale.id(),
+                    Pos2::new(pointer.x.round(), pointer.y.round()),
+                    Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
+                    cursor_deg.to_radians(),
+                    Color32::WHITE,
+                );
+            }
+            PlayerEditHoverTarget::ShapeHandle(ShapeGizmoHandle::Corner(cidx), clip_rot_deg) => {
+                ui.ctx().set_cursor_icon(CursorIcon::None);
+                let cursor_deg =
+                    clip_rot_deg + if cidx == 0 || cidx == 2 { 45.0 } else { -45.0 };
+                paint_rotated_image(
+                    &cursor_painter,
+                    editor_icons.player_edit_cursor_scale.id(),
+                    Pos2::new(pointer.x.round(), pointer.y.round()),
+                    Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
+                    cursor_deg.to_radians(),
+                    Color32::WHITE,
+                );
+            }
+            PlayerEditHoverTarget::ShapeHandle(ShapeGizmoHandle::Edge(eidx), clip_rot_deg) => {
+                ui.ctx().set_cursor_icon(CursorIcon::None);
+                let cursor_deg =
+                    clip_rot_deg + if eidx == 0 || eidx == 2 { 90.0 } else { 0.0 };
+                paint_rotated_image(
+                    &cursor_painter,
+                    editor_icons.player_edit_cursor_scale.id(),
+                    Pos2::new(pointer.x.round(), pointer.y.round()),
+                    Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
+                    cursor_deg.to_radians(),
+                    Color32::WHITE,
+                );
+            }
+            PlayerEditHoverTarget::ShapeHandle(ShapeGizmoHandle::CornerRadius(_), _) => {
+                // CapCut `ContourVectorView` curved-arc corner-radius glyph below-right of arrow (`frame_015..029`).
+                let arc_c = Pos2::new(pointer.x + 7.0, pointer.y + 18.0);
+                let arc_pts: Vec<Pos2> = (0..=8)
+                    .map(|i| {
+                        let a = std::f32::consts::PI + (i as f32 / 8.0) * std::f32::consts::PI;
+                        Pos2::new(arc_c.x + a.cos() * 4.5, arc_c.y + a.sin() * 4.5)
+                    })
+                    .collect();
+                cursor_painter.add(Shape::line(
+                    arc_pts.clone(),
+                    Stroke::new(3.0, Color32::WHITE),
+                ));
+                cursor_painter.add(Shape::line(arc_pts, Stroke::new(1.4, Color32::BLACK)));
+            }
         }
     }
 }

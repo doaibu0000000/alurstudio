@@ -165,40 +165,43 @@ fn over_blend(dst: &mut [f32; 4], src_rgb: [f32; 3], src_a: f32) {
 }
 
 /// Rasterizes a CapCut `10.2.0.4372` parametric [`ClipShapeSpec`] into a sharp anti-aliased RGBA
-/// buffer fitted within `max_dim` pixels (preserving exact `W:H` aspect ratio + stroke/shadow pad).
+/// buffer fitted within `max_dim` pixels. Returns `(tex_w, tex_h, pad_frac, rgba)` where `pad_frac`
+/// is `[pad_x / inner_w, pad_y / inner_h]` so the Player & Export keep the logical `(W, H)` box
+/// flush with the `1px` white gizmo (`0px` gap when Stroke & Shadow are off) while expanding Stroke
+/// and Shadow cleanly outward.
 #[must_use]
-pub(crate) fn rasterize_parametric_shape_rgba(
+pub(crate) fn rasterize_parametric_shape_with_pad(
     spec: &ClipShapeSpec,
     max_dim: u32,
-) -> (u32, u32, Vec<u8>) {
+) -> (u32, u32, [f32; 2], Vec<u8>) {
     let (eff_w, eff_h) = spec.effective_dimensions();
     let max_d = max_dim.clamp(64, 1024) as f32;
     let ar = eff_w / eff_h.max(1.0);
-    let (tex_w_f, tex_h_f) = if ar >= 1.0 {
-        (max_d, (max_d / ar).max(48.0))
+    let (inner_w_f, inner_h_f) = if ar >= 1.0 {
+        (max_d, (max_d / ar).max(32.0))
     } else {
-        ((max_d * ar).max(48.0), max_d)
+        ((max_d * ar).max(32.0), max_d)
     };
-    let tex_w = ((tex_w_f.round() as u32).max(32) + 1) & !1;
-    let tex_h = ((tex_h_f.round() as u32).max(32) + 1) & !1;
-    let fw = tex_w as f32;
-    let fh = tex_h as f32;
-    let min_side = fw.min(fh);
+    let min_inner = inner_w_f.min(inner_h_f);
 
-    // Reserve clean interior margin so Stroke Weight, Arrow Caps, and Drop Shadow never clip.
     let stroke_px = if spec.stroke_enabled {
-        (spec.stroke_weight.clamp(1.0, 100.0) / 100.0 * (min_side * 0.14)).max(1.5)
+        let ref_side = if spec.is_line_shape() {
+            inner_w_f * 0.35
+        } else {
+            min_inner
+        };
+        (spec.stroke_weight.clamp(1.0, 100.0) / 100.0 * (ref_side * 0.16)).max(2.4)
     } else {
         0.0
     };
     let half_stroke = stroke_px * 0.5;
     let shadow_dist_px = if spec.shadow_enabled {
-        (spec.shadow_distance.clamp(0.0, 100.0) / 100.0) * (min_side * 0.12)
+        (spec.shadow_distance.clamp(0.0, 100.0) / 100.0) * (min_inner * 0.12)
     } else {
         0.0
     };
     let shadow_blur_px = if spec.shadow_enabled {
-        (min_side * 0.032).clamp(3.0, 18.0)
+        (min_inner * 0.032).clamp(3.0, 18.0)
     } else {
         0.0
     };
@@ -206,19 +209,37 @@ pub(crate) fn rasterize_parametric_shape_rgba(
     let sh_dx = shadow_rad.cos() * shadow_dist_px;
     let sh_dy = shadow_rad.sin() * shadow_dist_px;
 
-    let base_pad = (min_side * 0.07)
-        .max(half_stroke + 3.0)
-        .max(if spec.shadow_enabled {
-            shadow_dist_px + shadow_blur_px + 2.0
-        } else {
-            0.0
-        })
-        .min(min_side * 0.28);
+    // Zero artificial gap when neither Stroke nor Shadow protrudes past the logical `(W, H)` box!
+    let pad_px = if spec.is_line_shape() {
+        (half_stroke + 4.0)
+            .max(if spec.shadow_enabled {
+                shadow_dist_px + shadow_blur_px + 3.0
+            } else {
+                0.0
+            })
+            .min(min_inner * 0.30)
+    } else if spec.stroke_enabled || spec.shadow_enabled {
+        (if spec.stroke_enabled { half_stroke + 2.0 } else { 0.0 })
+            .max(if spec.shadow_enabled {
+                shadow_dist_px + shadow_blur_px + 2.0
+            } else {
+                0.0
+            })
+            .min(min_inner * 0.28)
+    } else {
+        0.0
+    };
 
-    let bx = (fw * 0.5 - base_pad).max(6.0);
-    let by = (fh * 0.5 - base_pad).max(6.0);
+    let tex_w = (((inner_w_f + pad_px * 2.0).round() as u32).max(32) + 1) & !1;
+    let tex_h = (((inner_h_f + pad_px * 2.0).round() as u32).max(32) + 1) & !1;
+    let fw = tex_w as f32;
+    let fh = tex_h as f32;
+
+    let bx = (fw * 0.5 - pad_px).max(4.0);
+    let by = (fh * 0.5 - pad_px).max(4.0);
     let cx = fw * 0.5;
     let cy = fh * 0.5;
+    let pad_frac = [pad_px / (bx * 2.0).max(1.0), pad_px / (by * 2.0).max(1.0)];
 
     // Precompute polygon vertices (in centered coordinates) for polygonal shapes.
     let mut poly_verts: Vec<(f32, f32)> = Vec::new();
@@ -515,7 +536,18 @@ pub(crate) fn rasterize_parametric_shape_rgba(
         }
     }
 
-    (tex_w, tex_h, out)
+    (tex_w, tex_h, pad_frac, out)
+}
+
+/// Convenience wrapper returning `(tex_w, tex_h, rgba)`.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn rasterize_parametric_shape_rgba(
+    spec: &ClipShapeSpec,
+    max_dim: u32,
+) -> (u32, u32, Vec<u8>) {
+    let (w, h, _, rgba) = rasterize_parametric_shape_with_pad(spec, max_dim);
+    (w, h, rgba)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -573,21 +605,21 @@ fn eval_line_sdf_raw(
 
 #[derive(Default)]
 struct ShapeTextureCache {
-    entries: HashMap<(u64, u64), (TextureHandle, [u32; 2])>,
+    entries: HashMap<(u64, u64), (TextureHandle, [u32; 2], [f32; 2])>,
     lru: VecDeque<(u64, u64)>,
 }
 
 const SHAPE_TEX_LRU_MAX: usize = 32;
 
 /// Resolves or rasterizes the live GPU texture for a parametric Shape clip on the Player canvas,
-/// cached cleanly by `(clip_id, spec.content_hash())`.
+/// cached cleanly by `(clip_id, spec.content_hash())`. Returns `(tex, [w, h], pad_frac)`.
 pub(crate) fn resolve_shape_texture(
     ctx: &egui::Context,
     clip_id: u64,
     spec: &ClipShapeSpec,
-) -> (TextureHandle, [u32; 2]) {
+) -> (TextureHandle, [u32; 2], [f32; 2]) {
     let hash = spec.content_hash();
-    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v1");
+    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v2");
     let cell = ctx.data_mut(|d| {
         d.get_temp_mut_or_insert_with::<Arc<Mutex<ShapeTextureCache>>>(id, || {
             Arc::new(Mutex::new(ShapeTextureCache::default()))
@@ -596,29 +628,29 @@ pub(crate) fn resolve_shape_texture(
     });
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
     let key = (clip_id, hash);
-    if let Some((tex, sz)) = guard.entries.get(&key) {
-        return (tex.clone(), *sz);
+    if let Some((tex, sz, pad)) = guard.entries.get(&key) {
+        return (tex.clone(), *sz, *pad);
     }
 
     // Drop stale hashes for the same clip_id so dragging sliders never leaks GPU memory.
     guard.entries.retain(|&(cid, _), _| cid != clip_id);
     guard.lru.retain(|&(cid, _)| cid != clip_id);
 
-    let (w, h, rgba) = rasterize_parametric_shape_rgba(spec, 512);
+    let (w, h, pad_frac, rgba) = rasterize_parametric_shape_with_pad(spec, 512);
     let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
     let tex = ctx.load_texture(
         format!("ed_shape_{clip_id}_{hash:016x}"),
         img,
         TextureOptions::LINEAR,
     );
-    guard.entries.insert(key, (tex.clone(), [w, h]));
+    guard.entries.insert(key, (tex.clone(), [w, h], pad_frac));
     guard.lru.push_back(key);
     while guard.lru.len() > SHAPE_TEX_LRU_MAX {
         if let Some(old) = guard.lru.pop_front() {
             guard.entries.remove(&old);
         }
     }
-    (tex, [w, h])
+    (tex, [w, h], pad_frac)
 }
 
 /// Renders and caches a high-resolution transparent RGBA PNG on disk for FFmpeg Export,
@@ -627,27 +659,17 @@ pub(crate) fn resolve_shape_texture(
 pub(crate) fn ensure_shape_export_png(
     spec: &ClipShapeSpec,
     max_dim: u32,
-) -> Option<(PathBuf, u32, u32)> {
+) -> Option<(PathBuf, u32, u32, [f32; 2])> {
     let hash = spec.content_hash();
-    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v1");
+    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v2");
     let _ = std::fs::create_dir_all(&dir);
-    let (eff_w, eff_h) = spec.effective_dimensions();
-    let max_d = max_dim.clamp(64, 1024) as f32;
-    let ar = eff_w / eff_h.max(1.0);
-    let (tw, th) = if ar >= 1.0 {
-        (max_d, (max_d / ar).max(48.0))
-    } else {
-        ((max_d * ar).max(48.0), max_d)
-    };
-    let w = ((tw.round() as u32).max(32) + 1) & !1;
-    let h = ((th.round() as u32).max(32) + 1) & !1;
-    let path = dir.join(format!("shape_{hash:016x}_{w}x{h}.png"));
+    let (rw, rh, pad_frac, rgba) = rasterize_parametric_shape_with_pad(spec, max_dim);
+    let path = dir.join(format!("shape_{hash:016x}_{rw}x{rh}.png"));
     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 64) {
-        return Some((path, w, h));
+        return Some((path, rw, rh, pad_frac));
     }
-    let (rw, rh, rgba) = rasterize_parametric_shape_rgba(spec, max_dim);
     if write_rgba_png(&path, rw, rh, &rgba) {
-        Some((path, rw, rh))
+        Some((path, rw, rh, pad_frac))
     } else {
         None
     }

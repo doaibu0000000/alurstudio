@@ -24,7 +24,7 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::video_transform_ui::{
     VideoInspectorFeedback, begin_drag_undo_snapshot, commit_drag_undo_snapshot,
-    estimate_transform_section_height, render_transform_section,
+    estimate_transform_section_height, render_transform_section_with_top_slot,
 };
 
 /// CapCut `VEColorComboBox` (`isBaseShapePanel: true`) 12-swatch preset row.
@@ -128,8 +128,26 @@ pub fn render_shape_inspector_basic_tab(
         ui.set_clip_rect(scroll_rect);
         let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
 
-        // 1. Transform section + CapCut `Size (W / H + lock)` + `Opacity` (`0..=100%`).
-        render_transform_section(
+        // 1. Transform section with `Size (W / H + lock)` AT THE TOP (immediately above `Scale`,
+        //    matching CapCut `10.2.0.4372` `FundamentalShapeEditSubView.qml` & `frame_005..031`)
+        //    followed by `Scale`, `Uniform scale`, `Position`, `Rotate`, Alignment bar, and `Opacity`.
+        let shape_for_size = shape.clone();
+        let mut size_slot = |ui: &mut egui::Ui,
+                             state: &mut EditorWorkspaceState,
+                             y: &mut f32,
+                             ct: &mut ClearTypeTextCache| {
+            render_shape_size_row(ui, state, &shape_for_size, left_x, right_x, y, panel_bg, ct);
+        };
+        let mut reset_shape_tf = |state: &mut EditorWorkspaceState| {
+            let def = ClipShapeSpec::default_for(shape.kind);
+            mutate_selected_shapes(state, true, |s| {
+                s.width_px = def.width_px;
+                s.height_px = def.height_px;
+                s.lock_aspect = def.lock_aspect;
+                s.opacity_pct = 100.0;
+            });
+        };
+        render_transform_section_with_top_slot(
             ui,
             state,
             summary,
@@ -142,9 +160,10 @@ pub fn render_shape_inspector_basic_tab(
             cleartype_text,
             uv,
             feedback,
+            Some(&mut size_slot),
+            Some(&mut reset_shape_tf),
         );
         if state.transform_expanded {
-            render_shape_size_row(ui, state, &shape, left_x, right_x, &mut y, panel_bg, cleartype_text);
             if let Some(next_op) = render_shape_slider_row(
                 ui,
                 "ed_shp_basic_opacity",
@@ -553,9 +572,9 @@ pub fn render_shape_inspector_basic_tab(
             mutate_selected_shapes(state, true, |s| {
                 s.shadow_enabled = false;
                 s.shadow_color_rgb = [0x00, 0x00, 0x00];
-                s.shadow_distance = 30.0;
+                s.shadow_distance = 10.0;
                 s.shadow_angle_deg = 45.0;
-                s.shadow_opacity_pct = 30.0;
+                s.shadow_opacity_pct = 50.0;
             });
         }
         if shape.shadow_enabled {

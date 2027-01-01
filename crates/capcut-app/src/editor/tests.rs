@@ -42051,12 +42051,19 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
     ];
     for kind in all_kinds {
         let spec = ClipShapeSpec::default_for(kind);
-        let (w, h, rgba) = super::shape_render::rasterize_parametric_shape_rgba(&spec, 160);
+        let (w, h, pad, rgba) = super::shape_render::rasterize_parametric_shape_with_pad(&spec, 160);
         assert!(w >= 32 && h >= 32);
         assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
         let opaque_pixels = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
         assert!(opaque_pixels > 20, "Shape {kind:?} must render visible pixels");
-        assert_eq!(rgba[3], 0, "Top-left corner of shape {kind:?} must stay transparent");
+        if kind == StickerShapeKind::Square {
+            // Default sharp Rectangle (`#949494`, Stroke OFF, Shadow OFF) has ZERO gap against the white gizmo!
+            assert_eq!(pad, [0.0, 0.0]);
+            assert_eq!(rgba[0], 0x94);
+            assert!(rgba[3] > 200, "Sharp default Rectangle fills flush to edge with zero gap");
+        } else {
+            assert_eq!(rgba[3], 0, "Top-left corner of non-rect shape {kind:?} must stay transparent");
+        }
     }
 
     let mut rect_a = ClipShapeSpec::default_for(StickerShapeKind::Square);
@@ -42185,8 +42192,139 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         out.textures_delta.clear();
     }
 
-    // 3. Export snapshot caches high-resolution parametric shape PNG with matching 2:1 aspect ratio
-    //    and non-empty `shape_content_hash`, emitting exact half-extent overlay filtergraph.
+    // 3. On-canvas CapCut `10.2.0.4372` `ContourVectorView` gizmo E2E:
+    //    - Dragging bottom-right corner resizes `Size W/H` directly while `Scale` stays `100%`!
+    //    - Dragging top edge pill resizes `Size H` only while `Size W` & `Scale` stay unchanged!
+    //    - Dragging interior top-left corner-radius dot inward rounds corners (`0 -> >25`)!
+    let base_rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(480.0, 270.0));
+    let canvas_rect = base_rect.expand(40.0);
+    let mut gizmo_st = EditorWorkspaceState::new_project("ShapeGizmoE2E", "c:/tmp");
+    let mut gizmo_ui = EditorUiState::default();
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut gizmo_st,
+        &mut gizmo_ui,
+        "shp_square",
+        "Rectangle",
+        StickerShapeKind::Square,
+        3.0,
+        0.0,
+        1.0,
+    ));
+    let g_cid = gizmo_st.selected_timeline_clip_id.expect("shape selected");
+    let run_gizmo_drag = |ctx: &egui::Context,
+                          st: &mut EditorWorkspaceState,
+                          ui_st: &mut EditorUiState,
+                          from: Pos2,
+                          to: Pos2| {
+        let step_ev = |ctx: &egui::Context,
+                       st: &mut EditorWorkspaceState,
+                       ui_st: &mut EditorUiState,
+                       events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = super::player::update_player_edit_control_interaction(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    1920.0,
+                    1080.0,
+                    None,
+                    st,
+                    ui_st,
+                );
+            });
+            out.textures_delta.clear();
+        };
+        step_ev(ctx, st, ui_st, vec![egui::Event::PointerMoved(from)]);
+        step_ev(
+            ctx,
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step_ev(ctx, st, ui_st, vec![egui::Event::PointerMoved(to)]);
+        step_ev(
+            ctx,
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+    let (_, _, _, g0) = super::player::resolve_clip_edit_layout(
+        &gizmo_st,
+        &gizmo_st.timeline_clips[0],
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    // 3a. Drag BR corner outward (+35px X, +20px Y) -> W & H grow, Scale stays 100%, Pos stays (0,0).
+    run_gizmo_drag(&ctx, &mut gizmo_st, &mut gizmo_ui, g0.rb, g0.rb + Vec2::new(35.0, 20.0));
+    let c_after_corner = gizmo_st.timeline_clips.iter().find(|c| c.id == g_cid).unwrap();
+    let w_after_corner = c_after_corner.shape_spec().unwrap().width_px;
+    let h_after_corner = c_after_corner.shape_spec().unwrap().height_px;
+    assert!(w_after_corner > 650.0, "BR corner drag must enlarge Size W, got {w_after_corner}");
+    assert!(h_after_corner > 650.0, "BR corner drag must enlarge Size H, got {h_after_corner}");
+    assert!((c_after_corner.transform.scale_x - 100.0).abs() < 1e-3, "Shape corner drag must keep Scale = 100%");
+    assert!(c_after_corner.transform.pos_x.abs() < 1e-3 && c_after_corner.transform.pos_y.abs() < 1e-3);
+
+    // 3b. Drag top edge pill downward (+30px Y) -> ONLY Size H shrinks, Size W & Scale unchanged!
+    let (_, _, _, g1) = super::player::resolve_clip_edit_layout(
+        &gizmo_st,
+        &gizmo_st.timeline_clips[0],
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    let top_mid = Pos2::new((g1.lt.x + g1.rt.x) * 0.5, (g1.lt.y + g1.rt.y) * 0.5);
+    run_gizmo_drag(&ctx, &mut gizmo_st, &mut gizmo_ui, top_mid, top_mid + Vec2::new(0.0, 30.0));
+    let c_after_edge = gizmo_st.timeline_clips.iter().find(|c| c.id == g_cid).unwrap();
+    assert!((c_after_edge.shape_spec().unwrap().width_px - w_after_corner).abs() < 1e-3, "Top edge drag must keep Size W fixed");
+    assert!(c_after_edge.shape_spec().unwrap().height_px < h_after_corner - 150.0, "Top edge drag must shrink Size H");
+
+    // 3c. Drag interior TL corner-radius dot inward (+24px, +24px) -> Corner radius increases smoothly!
+    let (_, _, _, g2) = super::player::resolve_clip_edit_layout(
+        &gizmo_st,
+        &gizmo_st.timeline_clips[0],
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    let min_inset = 18.0_f32.min((g2.size.x * 0.5).min(g2.size.y * 0.5) * 0.42);
+    let tl_dot = g2.lt + Vec2::splat(min_inset);
+    run_gizmo_drag(&ctx, &mut gizmo_st, &mut gizmo_ui, tl_dot, tl_dot + Vec2::splat(24.0));
+    let cr_after = gizmo_st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == g_cid)
+        .unwrap()
+        .shape_spec()
+        .unwrap()
+        .corner_radius;
+    assert!(cr_after >= 25.0, "Dragging interior TL corner-radius dot must round corners, got {cr_after}");
+
+    // 4. Export snapshot caches high-resolution parametric shape PNG with matching 2:1 aspect ratio
+    //    and non-empty `shape_content_hash`, emitting exact 1:1 canvas-pixel scale & half-extent coords.
     let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
     let (rect_snap, rect_fx) = snap
         .clips
@@ -42195,6 +42333,7 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         .find(|(c, _)| c.track_index >= 1 && (c.transform.pos_x - 320.0).abs() < 1e-3)
         .expect("rect export snapshot");
     assert!(rect_fx.shape_content_hash.is_some());
+    assert_eq!(rect_fx.shape_size_px, Some((640.0, 320.0)));
     assert!(rect_snap.source_w > rect_snap.source_h, "2:1 Shape must export with 2:1 raster dimensions");
     assert!(rect_snap.path.is_file());
 

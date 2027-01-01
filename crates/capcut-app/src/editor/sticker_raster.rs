@@ -658,7 +658,7 @@ pub(super) fn insert_shape_to_overlay_track(
     now: f64,
 ) -> bool {
     let default_spec = timeline::ClipShapeSpec::default_for(shape_kind);
-    let (png_path, width, height) = if let Some((p, w, h)) =
+    let (png_path, width, height) = if let Some((p, w, h, _)) =
         super::shape_render::ensure_shape_export_png(&default_spec, 512)
     {
         (p.to_string_lossy().replace('\\', "/"), w, h)

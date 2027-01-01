@@ -1685,7 +1685,25 @@ struct PlayerEditSnapGuides {
     line_h: bool,
 }
 
-/// Active interaction mode inside CapCut 10.0 `EditControl.qml`.
+/// Active handle on CapCut `10.2.0.4372` `ContourVectorView` Shape gizmo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapeGizmoHandle {
+    /// `0` = TL, `1` = TR, `2` = BR, `3` = BL.
+    Corner(u8),
+    /// `0` = Top, `1` = Right, `2` = Bottom, `3` = Left.
+    Edge(u8),
+    /// `0` = TL, `1` = TR, `2` = BR, `3` = BL interior corner-radius dot.
+    CornerRadius(u8),
+}
+
+/// Active hovered/dragged handle returned by `update_player_edit_control_interaction`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlayerEditHoverTarget {
+    ScaleCorner(PlayerEditCorner, f32),
+    ShapeHandle(ShapeGizmoHandle, f32),
+}
+
+/// Active interaction mode inside CapCut 10.0 `EditControl.qml` + `ContourVectorView`.
 #[derive(Debug, Clone)]
 enum PlayerEditDragMode {
     Move {
@@ -1708,6 +1726,28 @@ enum PlayerEditDragMode {
         last_vec: Vec2,
         base_deg: f32,
         unwrapped_delta_deg: f32,
+        moved: bool,
+    },
+    ShapeResizeCorner {
+        corner_idx: u8,
+        center_pos: Pos2,
+        start_w_px: f32,
+        start_h_px: f32,
+        scale_x_ratio: f32,
+        scale_y_ratio: f32,
+        lock_aspect: bool,
+        moved: bool,
+    },
+    ShapeResizeEdge {
+        edge_idx: u8,
+        center_pos: Pos2,
+        scale_x_ratio: f32,
+        scale_y_ratio: f32,
+        moved: bool,
+    },
+    ShapeCornerRadius {
+        corner_idx: u8,
+        per_corner: bool,
         moved: bool,
     },
 }

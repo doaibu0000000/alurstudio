@@ -5976,7 +5976,15 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert!(rect.supports_corner_radius());
     assert!(rect.supports_per_corner_radius());
     assert!(!rect.supports_endpoint_caps());
-    assert_eq!(rect.timeline_tag_label(), "Shapes");
+    assert_eq!(rect.timeline_tag_label(), "Vector image");
+    assert_eq!(rect.fill_color_rgb, [0x94, 0x94, 0x94]);
+    assert_eq!((rect.width_px, rect.height_px), (569.0, 569.0));
+    assert!(!rect.lock_aspect);
+    assert!(!rect.stroke_enabled);
+    assert_eq!(rect.stroke_color_rgb, [0xCC, 0xCC, 0xCC]);
+    assert!((rect.stroke_weight - 8.0).abs() < 1e-4);
+    assert!((rect.shadow_distance - 10.0).abs() < 1e-4);
+    assert!((rect.shadow_opacity_pct - 50.0).abs() < 1e-4);
     assert!(!rect.is_custom_shape());
 
     let circle = ClipShapeSpec::default_for(StickerShapeKind::Circle);

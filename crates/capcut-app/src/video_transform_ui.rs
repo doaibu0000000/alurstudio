@@ -164,6 +164,44 @@ pub fn render_transform_section(
     uv: Rect,
     feedback: &mut VideoInspectorFeedback,
 ) {
+    render_transform_section_with_top_slot(
+        ui,
+        state,
+        summary,
+        left_x,
+        right_x,
+        content_w,
+        y,
+        panel_bg,
+        editor_icons,
+        cleartype_text,
+        uv,
+        feedback,
+        None,
+        None,
+    );
+}
+
+/// Renders CapCut `Transform` with an optional top row slot immediately above `Scale`
+/// (used by CapCut `10.2.0.4372` `FundamentalShapeEditSubView.qml` for `Size W / H`)
+/// and an optional reset callback fired alongside `reset_transform_all()`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_transform_section_with_top_slot(
+    ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
+    summary: TransformInspectorSummary,
+    left_x: f32,
+    right_x: f32,
+    content_w: f32,
+    y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    feedback: &mut VideoInspectorFeedback,
+    top_slot: Option<&mut dyn FnMut(&mut egui::Ui, &mut EditorWorkspaceState, &mut f32, &mut ClearTypeTextCache)>,
+    on_reset_extra: Option<&mut dyn FnMut(&mut EditorWorkspaceState)>,
+) {
     let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
     let kf_w = 34.0;
 
@@ -234,11 +272,19 @@ pub fn render_transform_section(
         if state.reset_transform_all() {
             feedback.pause_playback = true;
         }
+        if let Some(cb) = on_reset_extra {
+            cb(state);
+            feedback.pause_playback = true;
+        }
     }
 
     *y += 34.0;
     if !state.transform_expanded {
         return;
+    }
+
+    if let Some(slot_fn) = top_slot {
+        slot_fn(ui, state, y, cleartype_text);
     }
 
     // --- 1. Scale / Scale width + Scale height (`ParamSettingSliderViewEx`) ---
