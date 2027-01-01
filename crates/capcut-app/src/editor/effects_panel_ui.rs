@@ -1,6 +1,8 @@
-//! CapCut 10.0 Panel 1 `Effects` tab (`MediaMainTab::Effects`):
-//! Left navigation tree (`Favorites`, `Video effects` [28 categories], `Body effects` [17 categories])
-//! and right-hand view dispatcher.
+//! CapCut `10.2.0.4372` Panel 1 `Effects` tab (`MediaMainTab::Effects`, `EffectInspector.qml`,
+//! `OnlineEffectItemView.qml`, `SingleCategoryPanel.qml`, `FourthCategoryTabPanel.qml`):
+//! Left navigation tree (`Favorites`, `Video effects` [28 categories], `Body effects` [17 categories]),
+//! runtime local CapCut `10.2.0.4372` WebP/aWebP effect library with graceful built-in fallback,
+//! drag-to-timeline support, live Player FX overlays, and right-hand Inspector active-FX strip.
 
 use capcut_core::editor::{
     EditorPalette, EffectPanelMetrics, EffectsCategoryAccent, EffectsTreeChild, EffectsTreeGroup,
@@ -11,28 +13,113 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, EffectsCatalogKind,
-    all_effect_presets, filter_effects_catalog,
+    all_effect_presets, filter_effects_catalog, infer_effect_visual_spec_for_title,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::effect_catalog_win::{
+    CapCutEffectEntry, capcut_effects_catalog, with_effect_texture_cache,
+};
 use super::effect_thumbs::paint_effect_raster_thumbnail;
 
 use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_fireworks_badge,
+    paint_empty_search_reset_cta_with_caption, paint_favorites_empty_with_cta, paint_fireworks_badge,
     paint_inspector_active_strip_frame, paint_inspector_close_x_button, paint_panel_search_box,
     paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
-/// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Effects` tab.
+/// Drag-to-timeline payload initiated from `Effects` (`Video effects`, `Body effects`, `Favorites`)
+/// (`OnlineEffectItemView.qml` `Drag.supportedActions: Qt.CopyAction`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EffectDragPayload {
+    LiveCapCut {
+        effect_id: String,
+        title: String,
+        duration_secs: f64,
+    },
+    Builtin {
+        id: &'static str,
+        title: &'static str,
+        duration_secs: f64,
+    },
+}
+
+impl EffectDragPayload {
+    #[must_use]
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::LiveCapCut { title, .. } => title.as_str(),
+            Self::Builtin { title, .. } => title,
+        }
+    }
+}
+
+/// Commits a dragged `Effects` card onto the Timeline at `drop_secs` (attaching to the selected or
+/// overlapping clip, or spawning a standalone FX overlay clip at `drop_secs` with full Undo/Redo).
+pub(super) fn drop_effect_payload_on_timeline(
+    payload: EffectDragPayload,
+    drop_secs: f64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) -> bool {
+    let saved = media_import::local_time_hms();
+    let (res, title) = match payload {
+        EffectDragPayload::LiveCapCut {
+            effect_id,
+            title,
+            duration_secs,
+        } => {
+            let r = state.apply_named_effect_to_timeline(
+                &effect_id,
+                &title,
+                duration_secs,
+                None,
+                drop_secs,
+                saved,
+            );
+            (r, title)
+        }
+        EffectDragPayload::Builtin {
+            id,
+            title,
+            duration_secs,
+        } => {
+            let r = state.apply_named_effect_to_timeline(
+                id,
+                title,
+                duration_secs,
+                None,
+                drop_secs,
+                saved,
+            );
+            (r, title.to_owned())
+        }
+    };
+    if let Some((_clip_id, spawned_overlay)) = res {
+        let msg = if spawned_overlay {
+            format!("Added FX: {title}")
+        } else {
+            format!("Applied effect: {title}")
+        };
+        ui_state.show_toast(msg, now);
+        true
+    } else {
+        false
+    }
+}
+
+/// Persistent ephemeral UI state for CapCut `10.2.0.4372` Panel 1 `Effects` tab.
 #[derive(Clone, Default)]
 pub(super) struct EffectsUiState {
     pub search_query: String,
+    pub fav_search: String,
     pub fav_kind_tab: usize,
     pub fav_scroll_y: f32,
     pub fav_commercial_only: bool,
@@ -40,12 +127,21 @@ pub(super) struct EffectsUiState {
     pub video_commercial_only: bool,
     pub video_filter_open: bool,
     pub video_scroll_y: f32,
+    pub last_video_child: Option<EffectsTreeChild>,
     pub body_commercial_only: bool,
     pub body_filter_open: bool,
     pub body_scroll_y: f32,
+    pub last_body_child: Option<EffectsTreeChild>,
     pub selected_preview_id: Option<String>,
     pub last_synced_clip_id: Option<u64>,
     pub last_synced_fx_title: Option<String>,
+    /// Allows unit tests to explicitly enable live local CapCut `10.2.0.4372` cache rendering
+    /// while keeping legacy slot-coordinate E2E tests 100% deterministic across machines.
+    pub enable_live_capcut_in_test: bool,
+}
+
+fn use_live_capcut_effects(fx_ui: &EffectsUiState) -> bool {
+    (!cfg!(test) || fx_ui.enable_live_capcut_in_test) && !capcut_effects_catalog().is_empty()
 }
 
 /// Temp storage ID for `EffectsUiState` (used by editor & deterministic UI tests).
@@ -430,7 +526,7 @@ pub(super) fn show_effects_panel_content(
 }
 
 /// Renders the `Effects > Video effects` category grid with search bar, `Commercial` filter,
-/// empty-filter reset CTA, and live effect cards.
+/// empty-filter reset CTA, live CapCut 10.2 WebP cards, and drag-to-timeline.
 #[allow(clippy::too_many_arguments)]
 fn show_video_effects_browser(
     ui: &mut egui::Ui,
@@ -446,12 +542,18 @@ fn show_video_effects_browser(
     uv: Rect,
     now: f64,
 ) {
-    show_effects_catalog_browser(
+    if fx_ui.last_video_child != Some(child) {
+        fx_ui.last_video_child = Some(child);
+        fx_ui.video_scroll_y = 0.0;
+    }
+    let use_live = use_live_capcut_effects(fx_ui);
+    if let Some(next_child) = show_effects_catalog_browser(
         ui,
         body,
         bottom_y,
         EffectsCatalogKind::Video,
         child,
+        use_live,
         state,
         ui_state,
         &mut fx_ui.search_query,
@@ -468,11 +570,15 @@ fn show_video_effects_browser(
         "ed_fx_video_flt_btn",
         "ed_fx_video_flt_pop",
         "ed_fx_video_grid",
-    );
+    ) {
+        state.select_effects_child(EffectsTreeGroup::VideoEffects, next_child);
+        fx_ui.last_video_child = Some(next_child);
+        fx_ui.video_scroll_y = 0.0;
+    }
 }
 
 /// Renders the `Effects > Body effects` category grid (`Trending` .. `Selfie` .. `Image`)
-/// via the shared CapCut category browser with Commercial filter and live apply.
+/// via the shared CapCut category browser with Commercial filter, live WebP cards, and drag-to-timeline.
 #[allow(clippy::too_many_arguments)]
 fn show_body_effects_browser(
     ui: &mut egui::Ui,
@@ -488,12 +594,18 @@ fn show_body_effects_browser(
     uv: Rect,
     now: f64,
 ) {
-    show_effects_catalog_browser(
+    if fx_ui.last_body_child != Some(child) {
+        fx_ui.last_body_child = Some(child);
+        fx_ui.body_scroll_y = 0.0;
+    }
+    let use_live = use_live_capcut_effects(fx_ui);
+    if let Some(next_child) = show_effects_catalog_browser(
         ui,
         body,
         bottom_y,
         EffectsCatalogKind::Body,
         child,
+        use_live,
         state,
         ui_state,
         &mut fx_ui.search_query,
@@ -510,16 +622,74 @@ fn show_body_effects_browser(
         "ed_fx_body_flt_btn",
         "ed_fx_body_flt_pop",
         "ed_fx_body_grid",
-    );
+    ) {
+        state.select_effects_child(EffectsTreeGroup::BodyEffects, next_child);
+        fx_ui.last_body_child = Some(next_child);
+        fx_ui.body_scroll_y = 0.0;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EffectGridEntry<'a> {
+    Live(&'a CapCutEffectEntry),
+    Builtin(&'static EffectItemSpec),
+}
+
+impl EffectGridEntry<'_> {
+    fn id(&self) -> &str {
+        match self {
+            Self::Live(e) => e.effect_id.as_str(),
+            Self::Builtin(s) => s.id,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Live(e) => e.title.as_str(),
+            Self::Builtin(s) => s.title,
+        }
+    }
+
+    fn pro(&self) -> bool {
+        match self {
+            Self::Live(e) => e.pro,
+            Self::Builtin(s) => s.pro,
+        }
+    }
+
+    fn to_drag_payload(&self) -> EffectDragPayload {
+        match self {
+            Self::Live(e) => EffectDragPayload::LiveCapCut {
+                effect_id: e.effect_id.clone(),
+                title: e.title.clone(),
+                duration_secs: e.default_duration_secs,
+            },
+            Self::Builtin(s) => EffectDragPayload::Builtin {
+                id: s.id,
+                title: s.title,
+                duration_secs: s.default_duration_secs,
+            },
+        }
+    }
+}
+
+fn next_effect_category(kind: EffectsCatalogKind, child: EffectsTreeChild) -> Option<EffectsTreeChild> {
+    let cats = match kind {
+        EffectsCatalogKind::Video => EffectsTreeGroup::VideoEffects.children(),
+        EffectsCatalogKind::Body => EffectsTreeGroup::BodyEffects.children(),
+    };
+    let idx = cats.iter().position(|&c| c == child)?;
+    cats.get(idx + 1).copied()
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show_effects_catalog_browser(
+fn show_effects_catalog_browser(
     ui: &mut egui::Ui,
     body: Rect,
     bottom_y: f32,
     kind: EffectsCatalogKind,
     child: EffectsTreeChild,
+    use_live: bool,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     search_query: &mut String,
@@ -536,7 +706,7 @@ pub(super) fn show_effects_catalog_browser(
     filter_btn_salt: &'static str,
     filter_pop_salt: &'static str,
     grid_salt: &'static str,
-) {
+) -> Option<EffectsTreeChild> {
     let search_r = Rect::from_min_size(
         body.min,
         Vec2::new(body.width(), EffectPanelMetrics::SEARCH_BOX_HEIGHT),
@@ -545,7 +715,7 @@ pub(super) fn show_effects_catalog_browser(
         ui,
         search_r,
         search_query,
-        "People are searching Retro",
+        EffectPanelMetrics::SEARCH_PLACEHOLDER,
         editor_icons.media_bar_search.id(),
         cleartype_text,
         uv,
@@ -553,15 +723,44 @@ pub(super) fn show_effects_catalog_browser(
     );
 
     let q = search_query.trim().to_owned();
-    let category_filter = if q.is_empty() { Some(child) } else { None };
-    let items = filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only);
+    let searching = !q.is_empty();
+    let mut entries: Vec<EffectGridEntry<'_>> = Vec::new();
+    if use_live {
+        let live = capcut_effects_catalog();
+        if searching {
+            for e in live.search(kind, &q, *commercial_only) {
+                entries.push(EffectGridEntry::Live(e));
+            }
+            if entries.is_empty() {
+                for s in filter_effects_catalog(Some(kind), None, &q, *commercial_only) {
+                    entries.push(EffectGridEntry::Builtin(s));
+                }
+            }
+        } else {
+            let live_cat_all = live.items_for_category(child, false);
+            if !live_cat_all.is_empty() {
+                for e in live.items_for_category(child, *commercial_only) {
+                    entries.push(EffectGridEntry::Live(e));
+                }
+            } else {
+                for s in filter_effects_catalog(Some(kind), Some(child), "", *commercial_only) {
+                    entries.push(EffectGridEntry::Builtin(s));
+                }
+            }
+        }
+    } else {
+        let category_filter = if searching { None } else { Some(child) };
+        for s in filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only) {
+            entries.push(EffectGridEntry::Builtin(s));
+        }
+    }
 
     let header_top = (search_r.max.y + EffectPanelMetrics::GRID_TOP_SPACING).round();
     let heading_y = (header_top + 11.0).round();
-    let heading_txt = if q.is_empty() {
+    let heading_txt = if !searching {
         child.label().to_owned()
     } else {
-        format!("Search \"{q}\" ({})", items.len())
+        format!("Search \"{q}\" ({})", entries.len())
     };
     cleartype_text.paint_left_center_w(
         ui,
@@ -600,14 +799,15 @@ pub(super) fn show_effects_catalog_browser(
         Pos2::new(grid_right, bottom_y),
     );
     if !grid_r.is_positive() {
-        return;
+        return None;
     }
 
-    if items.is_empty() {
-        if paint_empty_search_reset_cta(
+    if entries.is_empty() {
+        if paint_empty_search_reset_cta_with_caption(
             ui,
             grid_r,
-            "No matching effects. Clear search/filter",
+            Some(EffectPanelMetrics::EMPTY_NO_RESULTS),
+            "Clear search & filters",
             egui::Id::NULL.with((grid_salt, "empty_reset")),
             cleartype_text,
             panel_bg,
@@ -616,22 +816,29 @@ pub(super) fn show_effects_catalog_browser(
             *commercial_only = false;
             *scroll_y = 0.0;
         }
-    } else if let Some(clicked_id) = paint_effect_card_grid(
-        ui,
-        grid_r,
-        &items,
-        state,
-        ui_state,
-        editor_icons,
-        cleartype_text,
-        panel_bg,
-        uv,
-        now,
-        scroll_y,
-        selected_preview_id.as_deref(),
-        grid_salt,
-    ) {
-        *selected_preview_id = Some(clicked_id);
+        None
+    } else {
+        let footer_cfg = (!searching).then_some(next_effect_category(kind, child));
+        let (clicked_id, next_cat) = paint_effect_entry_grid(
+            ui,
+            grid_r,
+            &entries,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            scroll_y,
+            selected_preview_id.as_deref(),
+            footer_cfg,
+            grid_salt,
+        );
+        if let Some(id) = clicked_id {
+            *selected_preview_id = Some(id);
+        }
+        next_cat
     }
 }
 
@@ -698,6 +905,26 @@ fn show_effects_favorites_view(
         &mut fx_ui.fav_filter_open,
         "ed_fx_fav_flt_btn",
     );
+    // CapCut `10.2.0.4372` `FourthCategoryTabPanel.qml` (`EffectInspector.qml:486`):
+    // inline `"Search for effects"` box between the pills and Commercial filter when space allows.
+    let fav_search_w = flt_r.min.x - 6.0 - px;
+    if fav_search_w >= 86.0 {
+        let fav_search_r = Rect::from_min_size(
+            Pos2::new(px, pill_y),
+            Vec2::new(fav_search_w, EffectPanelMetrics::SEARCH_BOX_HEIGHT),
+        );
+        paint_panel_search_box(
+            ui,
+            fav_search_r,
+            &mut fx_ui.fav_search,
+            EffectPanelMetrics::SEARCH_PLACEHOLDER,
+            editor_icons.media_bar_search.id(),
+            cleartype_text,
+            uv,
+            "ed_fx_fav_search",
+        );
+    }
+
     if fx_ui.fav_filter_open {
         paint_commercial_filter_popup(
             ui.ctx(),
@@ -715,45 +942,80 @@ fn show_effects_favorites_view(
     } else {
         EffectsCatalogKind::Video
     };
-    let fav_items: Vec<&'static EffectItemSpec> = all_effect_presets()
-        .filter(|spec| {
-            spec.kind == target_kind
-                && state.is_effect_favorite(spec.id)
-                && (!fx_ui.fav_commercial_only || spec.commercial_free)
-        })
-        .collect();
+    let q = fx_ui.fav_search.trim().to_ascii_lowercase();
+    let mut fav_entries: Vec<EffectGridEntry<'_>> = Vec::new();
+    if use_live_capcut_effects(fx_ui) {
+        let live = capcut_effects_catalog();
+        for fid in &state.favorite_effect_ids {
+            if let Some(entry) = live.find_by_id(fid)
+                && entry.kind == target_kind
+                && (!fx_ui.fav_commercial_only || entry.commercial_free)
+                && (q.is_empty()
+                    || entry.title.to_ascii_lowercase().contains(&q)
+                    || entry.category_keywords.contains(&q))
+            {
+                fav_entries.push(EffectGridEntry::Live(entry));
+            }
+        }
+    }
+    for spec in all_effect_presets() {
+        if spec.kind == target_kind
+            && state.is_effect_favorite(spec.id)
+            && (!fx_ui.fav_commercial_only || spec.commercial_free)
+            && (q.is_empty()
+                || spec.title.to_ascii_lowercase().contains(&q)
+                || spec.keywords.contains(q.as_str()))
+        {
+            fav_entries.push(EffectGridEntry::Builtin(spec));
+        }
+    }
 
-    if fav_items.is_empty() {
-        let cta_lbl = if fx_ui.fav_kind_tab == 1 {
-            "View body effects"
+    if fav_entries.is_empty() {
+        if !q.is_empty() || fx_ui.fav_commercial_only {
+            if paint_empty_search_reset_cta_with_caption(
+                ui,
+                list_r,
+                Some(EffectPanelMetrics::EMPTY_NO_RESULTS),
+                "Clear search & filters",
+                egui::Id::NULL.with("ed_fx_fav_empty_reset"),
+                cleartype_text,
+                panel_bg,
+            ) {
+                fx_ui.fav_search.clear();
+                fx_ui.fav_commercial_only = false;
+            }
         } else {
-            "View video effects"
-        };
-        if paint_favorites_empty_with_cta(
-            ui,
-            list_r,
-            cleartype_text,
-            panel_bg,
-            cta_lbl,
-            "ed_fx_fav_cta",
-        ) {
-            if fx_ui.fav_kind_tab == 1 {
-                state.select_effects_child(
-                    EffectsTreeGroup::BodyEffects,
-                    EffectsTreeChild::BodyTrending,
-                );
+            let cta_lbl = if fx_ui.fav_kind_tab == 1 {
+                "View body effects"
             } else {
-                state.select_effects_child(
-                    EffectsTreeGroup::VideoEffects,
-                    EffectsTreeChild::VideoTrending,
-                );
+                "View video effects"
+            };
+            if paint_favorites_empty_with_cta(
+                ui,
+                list_r,
+                cleartype_text,
+                panel_bg,
+                cta_lbl,
+                "ed_fx_fav_cta",
+            ) {
+                if fx_ui.fav_kind_tab == 1 {
+                    state.select_effects_child(
+                        EffectsTreeGroup::BodyEffects,
+                        EffectsTreeChild::BodyTrending,
+                    );
+                } else {
+                    state.select_effects_child(
+                        EffectsTreeGroup::VideoEffects,
+                        EffectsTreeChild::VideoTrending,
+                    );
+                }
             }
         }
     } else if list_r.is_positive() {
-        if let Some(clicked_id) = paint_effect_card_grid(
+        let (clicked_id, _) = paint_effect_entry_grid(
             ui,
             list_r,
-            &fav_items,
+            &fav_entries,
             state,
             ui_state,
             editor_icons,
@@ -763,9 +1025,11 @@ fn show_effects_favorites_view(
             now,
             &mut fx_ui.fav_scroll_y,
             fx_ui.selected_preview_id.as_deref(),
+            None,
             "ed_fx_fav_grid",
-        ) {
-            fx_ui.selected_preview_id = Some(clicked_id);
+        );
+        if let Some(id) = clicked_id {
+            fx_ui.selected_preview_id = Some(id);
         }
     }
 }
@@ -787,7 +1051,14 @@ fn sync_effects_preview_selection_with_selected_clip(
             if fx_ui.last_synced_clip_id != Some(clip_id)
                 || fx_ui.last_synced_fx_title.as_deref() != Some(fx_title.as_str())
             {
-                if let Some(spec) =
+                if use_live_capcut_effects(fx_ui)
+                    && let Some(live) = capcut_effects_catalog()
+                        .all
+                        .iter()
+                        .find(|e| e.title.eq_ignore_ascii_case(&fx_title))
+                {
+                    fx_ui.selected_preview_id = Some(live.effect_id.clone());
+                } else if let Some(spec) =
                     all_effect_presets().find(|spec| spec.title.eq_ignore_ascii_case(&fx_title))
                 {
                     fx_ui.selected_preview_id = Some(spec.id.to_owned());
@@ -805,13 +1076,15 @@ fn sync_effects_preview_selection_with_selected_clip(
     }
 }
 
-/// Shared 3-column CapCut `Effects` thumbnail grid with card artwork, title row,
-/// `Pro` badge, hover `☆/★` favorite star, and `[⬇]` / cyan `[+]` apply trigger.
+/// Shared 3-column CapCut `10.2.0.4372` `Effects` thumbnail grid (`OnlineEffectItemView.qml`):
+/// live WebP/aWebP card artwork + built-in fallback, title row, `Pro` badge, bottom-right `☆/★`
+/// favorite toggle (`rightMargin: 26, bottomMargin: 4`), `[⬇]` / cyan `[+]` apply trigger,
+/// drag-to-timeline, and `SingleCategoryPanel.qml` next-category footer.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_effect_card_grid(
+fn paint_effect_entry_grid<'a>(
     ui: &mut egui::Ui,
     body_r: Rect,
-    items: &[&'static EffectItemSpec],
+    items: &[EffectGridEntry<'a>],
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
@@ -821,8 +1094,9 @@ pub(super) fn paint_effect_card_grid(
     now: f64,
     scroll_y: &mut f32,
     selected_id: Option<&str>,
+    next_category_footer: Option<Option<EffectsTreeChild>>,
     id_salt: &'static str,
-) -> Option<String> {
+) -> (Option<String>, Option<EffectsTreeChild>) {
     let gap = EffectPanelMetrics::GRID_ALIGNED_GAP;
     let cols = 3usize;
     let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor()).clamp(
@@ -835,19 +1109,21 @@ pub(super) fn paint_effect_card_grid(
         + EffectPanelMetrics::CARD_TITLE_HEIGHT
         + EffectPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
-    let total_h = (rows as f32) * row_pitch + 4.0;
+    let footer_h = if next_category_footer.is_some() { 32.0 } else { 0.0 };
+    let total_h = (rows as f32) * row_pitch + footer_h + 4.0;
     let max_scroll = (total_h - body_r.height()).max(0.0);
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
-    let mut toggle_fav: Option<&'static EffectItemSpec> = None;
-    let mut apply_spec: Option<&'static EffectItemSpec> = None;
+    let mut toggle_fav_id: Option<String> = None;
+    let mut apply_payload: Option<EffectDragPayload> = None;
+    let mut advance_category: Option<EffectsTreeChild> = None;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
         ui.set_clip_rect(body_r);
         let grid_top = (body_r.min.y - *scroll_y).round();
 
-        for (idx, &spec) in items.iter().enumerate() {
+        for (idx, &entry) in items.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
             let thumb_r = Rect::from_min_size(
@@ -857,6 +1133,9 @@ pub(super) fn paint_effect_card_grid(
                 ),
                 Vec2::new(card_w, card_h),
             );
+            if thumb_r.max.y < body_r.min.y - row_pitch || thumb_r.min.y > body_r.max.y + row_pitch {
+                continue;
+            }
             let title_r = Rect::from_min_size(
                 Pos2::new(
                     thumb_r.min.x,
@@ -864,19 +1143,21 @@ pub(super) fn paint_effect_card_grid(
                 ),
                 Vec2::new(card_w, 16.0),
             );
+            // Exact `OnlineEffectItemView.qml:468,524`: `+`/`⬇` at `(rightMargin: 4, bottomMargin: 4)`,
+            // Favorite star at `(rightMargin: 26, bottomMargin: 4)`.
             let act_r = Rect::from_min_size(
                 Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
                 Vec2::splat(18.0),
             );
             let star_r = Rect::from_min_size(
-                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.min.y + 4.0).round()),
+                Pos2::new((act_r.min.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
                 Vec2::splat(18.0),
             );
 
             let card_resp = ui.interact(
                 thumb_r.intersect(body_r),
                 egui::Id::NULL.with((id_salt, "card", idx)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let act_resp = ui.interact(
                 act_r.intersect(body_r),
@@ -893,8 +1174,37 @@ pub(super) fn paint_effect_card_grid(
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let is_selected = selected_id == Some(spec.id);
-            paint_effect_raster_thumbnail(ui, thumb_r, spec, uv);
+            let eid = entry.id();
+            let is_selected = selected_id == Some(eid);
+
+            match entry {
+                EffectGridEntry::Live(live_e) => {
+                    let tex = with_effect_texture_cache(ui.ctx(), |cache| {
+                        cache.get_or_request_thumb(ui.ctx(), &live_e.effect_id, &live_e.thumb_path)
+                    });
+                    if let Some(tex) = tex {
+                        ui.painter().image(tex.id(), thumb_r, uv, Color32::WHITE);
+                    } else {
+                        ui.painter().rect_filled(
+                            thumb_r,
+                            CornerRadius::same(EffectPanelMetrics::CARD_CORNER_RADIUS),
+                            Color32::from_rgb(0x2D, 0x2D, 0x31),
+                        );
+                    }
+                    // Subtle `OnlineEffectItemView.qml:202` `Alpha8W_White_008` outer contour.
+                    if !hovered && !is_selected {
+                        ui.painter().rect_stroke(
+                            thumb_r,
+                            CornerRadius::same(EffectPanelMetrics::CARD_CORNER_RADIUS),
+                            Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
+                EffectGridEntry::Builtin(spec) => {
+                    paint_effect_raster_thumbnail(ui, thumb_r, spec, uv);
+                }
+            }
 
             if hovered || is_selected {
                 ui.painter().rect_stroke(
@@ -905,6 +1215,8 @@ pub(super) fn paint_effect_card_grid(
                 );
             }
 
+            let is_fav = state.is_effect_favorite(eid);
+            let downloaded = state.is_effect_downloaded(eid);
             paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
                 thumb_r,
@@ -912,11 +1224,11 @@ pub(super) fn paint_effect_card_grid(
                 act_r,
                 editor_icons,
                 uv,
-                spec.pro,
+                entry.pro(),
                 CatalogProBadgeStyle::SoftPeriwinkle,
                 true,
-                state.is_effect_favorite(spec.id),
-                state.is_effect_downloaded(spec.id),
+                is_fav,
+                downloaded,
                 hovered,
                 is_selected,
                 act_resp.hovered(),
@@ -930,7 +1242,7 @@ pub(super) fn paint_effect_card_grid(
             let title_disp = fit_label_middle_ellipsis(
                 ui,
                 cleartype_text,
-                spec.title,
+                entry.title(),
                 EffectPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
@@ -947,13 +1259,63 @@ pub(super) fn paint_effect_card_grid(
                 panel_bg,
             );
 
-            if star_resp.clicked() {
-                toggle_fav = Some(spec);
+            if card_resp.dragged()
+                && ui_state.dragging_effect_item.is_none()
+                && card_resp.drag_delta().length() > 4.0
+            {
+                ui_state.dragging_effect_item = Some(entry.to_drag_payload());
+                preview_clicked = Some(eid.to_owned());
+            } else if star_resp.clicked() {
+                toggle_fav_id = Some(eid.to_owned());
             } else if act_resp.clicked() || card_resp.double_clicked() {
-                apply_spec = Some(spec);
+                apply_payload = Some(entry.to_drag_payload());
+                preview_clicked = Some(eid.to_owned());
             } else if card_resp.clicked() {
-                state.mark_effect_downloaded(spec.id);
-                preview_clicked = Some(spec.id.to_owned());
+                state.mark_effect_downloaded(eid);
+                preview_clicked = Some(eid.to_owned());
+            }
+
+            star_resp.on_hover_text(if is_fav {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            });
+            act_resp.on_hover_text("Add to track");
+        }
+
+        // Exact CapCut `10.2.0.4372` `SingleCategoryPanel.qml` bottom footer (`Next` / `No more results`).
+        if let Some(next_cat) = next_category_footer {
+            let fy = (grid_top + (rows as f32) * row_pitch + 2.0).round();
+            let fr = Rect::from_min_size(Pos2::new(body_r.min.x, fy), Vec2::new(body_r.width(), 24.0));
+            if fr.max.y >= body_r.min.y && fr.min.y <= body_r.max.y {
+                if let Some(next_c) = next_cat {
+                    let fresp = ui.interact(
+                        fr.intersect(body_r),
+                        egui::Id::NULL.with((id_salt, "next_cat")),
+                        Sense::click(),
+                    );
+                    let lbl = format!("Next: {} >", next_c.label());
+                    let fg = if fresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0x8A, 0x8A, 0x94)
+                    };
+                    cleartype_text.paint_center_w(ui, fr.center(), &lbl, 10.5, CtWeight::Regular, fg, panel_bg);
+                    if fresp.clicked() {
+                        advance_category = Some(next_c);
+                    }
+                } else {
+                    cleartype_text.paint_center_w(
+                        ui,
+                        fr.center(),
+                        EffectPanelMetrics::NO_MORE_RESULTS,
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x6E, 0x6E, 0x76),
+                        panel_bg,
+                    );
+                }
             }
         }
 
@@ -982,25 +1344,14 @@ pub(super) fn paint_effect_card_grid(
             .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
     }
 
-    if let Some(spec) = toggle_fav {
-        state.toggle_favorite_effect(spec.id);
-    } else if let Some(spec) = apply_spec {
+    if let Some(fid) = toggle_fav_id {
+        state.toggle_favorite_effect(&fid);
+    } else if let Some(payload) = apply_payload {
         let playhead = state.timeline_playhead_secs;
-        let saved = media_import::local_time_hms();
-        if let Some((_clip_id, spawned_overlay)) =
-            state.apply_effect_to_timeline(spec.id, None, playhead, saved)
-        {
-            let msg = if spawned_overlay {
-                format!("Added FX: {}", spec.title)
-            } else {
-                format!("Applied effect: {}", spec.title)
-            };
-            ui_state.show_toast(msg, now);
-        }
-        preview_clicked = Some(spec.id.to_owned());
+        let _ = drop_effect_payload_on_timeline(payload, playhead, state, ui_state, now);
     }
 
-    preview_clicked
+    (preview_clicked, advance_category)
 }
 
 /// Renders live Player viewport shader/tint overlays and subtle FX badge for active `Effects`
@@ -1030,7 +1381,22 @@ pub(super) fn paint_player_active_fx_overlay(
 
     for label in &active_labels {
         if let Some(spec) = all_effect_presets().find(|s| s.title == label) {
-            paint_player_effect_motif(canvas_painter, base_rect, playhead_secs, spec);
+            paint_player_effect_motif_parts(
+                canvas_painter,
+                base_rect,
+                playhead_secs,
+                spec.motif,
+                spec.accent_rgb,
+            );
+        } else {
+            let (motif, accent_rgb) = infer_effect_visual_spec_for_title(label);
+            paint_player_effect_motif_parts(
+                canvas_painter,
+                base_rect,
+                playhead_secs,
+                motif,
+                accent_rgb,
+            );
         }
     }
 
@@ -1059,13 +1425,14 @@ pub(super) fn paint_player_active_fx_overlay(
 }
 
 /// Paints motif-specific live viewport shader/overlay feedback for an active Timeline effect.
-fn paint_player_effect_motif(
+fn paint_player_effect_motif_parts(
     painter: &egui::Painter,
     rect: Rect,
     playhead_secs: f64,
-    spec: &EffectItemSpec,
+    motif: EffectVisualMotif,
+    accent_rgb: [u8; 3],
 ) {
-    let [ar, ag, ab] = spec.accent_rgb;
+    let [ar, ag, ab] = accent_rgb;
     let c = rect.center();
     let w = rect.width();
     let h = rect.height();
@@ -1083,7 +1450,7 @@ fn paint_player_effect_motif(
         StrokeKind::Inside,
     );
 
-    match spec.motif {
+    match motif {
         EffectVisualMotif::GlitchTapePortrait
         | EffectVisualMotif::RainbowErrorGlitch
         | EffectVisualMotif::GlitchScanlines
@@ -1096,7 +1463,7 @@ fn paint_player_effect_motif(
                 let fy = rect.min.y + h * (0.20 + (i as f32) * 0.19);
                 let bw = w * (0.35 + ((i % 2) as f32) * 0.25);
                 let bx = rect.min.x + w * ((i as f32) * 0.14);
-                let band_col = if matches!(spec.motif, EffectVisualMotif::RainbowErrorGlitch) && i >= 2 {
+                let band_col = if matches!(motif, EffectVisualMotif::RainbowErrorGlitch) && i >= 2 {
                     Color32::from_rgba_unmultiplied(88, 255, 96, 84)
                 } else {
                     Color32::from_rgba_unmultiplied(ar, ag, ab, 68)

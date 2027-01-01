@@ -217,6 +217,7 @@ pub const VIDEO_EFFECT_CATALOG: &[EffectItemSpec] = &[
         kind: EffectsCatalogKind::Video,
         categories: &[
             EffectsTreeChild::VideoTrending,
+            EffectsTreeChild::VideoHaidudu,
             EffectsTreeChild::VideoButterbear,
             EffectsTreeChild::VideoMaltese,
             EffectsTreeChild::VideoDecor,
@@ -915,4 +916,72 @@ pub fn filter_effects_catalog(
             }
         })
         .collect()
+}
+
+/// Maps any live CapCut `10.2.0.4372` effect title to a visually coherent Player preview motif and
+/// accent color so effects loaded from CapCut's runtime catalog still render expressive live FX overlays.
+#[must_use]
+pub fn infer_effect_visual_spec_for_title(title: &str) -> (EffectVisualMotif, [u8; 3]) {
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("glitch")
+        || lower.contains("fault")
+        || lower.contains("warp")
+        || lower.contains("error")
+        || lower.contains("rgb")
+        || lower.contains("chromatic")
+    {
+        (EffectVisualMotif::GlitchTapePortrait, [0, 220, 238])
+    } else if lower.contains("spark")
+        || lower.contains("star")
+        || lower.contains("glitter")
+        || lower.contains("disco")
+        || lower.contains("gold")
+        || lower.contains("fire")
+        || lower.contains("lightning")
+        || lower.contains("electric")
+    {
+        (EffectVisualMotif::GoldSparks, [248, 210, 108])
+    } else if lower.contains("zoom")
+        || lower.contains("push")
+        || lower.contains("shake")
+        || lower.contains("cube")
+        || lower.contains("velocity")
+        || lower.contains("motion")
+        || lower.contains("3d")
+    {
+        (EffectVisualMotif::EarthZoom, [120, 198, 246])
+    } else if lower.contains("split")
+        || lower.contains("clone")
+        || lower.contains("mirror")
+        || lower.contains("grid")
+        || lower.contains("slash")
+    {
+        (EffectVisualMotif::PinkBandSplit, [244, 102, 168])
+    } else if lower.contains("comic")
+        || lower.contains("dot")
+        || lower.contains("halftone")
+        || lower.contains("manga")
+        || lower.contains("pixel")
+    {
+        (EffectVisualMotif::ComicHalftone, [242, 196, 82])
+    } else if lower.contains("halo")
+        || lower.contains("blur")
+        || lower.contains("glow")
+        || lower.contains("light")
+        || lower.contains("luminescence")
+        || lower.contains("neon")
+    {
+        (EffectVisualMotif::HaloBlur, [176, 152, 248])
+    } else if lower.contains("retro")
+        || lower.contains("film")
+        || lower.contains("vhs")
+        || lower.contains("vintage")
+        || lower.contains("grain")
+    {
+        (EffectVisualMotif::RetroFilmStrip, [232, 174, 96])
+    } else if lower.contains("love") || lower.contains("heart") || lower.contains("cherry") {
+        (EffectVisualMotif::WetCherryStain, [240, 84, 128])
+    } else {
+        (EffectVisualMotif::PortraitGlow, [0, 212, 224])
+    }
 }
