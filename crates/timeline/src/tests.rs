@@ -5749,3 +5749,98 @@ fn sticker_and_internal_overlay_media_stay_hidden_from_media_bin_and_do_not_trig
     assert!(!reloaded.is_media_visible_in_bin(reloaded.media_by_id(stk_mid).unwrap()));
     assert!(reloaded.is_media_visible_in_bin(reloaded.media_by_id(user_mid).unwrap()));
 }
+
+#[test]
+fn sticker_clips_stay_strictly_on_sticker_overlay_tracks_and_swap_layer_z_order_cleanly() {
+    let mut ws = EditorWorkspaceState::new_project("StickerLayerOrder", "C:/Drafts");
+    let photo_mid = ws.add_imported_media(
+        "C:/Users/agung/Pictures/download (4).jpg".to_owned(),
+        "download (4).jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        736,
+        736,
+        30.0,
+        "18:40:43".to_owned(),
+    );
+    let main_cid = ws
+        .add_media_to_timeline_on_track(photo_mid, 0.0, 1.0, 0, 0.0, false, "18:40:43".to_owned())
+        .expect("main photo clip");
+
+    let (_, cat_cid) = ws
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Temp/alurstudio_sticker_cache_v3/cc_cat.png".to_owned(),
+            "Pets EN - Pet Meme.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:40:43".to_owned(),
+            Some("cat".to_owned()),
+            None,
+            None,
+        )
+        .expect("cat sticker");
+    let (_, skull_cid) = ws
+        .add_sticker_overlay_clip_with_meta(
+            "C:/Temp/alurstudio_sticker_cache_v3/cc_skull.png".to_owned(),
+            "Epic King Skull EN.png".to_owned(),
+            3.0,
+            512,
+            512,
+            0.0,
+            "18:40:43".to_owned(),
+            Some("skull".to_owned()),
+            None,
+            None,
+        )
+        .expect("skull sticker");
+
+    // Initial order: Track 1 = Cat, Track 2 = Skull -> Player renders Skull in front of Cat.
+    let ids_at = |w: &EditorWorkspaceState, t: f64| -> Vec<u64> {
+        w.active_visible_video_clips_at(t)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect()
+    };
+    assert_eq!(ids_at(&ws, 0.7), vec![main_cid, cat_cid, skull_cid]);
+
+    // Sticker clips MUST NEVER move onto Main Track 0 or Audio tracks.
+    assert!(!ws.move_timeline_clip(skull_cid, 0, 0.0, false));
+    assert!(!ws.move_timeline_clip(skull_cid, crate::AUDIO_TRACK_INDEX_BASE, 0.0, false));
+    assert!(!ws.move_timeline_clips_group(&[skull_cid], skull_cid, 0, 0.0, false));
+
+    // Insert Skull at Track 1 (`insert_new_track = true`) + cleanup -> Track 2 = Cat, Track 1 = Skull!
+    assert!(ws.move_timeline_clip(skull_cid, 1, 0.0, true));
+    ws.finish_clip_move_cleanup();
+    assert_eq!(ws.overlay_track_count(), 2);
+    assert_eq!(
+        ws.timeline_clips.iter().find(|c| c.id == skull_cid).unwrap().track_index,
+        1
+    );
+    assert_eq!(
+        ws.timeline_clips.iter().find(|c| c.id == cat_cid).unwrap().track_index,
+        2
+    );
+    assert_eq!(ids_at(&ws, 0.7), vec![main_cid, skull_cid, cat_cid]);
+
+    // Dragging Skull below Main Track to 4.8s (`insert_new_track = true` at Track 1) keeps Cat on
+    // Track 2 (`0..3s`), Skull on Track 1 (`4.8..7.8s`), and Main Track untouched (`0..5s`).
+    assert!(ws.move_timeline_clip(skull_cid, 1, 4.8, true));
+    ws.finish_clip_move_cleanup();
+    assert_eq!(ws.overlay_track_count(), 2);
+    let skull = ws.timeline_clips.iter().find(|c| c.id == skull_cid).unwrap();
+    assert_eq!(skull.track_index, 1);
+    assert!((skull.start_secs - 4.8).abs() < 1e-4);
+    assert_eq!(ids_at(&ws, 6.0), vec![skull_cid]);
+    let main = ws.timeline_clips.iter().find(|c| c.id == main_cid).unwrap();
+    assert_eq!(main.track_index, 0);
+    assert!((main.start_secs - 0.0).abs() < 1e-4);
+
+    // Track-type separation: a Video/Photo overlay clip cannot merge onto an existing Sticker track.
+    let ov_video_cid = ws
+        .add_media_to_timeline_on_track(photo_mid, 0.0, 1.0, 3, 0.0, true, "18:40:50".to_owned())
+        .expect("video overlay clip");
+    assert!(!ws.move_timeline_clip(ov_video_cid, 1, 0.0, false));
+    assert!(!ws.move_timeline_clip(skull_cid, 3, 5.5, false));
+}

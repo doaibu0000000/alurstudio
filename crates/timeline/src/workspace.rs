@@ -3039,7 +3039,7 @@ impl EditorWorkspaceState {
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
 
-        let target_track = self.allocate_free_overlay_track(placed_start, dur);
+        let target_track = self.allocate_free_overlay_track_for(placed_start, dur, true);
 
         let clip_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
@@ -3083,10 +3083,28 @@ impl EditorWorkspaceState {
     }
 
     fn allocate_free_overlay_track(&mut self, placed_start: f64, dur: f64) -> usize {
+        self.allocate_free_overlay_track_for(placed_start, dur, false)
+    }
+
+    /// Finds the lowest unlocked overlay track (`track_index >= 1`) that has no time overlap
+    /// across `[placed_start, placed_start + dur)` AND matches track kind (`is_sticker`),
+    /// keeping CapCut `10.2.0.4372` `TRACK type=sticker` lanes strictly separate from video overlays.
+    fn allocate_free_overlay_track_for(
+        &mut self,
+        placed_start: f64,
+        dur: f64,
+        is_sticker: bool,
+    ) -> usize {
         let max_existing = self.overlay_track_count().max(1);
         let mut target_track = max_existing + 1;
         for track_idx in 1..=max_existing {
-            if !self.is_track_locked(track_idx)
+            let compatible = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == track_idx)
+                .all(|c| c.is_sticker_clip() == is_sticker);
+            if compatible
+                && !self.is_track_locked(track_idx)
                 && !self.has_overlap_on_track(track_idx, placed_start, dur, None)
             {
                 target_track = track_idx;
