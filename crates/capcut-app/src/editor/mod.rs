@@ -53,6 +53,7 @@ mod effect_catalog_win;
 mod effect_thumbs;
 mod effects_panel_ui;
 pub(crate) use effects_panel_ui::render_active_effects_inspector_strip;
+mod filter_catalog_win;
 mod filter_thumbs;
 mod filters_panel_ui;
 pub(crate) use filters_panel_ui::render_active_filter_inspector_strip;
@@ -1116,6 +1117,8 @@ pub struct EditorUiState {
     /// Optional user-resized width of Panel 1 `Transitions` left tree (`NewTransitionInspector2.qml` `96..=232px`).
     pub transition_tree_width: Option<f32>,
     pub filter_tree_scroll_y: f32,
+    /// Optional user-resized width of Panel 1 `Filters` left tree (`NewFilterInspector.qml` `96..=232px`).
+    pub filter_tree_width: Option<f32>,
     pub template_tree_scroll_y: f32,
     pub default_text_card_selected: bool,
     pub default_text_card_hovered: bool,
@@ -1235,6 +1238,8 @@ pub struct EditorUiState {
     dragging_effect_item: Option<effects_panel_ui::EffectDragPayload>,
     /// Active drag payload from `Transitions` (`Transitions`, `Favorites`) onto the Timeline.
     dragging_transition_item: Option<transitions_panel_ui::TransitionDragPayload>,
+    /// Active drag payload from `Filters` (`Filters`, `Favorites`) onto the Timeline.
+    dragging_filter_item: Option<filters_panel_ui::FilterDragPayload>,
     /// CapCut 10.0 `Font` picker popup state (search, `All`/`Commercial`, `Recently used`, `Presets`, stars).
     font_picker: font_catalog::FontPickerState,
     /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
@@ -3407,6 +3412,65 @@ pub fn show_editor_workspace(
                     state.timeline_playhead_secs
                 };
                 transitions_panel_ui::drop_transition_payload_on_timeline(
+                    payload,
+                    drop_secs,
+                    state,
+                    ui_state,
+                    ui.input(|i| i.time),
+                );
+            }
+        } else {
+            if over_timeline {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            } else {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_forbidden.clone()));
+                if let Some(p) = pointer {
+                    paint_default_text_drag_preview(ui, p, payload.label(), cleartype_text);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if let Some(payload) = ui_state.dragging_filter_item.clone() {
+        let timeline_drop = Rect::from_min_max(
+            Pos2::new(
+                effective_timeline_rect.min.x,
+                effective_timeline_rect.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+            ),
+            effective_timeline_rect.max,
+        );
+        let (pointer, released, cancel) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                !i.pointer.any_down(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
+        if cancel {
+            ui_state.dragging_filter_item = None;
+            ui_state.pending_text_drop_secs = None;
+        } else if released {
+            ui_state.dragging_filter_item = None;
+            let snapped_drop = ui_state.pending_text_drop_secs.take();
+            if over_timeline {
+                let drop_secs = if let Some(s) = snapped_drop {
+                    s.max(0.0)
+                } else if let Some(p) = pointer {
+                    let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
+                    let header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
+                    let origin_x = effective_timeline_rect.min.x + header_w + left_margin
+                        - ui_state.timeline_scroll_x;
+                    let pps =
+                        timeline_layout::timeline_px_per_sec(state.timeline.zoom_level).max(0.001);
+                    f64::from((p.x - origin_x) / pps).max(0.0)
+                } else {
+                    state.timeline_playhead_secs
+                };
+                filters_panel_ui::drop_filter_payload_on_timeline(
                     payload,
                     drop_secs,
                     state,

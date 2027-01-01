@@ -1893,6 +1893,46 @@ impl FilterTreeChild {
         }
     }
 
+    /// CapCut Desktop `10.2.0.4372` `rp.db` category ID for `Filters` (`effect_type = 12`,
+    /// panel `45B891A3220496BC593322B95BFC197D`, 32 active categories).
+    #[must_use]
+    pub const fn capcut_category_id(self) -> &'static str {
+        match self {
+            Self::Featured => "25516",
+            Self::Christmas => "39696",
+            Self::NewYear => "2037709563",
+            Self::New => "2037707642",
+            Self::Hits => "2037708132",
+            Self::Life => "18578",
+            Self::Landscape => "18581",
+            Self::Portrait => "27250",
+            Self::WinterDay => "2037716488",
+            Self::Mono => "18583",
+            Self::Movies => "18580",
+            Self::Retro => "18582",
+            Self::Tools => "2037713218",
+            Self::Alternative => "18584",
+            Self::Night => "25555",
+            Self::CoolFilter => "33162",
+            Self::WarmFilter => "33161",
+            Self::Food => "18579",
+            Self::PhotoBooth => "2037709146",
+            Self::Ccd => "2037712187",
+            Self::Pet => "2037709472",
+            Self::Natural => "2037713228",
+            Self::Creamy => "2037713238",
+            Self::Digital => "2037713250",
+            Self::Mobile => "2037713261",
+            Self::Film => "2037713272",
+            Self::Sundown => "2037713281",
+            Self::Beach => "2037713294",
+            Self::Action => "2037713306",
+            Self::Early2000s => "2037713318",
+            Self::Finish => "2037713330",
+            Self::Flash => "2037713344",
+        }
+    }
+
     /// Optional CapCut sidebar accent color (`Christmas`, `New Year`).
     #[must_use]
     pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
@@ -1922,7 +1962,8 @@ pub enum FilterCategoryAccent {
     Fireworks,
 }
 
-/// CapCut 10.0 Panel 1 `Filters` geometry and card grid constants.
+/// CapCut `10.2.0.4372` Panel 1 `Filters` geometry, copy, and card grid constants
+/// (`NewFilterInspector.qml`, `OnlineEffectItemView.qml`, `FourthCategoryTabPanel.qml`, `en.po`).
 pub struct FilterPanelMetrics;
 
 impl FilterPanelMetrics {
@@ -1931,6 +1972,9 @@ impl FilterPanelMetrics {
     pub const TREE_ROW_HEIGHT: f32 = 24.0;
     pub const TREE_FONT_SIZE: f32 = 11.5;
     pub const TREE_PILL_GAP_EXTRA: f32 = 4.0;
+    pub const TREE_DEFAULT_WIDTH: f32 = 120.0;
+    pub const TREE_MIN_WIDTH: f32 = 96.0;
+    pub const TREE_MAX_WIDTH: f32 = 232.0;
     pub const PANEL_TOP_PADDING: f32 = 15.0;
     pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
     pub const CARD_GRID_RIGHT_GAP: f32 = 44.0;
@@ -1945,6 +1989,9 @@ impl FilterPanelMetrics {
     pub const CARD_TITLE_HEIGHT: f32 = 20.0;
     pub const CARD_CAPTION_FONT_SIZE: f32 = 12.0;
     pub const CARD_ROW_SPACING: f32 = 6.0;
+    pub const SEARCH_PLACEHOLDER: &'static str = "Search for filters";
+    pub const EMPTY_NO_RESULTS: &'static str = "No results found";
+    pub const NO_MORE_RESULTS: &'static str = "No more results";
 }
 
 /// Active selection inside the CapCut 10.0 Editor `Filters` left navigation tree.

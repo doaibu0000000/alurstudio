@@ -1,5 +1,8 @@
-//! CapCut 10.0 Panel 1 `Filters` tab (`MediaMainTab::Filters`):
-//! Left navigation tree (`Favorites`, `Filters` [32 categories]) and right-hand view dispatcher.
+//! CapCut `10.2.0.4372` Panel 1 `Filters` tab (`MediaMainTab::Filters`,
+//! `NewFilterInspector.qml`, `OnlineEffectItemView.qml`, `FourthCategoryTabPanel.qml`):
+//! Left navigation tree (`Favorites`, `Filters` [32 categories]), runtime local CapCut
+//! `10.2.0.4372` WebP filter library with graceful built-in fallback, drag-to-timeline support,
+//! live Player color-grade overlays, and right-hand Inspector Strength/Reset/Remove strip.
 
 use capcut_core::editor::{
     EditorPalette, FilterCategoryAccent, FilterPanelMetrics, FilterTreeChild, FilterTreeGroup,
@@ -10,25 +13,107 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, all_filter_presets,
-    filter_filters_catalog, find_filter_preset,
+    filter_filters_catalog, find_filter_preset, infer_filter_grade_for_title,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::filter_catalog_win::{
+    CapCutFilterEntry, capcut_filters_catalog, with_filter_texture_cache,
+};
 use super::filter_thumbs::paint_filter_raster_thumbnail;
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
-    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_fireworks_badge,
-    paint_inspector_active_strip_frame, paint_inspector_close_x_button,
-    paint_left_tree_scrollbar, paint_panel_search_box, paint_vertical_scroll_fade,
-    update_grid_scroll, update_left_tree_scroll, CatalogProBadgeStyle,
+    CatalogProBadgeStyle, fit_label_ellipsis, fit_label_middle_ellipsis,
+    paint_catalog_card_overlay_controls_styled, paint_commercial_filter_button_with_flag,
+    paint_commercial_filter_popup, paint_empty_search_reset_cta_with_caption,
+    paint_favorites_empty_with_cta, paint_fireworks_badge, paint_inspector_active_strip_frame,
+    paint_inspector_close_x_button, paint_left_tree_scrollbar, paint_panel_search_box,
+    paint_vertical_scroll_fade, update_grid_scroll, update_left_tree_scroll,
 };
-use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
+use super::{EditorIconTextures, EditorUiState, paint_small_chevron};
 
-/// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Filters` tab.
+/// Drag-to-timeline payload initiated from `Filters` (`Filters`, `Favorites`)
+/// (`OnlineEffectItemView.qml` `Drag.supportedActions: Qt.CopyAction`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum FilterDragPayload {
+    LiveCapCut {
+        effect_id: String,
+        title: String,
+        intensity_pct: f32,
+    },
+    Builtin {
+        id: &'static str,
+        title: &'static str,
+        intensity_pct: f32,
+    },
+}
+
+impl FilterDragPayload {
+    #[must_use]
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::LiveCapCut { title, .. } => title.as_str(),
+            Self::Builtin { title, .. } => title,
+        }
+    }
+}
+
+/// Commits a dragged or clicked `Filters` card onto the Timeline at `drop_secs` (attaching to the
+/// selected/overlapping visual clip or creating a standalone Filter adjustment layer with Undo/Redo).
+pub(super) fn drop_filter_payload_on_timeline(
+    payload: FilterDragPayload,
+    drop_secs: f64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) -> bool {
+    let saved = media_import::local_time_hms();
+    let (res, title) = match payload {
+        FilterDragPayload::LiveCapCut {
+            effect_id,
+            title,
+            intensity_pct,
+        } => {
+            let r = state.apply_named_filter_to_timeline(
+                &effect_id,
+                &title,
+                intensity_pct,
+                drop_secs,
+                saved,
+            );
+            (r, title)
+        }
+        FilterDragPayload::Builtin {
+            id,
+            title,
+            intensity_pct,
+        } => {
+            let r = state.apply_named_filter_to_timeline(
+                id,
+                title,
+                intensity_pct,
+                drop_secs,
+                saved,
+            );
+            (r, title.to_owned())
+        }
+    };
+    if let Some((_cid, spawned)) = res {
+        let msg = if spawned {
+            format!("Added filter layer: {title}")
+        } else {
+            format!("Applied filter: {title}")
+        };
+        ui_state.show_toast(msg, now);
+        true
+    } else {
+        false
+    }
+}
+
+/// Persistent ephemeral UI state for CapCut `10.2.0.4372` Panel 1 `Filters` tab.
 #[derive(Clone, Default)]
 pub(super) struct FiltersUiState {
     pub search_query: String,
@@ -38,9 +123,14 @@ pub(super) struct FiltersUiState {
     pub fav_scroll_y: f32,
     pub fav_commercial_only: bool,
     pub fav_filter_open: bool,
+    pub last_selected_cat: Option<FilterTreeChild>,
     pub selected_preview_id: Option<String>,
     pub last_synced_clip_id: Option<u64>,
     pub last_synced_preset_id: Option<String>,
+    /// Allows unit tests to opt into the live CapCut `10.2.0.4372` `rp.db` + WIC filter catalog;
+    /// deterministic slot-index UI tests leave this `false`.
+    #[allow(dead_code)]
+    pub enable_live_capcut_in_test: bool,
 }
 
 /// Temp storage ID for `FiltersUiState` (used by editor & deterministic UI tests).
@@ -67,7 +157,7 @@ fn interact_clipped_tree_row(
     resp
 }
 
-/// Renders CapCut 10.0 Panel 1 `Filters` left navigation tree (`Favorites`, `Filters`).
+/// Renders CapCut `10.2.0.4372` Panel 1 `Filters` left navigation tree (`Favorites`, `Filters`).
 pub(super) fn show_filters_left_tree(
     ui: &mut egui::Ui,
     tree_rect: Rect,
@@ -322,9 +412,21 @@ fn paint_filter_category_accent(
                 Color32::from_rgb(46, 150, 66),
                 Stroke::NONE,
             ));
-            painter.circle_filled(Pos2::new(center.x, center.y - 5.5), 1.2, Color32::from_rgb(250, 210, 66));
-            painter.circle_filled(Pos2::new(center.x - 1.6, center.y + 0.1), 0.9, Color32::from_rgb(236, 88, 88));
-            painter.circle_filled(Pos2::new(center.x + 1.8, center.y + 1.8), 0.9, Color32::from_rgb(246, 200, 70));
+            painter.circle_filled(
+                Pos2::new(center.x, center.y - 5.5),
+                1.2,
+                Color32::from_rgb(250, 210, 66),
+            );
+            painter.circle_filled(
+                Pos2::new(center.x - 1.6, center.y + 0.1),
+                0.9,
+                Color32::from_rgb(236, 88, 88),
+            );
+            painter.circle_filled(
+                Pos2::new(center.x + 1.8, center.y + 1.8),
+                0.9,
+                Color32::from_rgb(246, 200, 70),
+            );
         }
         FilterCategoryAccent::Fireworks => {
             paint_fireworks_badge(painter, center);
@@ -332,7 +434,57 @@ fn paint_filter_category_accent(
     }
 }
 
-/// Top-level content dispatcher for CapCut 10.0 Panel 1 `Filters` tab.
+#[derive(Clone, Copy)]
+enum FilterGridEntry<'a> {
+    Live(&'a CapCutFilterEntry),
+    Builtin(&'static FilterItemSpec),
+}
+
+impl<'a> FilterGridEntry<'a> {
+    fn id(self) -> &'a str {
+        match self {
+            Self::Live(e) => e.effect_id.as_str(),
+            Self::Builtin(s) => s.id,
+        }
+    }
+
+    fn title(self) -> &'a str {
+        match self {
+            Self::Live(e) => e.title.as_str(),
+            Self::Builtin(s) => s.title,
+        }
+    }
+
+    fn pro(self) -> bool {
+        match self {
+            Self::Live(e) => e.pro,
+            Self::Builtin(s) => s.pro,
+        }
+    }
+
+    fn to_drag_payload(self) -> FilterDragPayload {
+        match self {
+            Self::Live(e) => FilterDragPayload::LiveCapCut {
+                effect_id: e.effect_id.clone(),
+                title: e.title.clone(),
+                intensity_pct: e.default_intensity_pct,
+            },
+            Self::Builtin(s) => FilterDragPayload::Builtin {
+                id: s.id,
+                title: s.title,
+                intensity_pct: s.default_intensity_pct,
+            },
+        }
+    }
+}
+
+fn next_filter_category(child: FilterTreeChild) -> Option<FilterTreeChild> {
+    let list = FilterTreeGroup::Filters.children();
+    let idx = list.iter().position(|&c| c == child)?;
+    list.get(idx + 1).copied()
+}
+
+/// Top-level content dispatcher for CapCut `10.2.0.4372` Panel 1 `Filters` tab.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show_filters_panel_content(
     ui: &mut egui::Ui,
@@ -362,6 +514,8 @@ pub(super) fn show_filters_panel_content(
     }
 
     let selection = state.selected_filter_nav;
+    let use_live = (!cfg!(test) || flt_ui.enable_live_capcut_in_test)
+        && !capcut_filters_catalog().is_empty();
     let pad_x = 12.0_f32;
     let top_y = (content_rect.min.y + FilterPanelMetrics::PANEL_TOP_PADDING).round();
     let body = Rect::from_min_max(
@@ -378,6 +532,7 @@ pub(super) fn show_filters_panel_content(
                 show_filters_favorites_view(
                     ui,
                     body,
+                    use_live,
                     state,
                     ui_state,
                     &mut flt_ui,
@@ -389,11 +544,16 @@ pub(super) fn show_filters_panel_content(
                 );
             }
             FilterTreeSelection::Category(child) => {
-                show_filters_category_browser(
+                if flt_ui.last_selected_cat != Some(child) {
+                    flt_ui.cat_scroll_y = 0.0;
+                    flt_ui.last_selected_cat = Some(child);
+                }
+                if let Some(next_cat) = show_filters_category_browser(
                     ui,
                     body,
                     content_rect.max.y - 8.0,
                     child,
+                    use_live,
                     state,
                     ui_state,
                     &mut flt_ui,
@@ -402,7 +562,11 @@ pub(super) fn show_filters_panel_content(
                     panel_bg,
                     uv,
                     now,
-                );
+                ) {
+                    state.select_filter_child(next_cat);
+                    flt_ui.cat_scroll_y = 0.0;
+                    flt_ui.last_selected_cat = Some(next_cat);
+                }
             }
         }
     });
@@ -416,6 +580,7 @@ fn show_filters_category_browser(
     body: Rect,
     bottom_y: f32,
     child: FilterTreeChild,
+    use_live: bool,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     flt_ui: &mut FiltersUiState,
@@ -424,7 +589,7 @@ fn show_filters_category_browser(
     panel_bg: Color32,
     uv: Rect,
     now: f64,
-) {
+) -> Option<FilterTreeChild> {
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
         body.max.x,
@@ -442,7 +607,7 @@ fn show_filters_category_browser(
         ui,
         search_r,
         &mut flt_ui.search_query,
-        "People are searching 8k",
+        FilterPanelMetrics::SEARCH_PLACEHOLDER,
         editor_icons.media_bar_search.id(),
         cleartype_text,
         uv,
@@ -460,14 +625,43 @@ fn show_filters_category_browser(
     }
 
     let q = flt_ui.search_query.trim().to_owned();
-    let category_filter = if q.is_empty() { Some(child) } else { None };
-    let items = filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only);
+    let searching = !q.is_empty();
+    let mut entries: Vec<FilterGridEntry<'_>> = Vec::new();
+    if use_live {
+        let live = capcut_filters_catalog();
+        if searching {
+            for e in live.search(&q, flt_ui.cat_commercial_only) {
+                entries.push(FilterGridEntry::Live(e));
+            }
+            if entries.is_empty() {
+                for s in filter_filters_catalog(None, &q, flt_ui.cat_commercial_only) {
+                    entries.push(FilterGridEntry::Builtin(s));
+                }
+            }
+        } else {
+            let live_cat_all = live.items_for_category(child, false);
+            if !live_cat_all.is_empty() {
+                for e in live.items_for_category(child, flt_ui.cat_commercial_only) {
+                    entries.push(FilterGridEntry::Live(e));
+                }
+            } else {
+                for s in filter_filters_catalog(Some(child), "", flt_ui.cat_commercial_only) {
+                    entries.push(FilterGridEntry::Builtin(s));
+                }
+            }
+        }
+    } else {
+        let category_filter = if searching { None } else { Some(child) };
+        for s in filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only) {
+            entries.push(FilterGridEntry::Builtin(s));
+        }
+    }
 
-    let grid_top_y = if q.is_empty() {
+    let grid_top_y = if !searching {
         (search_r.max.y + FilterPanelMetrics::GRID_TOP_SPACING).round()
     } else {
         let heading_y = (search_r.max.y + 14.0).round();
-        let heading_txt = format!("Search \"{q}\" ({})", items.len());
+        let heading_txt = format!("Search \"{q}\" ({})", entries.len());
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(body.min.x, heading_y),
@@ -485,14 +679,15 @@ fn show_filters_category_browser(
         Pos2::new(search_r.max.x.max(body.min.x + 80.0), bottom_y),
     );
     if !grid_r.is_positive() {
-        return;
+        return None;
     }
 
-    if items.is_empty() {
-        if paint_empty_search_reset_cta(
+    if entries.is_empty() {
+        if paint_empty_search_reset_cta_with_caption(
             ui,
             grid_r,
-            "No matching filters. Clear search/filter",
+            Some(FilterPanelMetrics::EMPTY_NO_RESULTS),
+            "Clear search & filters",
             egui::Id::NULL.with(("ed_flt_cat_empty_reset", child as usize)),
             cleartype_text,
             panel_bg,
@@ -501,22 +696,29 @@ fn show_filters_category_browser(
             flt_ui.cat_commercial_only = false;
             flt_ui.cat_scroll_y = 0.0;
         }
-    } else if let Some(clicked_id) = paint_filter_card_grid(
-        ui,
-        grid_r,
-        &items,
-        state,
-        ui_state,
-        editor_icons,
-        cleartype_text,
-        panel_bg,
-        uv,
-        now,
-        &mut flt_ui.cat_scroll_y,
-        flt_ui.selected_preview_id.as_deref(),
-        "ed_flt_cat_grid",
-    ) {
-        flt_ui.selected_preview_id = Some(clicked_id);
+        None
+    } else {
+        let footer_cfg = (!searching).then_some(next_filter_category(child));
+        let (clicked_id, next_cat) = paint_filter_entry_grid(
+            ui,
+            grid_r,
+            &entries,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut flt_ui.cat_scroll_y,
+            flt_ui.selected_preview_id.as_deref(),
+            footer_cfg,
+            "ed_flt_cat_grid",
+        );
+        if let Some(id) = clicked_id {
+            flt_ui.selected_preview_id = Some(id);
+        }
+        next_cat
     }
 }
 
@@ -524,6 +726,7 @@ fn show_filters_category_browser(
 fn show_filters_favorites_view(
     ui: &mut egui::Ui,
     body: Rect,
+    use_live: bool,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     flt_ui: &mut FiltersUiState,
@@ -552,14 +755,29 @@ fn show_filters_favorites_view(
         );
     }
 
-    let fav_items: Vec<&'static FilterItemSpec> = all_filter_presets()
-        .filter(|spec| {
-            state.is_filter_favorite(spec.id)
-                && (!flt_ui.fav_commercial_only || spec.commercial_free)
-        })
-        .collect();
+    let mut fav_entries: Vec<FilterGridEntry<'_>> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if use_live {
+        let live = capcut_filters_catalog();
+        for e in &live.all {
+            if state.is_filter_favorite(&e.effect_id)
+                && (!flt_ui.fav_commercial_only || e.commercial_free)
+                && seen.insert(e.effect_id.as_str())
+            {
+                fav_entries.push(FilterGridEntry::Live(e));
+            }
+        }
+    }
+    for spec in all_filter_presets() {
+        if state.is_filter_favorite(spec.id)
+            && (!flt_ui.fav_commercial_only || spec.commercial_free)
+            && seen.insert(spec.id)
+        {
+            fav_entries.push(FilterGridEntry::Builtin(spec));
+        }
+    }
 
-    if fav_items.is_empty() {
+    if fav_entries.is_empty() {
         if paint_favorites_empty_with_cta(
             ui,
             body,
@@ -571,16 +789,17 @@ fn show_filters_favorites_view(
             state.select_filter_child(FilterTreeChild::Featured);
         }
     } else {
-        let list_max_x = (body.max.x - FilterPanelMetrics::CARD_GRID_RIGHT_GAP).max(body.min.x + 80.0);
+        let list_max_x =
+            (body.max.x - FilterPanelMetrics::CARD_GRID_RIGHT_GAP).max(body.min.x + 80.0);
         let list_r = Rect::from_min_max(
             Pos2::new(body.min.x, body.min.y + 30.0),
             Pos2::new(list_max_x, body.max.y),
         );
         if list_r.is_positive() {
-            if let Some(clicked_id) = paint_filter_card_grid(
+            let (clicked_id, _) = paint_filter_entry_grid(
                 ui,
                 list_r,
-                &fav_items,
+                &fav_entries,
                 state,
                 ui_state,
                 editor_icons,
@@ -590,21 +809,24 @@ fn show_filters_favorites_view(
                 now,
                 &mut flt_ui.fav_scroll_y,
                 flt_ui.selected_preview_id.as_deref(),
+                None,
                 "ed_flt_fav_grid",
-            ) {
-                flt_ui.selected_preview_id = Some(clicked_id);
+            );
+            if let Some(id) = clicked_id {
+                flt_ui.selected_preview_id = Some(id);
             }
         }
     }
 }
 
-/// Shared 3-column CapCut `Filters` thumbnail grid with graded preview artwork,
-/// title row below card, `Pro` badge, `☆/★` favorite toggle, and `[⬇]` / `[+]` apply trigger.
+/// Shared 3-column CapCut `10.2.0.4372` `Filters` thumbnail grid supporting real WIC-decoded
+/// WebP thumbnails, built-in fallback scenes, `Pro` badge, bottom-right `☆/★` favorite toggle
+/// beside `[⬇]` / `[+]`, drag-to-timeline, and `Next:` category footer.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_filter_card_grid(
+fn paint_filter_entry_grid(
     ui: &mut egui::Ui,
     body_r: Rect,
-    items: &[&'static FilterItemSpec],
+    items: &[FilterGridEntry<'_>],
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
@@ -614,8 +836,9 @@ pub(super) fn paint_filter_card_grid(
     now: f64,
     scroll_y: &mut f32,
     selected_id: Option<&str>,
+    next_category_footer: Option<Option<FilterTreeChild>>,
     id_salt: &'static str,
-) -> Option<String> {
+) -> (Option<String>, Option<FilterTreeChild>) {
     let gap = FilterPanelMetrics::GRID_ALIGNED_GAP;
     let title_h = FilterPanelMetrics::CARD_TITLE_HEIGHT;
     let cols = 3usize;
@@ -624,19 +847,21 @@ pub(super) fn paint_filter_card_grid(
     let card_h = (card_w * FilterPanelMetrics::CARD_HEIGHT_RATIO).round();
     let row_pitch = card_h + title_h + FilterPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
-    let total_h = (rows as f32) * row_pitch + 4.0;
+    let footer_h = if next_category_footer.is_some() { 32.0 } else { 0.0 };
+    let total_h = (rows as f32) * row_pitch + footer_h + 4.0;
     let max_scroll = (total_h - body_r.height()).max(0.0);
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
-    let mut toggle_fav: Option<&'static FilterItemSpec> = None;
-    let mut apply_spec: Option<&'static FilterItemSpec> = None;
+    let mut toggle_fav_id: Option<String> = None;
+    let mut apply_payload: Option<FilterDragPayload> = None;
+    let mut advance_category: Option<FilterTreeChild> = None;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
         ui.set_clip_rect(body_r);
         let grid_top = (body_r.min.y - *scroll_y).round();
 
-        for (idx, &spec) in items.iter().enumerate() {
+        for (idx, &entry) in items.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
             let thumb_r = Rect::from_min_size(
@@ -646,23 +871,29 @@ pub(super) fn paint_filter_card_grid(
                 ),
                 Vec2::new(card_w, card_h),
             );
+            if thumb_r.max.y < body_r.min.y - row_pitch || thumb_r.min.y > body_r.max.y + row_pitch
+            {
+                continue;
+            }
             let title_r = Rect::from_min_size(
                 Pos2::new(thumb_r.min.x, thumb_r.max.y + FilterPanelMetrics::CARD_TITLE_TOP_GAP),
                 Vec2::new(card_w, 16.0),
             );
+            // Exact `OnlineEffectItemView.qml:468,524`: `+`/`⬇` at `(rightMargin: 4, bottomMargin: 4)`,
+            // Favorite star at `(rightMargin: 26, bottomMargin: 4)`.
             let act_r = Rect::from_min_size(
                 Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
                 Vec2::splat(18.0),
             );
             let star_r = Rect::from_min_size(
-                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.min.y + 4.0).round()),
+                Pos2::new((act_r.min.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
                 Vec2::splat(18.0),
             );
 
             let card_resp = ui.interact(
                 thumb_r.intersect(body_r),
                 egui::Id::NULL.with((id_salt, "card", idx)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let act_resp = ui.interact(
                 act_r.intersect(body_r),
@@ -679,8 +910,36 @@ pub(super) fn paint_filter_card_grid(
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let is_selected = selected_id == Some(spec.id);
-            paint_filter_raster_thumbnail(ui, thumb_r, spec, uv);
+            let fid = entry.id();
+            let is_selected = selected_id == Some(fid);
+
+            match entry {
+                FilterGridEntry::Live(live_f) => {
+                    let tex = with_filter_texture_cache(ui.ctx(), |cache| {
+                        cache.get_or_request_thumb(ui.ctx(), &live_f.effect_id, &live_f.thumb_path)
+                    });
+                    if let Some(tex) = tex {
+                        ui.painter().image(tex.id(), thumb_r, uv, Color32::WHITE);
+                    } else {
+                        ui.painter().rect_filled(
+                            thumb_r,
+                            CornerRadius::same(FilterPanelMetrics::CARD_CORNER_RADIUS),
+                            Color32::from_rgb(0x2D, 0x2D, 0x31),
+                        );
+                    }
+                    if !hovered && !is_selected {
+                        ui.painter().rect_stroke(
+                            thumb_r,
+                            CornerRadius::same(FilterPanelMetrics::CARD_CORNER_RADIUS),
+                            Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
+                FilterGridEntry::Builtin(spec) => {
+                    paint_filter_raster_thumbnail(ui, thumb_r, spec, uv);
+                }
+            }
 
             if hovered || is_selected {
                 ui.painter().rect_stroke(
@@ -691,6 +950,8 @@ pub(super) fn paint_filter_card_grid(
                 );
             }
 
+            let is_fav = state.is_filter_favorite(fid);
+            let downloaded = state.is_filter_downloaded(fid);
             paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
                 thumb_r,
@@ -698,11 +959,11 @@ pub(super) fn paint_filter_card_grid(
                 act_r,
                 editor_icons,
                 uv,
-                spec.pro,
+                entry.pro(),
                 CatalogProBadgeStyle::SoftPeriwinkle,
                 true,
-                state.is_filter_favorite(spec.id),
-                state.is_filter_downloaded(spec.id),
+                is_fav,
+                downloaded,
                 hovered,
                 is_selected,
                 act_resp.hovered(),
@@ -716,7 +977,7 @@ pub(super) fn paint_filter_card_grid(
             let title_disp = fit_label_middle_ellipsis(
                 ui,
                 cleartype_text,
-                spec.title,
+                entry.title(),
                 FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
@@ -733,13 +994,74 @@ pub(super) fn paint_filter_card_grid(
                 panel_bg,
             );
 
-            if star_resp.clicked() {
-                toggle_fav = Some(spec);
+            if card_resp.dragged()
+                && ui_state.dragging_filter_item.is_none()
+                && card_resp.drag_delta().length() > 4.0
+            {
+                ui_state.dragging_filter_item = Some(entry.to_drag_payload());
+                preview_clicked = Some(fid.to_owned());
+            } else if star_resp.clicked() {
+                toggle_fav_id = Some(fid.to_owned());
             } else if act_resp.clicked() || card_resp.double_clicked() {
-                apply_spec = Some(spec);
+                apply_payload = Some(entry.to_drag_payload());
+                preview_clicked = Some(fid.to_owned());
             } else if card_resp.clicked() {
-                state.mark_filter_downloaded(spec.id);
-                preview_clicked = Some(spec.id.to_owned());
+                state.mark_filter_downloaded(fid);
+                preview_clicked = Some(fid.to_owned());
+            }
+
+            star_resp.on_hover_text(if is_fav {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            });
+            act_resp.on_hover_text("Add to track");
+        }
+
+        // CapCut `10.2.0.4372` `LoadOnDemandPanel` bottom footer (`Next: <category> >` / `No more results`).
+        if let Some(next_cat) = next_category_footer {
+            let fy = (grid_top + (rows as f32) * row_pitch + 2.0).round();
+            let fr = Rect::from_min_size(
+                Pos2::new(body_r.min.x, fy),
+                Vec2::new(body_r.width(), 24.0),
+            );
+            if fr.max.y >= body_r.min.y && fr.min.y <= body_r.max.y {
+                if let Some(next_c) = next_cat {
+                    let fresp = ui.interact(
+                        fr.intersect(body_r),
+                        egui::Id::NULL.with((id_salt, "next_cat")),
+                        Sense::click(),
+                    );
+                    let lbl = format!("Next: {} >", next_c.label());
+                    let fg = if fresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0x8A, 0x8A, 0x94)
+                    };
+                    cleartype_text.paint_center_w(
+                        ui,
+                        fr.center(),
+                        &lbl,
+                        10.5,
+                        CtWeight::Regular,
+                        fg,
+                        panel_bg,
+                    );
+                    if fresp.clicked() {
+                        advance_category = Some(next_c);
+                    }
+                } else {
+                    cleartype_text.paint_center_w(
+                        ui,
+                        fr.center(),
+                        FilterPanelMetrics::NO_MORE_RESULTS,
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x6E, 0x6E, 0x76),
+                        panel_bg,
+                    );
+                }
             }
         }
 
@@ -760,23 +1082,14 @@ pub(super) fn paint_filter_card_grid(
 
     paint_filters_grid_scrollbar(ui, body_r, total_h, max_scroll, *scroll_y);
 
-    if let Some(spec) = toggle_fav {
-        state.toggle_favorite_filter(spec.id);
-    } else if let Some(spec) = apply_spec {
+    if let Some(fav_id) = toggle_fav_id {
+        state.toggle_favorite_filter(&fav_id);
+    } else if let Some(payload) = apply_payload {
         let playhead = state.timeline_playhead_secs;
-        let saved = media_import::local_time_hms();
-        if let Some((_cid, spawned)) = state.apply_filter_to_timeline(spec.id, playhead, saved) {
-            let msg = if spawned {
-                format!("Added filter layer: {}", spec.title)
-            } else {
-                format!("Applied filter: {}", spec.title)
-            };
-            ui_state.show_toast(msg, now);
-        }
-        preview_clicked = Some(spec.id.to_owned());
+        drop_filter_payload_on_timeline(payload, playhead, state, ui_state, now);
     }
 
-    preview_clicked
+    (preview_clicked, advance_category)
 }
 
 fn paint_filters_grid_scrollbar(
@@ -814,9 +1127,11 @@ pub(super) fn paint_player_active_filter_overlay(
     let mut active: Option<(String, f32, FilterColorGradeKind, [u8; 3])> = None;
     for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
         if let Some(flt) = &clip.meta.active_filter {
-            let spec = find_filter_preset(&flt.preset_id);
-            let grade = spec.map_or(FilterColorGradeKind::TealFilm, |s| s.grade);
-            let tint = spec.map_or([0, 212, 224], |s| s.tint_rgb);
+            let (grade, tint) = if let Some(spec) = find_filter_preset(&flt.preset_id) {
+                (spec.grade, spec.tint_rgb)
+            } else {
+                infer_filter_grade_for_title(&flt.title)
+            };
             active = Some((flt.title.clone(), flt.intensity_pct, grade, tint));
         }
     }
@@ -878,7 +1193,6 @@ pub(super) fn paint_player_active_filter_overlay(
             );
         }
         FilterColorGradeKind::TealFilm | FilterColorGradeKind::CoolMint => {
-            // Split-tone teal shadow wash + airy cool sky highlight band
             canvas_painter.rect_filled(
                 base_rect,
                 CornerRadius::ZERO,
@@ -935,7 +1249,10 @@ pub(super) fn paint_player_active_filter_overlay(
     let tw = cleartype_text.measure_width(ui, &badge, 10.0, CtWeight::Medium, fg, pill_bg);
     let badge_w = (tw + 14.0).min(base_rect.width() - 16.0).max(40.0);
     let badge_r = Rect::from_min_size(
-        Pos2::new((base_rect.max.x - badge_w - 8.0).max(base_rect.min.x + 8.0), base_rect.min.y + 8.0),
+        Pos2::new(
+            (base_rect.max.x - badge_w - 8.0).max(base_rect.min.x + 8.0),
+            base_rect.min.y + 8.0,
+        ),
         Vec2::new(badge_w, 18.0),
     );
     canvas_painter.rect_filled(badge_r, CornerRadius::same(4), pill_bg);
@@ -1079,7 +1396,11 @@ pub(crate) fn render_active_filter_inspector_strip(
         Pos2::new((card_r.max.x - 46.0).max(card_r.min.x + 92.0), row2_y + 2.0),
     );
     let hit_r = track_r.expand2(Vec2::new(4.0, 8.0));
-    let sresp = ui.interact(hit_r, egui::Id::NULL.with("ed_insp_flt_strength"), Sense::click_and_drag());
+    let sresp = ui.interact(
+        hit_r,
+        egui::Id::NULL.with("ed_insp_flt_strength"),
+        Sense::click_and_drag(),
+    );
     if sresp.hovered() || sresp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1100,7 +1421,7 @@ pub(crate) fn render_active_filter_inspector_strip(
             state.set_clip_filter_intensity(clip_id, (new_norm * 100.0).round());
         }
     } else if rst_resp.clicked() {
-        let def = find_filter_preset(&preset_id).map_or(75.0, |s| s.default_intensity_pct);
+        let def = find_filter_preset(&preset_id).map_or(80.0, |s| s.default_intensity_pct);
         state.set_clip_filter_intensity(clip_id, def);
     } else if rm_resp.clicked() {
         state.remove_clip_filter(clip_id);

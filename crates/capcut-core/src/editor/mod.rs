@@ -248,6 +248,20 @@ mod tests {
         assert_eq!(FilterTreeGroup::ALL.len(), 2);
         assert!(!FilterTreeGroup::Favorites.has_children());
         assert_eq!(FilterTreeGroup::Filters.children().len(), 32);
+        assert_eq!(FilterTreeChild::Featured.capcut_category_id(), "25516");
+        assert_eq!(FilterTreeChild::Christmas.capcut_category_id(), "39696");
+        assert_eq!(FilterTreeChild::NewYear.capcut_category_id(), "2037709563");
+        assert_eq!(FilterTreeChild::Flash.capcut_category_id(), "2037713344");
+        for &cat in FilterTreeGroup::Filters.children() {
+            assert!(
+                !cat.capcut_category_id().is_empty(),
+                "Every CapCut 10.2 filter category must carry a category_id: {cat:?}"
+            );
+        }
+        assert_eq!(FilterPanelMetrics::SEARCH_PLACEHOLDER, "Search for filters");
+        assert_eq!(FilterPanelMetrics::EMPTY_NO_RESULTS, "No results found");
+        assert_eq!(FilterPanelMetrics::TREE_MIN_WIDTH, 96.0);
+        assert_eq!(FilterPanelMetrics::TREE_MAX_WIDTH, 232.0);
         assert_eq!(
             FilterTreeSelection::default(),
             FilterTreeSelection::Category(FilterTreeChild::Featured)

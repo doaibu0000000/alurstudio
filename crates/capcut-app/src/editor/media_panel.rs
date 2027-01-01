@@ -2012,58 +2012,25 @@ pub(super) fn show_media_panel(
         ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x + header_rect.width()).min(max_scroll_x);
     }
 
-    // --- 1B. Body Split: Left Accordion Tree (`108px` default; Stickers, Effects & Transitions support CapCut 10.2 `96..=232px` drag resize) ---
-    let base_tree_w = if state.active_media_tab == MediaMainTab::Stickers {
-        if let Some(custom_w) = ui_state.sticker_tree_width {
-            let max_w = if body_rect.width() >= 512.0 {
-                capcut_core::editor::StickerPanelMetrics::TREE_MAX_WIDTH
-            } else {
-                (body_rect.width() * 0.45)
-                    .round()
-                    .max(capcut_core::editor::StickerPanelMetrics::TREE_DEFAULT_WIDTH)
-            };
-            custom_w
-                .clamp(capcut_core::editor::StickerPanelMetrics::TREE_MIN_WIDTH, max_w)
-                .round()
+    // --- 1B. Body Split: Left Accordion Tree (`108px` default; Stickers, Effects, Transitions & Filters support CapCut 10.2 `96..=232px` drag resize) ---
+    let custom_tree_w = match state.active_media_tab {
+        MediaMainTab::Stickers => ui_state.sticker_tree_width,
+        MediaMainTab::Effects => ui_state.effects_tree_width,
+        MediaMainTab::Transitions => ui_state.transition_tree_width,
+        MediaMainTab::Filters => ui_state.filter_tree_width,
+        _ => None,
+    };
+    let base_tree_w = if let Some(custom_w) = custom_tree_w {
+        let max_w = if body_rect.width() >= 512.0 {
+            capcut_core::editor::FilterPanelMetrics::TREE_MAX_WIDTH
         } else {
-            EditorLayoutMetrics::MEDIA_TREE_WIDTH
-                .min((body_rect.width() * 0.32).round())
-                .max(88.0)
-        }
-    } else if state.active_media_tab == MediaMainTab::Effects {
-        if let Some(custom_w) = ui_state.effects_tree_width {
-            let max_w = if body_rect.width() >= 512.0 {
-                capcut_core::editor::EffectPanelMetrics::TREE_MAX_WIDTH
-            } else {
-                (body_rect.width() * 0.45)
-                    .round()
-                    .max(capcut_core::editor::EffectPanelMetrics::TREE_DEFAULT_WIDTH)
-            };
-            custom_w
-                .clamp(capcut_core::editor::EffectPanelMetrics::TREE_MIN_WIDTH, max_w)
+            (body_rect.width() * 0.45)
                 .round()
-        } else {
-            EditorLayoutMetrics::MEDIA_TREE_WIDTH
-                .min((body_rect.width() * 0.32).round())
-                .max(88.0)
-        }
-    } else if state.active_media_tab == MediaMainTab::Transitions {
-        if let Some(custom_w) = ui_state.transition_tree_width {
-            let max_w = if body_rect.width() >= 512.0 {
-                capcut_core::editor::TransitionPanelMetrics::TREE_MAX_WIDTH
-            } else {
-                (body_rect.width() * 0.45)
-                    .round()
-                    .max(capcut_core::editor::TransitionPanelMetrics::TREE_DEFAULT_WIDTH)
-            };
-            custom_w
-                .clamp(capcut_core::editor::TransitionPanelMetrics::TREE_MIN_WIDTH, max_w)
-                .round()
-        } else {
-            EditorLayoutMetrics::MEDIA_TREE_WIDTH
-                .min((body_rect.width() * 0.32).round())
-                .max(88.0)
-        }
+                .max(capcut_core::editor::FilterPanelMetrics::TREE_DEFAULT_WIDTH)
+        };
+        custom_w
+            .clamp(capcut_core::editor::FilterPanelMetrics::TREE_MIN_WIDTH, max_w)
+            .round()
     } else {
         EditorLayoutMetrics::MEDIA_TREE_WIDTH
             .min((body_rect.width() * 0.32).round())
@@ -2088,11 +2055,13 @@ pub(super) fn show_media_panel(
         CornerRadius::ZERO,
         Color32::from_rgb(0x07, 0x07, 0x09),
     );
-    // CapCut `10.2.0.4372` `StickerInspector.qml`, `EffectInspector.qml`, & `NewTransitionInspector2.qml`
-    // `VEDragArea` resizable left tree (`96..=232px`).
+    // CapCut `10.2.0.4372` `VEDragArea` resizable left tree (`96..=232px`).
     if matches!(
         state.active_media_tab,
-        MediaMainTab::Stickers | MediaMainTab::Effects | MediaMainTab::Transitions
+        MediaMainTab::Stickers
+            | MediaMainTab::Effects
+            | MediaMainTab::Transitions
+            | MediaMainTab::Filters
     ) {
         let drag_r = Rect::from_min_max(
             Pos2::new(div_x - 3.0, body_rect.min.y),
@@ -2101,7 +2070,8 @@ pub(super) fn show_media_panel(
         let drag_salt = match state.active_media_tab {
             MediaMainTab::Stickers => "ed_stk_tree_drag",
             MediaMainTab::Effects => "ed_fx_tree_drag",
-            _ => "ed_tr_tree_drag",
+            MediaMainTab::Transitions => "ed_tr_tree_drag",
+            _ => "ed_flt_tree_drag",
         };
         let dresp = ui.interact(drag_r, egui::Id::NULL.with(drag_salt), Sense::drag());
         if dresp.hovered() || dresp.dragged() {
@@ -2111,19 +2081,20 @@ pub(super) fn show_media_panel(
             && let Some(p) = ui.input(|i| i.pointer.latest_pos())
         {
             let max_w = if body_rect.width() >= 512.0 {
-                capcut_core::editor::TransitionPanelMetrics::TREE_MAX_WIDTH
+                capcut_core::editor::FilterPanelMetrics::TREE_MAX_WIDTH
             } else {
                 (body_rect.width() * 0.45)
                     .round()
-                    .max(capcut_core::editor::TransitionPanelMetrics::TREE_DEFAULT_WIDTH)
+                    .max(capcut_core::editor::FilterPanelMetrics::TREE_DEFAULT_WIDTH)
             };
             let next_w = (p.x - body_rect.min.x)
-                .clamp(capcut_core::editor::TransitionPanelMetrics::TREE_MIN_WIDTH, max_w)
+                .clamp(capcut_core::editor::FilterPanelMetrics::TREE_MIN_WIDTH, max_w)
                 .round();
             match state.active_media_tab {
                 MediaMainTab::Stickers => ui_state.sticker_tree_width = Some(next_w),
                 MediaMainTab::Effects => ui_state.effects_tree_width = Some(next_w),
-                _ => ui_state.transition_tree_width = Some(next_w),
+                MediaMainTab::Transitions => ui_state.transition_tree_width = Some(next_w),
+                _ => ui_state.filter_tree_width = Some(next_w),
             }
         }
     }

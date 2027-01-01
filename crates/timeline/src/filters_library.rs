@@ -995,6 +995,39 @@ pub fn find_filter_preset(id: &str) -> Option<&'static FilterItemSpec> {
     all_filter_presets().find(|spec| spec.id == id)
 }
 
+/// Infers a matching visual color-grade profile and tint color for any live CapCut `10.2.0.4372`
+/// filter title when its `preset_id` comes from the runtime `rp.db` catalog rather than the
+/// built-in fallback table.
+#[must_use]
+pub fn infer_filter_grade_for_title(title: &str) -> (FilterColorGradeKind, [u8; 3]) {
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("mono") || lower.contains("b&w") || lower.contains("black") || lower.contains("grey") || lower.contains("gray") {
+        (FilterColorGradeKind::Monochrome, [146, 148, 154])
+    } else if lower.contains("noir") || lower.contains("dark") || lower.contains("shadow") || lower.contains("goth") || lower.contains("horror") {
+        (FilterColorGradeKind::DigitalNoir, [64, 78, 92])
+    } else if lower.contains("night") || lower.contains("neon") || lower.contains("cyber") || lower.contains("disco") {
+        (FilterColorGradeKind::NightNeon, [72, 168, 242])
+    } else if lower.contains("retro") || lower.contains("vintage") || lower.contains("kodak") || lower.contains("fuji") || lower.contains("film") || lower.contains("grain") {
+        (FilterColorGradeKind::VintageGrain, [224, 184, 128])
+    } else if lower.contains("ccd") || lower.contains("dv") || lower.contains("vhs") || lower.contains("cam") {
+        (FilterColorGradeKind::RetroCcd, [148, 188, 232])
+    } else if lower.contains("2000") || lower.contains("y2k") || lower.contains("millennium") {
+        (FilterColorGradeKind::Early2000s, [202, 168, 238])
+    } else if lower.contains("cream") || lower.contains("latte") || lower.contains("milk") || lower.contains("butter") || lower.contains("soft") || lower.contains("peach") {
+        (FilterColorGradeKind::WarmCream, [242, 212, 182])
+    } else if lower.contains("warm") || lower.contains("sun") || lower.contains("gold") || lower.contains("autumn") || lower.contains("amber") || lower.contains("christmas") || lower.contains("new year") {
+        (FilterColorGradeKind::WarmSun, [244, 184, 114])
+    } else if lower.contains("cool") || lower.contains("mint") || lower.contains("ice") || lower.contains("snow") || lower.contains("winter") || lower.contains("blue") || lower.contains("aqua") || lower.contains("sea") || lower.contains("beach") {
+        (FilterColorGradeKind::CoolMint, [118, 206, 236])
+    } else if lower.contains("flash") || lower.contains("hd") || lower.contains("4k") || lower.contains("clear") || lower.contains("clean") || lower.contains("bright") || lower.contains("studio") {
+        (FilterColorGradeKind::FlashStudio, [228, 236, 248])
+    } else if lower.contains("food") || lower.contains("vivid") || lower.contains("pop") || lower.contains("fresh") || lower.contains("vibrant") || lower.contains("pet") {
+        (FilterColorGradeKind::VibrantPop, [248, 194, 134])
+    } else {
+        (FilterColorGradeKind::TealFilm, [0, 212, 224])
+    }
+}
+
 /// Filters built-in `Filters` presets by optional category, search query, and `Commercial` flag.
 #[must_use]
 pub fn filter_filters_catalog(
