@@ -205,6 +205,7 @@ pub const STICKER_CATALOG: &[StickerItemSpec] = &[
         kind: StickerCatalogKind::Sticker,
         categories: &[
             StickerTreeChild::StickersTrending,
+            StickerTreeChild::StickersHaidudu,
             StickerTreeChild::StickersAnimalMeme,
             StickerTreeChild::StickersButterbear,
         ],

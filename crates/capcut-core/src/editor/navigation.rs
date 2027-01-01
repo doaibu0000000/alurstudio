@@ -867,6 +867,7 @@ impl StickerTreeGroup {
                 StickerTreeChild::StickersTrending,
                 StickerTreeChild::StickersChristmas,
                 StickerTreeChild::StickersVisionBoard,
+                StickerTreeChild::StickersHaidudu,
                 StickerTreeChild::StickersMaltese,
                 StickerTreeChild::StickersButterbear,
                 StickerTreeChild::StickersAnimalMeme,
@@ -914,6 +915,7 @@ pub enum StickerTreeChild {
     StickersTrending,
     StickersChristmas,
     StickersVisionBoard,
+    StickersHaidudu,
     StickersMaltese,
     StickersButterbear,
     StickersAnimalMeme,
@@ -969,6 +971,7 @@ impl StickerTreeChild {
             Self::StickersTrending => "Trending",
             Self::StickersChristmas => "Christmas",
             Self::StickersVisionBoard => "Vision Board",
+            Self::StickersHaidudu => "Haidudu",
             Self::StickersMaltese => "Maltese",
             Self::StickersButterbear => "Butterbear",
             Self::StickersAnimalMeme => "Animal Meme",
@@ -1039,6 +1042,50 @@ impl StickerTreeChild {
             (_, None) => StickerCategoryAccent::None,
         }
     }
+
+    /// Exact CapCut `10.2.0.4372` `rp.db` (`4952857189624A7B67341B4DE51BAD3E`) numeric category ID
+    /// for every `Stickers` category row.
+    #[must_use]
+    pub const fn capcut_category_id(self) -> Option<&'static str> {
+        match self {
+            Self::StickersTrending => Some("1212"),
+            Self::StickersChristmas => Some("1229"),
+            Self::StickersVisionBoard => Some("2037716230"),
+            Self::StickersHaidudu => Some("2037716953"),
+            Self::StickersMaltese => Some("2037716442"),
+            Self::StickersButterbear => Some("2037715946"),
+            Self::StickersAnimalMeme => Some("2037714258"),
+            Self::StickersNew => Some("2037714270"),
+            Self::StickersClassic => Some("2037714280"),
+            Self::StickersSummer => Some("2037714290"),
+            Self::StickersIcons => Some("2037714303"),
+            Self::StickersCoverUps => Some("2037714315"),
+            Self::StickersSymbol => Some("2037714327"),
+            Self::StickersBDuck => Some("2037713734"),
+            Self::StickersEmoji => Some("2037714340"),
+            Self::StickersLove => Some("2037714350"),
+            Self::StickersHits => Some("2037714364"),
+            Self::StickersBookmark => Some("2037714375"),
+            Self::StickersFrame => Some("2037714385"),
+            Self::StickersAnimal => Some("2037714396"),
+            Self::StickersGaming => Some("2037714408"),
+            Self::StickersRibbon => Some("2037714419"),
+            Self::StickersMusicFestival => Some("2037714431"),
+            Self::StickersVibes => Some("2037714443"),
+            Self::StickersAlphabet => Some("2037714465"),
+            Self::StickersBubble => Some("2037714475"),
+            Self::StickersMemo => Some("2037714499"),
+            Self::StickersFood => Some("2037714512"),
+            Self::StickersBirthday => Some("2037714521"),
+            Self::StickersScroll => Some("2037714532"),
+            Self::StickersSoccer => Some("2037714545"),
+            Self::StickersSale => Some("2037714555"),
+            Self::StickersRobot => Some("2037714569"),
+            Self::StickersPixelatedStyle => Some("2037714579"),
+            Self::StickersWeather => Some("2037714606"),
+            _ => None,
+        }
+    }
 }
 
 /// Active selection inside the Editor `Stickers` left navigation tree (`f_002` default `Stickers > Trending`).
@@ -1086,7 +1133,8 @@ impl StickerTreeSelection {
     }
 }
 
-/// Visual layout and color constants matching CapCut 10.0's `Stickers` tab (`media_panel`).
+/// Visual layout and color constants matching CapCut `10.2.0.4372`'s `Stickers` tab
+/// (`StickerInspector.qml`, `SingleCategoryPanel.qml`, `FundamentalShapeGridView.qml`, `en.po`).
 pub struct StickerPanelMetrics;
 
 impl StickerPanelMetrics {
@@ -1098,8 +1146,18 @@ impl StickerPanelMetrics {
     pub const CARD_ART_INSET: f32 = 6.0;
     pub const TREE_TOP_PADDING: f32 = 15.0;
     pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const TREE_DEFAULT_WIDTH: f32 = 120.0;
+    pub const TREE_MIN_WIDTH: f32 = 96.0;
+    pub const TREE_MAX_WIDTH: f32 = 232.0;
     pub const PANEL_TOP_PADDING: f32 = 15.0;
     pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
+    pub const STICKER_CARD_SIZE: f32 = 89.0;
+    pub const SHAPE_CARD_SIZE: f32 = 86.0;
+    pub const SHAPE_COL_SPACING: f32 = 16.0;
+    pub const SHAPE_ROW_SPACING: f32 = 30.0;
+    pub const SEARCH_PLACEHOLDER: &'static str = "Search for stickers";
+    pub const GIPHY_SEARCH_PLACEHOLDER: &'static str = "Search GIPHY";
+    pub const EMPTY_NO_CONTENT: &'static str = "No content";
 }
 
 /// Top-level collapsible sections inside the CapCut 10.0 Editor `Effects` left navigation tree.

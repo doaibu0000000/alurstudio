@@ -3,11 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use capcut_core::editor::EditorPalette;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
 use timeline::{EditorWorkspaceState, StickerShapeKind, StickerVisualMotif};
-
-use crate::app::rgb;
 
 use super::{media_import, EditorUiState};
 
@@ -197,51 +194,69 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
 
     match motif {
         StickerVisualMotif::ShapeOutline(shape) => {
-            let sw = s * 0.025;
+            let sw = s * 0.024;
+            let fill = [0x30, 0x30, 0x30, 235];
             match shape {
                 StickerShapeKind::Square => {
-                    let pad = s * 0.22;
+                    let pad = s * 0.24;
+                    c.fill_rect(pad, pad, s - pad, s - pad, fill);
                     c.draw_segment(pad, pad, s - pad, pad, sw, col);
                     c.draw_segment(s - pad, pad, s - pad, s - pad, sw, col);
                     c.draw_segment(s - pad, s - pad, pad, s - pad, sw, col);
                     c.draw_segment(pad, s - pad, pad, pad, sw, col);
                 }
-                StickerShapeKind::Circle => c.stroke_circle(cx, cy, s * 0.28, sw, col),
+                StickerShapeKind::Circle => {
+                    c.fill_circle(cx, cy, s * 0.26, fill);
+                    c.stroke_circle(cx, cy, s * 0.26, sw, col);
+                }
                 StickerShapeKind::Triangle => {
-                    let p0 = (cx, s * 0.20);
-                    let p1 = (s * 0.80, s * 0.78);
-                    let p2 = (s * 0.20, s * 0.78);
+                    let p0 = (cx, s * 0.23);
+                    let p1 = (s * 0.78, s * 0.75);
+                    let p2 = (s * 0.22, s * 0.75);
                     c.draw_segment(p0.0, p0.1, p1.0, p1.1, sw, col);
                     c.draw_segment(p1.0, p1.1, p2.0, p2.1, sw, col);
                     c.draw_segment(p2.0, p2.1, p0.0, p0.1, sw, col);
                 }
                 StickerShapeKind::Parallelogram => {
-                    c.draw_segment(s * 0.28, s * 0.26, s * 0.82, s * 0.26, sw, col);
-                    c.draw_segment(s * 0.82, s * 0.26, s * 0.72, s * 0.74, sw, col);
-                    c.draw_segment(s * 0.72, s * 0.74, s * 0.18, s * 0.74, sw, col);
-                    c.draw_segment(s * 0.18, s * 0.74, s * 0.28, s * 0.26, sw, col);
+                    // Exact CapCut 10.2 `diamond_fundamental_shape.svg` parallelogram coordinates.
+                    c.draw_segment(s * 0.32, s * 0.29, s * 0.78, s * 0.29, sw, col);
+                    c.draw_segment(s * 0.78, s * 0.29, s * 0.67, s * 0.71, sw, col);
+                    c.draw_segment(s * 0.67, s * 0.71, s * 0.21, s * 0.71, sw, col);
+                    c.draw_segment(s * 0.21, s * 0.71, s * 0.32, s * 0.29, sw, col);
                 }
                 StickerShapeKind::Trapezoid => {
-                    c.draw_segment(s * 0.30, s * 0.26, s * 0.70, s * 0.26, sw, col);
-                    c.draw_segment(s * 0.70, s * 0.26, s * 0.82, s * 0.74, sw, col);
-                    c.draw_segment(s * 0.82, s * 0.74, s * 0.18, s * 0.74, sw, col);
-                    c.draw_segment(s * 0.18, s * 0.74, s * 0.30, s * 0.26, sw, col);
+                    // Exact CapCut 10.2 `trapezoid_fundamental_shape.svg`.
+                    c.draw_segment(s * 0.31, s * 0.30, s * 0.70, s * 0.30, sw, col);
+                    c.draw_segment(s * 0.70, s * 0.30, s * 0.77, s * 0.70, sw, col);
+                    c.draw_segment(s * 0.77, s * 0.70, s * 0.24, s * 0.70, sw, col);
+                    c.draw_segment(s * 0.24, s * 0.70, s * 0.31, s * 0.30, sw, col);
                 }
                 StickerShapeKind::Line => {
-                    c.draw_segment(s * 0.16, cy, s * 0.84, cy, sw * 1.1, col);
+                    c.draw_segment(s * 0.22, cy, s * 0.78, cy, sw, col);
                 }
                 StickerShapeKind::Arrow => {
-                    c.draw_segment(s * 0.18, cy, s * 0.78, cy, sw, col);
-                    c.draw_segment(s * 0.58, s * 0.32, s * 0.80, cy, sw, col);
-                    c.draw_segment(s * 0.58, s * 0.68, s * 0.80, cy, sw, col);
+                    // Exact CapCut 10.2 `arrow_fundamental_shape.svg`: shaft + solid filled arrowhead.
+                    c.draw_segment(s * 0.22, cy, s * 0.66, cy, sw, col);
+                    for step in 0..=16 {
+                        let t = (step as f32) / 16.0;
+                        let x = s * (0.62 + 0.16 * t);
+                        let half_h = s * 0.085 * (1.0 - t);
+                        c.draw_segment(x, cy - half_h, x, cy + half_h, sw * 0.65, col);
+                    }
                 }
                 StickerShapeKind::AnchorBox => {
-                    let pad = s * 0.24;
-                    c.draw_segment(pad, pad, s - pad, pad, sw, col);
-                    c.draw_segment(s - pad, pad, s - pad, s - pad, sw, col);
-                    c.draw_segment(s - pad, s - pad, pad, s - pad, sw, col);
-                    c.draw_segment(pad, s - pad, pad, pad, sw, col);
-                    c.fill_circle(cx + s * 0.14, cy + s * 0.14, s * 0.08, col);
+                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg` folded polygon + corner anchors.
+                    let tl = (s * 0.27, s * 0.26);
+                    let tr = (s * 0.73, s * 0.26);
+                    let mr = (s * 0.73, s * 0.45);
+                    let bl = (s * 0.27, s * 0.72);
+                    c.draw_segment(tl.0, tl.1, tr.0, tr.1, sw, col);
+                    c.draw_segment(tr.0, tr.1, mr.0, mr.1, sw, col);
+                    c.draw_segment(mr.0, mr.1, bl.0, bl.1, sw, col);
+                    c.draw_segment(bl.0, bl.1, tl.0, tl.1, sw, col);
+                    for pt in [tl, tr, mr, bl] {
+                        c.fill_circle(pt.0, pt.1, s * 0.036, col);
+                    }
                 }
             }
         }
@@ -582,7 +597,38 @@ pub(super) fn insert_sticker_png_to_overlay_track(
     toast_title: &str,
     now: f64,
 ) {
+    let start_secs = state.timeline_playhead_secs;
+    insert_sticker_png_to_overlay_track_at(
+        state,
+        ui_state,
+        path,
+        file_name,
+        duration_secs,
+        width,
+        height,
+        start_secs,
+        toast_title,
+        now,
+    );
+}
+
+/// Inserts a sticker PNG file onto the timeline overlay track (`track_index >= 1`)
+/// at `start_secs` and updates Player preview cache.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_sticker_png_to_overlay_track_at(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    path: String,
+    file_name: String,
+    duration_secs: f64,
+    width: u32,
+    height: u32,
+    start_secs: f64,
+    toast_title: &str,
+    now: f64,
+) -> bool {
     let was_empty = state.timeline_clips.is_empty();
+    let eff_start = if was_empty { 0.0 } else { start_secs.max(0.0) };
     let ts = media_import::local_time_hms();
     if state
         .add_sticker_overlay_clip(
@@ -591,7 +637,7 @@ pub(super) fn insert_sticker_png_to_overlay_track(
             duration_secs,
             width,
             height,
-            state.timeline_playhead_secs,
+            eff_start,
             ts,
         )
         .is_some()
@@ -603,6 +649,9 @@ pub(super) fn insert_sticker_png_to_overlay_track(
         }
         ui_state.reset_player_cache();
         ui_state.show_toast(format!("Added sticker \"{toast_title}\" to track"), now);
+        true
+    } else {
+        false
     }
 }
 
@@ -655,71 +704,92 @@ pub(super) fn paint_sticker_card_artwork(
     let col = Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.34;
-    let st = Stroke::new(1.7, col);
 
     match motif {
-        StickerVisualMotif::ShapeOutline(shape) => match shape {
-            StickerShapeKind::Square => {
-                painter.rect_stroke(
-                    Rect::from_center_size(c, Vec2::splat(r * 1.7)),
-                    CornerRadius::ZERO,
-                    st,
-                    egui::StrokeKind::Inside,
-                );
+        StickerVisualMotif::ShapeOutline(shape) => {
+            // Exact CapCut 10.2 `*_fundamental_shape.svg`: `#303030` interior fill + `2.0px` `#E0E0E0` stroke.
+            let shape_fill = Color32::from_rgb(0x30, 0x30, 0x30);
+            let shape_st = Stroke::new(2.0, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+            let shape_ink = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+            match shape {
+                StickerShapeKind::Square => {
+                    let sq = Rect::from_center_size(c, Vec2::splat(r * 1.56));
+                    painter.rect_filled(sq, CornerRadius::ZERO, shape_fill);
+                    painter.rect_stroke(sq, CornerRadius::ZERO, shape_st, egui::StrokeKind::Middle);
+                }
+                StickerShapeKind::Circle => {
+                    painter.circle_filled(c, r * 0.86, shape_fill);
+                    painter.circle_stroke(c, r * 0.86, shape_st);
+                }
+                StickerShapeKind::Triangle => {
+                    let pts = vec![
+                        Pos2::new(c.x, c.y - r * 0.86),
+                        Pos2::new(c.x + r * 0.92, c.y + r * 0.76),
+                        Pos2::new(c.x - r * 0.92, c.y + r * 0.76),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(pts, shape_fill, shape_st));
+                }
+                StickerShapeKind::Parallelogram => {
+                    let pts = vec![
+                        Pos2::new(c.x - r * 0.56, c.y - r * 0.68),
+                        Pos2::new(c.x + r * 0.92, c.y - r * 0.68),
+                        Pos2::new(c.x + r * 0.56, c.y + r * 0.68),
+                        Pos2::new(c.x - r * 0.92, c.y + r * 0.68),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(pts, shape_fill, shape_st));
+                }
+                StickerShapeKind::Trapezoid => {
+                    let pts = vec![
+                        Pos2::new(c.x - r * 0.52, c.y - r * 0.66),
+                        Pos2::new(c.x + r * 0.52, c.y - r * 0.66),
+                        Pos2::new(c.x + r * 0.88, c.y + r * 0.66),
+                        Pos2::new(c.x - r * 0.88, c.y + r * 0.66),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(pts, shape_fill, shape_st));
+                }
+                StickerShapeKind::Line => {
+                    painter.line_segment([Pos2::new(c.x - r * 0.86, c.y), Pos2::new(c.x + r * 0.86, c.y)], shape_st);
+                }
+                StickerShapeKind::Arrow => {
+                    // Exact CapCut 10.2 `arrow_fundamental_shape.svg`: horizontal shaft + solid filled arrowhead.
+                    let x0 = c.x - r * 0.86;
+                    let tip_x = c.x + r * 0.86;
+                    let head_base_x = tip_x - r * 0.42;
+                    painter.line_segment([Pos2::new(x0, c.y), Pos2::new(head_base_x + 1.0, c.y)], shape_st);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(tip_x, c.y),
+                            Pos2::new(head_base_x, c.y - r * 0.28),
+                            Pos2::new(head_base_x, c.y + r * 0.28),
+                        ],
+                        shape_ink,
+                        Stroke::NONE,
+                    ));
+                }
+                StickerShapeKind::AnchorBox => {
+                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg`: folded 4-vertex polygon + corner handles + pointer cursor.
+                    let tl = Pos2::new(c.x - r * 0.78, c.y - r * 0.78);
+                    let tr = Pos2::new(c.x + r * 0.78, c.y - r * 0.78);
+                    let mr = Pos2::new(c.x + r * 0.78, c.y - r * 0.14);
+                    let bl = Pos2::new(c.x - r * 0.78, c.y + r * 0.76);
+                    painter.add(egui::Shape::convex_polygon(vec![tl, tr, mr, bl], shape_fill, shape_st));
+                    for pt in [tl, tr, mr, bl] {
+                        painter.circle_filled(pt, 2.5, shape_ink);
+                    }
+                    // Small bottom-right vector selection pointer matching CapCut 10.2's multi-point glyph.
+                    let ptr_tip = Pos2::new(c.x + r * 0.18, c.y + r * 0.18);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            ptr_tip,
+                            Pos2::new(ptr_tip.x + r * 0.50, ptr_tip.y + r * 0.22),
+                            Pos2::new(ptr_tip.x + r * 0.18, ptr_tip.y + r * 0.54),
+                        ],
+                        shape_ink,
+                        Stroke::NONE,
+                    ));
+                }
             }
-            StickerShapeKind::Circle => {
-                painter.circle_stroke(c, r * 0.9, st);
-            }
-            StickerShapeKind::Triangle => {
-                let p0 = Pos2::new(c.x, c.y - r * 0.9);
-                let p1 = Pos2::new(c.x + r * 0.88, c.y + r * 0.72);
-                let p2 = Pos2::new(c.x - r * 0.88, c.y + r * 0.72);
-                painter.line_segment([p0, p1], st);
-                painter.line_segment([p1, p2], st);
-                painter.line_segment([p2, p0], st);
-            }
-            StickerShapeKind::Parallelogram => {
-                let a = Pos2::new(c.x - r * 0.58, c.y - r * 0.65);
-                let b = Pos2::new(c.x + r * 0.88, c.y - r * 0.65);
-                let d = Pos2::new(c.x + r * 0.58, c.y + r * 0.65);
-                let e = Pos2::new(c.x - r * 0.88, c.y + r * 0.65);
-                painter.line_segment([a, b], st);
-                painter.line_segment([b, d], st);
-                painter.line_segment([d, e], st);
-                painter.line_segment([e, a], st);
-            }
-            StickerShapeKind::Trapezoid => {
-                let a = Pos2::new(c.x - r * 0.48, c.y - r * 0.65);
-                let b = Pos2::new(c.x + r * 0.48, c.y - r * 0.65);
-                let d = Pos2::new(c.x + r * 0.88, c.y + r * 0.65);
-                let e = Pos2::new(c.x - r * 0.88, c.y + r * 0.65);
-                painter.line_segment([a, b], st);
-                painter.line_segment([b, d], st);
-                painter.line_segment([d, e], st);
-                painter.line_segment([e, a], st);
-            }
-            StickerShapeKind::Line => {
-                painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], st);
-            }
-            StickerShapeKind::Arrow => {
-                painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], st);
-                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y - r * 0.52), Pos2::new(c.x + r, c.y)], st);
-                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y + r * 0.52), Pos2::new(c.x + r, c.y)], st);
-            }
-            StickerShapeKind::AnchorBox => {
-                painter.rect_stroke(
-                    Rect::from_center_size(c, Vec2::splat(r * 1.5)),
-                    CornerRadius::ZERO,
-                    st,
-                    egui::StrokeKind::Inside,
-                );
-                painter.circle_filled(
-                    Pos2::new(c.x + r * 0.45, c.y + r * 0.45),
-                    3.0,
-                    rgb(EditorPalette::BRAND_CYAN),
-                );
-            }
-        },
+        }
         StickerVisualMotif::EqualizerBars => {
             let heights = [0.35_f32, 0.72, 0.5, 0.88, 0.62, 0.4];
             let bw = 4.0_f32;

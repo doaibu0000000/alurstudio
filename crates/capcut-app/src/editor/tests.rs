@@ -40331,3 +40331,206 @@ fn capcut_10_2_global_make_video_clearer_ui_analyze_thumbs_modal_modified_failed
     assert!(st.undo_timeline());
     assert!(st.global_enhance_quality_summary().is_checked);
 }
+
+#[test]
+fn capcut_10_2_stickers_live_catalog_drag_to_timeline_favorites_search_and_tree_resize_e2e() {
+    use capcut_core::editor::{StickerPanelMetrics, StickerTreeChild, StickerTreeGroup};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CapCut102StickersE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    // Seed a base video clip so non-empty Timeline drops preserve exact `drop_secs`.
+    let mid = st.add_imported_media(
+        "C:/Videos/base.mp4".to_owned(),
+        "base.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "12:00:01".to_owned());
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 420.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Verify 35 CapCut 10.2 categories including `Haidudu` and exact `10.2` copy metrics.
+    assert_eq!(StickerTreeGroup::Stickers.children().len(), 35);
+    assert_eq!(StickerTreeGroup::Stickers.children()[3], StickerTreeChild::StickersHaidudu);
+    assert_eq!(StickerPanelMetrics::SEARCH_PLACEHOLDER, "Search for stickers");
+    assert_eq!(StickerPanelMetrics::EMPTY_NO_CONTENT, "No content");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+
+    // 2. Dragging the vertical divider between left tree and right content resizes within `96..=232px`.
+    let div_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let div_y = panel_rect.min.y + 180.0;
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.10,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(div_x, div_y)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(div_x, div_y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![egui::Event::PointerMoved(Pos2::new(panel_rect.min.x + 176.0, div_y))],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.20,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(panel_rect.min.x + 176.0, div_y)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(panel_rect.min.x + 176.0, div_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(ui_st.sticker_tree_width, Some(176.0));
+    ui_st.sticker_tree_width = None;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.25, vec![]);
+
+    // 3. Dragging Trending card 0 starts `ui_state.dragging_sticker_item`, and dropping at `4.25s`
+    //    inserts an overlay clip at exact `start_secs == 4.25` on `track_index == 1`.
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let card0_center = Pos2::new(content_min_x + 56.0, content_min_y + 15.0 + 52.0 + 44.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.30,
+        vec![
+            egui::Event::PointerMoved(card0_center),
+            egui::Event::PointerButton {
+                pos: card0_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.35,
+        vec![egui::Event::PointerMoved(card0_center + Vec2::new(16.0, 20.0))],
+    );
+    let payload = ui_st
+        .dragging_sticker_item
+        .take()
+        .expect("Dragging a sticker card must populate dragging_sticker_item");
+    assert_eq!(payload.label(), "Cat Heart Hands");
+    assert!(super::stickers_panel_ui::drop_sticker_payload_on_timeline(
+        payload,
+        4.25,
+        &mut st,
+        &mut ui_st,
+        0.40,
+    ));
+    let dropped_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.track_index == 1)
+        .expect("Dropped sticker must live on overlay track 1");
+    assert!((dropped_clip.start_secs - 4.25).abs() < 1e-6);
+
+    // 4. All 8 CapCut 10.2 fundamental shapes rasterize cleanly to valid transparent PNGs.
+    for shape_spec in ::timeline::SHAPE_CATALOG {
+        let (path, w, h) = super::sticker_raster::ensure_sticker_png(
+            shape_spec.id,
+            shape_spec.motif,
+            shape_spec.accent_rgb,
+        )
+        .expect("shape PNG generated");
+        assert_eq!((w, h), (160, 160));
+        let bytes = std::fs::read(&path).expect("shape PNG readable");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    // 5. When CapCut 10.2 local cache is present on this host, verify live WebP stickers render,
+    //    can be favorited & searched in `Yours > Favorites`, and drop as valid RGBA PNG overlays!
+    let live = super::sticker_catalog_win::capcut_sticker_catalog();
+    if !live.is_empty() {
+        let st_id = super::stickers_panel_ui::stickers_ui_state_id();
+        ctx.data_mut(|d| {
+            let mut sst = d
+                .get_temp::<super::stickers_panel_ui::StickersUiState>(st_id)
+                .unwrap_or_default();
+            sst.enable_live_capcut_in_test = true;
+            d.insert_temp(st_id, sst);
+        });
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.50, vec![]);
+
+        let first = live
+            .items_for_category(StickerTreeChild::StickersTrending, false)
+            .into_iter()
+            .next()
+            .expect("Live Trending must have stickers");
+        assert!(st.toggle_favorite_sticker(&first.effect_id));
+        st.select_sticker_child(StickerTreeGroup::Yours, StickerTreeChild::Favorites);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.60, vec![]);
+
+        let live_payload = super::stickers_panel_ui::StickerDragPayload::LiveCapCut {
+            effect_id: first.effect_id.clone(),
+            title: first.title.clone(),
+            thumb_path: first.thumb_path.clone(),
+            duration_secs: first.default_duration_secs,
+        };
+        assert!(super::stickers_panel_ui::drop_sticker_payload_on_timeline(
+            live_payload,
+            6.5,
+            &mut st,
+            &mut ui_st,
+            0.70,
+        ));
+        let live_clip = st
+            .timeline_clips
+            .iter()
+            .find(|c| (c.start_secs - 6.5).abs() < 1e-6 && c.track_index >= 1)
+            .expect("Live CapCut sticker drop must create an overlay clip at 6.5s");
+        assert_eq!(live_clip.meta.custom_label.as_deref(), Some(first.title.as_str()));
+        assert!(st.undo_timeline());
+    }
+}
