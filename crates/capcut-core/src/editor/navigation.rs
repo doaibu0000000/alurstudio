@@ -1562,11 +1562,13 @@ pub enum TransitionTreeGroup {
     Transitions,
 }
 
-/// Leaf categories nested under `TransitionTreeGroup::Transitions` matching `vid_306`.
+/// Leaf categories nested under `TransitionTreeGroup::Transitions` matching CapCut `10.2.0.4372`
+/// (`rp.db` panel `A0D411A71B810FC490D5BC159A9E244E`, `effect_type = 19`, 18 active categories).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransitionTreeChild {
     Trending,
     NewYear,
+    Haidudu,
     Maltese,
     Butterbear,
     Classic,
@@ -1608,12 +1610,12 @@ impl TransitionTreeGroup {
             Self::Transitions => &[
                 TransitionTreeChild::Trending,
                 TransitionTreeChild::NewYear,
+                TransitionTreeChild::Haidudu,
                 TransitionTreeChild::Maltese,
                 TransitionTreeChild::Butterbear,
                 TransitionTreeChild::Classic,
                 TransitionTreeChild::New,
                 TransitionTreeChild::Hits,
-                TransitionTreeChild::BDuck,
                 TransitionTreeChild::Overlay,
                 TransitionTreeChild::Light,
                 TransitionTreeChild::Camera,
@@ -1635,6 +1637,7 @@ impl TransitionTreeChild {
         match self {
             Self::Trending => "Trending",
             Self::NewYear => "New Year",
+            Self::Haidudu => "Haidudu",
             Self::Maltese => "Maltese",
             Self::Butterbear => "Butterbear",
             Self::Classic => "Classic",
@@ -1654,7 +1657,34 @@ impl TransitionTreeChild {
         }
     }
 
-    /// Optional CapCut sidebar accent color (`New Year` sparkle, `NEW` cyan badge).
+    /// CapCut Desktop `10.2.0.4372` `rp.db` category ID for panel `A0D411A71B810FC490D5BC159A9E244E`
+    /// (`effect_type = 19`). Returns `None` for legacy categories retired in 10.2 (`BDuck`).
+    #[must_use]
+    pub const fn capcut_category_id(self) -> Option<&'static str> {
+        match self {
+            Self::Trending => Some("25835"),
+            Self::NewYear => Some("2037709488"),
+            Self::Haidudu => Some("2037716956"),
+            Self::Maltese => Some("2037715938"),
+            Self::Butterbear => Some("2037715940"),
+            Self::Classic => Some("2037709433"),
+            Self::New => Some("2037707626"),
+            Self::Hits => Some("2037708126"),
+            Self::BDuck => None,
+            Self::Overlay => Some("25836"),
+            Self::Light => Some("25839"),
+            Self::Camera => Some("25837"),
+            Self::D3 => Some("2037710488"),
+            Self::Blur => Some("25838"),
+            Self::Basic => Some("25840"),
+            Self::Slide => Some("25844"),
+            Self::Glitch => Some("25842"),
+            Self::Distortion => Some("25843"),
+            Self::Mask => Some("25845"),
+        }
+    }
+
+    /// Optional CapCut sidebar accent color (`New Year` fireworks, `NEW` cyan badge).
     #[must_use]
     pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
         match self {
@@ -1663,6 +1693,32 @@ impl TransitionTreeChild {
             _ => None,
         }
     }
+}
+
+/// CapCut `10.2.0.4372` Panel 1 `Transitions` geometry, copy, and card grid constants
+/// (`NewTransitionInspector2.qml`, `OnlineEffectItemView.qml`, `FourthCategoryTabPanel.qml`, `en.po`).
+pub struct TransitionPanelMetrics;
+
+impl TransitionPanelMetrics {
+    pub const TREE_TOP_PADDING: f32 = 15.0;
+    pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const TREE_ROW_HEIGHT: f32 = 24.0;
+    pub const TREE_FONT_SIZE: f32 = 11.5;
+    pub const TREE_SCROLL_FADE_HEIGHT: f32 = 18.0;
+    pub const TREE_DEFAULT_WIDTH: f32 = 120.0;
+    pub const TREE_MIN_WIDTH: f32 = 96.0;
+    pub const TREE_MAX_WIDTH: f32 = 232.0;
+    pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
+    pub const CARD_MIN_SIZE: f32 = 68.0;
+    pub const CARD_MAX_SIZE: f32 = 96.0;
+    pub const CARD_GAP: f32 = 10.0;
+    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_TITLE_TOP_GAP: f32 = 3.0;
+    pub const CARD_TITLE_HEIGHT: f32 = 20.0;
+    pub const CARD_CAPTION_FONT_SIZE: f32 = 10.5;
+    pub const SEARCH_PLACEHOLDER: &'static str = "Search for transitions";
+    pub const EMPTY_NO_RESULTS: &'static str = "No results found";
+    pub const NO_MORE_RESULTS: &'static str = "No more results";
 }
 
 /// Active selection inside the CapCut 10.0 Editor `Transitions` left navigation tree.

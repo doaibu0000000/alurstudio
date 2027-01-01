@@ -20577,7 +20577,8 @@ fn capcut_10_transitions_left_tree_navigation_and_badges_work() {
     let tree_x = panel_rect.min.x + 1.0 + 48.0;
     let tree_top = panel_rect.min.y + tab_bar_h + 15.0;
 
-    // Row 0 -> Favorites; row 7 -> `NEW` (`Favorites`, `Transitions`, `Trending`, `New Year`, `Maltese`, `Butterbear`, `Classic`, `NEW`)
+    // Row 0 -> Favorites; row 4 -> `Haidudu`; row 8 -> `NEW`
+    // (`Favorites`, `Transitions`, `Trending`, `New Year`, `Haidudu`, `Maltese`, `Butterbear`, `Classic`, `NEW`)
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(tree_x, tree_top + 12.0));
     assert_eq!(st.selected_transition_nav, TransitionTreeSelection::Favorites);
 
@@ -20588,8 +20589,20 @@ fn capcut_10_transitions_left_tree_navigation_and_badges_work() {
         &mut st,
         &mut ui_st,
         &mut ct,
+        0.35,
+        Pos2::new(tree_x, tree_top + 4.0 * 32.0 + 12.0),
+    );
+    assert_eq!(
+        st.selected_transition_nav,
+        TransitionTreeSelection::Category(TransitionTreeChild::Haidudu)
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
         0.4,
-        Pos2::new(tree_x, tree_top + 7.0 * 32.0 + 12.0),
+        Pos2::new(tree_x, tree_top + 8.0 * 32.0 + 12.0),
     );
     assert_eq!(
         st.selected_transition_nav,
@@ -20693,17 +20706,17 @@ fn capcut_10_transitions_card_thumbnails_star_and_apply_work() {
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
     let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
-    let grid_top = (search_bottom + 18.0 + 14.0).round();
+    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 24.0;
+    let grid_top = (search_bottom + 8.0 + 30.0).round();
 
-    // Star first card (`Card Spin`) + apply via cyan `+` onto `c2` boundary!
+    // Star first card (`Card Spin`, bottom-right beside `+`) + apply via cyan `+` onto `c2` boundary!
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + card_w - 35.0, grid_top + card_w - 13.0),
     );
     assert!(st.is_transition_favorite("tr_card_spin"));
 
@@ -20944,7 +20957,7 @@ fn capcut_10_transitions_category_browser_search_and_commercial_filter_work() {
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_max_x = panel_rect.max.x - 15.0;
     let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let header_top = body_min_y + 28.0 + 8.0;
+    let header_top = body_min_y + 24.0 + 8.0;
     let grid_top = header_top + 30.0;
     let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
 
@@ -20981,7 +20994,7 @@ fn capcut_10_transitions_category_browser_search_and_commercial_filter_work() {
     );
 
     // 2. Search `"Blur Morph"` globally -> applies `Blur Morph` onto clip!
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 14.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 12.0));
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![egui::Event::Text("Blur Morph".to_owned())]);
     click_at(
         &ctx,
@@ -21163,18 +21176,18 @@ fn capcut_10_transitions_tab_full_e2e_favorites_categories_timeline_player_undo(
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_max_x = panel_rect.max.x - 15.0;
     let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let header_top = body_min_y + 28.0 + 8.0;
+    let header_top = body_min_y + 24.0 + 8.0;
     let grid_top = header_top + 30.0;
     let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
 
-    // 1. Star `Interlace Fade` (col 1, row 0) and apply `Card Spin` (col 0, row 0) to cut at t=3.0s (`c2`)
+    // 1. Star `Interlace Fade` (col 1, row 0, bottom-right beside `+`) and apply `Card Spin` (col 0, row 0) to cut at t=3.0s (`c2`)
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + (card_w + 10.0) + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + (card_w + 10.0) + card_w - 35.0, grid_top + card_w - 13.0),
     );
     assert!(st.is_transition_favorite("tr_interlace_fade"));
 
@@ -21271,6 +21284,198 @@ fn capcut_10_transitions_tab_full_e2e_favorites_categories_timeline_player_undo(
             .as_ref()
             .map(|t| t.title.as_str()),
         Some("Ink Blast")
+    );
+}
+
+#[test]
+fn capcut_10_2_transitions_live_catalog_drag_to_timeline_favorites_search_and_tree_resize_e2e() {
+    use capcut_core::editor::{TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("Tr102E2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Transitions;
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        4.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let m2 = st.add_imported_media(
+        "C:/Drafts/clip_b.mp4".to_owned(),
+        "clip_b.mp4".to_owned(),
+        MediaAssetKind::Video,
+        4.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let _c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+    st.timeline_playhead_secs = 4.0;
+    let c2 = st.add_media_to_timeline(m2, 0.0, 1.0, "12:00:02".to_owned()).unwrap();
+
+    // Opt into live CapCut 10.2 `rp.db` + WIC catalog if installed on this machine.
+    ctx.data_mut(|d| {
+        let mut tr_ui = super::transitions_panel_ui::TransitionsUiState::default();
+        tr_ui.enable_live_capcut_in_test = true;
+        d.insert_temp(super::transitions_panel_ui::transitions_ui_state_id(), tr_ui);
+    });
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Resize left tree via `VEDragArea` divider (`96..=232px`).
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let tab_bar_h = 51.0_f32;
+    let div_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let div_y = panel_rect.min.y + tab_bar_h + 100.0;
+    let drag_start = Pos2::new(div_x, div_y);
+    let drag_end = Pos2::new(panel_rect.min.x + 180.0, div_y);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![egui::Event::PointerMoved(drag_end)],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.25,
+        vec![
+            egui::Event::PointerMoved(drag_end),
+            egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(ui_st.transition_tree_width, Some(180.0));
+
+    // Reset width to default and initiate drag-to-timeline from card 0!
+    ui_st.transition_tree_width = None;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let grid_top = panel_rect.min.y + tab_bar_h + 12.0 + 24.0 + 8.0 + 30.0;
+    let card_center = Pos2::new(body_min_x + 30.0, grid_top + 30.0);
+    let card_dragged = Pos2::new(body_min_x + 52.0, grid_top + 52.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.35,
+        vec![
+            egui::Event::PointerMoved(card_center),
+            egui::Event::PointerButton {
+                pos: card_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        vec![egui::Event::PointerMoved(card_dragged)],
+    );
+    let payload = ui_st
+        .dragging_transition_item
+        .take()
+        .expect("dragging a Transitions card must populate dragging_transition_item");
+    let expected_title = payload.label().to_owned();
+    assert!(
+        super::transitions_panel_ui::drop_transition_payload_on_timeline(
+            payload, 4.0, &mut st, &mut ui_st, 0.45,
+        )
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .meta
+            .in_transition
+            .as_ref()
+            .map(|t| t.title.as_str()),
+        Some(expected_title.as_str())
+    );
+
+    // 2. Verify live Player overlay renders cleanly for live/named transition titles during cut window!
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_ov = egui::RawInput::default();
+    raw_ov.screen_rect = Some(screen);
+    let mut out_ov = ctx.run_ui(raw_ov, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::transitions_panel_ui::paint_player_active_transition_overlay(
+            ui, &p, base_rect, 4.15, &st, &mut ct,
+        );
+    });
+    assert!(!out_ov.shapes.is_empty());
+    out_ov.textures_delta.clear();
+
+    // 3. Verify live CapCut favorite appears in `Favorites` and switching category resets scroll.
+    let live_cat = super::transition_catalog_win::capcut_transitions_catalog();
+    if let Some(first_live) = live_cat.items_for_category(TransitionTreeChild::Trending, false).first()
+    {
+        st.toggle_favorite_transition(&first_live.effect_id);
+        st.click_transition_group(TransitionTreeGroup::Favorites);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+        assert!(st.is_transition_favorite(&first_live.effect_id));
+    }
+    st.select_transition_child(TransitionTreeChild::Haidudu);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![]);
+    assert_eq!(
+        st.selected_transition_nav,
+        TransitionTreeSelection::Category(TransitionTreeChild::Haidudu)
     );
 }
 

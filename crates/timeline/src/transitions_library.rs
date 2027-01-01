@@ -105,8 +105,9 @@ pub const TRANSITION_CATALOG: &[TransitionItemSpec] = &[
     TransitionItemSpec {
         id: "tr_teddy_tear",
         title: "Teddy Tear",
-        keywords: "teddy tear butterbear maltese bduck paper rip transition",
+        keywords: "teddy tear haidudu butterbear maltese bduck paper rip transition",
         categories: &[
+            TransitionTreeChild::Haidudu,
             TransitionTreeChild::Butterbear,
             TransitionTreeChild::Maltese,
             TransitionTreeChild::BDuck,
@@ -554,4 +555,35 @@ pub fn filter_transitions_catalog(
 #[must_use]
 pub fn find_transition_preset(id: &str) -> Option<&'static TransitionItemSpec> {
     TRANSITION_CATALOG.iter().find(|spec| spec.id == id)
+}
+
+/// Infers a matching visual transition shader and accent color for any live CapCut `10.2.0.4372`
+/// transition title when its `preset_id` comes from the runtime `rp.db` catalog rather than the
+/// built-in fallback table.
+#[must_use]
+pub fn infer_transition_visual_for_title(title: &str) -> (TransitionShaderKind, [u8; 3]) {
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("glitch") || lower.contains("rgb") || lower.contains("tv") || lower.contains("static") {
+        (TransitionShaderKind::GlitchWeave, [0, 224, 240])
+    } else if lower.contains("flash") || lower.contains("light") || lower.contains("glow") || lower.contains("burn") || lower.contains("flare") || lower.contains("white") {
+        (TransitionShaderKind::LightFlash, [252, 232, 168])
+    } else if lower.contains("black") || lower.contains("shadow") || lower.contains("dark") || lower.contains("fade out") {
+        (TransitionShaderKind::ShadowOut, [34, 42, 60])
+    } else if lower.contains("blur") || lower.contains("haze") || lower.contains("focus") || lower.contains("dream") {
+        (TransitionShaderKind::BlurMorph, [168, 206, 242])
+    } else if lower.contains("zoom") || lower.contains("pull") || lower.contains("camera") || lower.contains("snap") || lower.contains("shake") || lower.contains("punch") {
+        (TransitionShaderKind::PullIn, [0, 212, 224])
+    } else if lower.contains("slide") || lower.contains("wipe") || lower.contains("swipe") || lower.contains("split") || lower.contains("push") || lower.contains("tear") {
+        (TransitionShaderKind::SplitSlide, [118, 216, 238])
+    } else if lower.contains("spin") || lower.contains("flip") || lower.contains("rotate") || lower.contains("card") || lower.contains("turn") || lower.contains("cube") {
+        (TransitionShaderKind::CardSpin, [152, 184, 218])
+    } else if lower.contains("mask") || lower.contains("circle") || lower.contains("heart") || lower.contains("star") || lower.contains("iris") || lower.contains("shape") {
+        (TransitionShaderKind::RadialMask, [238, 178, 224])
+    } else if lower.contains("warp") || lower.contains("ripple") || lower.contains("wave") || lower.contains("swirl") || lower.contains("vortex") || lower.contains("distort") {
+        (TransitionShaderKind::SwirlWarp, [144, 198, 248])
+    } else if lower.contains("3d") || lower.contains("tunnel") || lower.contains("portal") {
+        (TransitionShaderKind::Tunnel3d, [184, 148, 248])
+    } else {
+        (TransitionShaderKind::CrossMix, [0, 212, 224])
+    }
 }

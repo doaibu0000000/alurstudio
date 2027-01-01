@@ -3138,11 +3138,7 @@ impl EditorWorkspaceState {
         self.downloaded_transition_ids.contains(transition_id)
     }
 
-    /// Applies a `Transitions` preset onto the best target visual clip boundary on Timeline:
-    /// 1) Closest incoming cut clip near `playhead_secs` (`start_secs > 0.05`) on an unlocked video/photo track,
-    /// 2) Selected visual clip (`selected_timeline_clip_id`),
-    /// 3) Visual clip at `playhead_secs`, or second/first unlocked Main Track visual clip.
-    /// Returns the modified `clip_id` with atomic Undo/Redo support.
+    /// Applies a built-in `Transitions` preset onto the best target visual clip boundary on Timeline.
     pub fn apply_transition_to_timeline(
         &mut self,
         transition_id: &str,
@@ -3150,7 +3146,35 @@ impl EditorWorkspaceState {
         saved_hms: String,
     ) -> Option<u64> {
         let spec = crate::transitions_library::find_transition_preset(transition_id)?;
-        self.mark_transition_downloaded(spec.id);
+        self.apply_named_transition_to_timeline(
+            spec.id,
+            spec.title,
+            spec.default_duration_secs,
+            playhead_secs,
+            saved_hms,
+        )
+    }
+
+    /// Applies any built-in or live CapCut `10.2.0.4372` `Transitions` entry onto the best target
+    /// visual clip boundary near `playhead_secs`:
+    /// 1) Closest incoming cut clip near `playhead_secs` (`start_secs > 0.05`) on an unlocked video/photo track,
+    /// 2) Selected visual clip (`selected_timeline_clip_id`),
+    /// 3) Earliest incoming cut clip (`start_secs > 0.05`), or first unlocked visual clip.
+    /// Returns the modified `clip_id` with atomic Undo/Redo support.
+    pub fn apply_named_transition_to_timeline(
+        &mut self,
+        transition_id: &str,
+        title: &str,
+        default_duration_secs: f64,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<u64> {
+        let tid = transition_id.trim();
+        let clean_title = title.trim();
+        if tid.is_empty() || clean_title.is_empty() {
+            return None;
+        }
+        self.mark_transition_downloaded(tid);
 
         let is_visual_eligible = |ws: &EditorWorkspaceState, c: &TimelineClip| -> bool {
             if ws.is_track_locked(c.track_index) || crate::track::is_audio_track_index(c.track_index)
@@ -3200,13 +3224,18 @@ impl EditorWorkspaceState {
 
         let clip_id = self.timeline_clips[target_idx].id;
         let max_dur = (self.timeline_clips[target_idx].duration_secs() * 0.8).max(0.1);
-        let dur = spec.default_duration_secs.min(max_dur);
+        let safe_dur = if default_duration_secs.is_finite() {
+            default_duration_secs.clamp(0.1, 5.0)
+        } else {
+            0.5
+        };
+        let dur = safe_dur.min(max_dur);
 
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
         self.timeline_clips[target_idx].meta.in_transition = Some(crate::clip::ClipTransitionSpec {
-            preset_id: spec.id.to_owned(),
-            title: spec.title.to_owned(),
+            preset_id: tid.to_owned(),
+            title: clean_title.to_owned(),
             duration_secs: dur,
         });
         self.select_single_timeline_clip(clip_id);

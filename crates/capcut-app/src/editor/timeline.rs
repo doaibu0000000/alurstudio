@@ -1101,9 +1101,11 @@ pub(super) fn show_timeline_panel(
         Some(p.label().to_owned())
     } else if let Some(ref p) = ui_state.dragging_sticker_item {
         Some(p.label().to_owned())
+    } else if let Some(ref p) = ui_state.dragging_effect_item {
+        Some(p.label().to_owned())
     } else {
         ui_state
-            .dragging_effect_item
+            .dragging_transition_item
             .as_ref()
             .map(|p| p.label().to_owned())
     };

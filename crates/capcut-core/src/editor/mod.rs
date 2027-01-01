@@ -215,6 +215,25 @@ mod tests {
         assert!(!TransitionTreeGroup::Favorites.has_children());
         assert_eq!(TransitionTreeGroup::Transitions.children().len(), 18);
         assert_eq!(
+            TransitionTreeGroup::Transitions.children()[2],
+            TransitionTreeChild::Haidudu
+        );
+        assert_eq!(TransitionTreeChild::Trending.capcut_category_id(), Some("25835"));
+        assert_eq!(TransitionTreeChild::Haidudu.capcut_category_id(), Some("2037716956"));
+        assert_eq!(TransitionTreeChild::Mask.capcut_category_id(), Some("25845"));
+        assert_eq!(TransitionTreeChild::BDuck.capcut_category_id(), None);
+        for &cat in TransitionTreeGroup::Transitions.children() {
+            assert!(
+                cat.capcut_category_id().is_some(),
+                "Every CapCut 10.2 transition category must carry a category_id: {cat:?}"
+            );
+        }
+        assert_eq!(TransitionPanelMetrics::SEARCH_PLACEHOLDER, "Search for transitions");
+        assert_eq!(TransitionPanelMetrics::EMPTY_NO_RESULTS, "No results found");
+        assert_eq!(TransitionPanelMetrics::TREE_MIN_WIDTH, 96.0);
+        assert_eq!(TransitionPanelMetrics::TREE_MAX_WIDTH, 232.0);
+        assert_eq!(TransitionPanelMetrics::SEARCH_BOX_HEIGHT, 24.0);
+        assert_eq!(
             TransitionTreeSelection::default(),
             TransitionTreeSelection::Category(TransitionTreeChild::Trending)
         );
