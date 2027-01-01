@@ -143,6 +143,8 @@ pub fn render_shape_inspector_basic_tab(
             mutate_selected_shapes(state, true, |s| {
                 s.width_px = def.width_px;
                 s.height_px = def.height_px;
+                s.line_dx = def.line_dx;
+                s.line_dy = def.line_dy;
                 s.lock_aspect = def.lock_aspect;
                 s.opacity_pct = 100.0;
             });
@@ -813,8 +815,9 @@ fn render_shape_size_row(
         None
     };
 
+    let dim_min = if shape.is_line_shape() { 0.0 } else { 1.0 };
     if let Some((nv, started)) =
-        paint_dim_drag(ui, w_r, "ed_shp_sz_w", "W", shape.width_px, 1.0, cleartype_text)
+        paint_dim_drag(ui, w_r, "ed_shp_sz_w", "W", shape.width_px, dim_min, cleartype_text)
     {
         if started {
             begin_drag_undo_snapshot(ui, state);
@@ -825,6 +828,7 @@ fn render_shape_size_row(
                 if s.lock_aspect && !s.is_line_shape() {
                     s.height_px = (nv * ratio).round().clamp(1.0, 9999.0);
                 }
+                s.sync_line_vector_from_size();
             });
         }
     }
@@ -834,7 +838,7 @@ fn render_shape_size_row(
         "ed_shp_sz_h",
         "H",
         shape.height_px,
-        if shape.is_line_shape() { 0.0 } else { 1.0 },
+        dim_min,
         cleartype_text,
     ) {
         if started {
@@ -846,6 +850,7 @@ fn render_shape_size_row(
                 if s.lock_aspect && !s.is_line_shape() {
                     s.width_px = (nv * ratio).round().clamp(1.0, 9999.0);
                 }
+                s.sync_line_vector_from_size();
             });
         }
     }

@@ -42051,14 +42051,15 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
     ];
     for kind in all_kinds {
         let spec = ClipShapeSpec::default_for(kind);
-        let (w, h, pad, rgba) = super::shape_render::rasterize_parametric_shape_with_pad(&spec, 160);
+        let (w, h, dims, rgba) = super::shape_render::rasterize_parametric_shape_with_dims(&spec, 160);
         assert!(w >= 32 && h >= 32);
         assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
+        assert!(dims[0] > 0.0 && dims[1] > 0.0);
         let opaque_pixels = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
         assert!(opaque_pixels > 20, "Shape {kind:?} must render visible pixels");
         if kind == StickerShapeKind::Square {
             // Default sharp Rectangle (`#949494`, Stroke OFF, Shadow OFF) has ZERO gap against the white gizmo!
-            assert_eq!(pad, [0.0, 0.0]);
+            assert!((dims[0] - 569.0).abs() < 1e-3 && (dims[1] - 569.0).abs() < 1e-3);
             assert_eq!(rgba[0], 0x94);
             assert!(rgba[3] > 200, "Sharp default Rectangle fills flush to edge with zero gap");
         } else {
@@ -42101,7 +42102,7 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
             ext.radius_enabled = true;
             ext.corner_radius = 50.0;
             ext.shadow_enabled = true;
-            let (rw, rh, _, buf) = super::shape_render::rasterize_parametric_shape_with_pad(&ext, 512);
+            let (rw, rh, _, buf) = super::shape_render::rasterize_parametric_shape_with_dims(&ext, 512);
             assert!(rw >= 32 && rh >= 32 && buf.len() == (rw as usize) * (rh as usize) * 4);
         }
     }
@@ -42379,11 +42380,94 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
     assert!(tri_after.corner_radius >= 20.0, "Dragging Triangle top apex dot down must increase Corner radius, got {}", tri_after.corner_radius);
     // True Minkowski circular fillet keeps bottom edge midpoint flush (`alpha > 200` on bottom-most row)
     // while rounding the top apex (`alpha == 0` at very top apex pixel)!
-    let (tw, th, _, trgba) = super::shape_render::rasterize_parametric_shape_with_pad(tri_after, 128);
+    let (tw, th, _, trgba) = super::shape_render::rasterize_parametric_shape_with_dims(tri_after, 128);
     let top_apex_alpha = trgba[(0 * (tw as usize) + (tw as usize / 2)) * 4 + 3];
     let bot_mid_alpha = trgba[(((th as usize) - 1) * (tw as usize) + (tw as usize / 2)) * 4 + 3];
     assert_eq!(top_apex_alpha, 0, "Rounded Triangle top apex must be smoothly filleted");
     assert!(bot_mid_alpha > 200, "Rounded Triangle bottom edge midpoint must stay flush with bounding box");
+
+    // 3e. Two-Point `Line` / `Arrow` (`isTwoPointsLine`, `frame_004`/`016`/`021`):
+    //     - Fresh `Line` defaults to `W 569 × H 0`, `#FFFFFF`, `stroke_weight = 8`, Rotate button `22px` below midpoint!
+    //     - Dragging Start endpoint `P0` diagonally keeps End endpoint `P1` pinned to <0.5px,
+    //       updates `Size W/H`, `(line_dx, line_dy)`, and midpoint `Position X/Y` while keeping `Scale=100%` & `Rotate=0°`!
+    //     - Arbitrary-angle 2D `Arrow` renders crisp oriented arrowhead and exports cleanly 1:1!
+    let mut line_st = EditorWorkspaceState::new_project("TwoPointLineE2E", "c:/tmp");
+    let mut line_ui = EditorUiState::default();
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut line_st,
+        &mut line_ui,
+        "shp_line",
+        "Line",
+        StickerShapeKind::Line,
+        3.0,
+        0.0,
+        1.0,
+    ));
+    let l_cid = line_st.selected_timeline_clip_id.expect("line selected");
+    let (_, _, _, lg0) = super::player::resolve_clip_edit_layout(
+        &line_st,
+        &line_st.timeline_clips[0],
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    let l_tf0 = line_st.timeline_clips[0].effective_transform_at(0.5);
+    let (p0_0, p1_0, rot_0) = super::player::compute_line_endpoints_screen(
+        lg0.center,
+        line_st.timeline_clips[0].shape_spec().unwrap(),
+        base_rect,
+        1920.0,
+        1080.0,
+        &l_tf0,
+    );
+    assert!((p0_0.y - p1_0.y).abs() < 1e-3, "Default Line H=0 must be horizontal");
+    assert!((rot_0.y - (lg0.center.y + 22.0)).abs() < 1e-2, "Rotate button starts 22px below midpoint");
+
+    let target_p0 = p0_0 + Vec2::new(-40.0, 50.0);
+    run_gizmo_drag(&ctx, &mut line_st, &mut line_ui, p0_0, target_p0);
+    let l_clip_after = line_st.timeline_clips.iter().find(|c| c.id == l_cid).unwrap();
+    let l_sh_after = l_clip_after.shape_spec().unwrap();
+    assert!(l_sh_after.width_px > 650.0, "Dragging P0 left must enlarge Size W, got {}", l_sh_after.width_px);
+    assert!(l_sh_after.height_px > 150.0, "Dragging P0 down must turn H=0 into diagonal, got {}", l_sh_after.height_px);
+    assert!((l_clip_after.transform.scale_x - 100.0).abs() < 1e-3);
+    assert!(l_clip_after.transform.rotate_deg.abs() < 1e-3);
+    assert!(l_clip_after.transform.pos_x < -10.0 && l_clip_after.transform.pos_y < -10.0);
+
+    let (_, _, _, lg1) = super::player::resolve_clip_edit_layout(
+        &line_st,
+        l_clip_after,
+        0.5,
+        base_rect,
+        1920.0,
+        1080.0,
+    );
+    let l_tf1 = l_clip_after.effective_transform_at(0.5);
+    let (p0_1, p1_1, _) = super::player::compute_line_endpoints_screen(
+        lg1.center,
+        l_sh_after,
+        base_rect,
+        1920.0,
+        1080.0,
+        &l_tf1,
+    );
+    assert!(
+        p1_1.distance(p1_0) < 0.75,
+        "Dragging Start endpoint P0 must keep End endpoint P1 pinned: before={p1_0:?} after={p1_1:?}"
+    );
+    assert!(
+        p0_1.distance(target_p0) < 0.75,
+        "Dragged Start endpoint P0 must follow pointer: expected={target_p0:?} got={p0_1:?}"
+    );
+
+    let mut diag_arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
+    diag_arrow.line_dx = -360.0;
+    diag_arrow.line_dy = 260.0;
+    diag_arrow.width_px = 360.0;
+    diag_arrow.height_px = 260.0;
+    let (aw, ah, adims, argba) = super::shape_render::rasterize_parametric_shape_with_dims(&diag_arrow, 256);
+    assert!(aw >= 64 && ah >= 64 && adims[0] > 360.0 && adims[1] > 260.0);
+    assert!(argba.chunks_exact(4).filter(|px| px[3] > 200).count() > 200);
 
     // 4. Export snapshot caches high-resolution parametric shape PNG with matching 2:1 aspect ratio
     //    and non-empty `shape_content_hash`, emitting exact 1:1 canvas-pixel scale & half-extent coords.
@@ -42396,6 +42480,7 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         .expect("rect export snapshot");
     assert!(rect_fx.shape_content_hash.is_some());
     assert_eq!(rect_fx.shape_size_px, Some((640.0, 320.0)));
+    assert!(rect_fx.shape_canvas_draw_dims.is_some());
     assert!(rect_snap.source_w > rect_snap.source_h, "2:1 Shape must export with 2:1 raster dimensions");
     assert!(rect_snap.path.is_file());
 

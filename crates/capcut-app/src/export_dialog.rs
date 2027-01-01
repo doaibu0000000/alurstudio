@@ -946,8 +946,9 @@ pub struct ExportClipBasicFx {
     pub shape_content_hash: Option<u64>,
     /// Logical `(width_px, height_px)` of a `ClipShapeSpec` in project canvas pixels (`ContourVectorView` 1:1).
     pub shape_size_px: Option<(f32, f32)>,
-    /// Outward texture padding fraction `[pad_x / inner_w, pad_y / inner_h]` for Shape Stroke/Shadow.
-    pub shape_pad_frac: [f32; 2],
+    /// Exact canvas-pixel draw footprint `[draw_w_px, draw_h_px]` of the rendered Shape PNG
+    /// (unified across closed shapes + outward stroke/shadow AND arbitrary-angle 2D `Line`/`Arrow`).
+    pub shape_canvas_draw_dims: Option<[f32; 2]>,
 }
 
 impl Default for ExportClipBasicFx {
@@ -984,7 +985,7 @@ impl Default for ExportClipBasicFx {
             sticker_loop_anim: None,
             shape_content_hash: None,
             shape_size_px: None,
-            shape_pad_frac: [0.0, 0.0],
+            shape_canvas_draw_dims: None,
         }
     }
 }
@@ -2569,17 +2570,17 @@ pub fn build_timeline_export_snapshot_for_clips(
         let mut export_src_h = asset.height.max(2);
         let mut shape_content_hash = None;
         let mut shape_size_px = None;
-        let mut shape_pad_frac = [0.0_f32; 2];
+        let mut shape_canvas_draw_dims = None;
         if let Some(shape) = clip.shape_spec() {
             shape_content_hash = Some(shape.content_hash());
             shape_size_px = Some(shape.effective_dimensions());
-            if let Some((shape_png, sw, sh, pad)) =
+            if let Some((shape_png, sw, sh, draw_dims)) =
                 crate::editor::shape_render::ensure_shape_export_png(shape, 1024)
             {
                 resolved_path = shape_png;
                 export_src_w = sw.max(2);
                 export_src_h = sh.max(2);
-                shape_pad_frac = pad;
+                shape_canvas_draw_dims = Some(draw_dims);
             }
         }
         let (sticker_anim_raw, sticker_in_anim, sticker_out_anim, sticker_loop_anim) =
@@ -2647,7 +2648,7 @@ pub fn build_timeline_export_snapshot_for_clips(
             sticker_loop_anim,
             shape_content_hash,
             shape_size_px,
-            shape_pad_frac,
+            shape_canvas_draw_dims,
         };
 
         entries.push((
@@ -2919,15 +2920,19 @@ pub fn build_ffmpeg_video_args(
                 .cropped_dimensions(clip.source_w.max(1) as f32, clip.source_h.max(1) as f32);
             let src_ar = eff_src_w / eff_src_h.max(1.0);
             let out_ar = (out_w as f32) / (out_h as f32);
-            let (fit_w, fit_h) = if let Some((shape_w, shape_h)) = bfx.shape_size_px {
+            let (fit_w, fit_h) = if let Some([draw_w, draw_h]) = bfx.shape_canvas_draw_dims {
                 // Exact CapCut `10.2.0.4372` `Vector image` (`ContourVectorView`) 1:1 canvas-pixel
-                // sizing matching `player.rs::fit_clip_base_rect_in_canvas` + outward stroke/shadow pad.
+                // footprint matching `player.rs` (works for both closed shapes & 2-point `Line`/`Arrow`).
                 let (cw, ch) = bfx.sticker_canvas_dims;
-                let log_w = (shape_w / cw.max(1.0)) * (out_w as f32);
-                let log_h = (shape_h / ch.max(1.0)) * (out_h as f32);
                 (
-                    (log_w * (1.0 + 2.0 * bfx.shape_pad_frac[0])).max(2.0),
-                    (log_h * (1.0 + 2.0 * bfx.shape_pad_frac[1])).max(2.0),
+                    ((draw_w / cw.max(1.0)) * (out_w as f32)).max(2.0),
+                    ((draw_h / ch.max(1.0)) * (out_h as f32)).max(2.0),
+                )
+            } else if let Some((shape_w, shape_h)) = bfx.shape_size_px {
+                let (cw, ch) = bfx.sticker_canvas_dims;
+                (
+                    ((shape_w / cw.max(1.0)) * (out_w as f32)).max(2.0),
+                    ((shape_h / ch.max(1.0)) * (out_h as f32)).max(2.0),
                 )
             } else if bfx.is_sticker {
                 // Exact CapCut `10.2.0.4372` Sticker `Scale = 100%` sizing (`player.rs::fit_clip_base_rect_in_canvas`):

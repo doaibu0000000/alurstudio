@@ -2318,6 +2318,10 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
             w.field_u64("kind", u64::from(crate::clip::ClipShapeSpec::shape_kind_code(sh.kind)));
             w.field_f64("width_px", f64::from(sh.width_px));
             w.field_f64("height_px", f64::from(sh.height_px));
+            if sh.is_line_shape() {
+                w.field_f64("line_dx", f64::from(sh.line_dx));
+                w.field_f64("line_dy", f64::from(sh.line_dy));
+            }
             w.field_bool("lock_aspect", sh.lock_aspect);
             w.field_f64("opacity_pct", f64::from(sh.opacity_pct));
             w.field_bool("fill_enabled", sh.fill_enabled);
@@ -3599,10 +3603,18 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
                                 ]
                             })
                     };
-                    shape.width_px = obj_f32(sh, "width_px").unwrap_or(shape.width_px).clamp(1.0, 9999.0);
+                    shape.width_px = obj_f32(sh, "width_px")
+                        .unwrap_or(shape.width_px)
+                        .clamp(if shape.is_line_shape() { 0.0 } else { 1.0 }, 9999.0);
                     shape.height_px = obj_f32(sh, "height_px")
                         .unwrap_or(shape.height_px)
                         .clamp(if shape.is_line_shape() { 0.0 } else { 1.0 }, 9999.0);
+                    shape.line_dx = obj_f32(sh, "line_dx")
+                        .unwrap_or(shape.width_px)
+                        .clamp(-9999.0, 9999.0);
+                    shape.line_dy = obj_f32(sh, "line_dy")
+                        .unwrap_or(shape.height_px)
+                        .clamp(-9999.0, 9999.0);
                     shape.lock_aspect = obj_bool(sh, "lock_aspect").unwrap_or(shape.lock_aspect);
                     shape.opacity_pct = obj_f32(sh, "opacity_pct").unwrap_or(100.0).clamp(0.0, 100.0);
                     shape.fill_enabled = obj_bool(sh, "fill_enabled").unwrap_or(shape.fill_enabled);
