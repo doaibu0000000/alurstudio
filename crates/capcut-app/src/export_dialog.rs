@@ -942,6 +942,8 @@ pub struct ExportClipBasicFx {
     pub sticker_out_anim: Option<(String, f32)>,
     /// Active Sticker `Loop` animation `(preset_id, speed_secs)`.
     pub sticker_loop_anim: Option<(String, f32)>,
+    /// Content hash of a parametric `ClipShapeSpec` (invalidates silent pre-export cache on shape edits).
+    pub shape_content_hash: Option<u64>,
 }
 
 impl Default for ExportClipBasicFx {
@@ -976,6 +978,7 @@ impl Default for ExportClipBasicFx {
             sticker_in_anim: None,
             sticker_out_anim: None,
             sticker_loop_anim: None,
+            shape_content_hash: None,
         }
     }
 }
@@ -2556,6 +2559,19 @@ pub fn build_timeline_export_snapshot_for_clips(
                 export_reversed = false;
             }
         }
+        let mut export_src_w = asset.width.max(2);
+        let mut export_src_h = asset.height.max(2);
+        let mut shape_content_hash = None;
+        if let Some(shape) = clip.shape_spec() {
+            shape_content_hash = Some(shape.content_hash());
+            if let Some((shape_png, sw, sh)) =
+                crate::editor::shape_render::ensure_shape_export_png(shape, 1024)
+            {
+                resolved_path = shape_png;
+                export_src_w = sw.max(2);
+                export_src_h = sh.max(2);
+            }
+        }
         let (sticker_anim_raw, sticker_in_anim, sticker_out_anim, sticker_loop_anim) =
             if let Some(ref sm) = clip.meta.sticker_meta {
                 let raw = sm.anim_source_path.as_deref().and_then(|ap| {
@@ -2619,6 +2635,7 @@ pub fn build_timeline_export_snapshot_for_clips(
             sticker_in_anim,
             sticker_out_anim,
             sticker_loop_anim,
+            shape_content_hash,
         };
 
         entries.push((
@@ -2634,8 +2651,8 @@ pub fn build_timeline_export_snapshot_for_clips(
                 include_audio,
                 transform: clip.effective_transform_at(clip.start_secs),
                 mirror_h: clip.quick_tools.mirror_h,
-                source_w: asset.width.max(2),
-                source_h: asset.height.max(2),
+                source_w: export_src_w,
+                source_h: export_src_h,
             },
             export_fx,
         ));

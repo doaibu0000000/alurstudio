@@ -24458,7 +24458,7 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
     );
     assert_eq!(st.timeline_clips.len(), 2);
     assert_eq!(st.timeline_clips[1].track_index, 2);
-    assert_eq!(st.timeline_clips[1].active_effect_badges(), vec!["Sticker: Square"]);
+    assert_eq!(st.timeline_clips[1].active_effect_badges(), vec!["Sticker: Rectangle"]);
 
     // 3. Switch to `Christmas`, type search "panah", then clear via `×` button in search box.
     st.select_sticker_child(
@@ -42028,4 +42028,185 @@ fn capcut_10_2_sticker_inspector_animation_tracking_context_menu_and_export_pari
 
     let _ = std::fs::remove_file(&bg_path);
     let _ = std::fs::remove_file(&stk_path);
+}
+
+#[test]
+fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e() {
+    use capcut_core::editor::StickerInspectorTab;
+    use ::timeline::{
+        ClipShapeSpec, ShapeEndpointCap, ShapeFillMode, ShapeStrokeStyle, StickerShapeKind,
+    };
+
+    // 1. SDF parametric rasterizer produces crisp anti-aliased RGBA across all 8 CapCut shapes
+    //    and reacts deterministically to Fill/Gradient/Stroke/Radius/Caps/Shadow edits.
+    let all_kinds = [
+        StickerShapeKind::Square,
+        StickerShapeKind::Circle,
+        StickerShapeKind::Triangle,
+        StickerShapeKind::Parallelogram,
+        StickerShapeKind::Trapezoid,
+        StickerShapeKind::Line,
+        StickerShapeKind::Arrow,
+        StickerShapeKind::AnchorBox,
+    ];
+    for kind in all_kinds {
+        let spec = ClipShapeSpec::default_for(kind);
+        let (w, h, rgba) = super::shape_render::rasterize_parametric_shape_rgba(&spec, 160);
+        assert!(w >= 32 && h >= 32);
+        assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
+        let opaque_pixels = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+        assert!(opaque_pixels > 20, "Shape {kind:?} must render visible pixels");
+        assert_eq!(rgba[3], 0, "Top-left corner of shape {kind:?} must stay transparent");
+    }
+
+    let mut rect_a = ClipShapeSpec::default_for(StickerShapeKind::Square);
+    let (_, _, px_a) = super::shape_render::rasterize_parametric_shape_rgba(&rect_a, 128);
+    rect_a.fill_mode = ShapeFillMode::Gradient;
+    rect_a.fill_color_rgb = [0xFE, 0x2C, 0x55];
+    rect_a.fill_gradient_end_rgb = [0x00, 0xC1, 0xCD];
+    rect_a.stroke_enabled = true;
+    rect_a.stroke_style = ShapeStrokeStyle::Dashed;
+    rect_a.stroke_weight = 16.0;
+    rect_a.radius_enabled = true;
+    rect_a.per_corner_enabled = true;
+    rect_a.corner_radii = [40.0, 0.0, 40.0, 0.0];
+    rect_a.shadow_enabled = true;
+    let (_, _, px_b) = super::shape_render::rasterize_parametric_shape_rgba(&rect_a, 128);
+    assert_ne!(px_a, px_b, "Editing Shape Fill/Gradient/Stroke/Radius/Shadow must change rendered RGBA");
+
+    let mut arrow = ClipShapeSpec::default_for(StickerShapeKind::Arrow);
+    arrow.stroke_style = ShapeStrokeStyle::Dotted;
+    arrow.stroke_start_cap = ShapeEndpointCap::Round;
+    arrow.stroke_end_cap = ShapeEndpointCap::Arrow;
+    let (_, _, px_arrow) = super::shape_render::rasterize_parametric_shape_rgba(&arrow, 128);
+    assert!(px_arrow.chunks_exact(4).any(|px| px[3] > 200));
+
+    // 2. Full Workspace E2E: insert Rectangle, Arrow, and Custom shapes onto Timeline, edit via
+    //    `Shapes` / `Animation` / `Tracking` Inspector tabs, render Player + Timeline (`MainTimeLineSegmentShape`)
+    //    without panicking, and verify high-res Export PNG + FFmpeg filtergraph 1:1 parity!
+    let ctx = egui::Context::default();
+    let mut icons = EditorIconTextures::load(&ctx);
+    let sb_icons = SidebarIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("ShapesFullE2E", "c:/tmp");
+    let mut ui_st = EditorUiState::default();
+
+    let bg_path = std::env::temp_dir().join("alurstudio_shapes_e2e_bg.png");
+    assert!(super::write_rgba_png(&bg_path, 16, 16, &vec![32u8; 16 * 16 * 4]));
+    let bg_mid = st.add_imported_media(
+        bg_path.to_string_lossy().into_owned(),
+        "bg.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(bg_mid, 0.0, 1.0, 0, 0.0, false, "12:00:00".to_owned())
+        .expect("bg clip");
+
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_square",
+        "Rectangle",
+        StickerShapeKind::Square,
+        3.0,
+        0.0,
+        1.0,
+    ));
+    let rect_cid = st.selected_timeline_clip_id.expect("rect selected");
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_arrow",
+        "Arrow",
+        StickerShapeKind::Arrow,
+        3.0,
+        0.5,
+        1.1,
+    ));
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_pen_frame",
+        "Custom",
+        StickerShapeKind::AnchorBox,
+        3.0,
+        1.0,
+        1.2,
+    ));
+
+    // Apply live parametric edits onto Rectangle clip (`16:9` wide gradient rounded shape with shadow).
+    st.select_single_timeline_clip(rect_cid);
+    {
+        let c = st.timeline_clips.iter_mut().find(|c| c.id == rect_cid).unwrap();
+        assert!(c.is_shape_clip());
+        c.transform.pos_x = 320.0;
+        let sh = c.shape_spec_mut().expect("shape_spec");
+        sh.width_px = 640.0;
+        sh.height_px = 320.0;
+        sh.fill_mode = ShapeFillMode::Gradient;
+        sh.fill_color_rgb = [0x00, 0xC1, 0xCD];
+        sh.fill_gradient_end_rgb = [0x2F, 0x7C, 0xF6];
+        sh.stroke_enabled = true;
+        sh.stroke_weight = 12.0;
+        sh.radius_enabled = true;
+        sh.corner_radius = 25.0;
+        sh.shadow_enabled = true;
+    }
+
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.click_sticker_group(capcut_core::editor::StickerTreeGroup::Shapes);
+    for tab in [
+        StickerInspectorTab::Stickers,
+        StickerInspectorTab::Animation,
+        StickerInspectorTab::Tracking,
+    ] {
+        st.sticker_inspector_tab = tab;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(1.5),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                &mut st,
+                &mut ui_st,
+                None,
+                &sb_icons,
+                &mut icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    // 3. Export snapshot caches high-resolution parametric shape PNG with matching 2:1 aspect ratio
+    //    and non-empty `shape_content_hash`, emitting exact half-extent overlay filtergraph.
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    let (rect_snap, rect_fx) = snap
+        .clips
+        .iter()
+        .zip(snap.clip_basic_fx.iter())
+        .find(|(c, _)| c.track_index >= 1 && (c.transform.pos_x - 320.0).abs() < 1e-3)
+        .expect("rect export snapshot");
+    assert!(rect_fx.shape_content_hash.is_some());
+    assert!(rect_snap.source_w > rect_snap.source_h, "2:1 Shape must export with 2:1 raster dimensions");
+    assert!(rect_snap.path.is_file());
+
+    let settings = crate::export_dialog::ExportSettings::default();
+    let audio_flags = vec![false; snap.clips.len()];
+    let out_mp4 = std::env::temp_dir().join("alurstudio_shapes_e2e_out.mp4");
+    let args = crate::export_dialog::build_ffmpeg_video_args(&snap, &settings, &audio_flags, &out_mp4);
+    let joined = args.join(" ");
+    assert!(
+        joined.contains("(W-w)/2+160"),
+        "Shape export Position X (+320) must use CapCut half-extent (+160), got:\n{joined}"
+    );
+
+    let _ = std::fs::remove_file(&bg_path);
 }

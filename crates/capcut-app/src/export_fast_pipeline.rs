@@ -2343,6 +2343,7 @@ fn hash_clip_fx(fx: &ExportClipBasicFx, h: &mut DefaultHasher) {
         id.hash(h);
         s.to_bits().hash(h);
     }
+    fx.shape_content_hash.hash(h);
 }
 
 /// Shared status of an in-flight or completed silent pre-export job.

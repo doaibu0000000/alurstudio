@@ -6135,10 +6135,11 @@ pub(super) fn paint_timeline_clip(
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    // CapCut `10.2.0.4372` `MainTimeLineSegmentSticker.qml`: compact `22px` warm amber `#D4912A`
-    // sticker bar with crisp `14×14` sticker miniature at `leftMargin: 4` (no filmstrip/waveform).
+    // CapCut `10.2.0.4372` `MainTimeLineSegmentSticker.qml` + `MainTimeLineSegmentShape.qml`:
+    // compact `22px` warm amber `#D69329` (`Track_Stickers`) bar with `14×14` icon at `leftMargin: 4`
+    // (Shapes show `fundamentalShapeIcon` + `#E3B165` `"Shapes"` / `#B09667` `"Custom shape"` pill).
     if clip.is_sticker_clip() {
-        const STICKER_CLIP_BG: Color32 = Color32::from_rgb(0xD4, 0x91, 0x2A);
+        const STICKER_CLIP_BG: Color32 = Color32::from_rgb(0xD6, 0x93, 0x29);
         let full_radius = if selected {
             CornerRadius::ZERO
         } else {
@@ -6157,50 +6158,105 @@ pub(super) fn paint_timeline_clip(
             let icon_clip = icon_r.intersect(vis_clip);
             if icon_clip.is_positive() {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                let thumb_tex = ui_state
-                    .media_textures
-                    .get(&asset.id)
-                    .map(|t| {
-                        let s = t.resolution();
-                        (t.clone(), [s[0], s[1]])
-                    })
-                    .or_else(|| {
-                        let sm = clip.meta.sticker_meta.as_ref()?;
-                        let tp = sm.thumb_source_path.as_deref()?;
-                        super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |c| {
-                            c.get_or_request_thumb(
-                                ui.ctx(),
-                                &sm.effect_id,
-                                std::path::Path::new(tp),
-                            )
-                        })
-                    });
                 let painter = ui.painter().with_clip_rect(vis_clip);
-                if let Some((tex, [tw, th])) = thumb_tex {
-                    let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
-                    let (dw, dh) = if aspect >= 1.0 {
-                        (icon_size, (icon_size / aspect).max(1.0))
-                    } else {
-                        ((icon_size * aspect).max(1.0), icon_size)
-                    };
-                    let dst = Rect::from_center_size(icon_r.center(), Vec2::new(dw, dh));
-                    painter.image(tex.id(), dst, uv, Color32::WHITE);
-                } else {
+                let mut badge_x = icon_r.max.x + 3.0;
+
+                if let Some(shape) = clip.shape_spec() {
+                    // Exact `MainTimeLineSegmentShape.qml:91-135`: `14×14` `Alpha10W` geometric
+                    // shape glyph + `#E3B165` (`Track_Shape_icon`) `"Shapes"` / `#B09667` `"Custom shape"` pill.
                     painter.rect_filled(
                         icon_r,
                         CornerRadius::same(2),
-                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 38),
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28),
+                    );
+                    let ic = icon_r.center();
+                    painter.rect_stroke(
+                        Rect::from_center_size(Pos2::new(ic.x - 1.6, ic.y - 1.6), Vec2::splat(5.8)),
+                        CornerRadius::same(1),
+                        Stroke::new(1.0, Color32::WHITE),
+                        StrokeKind::Inside,
                     );
                     painter.circle_stroke(
-                        icon_r.center(),
-                        icon_size * 0.34,
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210)),
+                        Pos2::new(ic.x + 2.0, ic.y + 2.0),
+                        2.8,
+                        Stroke::new(1.0, Color32::WHITE),
                     );
+
+                    let tag_lbl = shape.timeline_tag_label();
+                    let tag_bg = if shape.is_custom_shape() {
+                        Color32::from_rgb(0xB0, 0x96, 0x67) // LVColor.Track_Shapedrawing_icon
+                    } else {
+                        Color32::from_rgb(0xE3, 0xB1, 0x65) // LVColor.Track_Shape_icon
+                    };
+                    let tw = cleartype_text.measure_width(
+                        ui,
+                        tag_lbl,
+                        9.5,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        tag_bg,
+                    );
+                    let pr = Rect::from_min_size(
+                        Pos2::new(badge_x.round(), (rect.center().y - 7.0).round()),
+                        Vec2::new((tw + 6.0).min((rect.max.x - badge_x - 2.0).max(0.0)), 14.0),
+                    );
+                    if pr.width() >= 18.0 {
+                        painter.rect_filled(pr, CornerRadius::same(2), tag_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(pr.min.x + 3.0, pr.center().y.round()),
+                            tag_lbl,
+                            9.5,
+                            CtWeight::Regular,
+                            Color32::WHITE,
+                            tag_bg,
+                        );
+                        badge_x = pr.max.x + 3.0;
+                    }
+                } else {
+                    let thumb_tex = ui_state
+                        .media_textures
+                        .get(&asset.id)
+                        .map(|t| {
+                            let s = t.resolution();
+                            (t.clone(), [s[0], s[1]])
+                        })
+                        .or_else(|| {
+                            let sm = clip.meta.sticker_meta.as_ref()?;
+                            let tp = sm.thumb_source_path.as_deref()?;
+                            super::sticker_catalog_win::with_sticker_texture_cache(ui.ctx(), |c| {
+                                c.get_or_request_thumb(
+                                    ui.ctx(),
+                                    &sm.effect_id,
+                                    std::path::Path::new(tp),
+                                )
+                            })
+                        });
+                    if let Some((tex, [tw, th])) = thumb_tex {
+                        let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+                        let (dw, dh) = if aspect >= 1.0 {
+                            (icon_size, (icon_size / aspect).max(1.0))
+                        } else {
+                            ((icon_size * aspect).max(1.0), icon_size)
+                        };
+                        let dst = Rect::from_center_size(icon_r.center(), Vec2::new(dw, dh));
+                        painter.image(tex.id(), dst, uv, Color32::WHITE);
+                    } else {
+                        painter.rect_filled(
+                            icon_r,
+                            CornerRadius::same(2),
+                            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 38),
+                        );
+                        painter.circle_stroke(
+                            icon_r.center(),
+                            icon_size * 0.34,
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210)),
+                        );
+                    }
                 }
 
                 // CapCut `MainTimeLineSegmentSticker.qml:206-290`: inline `[Track]` and `[Group]`
                 // pill badges right after the `14×14` icon when active.
-                let mut badge_x = icon_r.max.x + 3.0;
                 let pill_bg = Color32::from_rgb(0xB8, 0x7A, 0x1E);
                 if clip.meta.basic_fx.camera_tracking_applied && badge_x + 34.0 < rect.max.x - 2.0 {
                     let lbl = "Tracking";

@@ -49,6 +49,8 @@ pub struct CopiedClipAttributes {
     pub active_effects: Vec<String>,
     /// CapCut `10.2.0.4372` Sticker `In` / `Out` / `Loop` animations `(in_id, in_dur, out_id, out_dur, loop_id, loop_speed)`.
     pub sticker_anim: Option<(Option<String>, f32, Option<String>, f32, Option<String>, f32)>,
+    /// CapCut `10.2.0.4372` Fundamental Shape styling snapshot (copied across Shape clips).
+    pub shape_style: Option<crate::clip::ClipShapeSpec>,
 }
 
 impl CopiedClipAttributes {
@@ -77,6 +79,7 @@ impl CopiedClipAttributes {
                     sm.loop_anim_speed_secs,
                 )
             }),
+            shape_style: clip.shape_spec().cloned(),
         }
     }
 
@@ -563,6 +566,33 @@ impl EditorWorkspaceState {
                         sm.out_anim_duration_secs = *out_d;
                         sm.loop_anim_id = loop_id.clone();
                         sm.loop_anim_speed_secs = *loop_s;
+                    }
+                    if let (Some(dst_sh), Some(src_sh)) = (&mut sm.shape, &attrs.shape_style) {
+                        dst_sh.opacity_pct = src_sh.opacity_pct;
+                        if !dst_sh.is_line_shape() {
+                            dst_sh.fill_enabled = src_sh.fill_enabled;
+                            dst_sh.fill_mode = src_sh.fill_mode;
+                            dst_sh.fill_color_rgb = src_sh.fill_color_rgb;
+                            dst_sh.fill_gradient_end_rgb = src_sh.fill_gradient_end_rgb;
+                            dst_sh.fill_gradient_angle_deg = src_sh.fill_gradient_angle_deg;
+                            dst_sh.fill_opacity_pct = src_sh.fill_opacity_pct;
+                        }
+                        dst_sh.stroke_enabled = src_sh.stroke_enabled;
+                        dst_sh.stroke_style = src_sh.stroke_style;
+                        dst_sh.stroke_color_rgb = src_sh.stroke_color_rgb;
+                        dst_sh.stroke_weight = src_sh.stroke_weight;
+                        dst_sh.stroke_opacity_pct = src_sh.stroke_opacity_pct;
+                        if dst_sh.supports_corner_radius() {
+                            dst_sh.radius_enabled = src_sh.radius_enabled;
+                            dst_sh.corner_radius = src_sh.corner_radius;
+                            dst_sh.per_corner_enabled = src_sh.per_corner_enabled;
+                            dst_sh.corner_radii = src_sh.corner_radii;
+                        }
+                        dst_sh.shadow_enabled = src_sh.shadow_enabled;
+                        dst_sh.shadow_color_rgb = src_sh.shadow_color_rgb;
+                        dst_sh.shadow_distance = src_sh.shadow_distance;
+                        dst_sh.shadow_angle_deg = src_sh.shadow_angle_deg;
+                        dst_sh.shadow_opacity_pct = src_sh.shadow_opacity_pct;
                     }
                 } else {
                     clip.quick_tools.auto_removal = attrs.quick_tools.auto_removal;

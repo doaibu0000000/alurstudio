@@ -3082,6 +3082,41 @@ impl EditorWorkspaceState {
         Some((mid, clip_id))
     }
 
+    /// Places a parametric CapCut `10.2.0.4372` Fundamental Shape clip (`MainTimeLineSegmentShape.qml`
+    /// + `FundamentalShapeEditSubView.qml`) onto the lowest free overlay track at `start_secs`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_shape_overlay_clip(
+        &mut self,
+        path: String,
+        file_name: String,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        start_secs: f64,
+        saved_hms: String,
+        effect_id: String,
+        shape_kind: crate::sticker_library::StickerShapeKind,
+    ) -> Option<(u64, u64)> {
+        let (mid, clip_id) = self.add_sticker_overlay_clip_with_meta(
+            path,
+            file_name,
+            duration_secs,
+            width,
+            height,
+            start_secs,
+            saved_hms,
+            Some(effect_id),
+            None,
+            None,
+        )?;
+        if let Some(clip) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id)
+            && let Some(ref mut sm) = clip.meta.sticker_meta
+        {
+            sm.shape = Some(crate::clip::ClipShapeSpec::default_for(shape_kind));
+        }
+        Some((mid, clip_id))
+    }
+
     fn allocate_free_overlay_track(&mut self, placed_start: f64, dur: f64) -> usize {
         self.allocate_free_overlay_track_for(placed_start, dur, false)
     }

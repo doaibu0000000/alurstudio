@@ -829,6 +829,12 @@ fn hash_clip(h: &mut Fnv1a, c: &TimelineClip) {
         h.f32(sm.loop_anim_speed_secs);
         h.bool(sm.tracking_scale);
         h.bool(sm.tracking_distance);
+        if let Some(ref sh) = sm.shape {
+            h.u8(1);
+            h.u64(sh.content_hash());
+        } else {
+            h.u8(0);
+        }
     } else {
         h.u8(0);
     }
@@ -2306,6 +2312,82 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
         w.field_f64("loop_anim_speed_secs", f64::from(sm.loop_anim_speed_secs));
         w.field_bool("tracking_scale", sm.tracking_scale);
         w.field_bool("tracking_distance", sm.tracking_distance);
+        if let Some(ref sh) = sm.shape {
+            w.key("shape");
+            w.begin_obj();
+            w.field_u64("kind", u64::from(crate::clip::ClipShapeSpec::shape_kind_code(sh.kind)));
+            w.field_f64("width_px", f64::from(sh.width_px));
+            w.field_f64("height_px", f64::from(sh.height_px));
+            w.field_bool("lock_aspect", sh.lock_aspect);
+            w.field_f64("opacity_pct", f64::from(sh.opacity_pct));
+            w.field_bool("fill_enabled", sh.fill_enabled);
+            w.field_u64("fill_mode", u64::from(sh.fill_mode.code()));
+            w.key("fill_color_rgb");
+            w.begin_arr();
+            for c in sh.fill_color_rgb {
+                w.arr_sep();
+                w.u64_val(u64::from(c));
+            }
+            w.end_arr();
+            w.key("fill_gradient_end_rgb");
+            w.begin_arr();
+            for c in sh.fill_gradient_end_rgb {
+                w.arr_sep();
+                w.u64_val(u64::from(c));
+            }
+            w.end_arr();
+            w.field_f64("fill_gradient_angle_deg", f64::from(sh.fill_gradient_angle_deg));
+            w.field_f64("fill_opacity_pct", f64::from(sh.fill_opacity_pct));
+            w.field_bool("stroke_enabled", sh.stroke_enabled);
+            w.field_u64("stroke_style", u64::from(sh.stroke_style.code()));
+            w.field_u64("stroke_start_cap", u64::from(sh.stroke_start_cap.code()));
+            w.field_u64("stroke_end_cap", u64::from(sh.stroke_end_cap.code()));
+            w.key("stroke_color_rgb");
+            w.begin_arr();
+            for c in sh.stroke_color_rgb {
+                w.arr_sep();
+                w.u64_val(u64::from(c));
+            }
+            w.end_arr();
+            w.field_f64("stroke_weight", f64::from(sh.stroke_weight));
+            w.field_f64("stroke_opacity_pct", f64::from(sh.stroke_opacity_pct));
+            w.field_bool("radius_enabled", sh.radius_enabled);
+            w.field_f64("corner_radius", f64::from(sh.corner_radius));
+            w.field_bool("per_corner_enabled", sh.per_corner_enabled);
+            w.key("corner_radii");
+            w.begin_arr();
+            for r in sh.corner_radii {
+                w.arr_sep();
+                w.f64_val(f64::from(r));
+            }
+            w.end_arr();
+            w.field_bool("shadow_enabled", sh.shadow_enabled);
+            w.key("shadow_color_rgb");
+            w.begin_arr();
+            for c in sh.shadow_color_rgb {
+                w.arr_sep();
+                w.u64_val(u64::from(c));
+            }
+            w.end_arr();
+            w.field_f64("shadow_distance", f64::from(sh.shadow_distance));
+            w.field_f64("shadow_angle_deg", f64::from(sh.shadow_angle_deg));
+            w.field_f64("shadow_opacity_pct", f64::from(sh.shadow_opacity_pct));
+            if !sh.custom_points.is_empty() {
+                w.key("custom_points");
+                w.begin_arr();
+                for pt in &sh.custom_points {
+                    w.arr_sep();
+                    w.begin_arr();
+                    w.arr_sep();
+                    w.f64_val(f64::from(pt[0]));
+                    w.arr_sep();
+                    w.f64_val(f64::from(pt[1]));
+                    w.end_arr();
+                }
+                w.end_arr();
+            }
+            w.end_obj();
+        }
         w.end_obj();
     }
 
@@ -3501,6 +3583,101 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
                     .map_or(1.0, |v| v.clamp(0.1, 5.0));
                 spec.tracking_scale = obj_bool(sm, "tracking_scale").unwrap_or(true);
                 spec.tracking_distance = obj_bool(sm, "tracking_distance").unwrap_or(true);
+                if let Some(sh) = obj_get(sm, "shape") {
+                    let kind = crate::clip::ClipShapeSpec::shape_kind_from_code(
+                        obj_u64(sh, "kind").unwrap_or(0) as u8,
+                    );
+                    let mut shape = crate::clip::ClipShapeSpec::default_for(kind);
+                    let parse_rgb = |key: &str, fallback: [u8; 3]| -> [u8; 3] {
+                        obj_arr(sh, key)
+                            .filter(|a| a.len() >= 3)
+                            .map_or(fallback, |a| {
+                                [
+                                    a[0].as_u64().unwrap_or(u64::from(fallback[0])).min(255) as u8,
+                                    a[1].as_u64().unwrap_or(u64::from(fallback[1])).min(255) as u8,
+                                    a[2].as_u64().unwrap_or(u64::from(fallback[2])).min(255) as u8,
+                                ]
+                            })
+                    };
+                    shape.width_px = obj_f32(sh, "width_px").unwrap_or(shape.width_px).clamp(1.0, 9999.0);
+                    shape.height_px = obj_f32(sh, "height_px")
+                        .unwrap_or(shape.height_px)
+                        .clamp(if shape.is_line_shape() { 0.0 } else { 1.0 }, 9999.0);
+                    shape.lock_aspect = obj_bool(sh, "lock_aspect").unwrap_or(shape.lock_aspect);
+                    shape.opacity_pct = obj_f32(sh, "opacity_pct").unwrap_or(100.0).clamp(0.0, 100.0);
+                    shape.fill_enabled = obj_bool(sh, "fill_enabled").unwrap_or(shape.fill_enabled);
+                    shape.fill_mode = crate::clip::ShapeFillMode::from_code(
+                        obj_u64(sh, "fill_mode").unwrap_or(0) as u8,
+                    );
+                    shape.fill_color_rgb = parse_rgb("fill_color_rgb", shape.fill_color_rgb);
+                    shape.fill_gradient_end_rgb =
+                        parse_rgb("fill_gradient_end_rgb", shape.fill_gradient_end_rgb);
+                    shape.fill_gradient_angle_deg = obj_f32(sh, "fill_gradient_angle_deg")
+                        .unwrap_or(0.0)
+                        .clamp(-180.0, 180.0);
+                    shape.fill_opacity_pct =
+                        obj_f32(sh, "fill_opacity_pct").unwrap_or(100.0).clamp(0.0, 100.0);
+                    shape.stroke_enabled =
+                        obj_bool(sh, "stroke_enabled").unwrap_or(shape.stroke_enabled);
+                    shape.stroke_style = crate::clip::ShapeStrokeStyle::from_code(
+                        obj_u64(sh, "stroke_style").unwrap_or(0) as u8,
+                    );
+                    shape.stroke_start_cap = crate::clip::ShapeEndpointCap::from_code(
+                        obj_u64(sh, "stroke_start_cap").unwrap_or(0) as u8,
+                    );
+                    shape.stroke_end_cap = crate::clip::ShapeEndpointCap::from_code(
+                        obj_u64(sh, "stroke_end_cap").unwrap_or(u64::from(shape.stroke_end_cap.code()))
+                            as u8,
+                    );
+                    shape.stroke_color_rgb = parse_rgb("stroke_color_rgb", shape.stroke_color_rgb);
+                    shape.stroke_weight =
+                        obj_f32(sh, "stroke_weight").unwrap_or(shape.stroke_weight).clamp(1.0, 100.0);
+                    shape.stroke_opacity_pct =
+                        obj_f32(sh, "stroke_opacity_pct").unwrap_or(100.0).clamp(0.0, 100.0);
+                    shape.radius_enabled =
+                        obj_bool(sh, "radius_enabled").unwrap_or(shape.radius_enabled);
+                    shape.corner_radius =
+                        obj_f32(sh, "corner_radius").unwrap_or(0.0).clamp(0.0, 100.0);
+                    shape.per_corner_enabled =
+                        obj_bool(sh, "per_corner_enabled").unwrap_or(false);
+                    if let Some(arr) = obj_arr(sh, "corner_radii")
+                        && arr.len() >= 4
+                    {
+                        for i in 0..4 {
+                            shape.corner_radii[i] =
+                                arr[i].as_f64().unwrap_or(0.0).clamp(0.0, 100.0) as f32;
+                        }
+                    }
+                    shape.shadow_enabled = obj_bool(sh, "shadow_enabled").unwrap_or(false);
+                    shape.shadow_color_rgb = parse_rgb("shadow_color_rgb", shape.shadow_color_rgb);
+                    shape.shadow_distance =
+                        obj_f32(sh, "shadow_distance").unwrap_or(30.0).clamp(0.0, 100.0);
+                    shape.shadow_angle_deg =
+                        obj_f32(sh, "shadow_angle_deg").unwrap_or(45.0).clamp(-180.0, 180.0);
+                    shape.shadow_opacity_pct =
+                        obj_f32(sh, "shadow_opacity_pct").unwrap_or(30.0).clamp(0.0, 100.0);
+                    if let Some(pts) = obj_arr(sh, "custom_points") {
+                        let parsed: Vec<[f32; 2]> = pts
+                            .iter()
+                            .filter_map(|p| {
+                                let JsonVal::Arr(pair) = p else {
+                                    return None;
+                                };
+                                if pair.len() < 2 {
+                                    return None;
+                                }
+                                Some([
+                                    pair[0].as_f64()?.clamp(0.0, 1.0) as f32,
+                                    pair[1].as_f64()?.clamp(0.0, 1.0) as f32,
+                                ])
+                            })
+                            .collect();
+                        if parsed.len() >= 3 {
+                            shape.custom_points = parsed;
+                        }
+                    }
+                    spec.shape = Some(shape);
+                }
                 meta.sticker_meta = Some(spec);
             }
         }

@@ -83,6 +83,7 @@ mod onnx_shot_detect;
 mod playback;
 mod player;
 mod preset_style_thumbs;
+pub(crate) mod shape_render;
 mod split_scenes;
 pub(crate) mod sticker_catalog_win;
 mod sticker_raster;

@@ -26,6 +26,7 @@ mod safe_area_masks;
 mod screen_recorder_engine;
 mod screen_recorder_review;
 mod screen_recorder_ui;
+mod shape_inspector_ui;
 mod shortcuts_dialog;
 mod svg_icons;
 mod video_blend_ui;
