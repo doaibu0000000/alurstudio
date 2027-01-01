@@ -649,6 +649,9 @@ impl EditorWorkspaceState {
                 c.quick_tools.enhance_voice = enabled;
             }
         }
+        if !enabled {
+            self.sync_global_voice_flag_after_manual_disable();
+        }
         true
     }
 
@@ -821,6 +824,8 @@ impl EditorWorkspaceState {
             rn_next = Some(false);
             ev_next = Some(false);
             nl_next = Some(false);
+            self.sync_global_volume_flag_after_manual_disable();
+            self.sync_global_voice_flag_after_manual_disable();
         }
 
         if self.timeline_clips != prev {

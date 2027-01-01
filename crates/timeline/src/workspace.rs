@@ -173,6 +173,9 @@ pub struct EditorWorkspaceState {
     /// Clip IDs where `Project > Global edits > Make volume consistent` automatically enabled
     /// `Reduce noise` (`VECreator.dll @ 0x183eb023f`, persisted for selective removal).
     pub global_volume_denoise_auto_ids: Vec<u64>,
+    /// Clip IDs where `Project > Global edits > Make voice clearer` automatically enabled
+    /// `Enhance voice` (`VECreator.dll @ 0x183e89616`, persisted for selective removal).
+    pub global_voice_auto_ids: Vec<u64>,
     pub transform_expanded: bool,
     pub blend_expanded: bool,
     pub stabilize_expanded: bool,
@@ -423,6 +426,7 @@ impl EditorWorkspaceState {
             color_match_reference_path: None,
             global_volume_loudness_auto_ids: Vec::new(),
             global_volume_denoise_auto_ids: Vec::new(),
+            global_voice_auto_ids: Vec::new(),
             transform_expanded: true,
             blend_expanded: false,
             stabilize_expanded: false,

@@ -105,6 +105,7 @@ pub struct TimelineTabSnapshot {
     pub color_match_reference_path: Option<String>,
     pub global_volume_loudness_auto_ids: Vec<u64>,
     pub global_volume_denoise_auto_ids: Vec<u64>,
+    pub global_voice_auto_ids: Vec<u64>,
 }
 
 impl Default for TimelineTabSnapshot {
@@ -152,6 +153,7 @@ impl Default for TimelineTabSnapshot {
             color_match_reference_path: None,
             global_volume_loudness_auto_ids: Vec::new(),
             global_volume_denoise_auto_ids: Vec::new(),
+            global_voice_auto_ids: Vec::new(),
         }
     }
 }
@@ -364,6 +366,7 @@ impl EditorWorkspaceState {
             global_volume_denoise_auto_ids: std::mem::take(
                 &mut self.global_volume_denoise_auto_ids,
             ),
+            global_voice_auto_ids: std::mem::take(&mut self.global_voice_auto_ids),
         }
     }
 
@@ -418,6 +421,7 @@ impl EditorWorkspaceState {
         self.color_match_reference_path = snap.color_match_reference_path;
         self.global_volume_loudness_auto_ids = snap.global_volume_loudness_auto_ids;
         self.global_volume_denoise_auto_ids = snap.global_volume_denoise_auto_ids;
+        self.global_voice_auto_ids = snap.global_voice_auto_ids;
     }
 
     /// Returns the active timeline tab display name (e.g., `"Timeline 01"`).

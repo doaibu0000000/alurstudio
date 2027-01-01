@@ -424,6 +424,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.normalize_loudness_progress.clear();
     ui_state.normalize_loudness_failed.clear();
     ui_state.reduce_noise_failed.clear();
+    ui_state.enhance_voice_failed.clear();
 }
 
 /// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantLoudnessNormalizeViewModel`
@@ -464,6 +465,64 @@ pub(crate) fn compute_global_volume_progress(
         (100.0, false)
     } else {
         ((progress_sum / active_count as f32).clamp(0.0, 100.0), any_failed)
+    }
+}
+
+/// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantEnhanceVoiceViewModel`
+/// progress (`0.0..=100.0`), failure flag, and merged clip waveform peaks (`audioWave`)
+/// across all active eligible audio-bearing clips.
+pub(crate) fn compute_global_voice_progress(
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+) -> (f32, bool, Vec<f32>) {
+    let mut active_count = 0usize;
+    let mut progress_sum = 0.0_f32;
+    let mut any_failed = false;
+    let mut merged_peaks: Vec<f32> = Vec::new();
+
+    for clip in &state.timeline_clips {
+        if !state.is_global_enhance_voice_eligible(clip) || !clip.quick_tools.enhance_voice {
+            continue;
+        }
+        active_count += 1;
+        if ui_state.enhance_voice_failed.contains_key(&clip.id) {
+            any_failed = true;
+            // Matches CapCut `VECreator.dll @ 0x183e8ef6b`: failed clips settle to 100%
+            // so once all jobs end, `progress >= 100` surfaces `"Couldn't apply to some clips. Retry."`.
+            progress_sum += 100.0;
+        } else if let Some(&pct) = ui_state.enhance_voice_progress.get(&clip.id) {
+            progress_sum += pct.clamp(0.0, 100.0);
+        } else if ui_state.enhance_voice_in_flight.contains_key(&clip.id) {
+            progress_sum += 0.0;
+        } else {
+            progress_sum += 100.0;
+        }
+
+        if let Some(peaks) = ui_state.media_waveforms.get(&clip.media_id)
+            && !peaks.is_empty()
+        {
+            let target_len = 48usize;
+            if merged_peaks.is_empty() {
+                merged_peaks.reserve(target_len);
+                for i in 0..target_len {
+                    let idx = (i * peaks.len() / target_len).min(peaks.len() - 1);
+                    merged_peaks.push(peaks[idx].clamp(0.0, 1.0));
+                }
+            } else {
+                for (i, slot) in merged_peaks.iter_mut().enumerate() {
+                    let idx = (i * peaks.len() / target_len).min(peaks.len() - 1);
+                    *slot = (*slot).max(peaks[idx].clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    if active_count == 0 {
+        (100.0, false, Vec::new())
+    } else {
+        let pct = (progress_sum / active_count as f32).clamp(0.0, 100.0);
+        let wave = if pct < 100.0 { merged_peaks } else { Vec::new() };
+        (pct, any_failed, wave)
     }
 }
 
@@ -1366,6 +1425,8 @@ pub struct EditorUiState {
     pub enhance_voice_waveforms: HashMap<u64, Vec<f32>>,
     /// Active `(sig, cancel_flag)` Enhance voice FFmpeg workers per `clip_id`.
     pub enhance_voice_in_flight: HashMap<u64, (u64, Arc<std::sync::atomic::AtomicBool>)>,
+    /// Failed `clip_id -> sig` Enhance voice records (surfaced by `Make voice clearer` Retry).
+    pub enhance_voice_failed: HashMap<u64, u64>,
     pub enhance_voice_tx: Option<mpsc::Sender<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
     pub enhance_voice_rx: Option<mpsc::Receiver<enhance_voice_worker::EnhanceVoiceAsyncEvent>>,
     /// Cached denoised 48 kHz PCM WAV path keyed by `clip.reduce_noise_signature(&asset.path)`.
@@ -2696,12 +2757,22 @@ pub fn show_editor_workspace(
             retry_clicked: false,
             audio_changed: false,
         };
+        let (voice_progress_pct, voice_has_failed, voice_wave) =
+            compute_global_voice_progress(state, ui_state);
+        let mut voice_status = project_inspector::GlobalVoiceUiStatus {
+            progress_pct: voice_progress_pct,
+            has_failed: voice_has_failed,
+            waveform_peaks: voice_wave,
+            retry_clicked: false,
+            audio_changed: false,
+        };
         if let Some(body_rect) = project_inspector::show_project_inspector_panel(
             ui,
             rects.details,
             state,
             &mut ui_state.project_inspector_scroll_y,
             &mut vol_status,
+            &mut voice_status,
             editor_icons,
             cleartype_text,
             &mut proj_toast,
@@ -2712,7 +2783,10 @@ pub fn show_editor_workspace(
             ui_state.reduce_noise_failed.clear();
             ui_state.normalize_loudness_failed.clear();
         }
-        if vol_status.audio_changed {
+        if voice_status.retry_clicked {
+            ui_state.enhance_voice_failed.clear();
+        }
+        if vol_status.audio_changed || voice_status.audio_changed {
             timeline_layout::sync_track_live_audio(state, ui_state);
             if state.is_playing && ui_state.timeline_playback.is_some() {
                 playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
@@ -3208,6 +3282,19 @@ pub fn show_editor_workspace(
     ) {
         ui_state.reduce_noise_failed.clear();
         ui_state.normalize_loudness_failed.clear();
+        timeline_layout::sync_track_live_audio(state, ui_state);
+        if state.is_playing && ui_state.timeline_playback.is_some() {
+            playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
+        }
+    }
+    if project_inspector::show_global_voice_remove_modal(
+        ui,
+        full,
+        state,
+        editor_icons,
+        cleartype_text,
+    ) {
+        ui_state.enhance_voice_failed.clear();
         timeline_layout::sync_track_live_audio(state, ui_state);
         if state.is_playing && ui_state.timeline_playback.is_some() {
             playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
