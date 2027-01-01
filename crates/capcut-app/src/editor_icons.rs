@@ -80,7 +80,9 @@ pub struct EditorIconTextures {
     pub tab_filters_sel: TextureHandle,
     pub tab_adjust: TextureHandle,
     pub tab_adjust_sel: TextureHandle,
+    #[allow(dead_code)]
     pub tab_templates: TextureHandle,
+    #[allow(dead_code)]
     pub tab_templates_sel: TextureHandle,
     #[allow(dead_code)]
     pub tab_ai_avatar: TextureHandle,

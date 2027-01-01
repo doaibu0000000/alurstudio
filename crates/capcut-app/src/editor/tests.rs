@@ -2120,7 +2120,7 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
     assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
     assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
 
-    // Verify rendered Media panel exposes only the 10 visible top tabs (no `AI avatar` tab at index 10)
+    // Verify rendered Media panel exposes only the 9 visible top tabs (no `Templates` / `AI avatar` tabs)
     // and only the top-right `Record` box inside the `Import` dropzone (no `Generate` / `AI avatars`).
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
@@ -2137,7 +2137,8 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
         |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
     );
     out.textures_delta.clear();
-    assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 9usize))).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 8usize))).is_some());
+    assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 9usize))).is_none());
     assert!(ctx.read_response(egui::Id::NULL.with(("ed_mtab", 10usize))).is_none());
     assert!(ctx.read_response(egui::Id::NULL.with("ed_import_box")).is_some());
     assert!(ctx.read_response(egui::Id::NULL.with("ed_media_empty_record")).is_some());

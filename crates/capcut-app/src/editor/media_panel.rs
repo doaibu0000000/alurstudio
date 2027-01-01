@@ -1857,8 +1857,8 @@ pub(super) fn show_media_panel(
     let now = ui.input(|i| i.time);
 
     // --- 1A. Top Horizontal Category Tab Strip (`NewTabPanel.qml`, `NewTabItem.qml`) ---
-    // Matches `MediaMainTab::VISIBLE` (`AiAvatar` removed per user preference).
-    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 10] = [
+    // Matches `MediaMainTab::VISIBLE` (`Templates` & `AiAvatar` removed per user preference).
+    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 9] = [
         (MediaMainTab::Media, &editor_icons.tab_media, &editor_icons.tab_media_sel),
         (MediaMainTab::Audio, &editor_icons.tab_audio, &editor_icons.tab_audio_sel),
         (MediaMainTab::Text, &editor_icons.tab_text, &editor_icons.tab_text_sel),
@@ -1868,7 +1868,6 @@ pub(super) fn show_media_panel(
         (MediaMainTab::Captions, &editor_icons.tab_captions, &editor_icons.tab_captions_sel),
         (MediaMainTab::Filters, &editor_icons.tab_filters, &editor_icons.tab_filters_sel),
         (MediaMainTab::Adjustment, &editor_icons.tab_adjust, &editor_icons.tab_adjust_sel),
-        (MediaMainTab::Templates, &editor_icons.tab_templates, &editor_icons.tab_templates_sel),
     ];
 
     // Exact CapCut `NewTabItem.qml` (`width: Math.max(40, title.implicitWidth)`, `font: LVFont.SubtitleSemibold10`)
