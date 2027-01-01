@@ -41769,3 +41769,112 @@ fn capcut_10_2_sticker_2d_drag_never_drops_on_main_track_and_reorders_layers_e2e
         .collect();
     assert_eq!(order3, vec![main_cid, cat_cid, skull_cid]);
 }
+
+#[test]
+fn capcut_10_2_stickers_continuous_overscroll_switches_categories_and_syncs_left_tree_e2e() {
+    use capcut_core::editor::{StickerTreeChild, StickerTreeGroup, StickerTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerContinuousScroll", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.select_sticker_child(StickerTreeGroup::Stickers, StickerTreeChild::StickersTrending);
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 320.0));
+    let grid_mid = Pos2::new(panel_rect.min.x + 260.0, panel_rect.min.y + 180.0);
+
+    let run_scroll = |t: f64,
+                      wheel_y: f32,
+                      st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      ct: &mut ClearTypeTextCache| {
+        let mut events = vec![egui::Event::PointerMoved(grid_mid)];
+        if wheel_y.abs() > 0.01 {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, wheel_y),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            });
+        }
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Initial render on Trending (`scroll_y = 0`).
+    run_scroll(0.0, 0.0, &mut st, &mut ui_st, &mut ct);
+    assert_eq!(
+        st.selected_sticker_nav,
+        StickerTreeSelection::GroupChild(
+            StickerTreeGroup::Stickers,
+            StickerTreeChild::StickersTrending
+        )
+    );
+
+    // 2. Scroll to bottom of Trending, then keep scrolling past the bottom (`"Keep scrolling to view more"`):
+    //    must automatically switch from `Trending` to `Christmas`!
+    for step in 1..=14 {
+        run_scroll(step as f64 * 0.05, -120.0, &mut st, &mut ui_st, &mut ct);
+        if st.selected_sticker_nav
+            == StickerTreeSelection::GroupChild(
+                StickerTreeGroup::Stickers,
+                StickerTreeChild::StickersChristmas,
+            )
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        st.selected_sticker_nav,
+        StickerTreeSelection::GroupChild(
+            StickerTreeGroup::Stickers,
+            StickerTreeChild::StickersChristmas
+        ),
+        "Continuous downward overscroll past Trending bottom must switch to Christmas"
+    );
+
+    // 3. Render one frame at top of Christmas, then overscroll UP past top -> returns to Trending!
+    run_scroll(1.0, 0.0, &mut st, &mut ui_st, &mut ct);
+    for step in 1..=6 {
+        run_scroll(1.0 + step as f64 * 0.05, 48.0, &mut st, &mut ui_st, &mut ct);
+        if st.selected_sticker_nav
+            == StickerTreeSelection::GroupChild(
+                StickerTreeGroup::Stickers,
+                StickerTreeChild::StickersTrending,
+            )
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        st.selected_sticker_nav,
+        StickerTreeSelection::GroupChild(
+            StickerTreeGroup::Stickers,
+            StickerTreeChild::StickersTrending
+        ),
+        "Continuous upward overscroll past Christmas top must return to Trending"
+    );
+
+    // 4. Programmatically advancing far down the 35-category tree (`Weather`) auto-scrolls the left tree
+    //    so the newly active category stays visible.
+    st.select_sticker_child(StickerTreeGroup::Stickers, StickerTreeChild::StickersWeather);
+    run_scroll(2.0, 0.0, &mut st, &mut ui_st, &mut ct);
+    assert!(
+        ui_st.sticker_tree_scroll_y > 100.0,
+        "Left Stickers tree must auto-scroll when selecting deep category Weather, got {}",
+        ui_st.sticker_tree_scroll_y
+    );
+}

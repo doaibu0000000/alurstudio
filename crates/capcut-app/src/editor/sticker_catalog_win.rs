@@ -229,7 +229,7 @@ pub struct StickerTextureCache {
     res_rx: Option<mpsc::Receiver<(String, Option<DecodedFontPreview>)>>,
 }
 
-const STICKER_THUMB_LRU_MAX: usize = 240;
+const STICKER_THUMB_LRU_MAX: usize = 360;
 
 impl Default for StickerTextureCache {
     fn default() -> Self {
@@ -730,6 +730,48 @@ fn push_entries_into_catalog(
     }
 }
 
+fn extract_capcut_page_meta(json: &str) -> (Option<String>, u64, Option<String>) {
+    let items_pos = json.find("\"effect_item_list\"").unwrap_or(json.len());
+    let head = &json[..items_pos.min(1024)];
+    let tail_start = json
+        .rfind(']')
+        .map_or(json.len(), |i| i.saturating_sub(16));
+    let tail = &json[tail_start..];
+    let request_id = extract_json_string(head, "request_id")
+        .or_else(|| extract_json_string(tail, "request_id"))
+        .filter(|s| !s.is_empty());
+    let next_offset = extract_json_u64_field(head, "next_offset")
+        .or_else(|| extract_json_u64_field(tail, "next_offset"))
+        .unwrap_or(0);
+    let top_cid = extract_json_u64_field(head, "category_id")
+        .or_else(|| extract_json_u64_field(tail, "category_id"))
+        .map(|n| n.to_string());
+    (request_id, next_offset, top_cid)
+}
+
+fn infer_dominant_known_category(
+    entries: &[CapCutStickerEntry],
+    known_cats: &HashMap<&'static str, &'static str>,
+) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for e in entries {
+        for cid in &e.category_ids {
+            if known_cats.contains_key(cid.as_str()) {
+                *counts.entry(cid.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    let (&best_cid, &best_cnt) = counts.iter().max_by_key(|&(_, &cnt)| cnt)?;
+    if best_cnt >= 2 && best_cnt.saturating_mul(100) >= entries.len().saturating_mul(45) {
+        Some(best_cid.to_owned())
+    } else {
+        None
+    }
+}
+
 #[cfg(windows)]
 fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
     let Some(cache_root) = capcut_user_cache_root() else {
@@ -746,8 +788,10 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
 
     let known_cats = known_sticker_category_map();
     let mut catalog = CapCutStickerCatalog::default();
+    let mut rid_to_cat: HashMap<String, String> = HashMap::new();
 
-    // 1. Primary Stickers panel (`4952857189624A7B67341B4DE51BAD3E`) carries Trending (`1212`) first.
+    // 1. Primary Stickers panel (`4952857189624A7B67341B4DE51BAD3E`) carries Page 1 of Trending
+    //    (`1212`, `next_offset = 50`) and its `request_id` used by paginated `Trending` pages.
     for db_path in &dbs {
         let panel_jsons = query_capcut_http_cache_sqlite(
             db_path,
@@ -757,12 +801,22 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
             |text| text.contains("\"effect_item_list\""),
         );
         for body in panel_jsons {
+            if let Some(res_pos) = body.find("\"category_resources\"") {
+                let (rid, _, _) = extract_capcut_page_meta(&body[res_pos..]);
+                if let Some(r) = rid {
+                    rid_to_cat.entry(r).or_insert_with(|| "1212".to_owned());
+                }
+            }
             let entries = parse_capcut_sticker_items_from_json(&body, Some("1212"), Some(&img_dir));
             push_entries_into_catalog(&mut catalog, entries, Some("1212"), &known_cats);
         }
     }
 
-    // 2. Per-category `_default_` responses populate all other cached CapCut 10.2 sticker categories.
+    // 2. Per-category `_default_` paginated responses (`next_offset = 50, 100, 150, 200...`):
+    //    sort by `next_offset ASC` (newest timestamp winning ties) so Page 1 -> Page 2 -> Page 3
+    //    -> Page 4 stay in exact CapCut curated order and attach to their `request_id` category.
+    let mut raw_pages: Vec<(u64, usize, Option<String>, Option<String>, String)> = Vec::new();
+    let mut seq = 0usize;
     for db_path in &dbs {
         let cat_jsons = query_capcut_http_cache_sqlite(
             db_path,
@@ -776,21 +830,30 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
             },
         );
         for body in cat_jsons {
-            let head_end = body
-                .char_indices()
-                .map(|(i, _)| i)
-                .take_while(|&i| i <= 512)
-                .last()
-                .unwrap_or(0);
-            let top_cid = extract_json_u64_field(&body[..head_end], "category_id")
-                .map(|n| n.to_string());
-            let entries = parse_capcut_sticker_items_from_json(
-                &body,
-                top_cid.as_deref(),
-                Some(&img_dir),
-            );
-            push_entries_into_catalog(&mut catalog, entries, top_cid.as_deref(), &known_cats);
+            let (rid, next_offset, top_cid) = extract_capcut_page_meta(&body);
+            raw_pages.push((next_offset, seq, rid, top_cid, body));
+            seq += 1;
         }
+    }
+    raw_pages.sort_by_key(|(next_off, s, _, _, _)| (*next_off, *s));
+
+    for (_, _, rid, top_cid, body) in raw_pages {
+        let resolved_cid = top_cid
+            .filter(|c| known_cats.contains_key(c.as_str()))
+            .or_else(|| rid.as_ref().and_then(|r| rid_to_cat.get(r).cloned()));
+        let entries = parse_capcut_sticker_items_from_json(
+            &body,
+            resolved_cid.as_deref(),
+            Some(&img_dir),
+        );
+        let final_cid = resolved_cid.or_else(|| {
+            let inferred = infer_dominant_known_category(&entries, &known_cats);
+            if let (Some(r), Some(c)) = (rid.as_ref(), inferred.as_ref()) {
+                rid_to_cat.entry(r.clone()).or_insert_with(|| c.clone());
+            }
+            inferred
+        });
+        push_entries_into_catalog(&mut catalog, entries, final_cid.as_deref(), &known_cats);
     }
 
     catalog
@@ -825,6 +888,12 @@ mod tests {
         assert!(items[0].category_ids.iter().any(|c| c == "2037714258"));
         assert!(items[0].category_keywords.contains("trending"));
         assert!(items[0].category_keywords.contains("animal meme"));
+
+        let page_json = r#"{"data":{"effect_item_list":[],"has_more":true,"next_offset":150,"request_id":"20270101175512C603485DD8241039CC47"}}"#;
+        let (rid, next_off, top_cid) = extract_capcut_page_meta(page_json);
+        assert_eq!(rid.as_deref(), Some("20270101175512C603485DD8241039CC47"));
+        assert_eq!(next_off, 150);
+        assert!(top_cid.is_none());
     }
 
     #[test]
