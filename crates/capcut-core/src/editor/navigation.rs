@@ -1173,6 +1173,7 @@ pub enum EffectsTreeGroup {
 pub enum EffectsTreeChild {
     VideoTrending,
     VideoNewYear,
+    VideoHaidudu,
     VideoMaltese,
     VideoButterbear,
     VideoClassic,
@@ -1242,13 +1243,13 @@ impl EffectsTreeGroup {
             Self::VideoEffects => &[
                 EffectsTreeChild::VideoTrending,
                 EffectsTreeChild::VideoNewYear,
+                EffectsTreeChild::VideoHaidudu,
                 EffectsTreeChild::VideoMaltese,
                 EffectsTreeChild::VideoButterbear,
                 EffectsTreeChild::VideoClassic,
                 EffectsTreeChild::VideoMagicCutout,
                 EffectsTreeChild::VideoNew,
                 EffectsTreeChild::VideoHits,
-                EffectsTreeChild::VideoBDuck,
                 EffectsTreeChild::VideoIntroAndOutro,
                 EffectsTreeChild::VideoWildPics,
                 EffectsTreeChild::VideoParty,
@@ -1308,6 +1309,7 @@ impl EffectsTreeChild {
         match self {
             Self::VideoTrending
             | Self::VideoNewYear
+            | Self::VideoHaidudu
             | Self::VideoMaltese
             | Self::VideoButterbear
             | Self::VideoClassic
@@ -1359,6 +1361,7 @@ impl EffectsTreeChild {
         match self {
             Self::VideoTrending | Self::BodyTrending => "Trending",
             Self::VideoNewYear => "New Year",
+            Self::VideoHaidudu => "Haidudu",
             Self::VideoMaltese => "Maltese",
             Self::VideoButterbear => "Butterbear",
             Self::VideoClassic => "Classic",
@@ -1423,6 +1426,61 @@ impl EffectsTreeChild {
             _ => EffectsCategoryAccent::None,
         }
     }
+
+    /// Exact CapCut `10.2.0.4372` `rp.db` category ID for `Video effects`
+    /// (`75BBAA0533E29226C4F3DEEB49B320D9`, `effect_type = 7`) and `Body effects`
+    /// (`95B371032432AB21FC6B5E1E59B181EA`, `effect_type = 8`).
+    #[must_use]
+    pub const fn capcut_category_id(self) -> Option<&'static str> {
+        match self {
+            Self::VideoTrending => Some("27296"),
+            Self::VideoNewYear => Some("27319"),
+            Self::VideoHaidudu => Some("2037716955"),
+            Self::VideoMaltese => Some("2037715933"),
+            Self::VideoButterbear => Some("2037715935"),
+            Self::VideoClassic => Some("2037709424"),
+            Self::VideoMagicCutout => Some("2037711169"),
+            Self::VideoNew => Some("2037707602"),
+            Self::VideoHits => Some("2037708108"),
+            Self::VideoBDuck => None,
+            Self::VideoIntroAndOutro => Some("27297"),
+            Self::VideoWildPics => Some("2037709634"),
+            Self::VideoParty => Some("27299"),
+            Self::VideoMotion => Some("1081081785"),
+            Self::VideoMotionDynamic => Some("27298"),
+            Self::Video3d => Some("2037710254"),
+            Self::VideoLight => Some("27311"),
+            Self::VideoRetro => Some("27302"),
+            Self::VideoGlitch => Some("27304"),
+            Self::VideoDistortion => Some("27301"),
+            Self::VideoDecor => Some("27309"),
+            Self::VideoPet => Some("2037710608"),
+            Self::VideoScreen => Some("27303"),
+            Self::VideoSparkle => Some("27300"),
+            Self::VideoTexture => Some("27318"),
+            Self::VideoComics => Some("27314"),
+            Self::VideoSplit => Some("27315"),
+            Self::VideoGraffiti => Some("40480"),
+            Self::VideoCelebrate => Some("22255"),
+            Self::BodyTrending => Some("27343"),
+            Self::BodyPro => Some("32425"),
+            Self::BodyHits => Some("2037708427"),
+            Self::BodyClone => Some("27970"),
+            Self::BodyGlowingLines => Some("27347"),
+            Self::BodyStroke => Some("27346"),
+            Self::BodyHallucination => Some("28219"),
+            Self::BodySuperpowers => Some("27345"),
+            Self::BodyRole => Some("28402"),
+            Self::BodyMood => Some("27352"),
+            Self::BodyPortrait => Some("1081081801"),
+            Self::BodyMask => Some("27349"),
+            Self::BodySelfie => Some("27344"),
+            Self::BodyDark => Some("27348"),
+            Self::BodyFunnyFaces => Some("27350"),
+            Self::BodyBackground => Some("27351"),
+            Self::BodyImage => Some("19896"),
+        }
+    }
 }
 
 /// Decorative sidebar glyph shown beside accented `Effects` categories in CapCut 10.0.
@@ -1434,7 +1492,8 @@ pub enum EffectsCategoryAccent {
     ProGemSuffix,
 }
 
-/// CapCut 10.0 Panel 1 `Effects` geometry and card grid constants.
+/// CapCut `10.2.0.4372` Panel 1 `Effects` geometry, copy, and card grid constants
+/// (`EffectInspector.qml`, `OnlineEffectItemView.qml`, `SingleCategoryPanel.qml`, `en.po`).
 pub struct EffectPanelMetrics;
 
 impl EffectPanelMetrics {
@@ -1443,6 +1502,9 @@ impl EffectPanelMetrics {
     pub const TREE_ROW_HEIGHT: f32 = 24.0;
     pub const TREE_FONT_SIZE: f32 = 11.5;
     pub const TREE_SCROLL_FADE_HEIGHT: f32 = 18.0;
+    pub const TREE_DEFAULT_WIDTH: f32 = 120.0;
+    pub const TREE_MIN_WIDTH: f32 = 96.0;
+    pub const TREE_MAX_WIDTH: f32 = 232.0;
     pub const PANEL_TOP_PADDING: f32 = 15.0;
     pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
     pub const GRID_TOP_SPACING: f32 = 8.0;
@@ -1457,6 +1519,9 @@ impl EffectPanelMetrics {
     pub const CARD_TITLE_HEIGHT: f32 = 20.0;
     pub const CARD_CAPTION_FONT_SIZE: f32 = 12.0;
     pub const CARD_ROW_SPACING: f32 = 6.0;
+    pub const SEARCH_PLACEHOLDER: &'static str = "Search for effects";
+    pub const EMPTY_NO_RESULTS: &'static str = "No results found";
+    pub const NO_MORE_RESULTS: &'static str = "No more results";
 }
 
 /// Active selection inside the CapCut 10.0 Editor `Effects` left navigation tree.

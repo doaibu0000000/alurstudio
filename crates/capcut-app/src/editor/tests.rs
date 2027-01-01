@@ -19795,6 +19795,7 @@ fn capcut_10_effects_left_tree_navigation_and_badges_work() {
     assert_eq!(st.selected_effects_nav, EffectsTreeSelection::Favorites);
 
     // Click `Magic cutout` child row after re-selecting `Video effects > Trending`
+    // (row 8 in CapCut 10.2 after inserting `Haidudu` at child index 2).
     st.select_effects_child(EffectsTreeGroup::VideoEffects, EffectsTreeChild::VideoTrending);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
     click_at(
@@ -19803,7 +19804,7 @@ fn capcut_10_effects_left_tree_navigation_and_badges_work() {
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(tree_x, tree_top + 7.0 * 32.0 + 12.0),
+        Pos2::new(tree_x, tree_top + 8.0 * 32.0 + 12.0),
     );
     assert_eq!(
         st.selected_effects_nav,
@@ -19899,8 +19900,8 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     let header_top = (search_bottom + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING).round();
     let grid_top = (header_top + 26.0).round();
 
-    // Star toggle on first card (`Spider Daze`) top-right corner
-    let star_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0);
+    // Star toggle on first card (`Spider Daze`) bottom-right beside `+` (`OnlineEffectItemView.qml:468`).
+    let star_pos = Pos2::new(body_min_x + card_w - 35.0, grid_top + card_h - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, star_pos);
     assert!(st.is_effect_favorite("vfx_spider_daze"));
 
@@ -20397,14 +20398,14 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
     let card_w = (((grid_w - 2.0 * gap) / 3.0).floor()).clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
 
-    // 1. Star `Wet Cherry Stain` (col 2, row 0) & apply `Spider Daze` (col 0, row 0)
+    // 1. Star `Wet Cherry Stain` (col 2, row 0, bottom-right beside `+`) & apply `Spider Daze` (col 0, row 0)
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + 2.0 * (card_w + gap) + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + 2.0 * (card_w + gap) + card_w - 35.0, grid_top + card_h - 13.0),
     );
     assert!(st.is_effect_favorite("vfx_wet_cherry_stain"));
 
@@ -20423,7 +20424,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         vec!["Spider Daze"]
     );
 
-    // 2. Navigate `Body effects > Selfie`: star `Flash`, enable `Commercial`, apply `<3 Love`
+    // 2. Navigate `Body effects > Selfie`: star `Flash` (bottom-right beside `+`), enable `Commercial`, apply `<3 Love`
     st.select_effects_child(EffectsTreeGroup::BodyEffects, EffectsTreeChild::BodySelfie);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
     click_at(
@@ -20432,7 +20433,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + card_w - 35.0, grid_top + card_h - 13.0),
     );
     assert!(st.is_effect_favorite("bfx_selfie_flash"));
 
@@ -40531,6 +40532,201 @@ fn capcut_10_2_stickers_live_catalog_drag_to_timeline_favorites_search_and_tree_
             .find(|c| (c.start_secs - 6.5).abs() < 1e-6 && c.track_index >= 1)
             .expect("Live CapCut sticker drop must create an overlay clip at 6.5s");
         assert_eq!(live_clip.meta.custom_label.as_deref(), Some(first.title.as_str()));
+        assert!(st.undo_timeline());
+    }
+}
+
+#[test]
+fn capcut_10_2_effects_live_catalog_drag_to_timeline_favorites_search_and_tree_resize_e2e() {
+    use capcut_core::editor::{EffectPanelMetrics, EffectsTreeChild, EffectsTreeGroup};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CapCut102EffectsE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Effects;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(560.0, 420.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Exact CapCut 10.2 categories (28 Video effects with `Haidudu`, 17 Body effects) & copy.
+    assert_eq!(EffectsTreeGroup::VideoEffects.children().len(), 28);
+    assert_eq!(EffectsTreeGroup::VideoEffects.children()[2], EffectsTreeChild::VideoHaidudu);
+    assert_eq!(EffectsTreeGroup::BodyEffects.children().len(), 17);
+    assert_eq!(EffectPanelMetrics::SEARCH_PLACEHOLDER, "Search for effects");
+    assert_eq!(EffectPanelMetrics::EMPTY_NO_RESULTS, "No results found");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+
+    // 2. Dragging left tree divider resizes Effects sidebar within `96..=232px` (`EffectInspector.qml`).
+    let div_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let div_y = panel_rect.min.y + 180.0;
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.10,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(div_x, div_y)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(div_x, div_y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        vec![egui::Event::PointerMoved(Pos2::new(panel_rect.min.x + 184.0, div_y))],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.20,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(panel_rect.min.x + 184.0, div_y)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(panel_rect.min.x + 184.0, div_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(ui_st.effects_tree_width, Some(184.0));
+    ui_st.effects_tree_width = None;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.25, vec![]);
+
+    // 3. Dragging Trending effect card 0 starts `ui_state.dragging_effect_item`, and dropping at `3.5s`
+    //    spawns a standalone FX overlay clip at exact `start_secs == 3.5` with Undo/Redo.
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let grid_top = panel_rect.min.y
+        + EditorLayoutMetrics::PANEL_HEADER_HEIGHT
+        + EffectPanelMetrics::PANEL_TOP_PADDING
+        + EffectPanelMetrics::SEARCH_BOX_HEIGHT
+        + EffectPanelMetrics::GRID_TOP_SPACING
+        + 26.0;
+    let card0_center = Pos2::new(body_min_x + 42.0, grid_top + 42.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.30,
+        vec![
+            egui::Event::PointerMoved(card0_center),
+            egui::Event::PointerButton {
+                pos: card0_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.35,
+        vec![egui::Event::PointerMoved(card0_center + Vec2::new(14.0, 22.0))],
+    );
+    let payload = ui_st
+        .dragging_effect_item
+        .take()
+        .expect("Dragging an effect card must populate dragging_effect_item");
+    assert_eq!(payload.label(), "Spider Daze");
+    assert!(super::effects_panel_ui::drop_effect_payload_on_timeline(
+        payload,
+        3.5,
+        &mut st,
+        &mut ui_st,
+        0.40,
+    ));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!((st.timeline_clips[0].start_secs - 3.5).abs() < 1e-6);
+    assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Spider Daze".to_owned()]);
+
+    // 4. Live CapCut 10.2 catalog: verify real cached Video/Body effects render, favorite, apply,
+    //    and paint Player FX overlay via inferred shader motif!
+    let live = super::effect_catalog_win::capcut_effects_catalog();
+    if !live.is_empty() {
+        let fx_id = super::effects_panel_ui::effects_ui_state_id();
+        ctx.data_mut(|d| {
+            let mut fx = d
+                .get_temp::<super::effects_panel_ui::EffectsUiState>(fx_id)
+                .unwrap_or_default();
+            fx.enable_live_capcut_in_test = true;
+            d.insert_temp(fx_id, fx);
+        });
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.50, vec![]);
+
+        let first = live
+            .items_for_category(EffectsTreeChild::VideoTrending, false)
+            .into_iter()
+            .next()
+            .expect("Live Video effects > Trending must contain items");
+        assert!(st.toggle_favorite_effect(&first.effect_id));
+        st.click_effects_group(EffectsTreeGroup::Favorites);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 0.60, vec![]);
+
+        let live_payload = super::effects_panel_ui::EffectDragPayload::LiveCapCut {
+            effect_id: first.effect_id.clone(),
+            title: first.title.clone(),
+            duration_secs: first.default_duration_secs,
+        };
+        assert!(super::effects_panel_ui::drop_effect_payload_on_timeline(
+            live_payload,
+            3.5,
+            &mut st,
+            &mut ui_st,
+            0.70,
+        ));
+        assert!(
+            st.timeline_clips[0]
+                .meta
+                .active_effects
+                .iter()
+                .any(|t| t == &first.title)
+        );
+        // Live CapCut effect title must render a live Player FX overlay cleanly!
+        let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+        let mut raw_fx = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        raw_fx.time = Some(0.75);
+        let mut out_fx = ctx.run_ui(raw_fx, |ui| {
+            let p = ui.painter().with_clip_rect(base_rect);
+            super::effects_panel_ui::paint_player_active_fx_overlay(
+                ui, &p, base_rect, 3.6, &st, &mut ct,
+            );
+        });
+        assert!(!out_fx.shapes.is_empty());
+        out_fx.textures_delta.clear();
         assert!(st.undo_timeline());
     }
 }

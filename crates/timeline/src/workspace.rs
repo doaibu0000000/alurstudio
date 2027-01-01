@@ -2981,7 +2981,34 @@ impl EditorWorkspaceState {
         saved_hms: String,
     ) -> Option<(u64, bool)> {
         let spec = crate::effects_library::find_effect_preset(effect_id)?;
-        self.mark_effect_downloaded(spec.id);
+        self.apply_named_effect_to_timeline(
+            spec.id,
+            spec.title,
+            spec.default_duration_secs,
+            preview_png_path,
+            start_secs,
+            saved_hms,
+        )
+    }
+
+    /// Applies any built-in or live CapCut `10.2.0.4372` effect (`effect_id`, `title`,
+    /// `default_duration_secs`) to the selected Timeline clip (or clip overlapping `start_secs`),
+    /// or spawns a standalone FX overlay clip at `start_secs` with full Undo/Redo support.
+    /// Returns `(clip_id, spawned_overlay_clip)`.
+    pub fn apply_named_effect_to_timeline(
+        &mut self,
+        effect_id: &str,
+        title: &str,
+        default_duration_secs: f64,
+        preview_png_path: Option<String>,
+        start_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, bool)> {
+        let clean_title = title.trim();
+        if effect_id.is_empty() || clean_title.is_empty() {
+            return None;
+        }
+        self.mark_effect_downloaded(effect_id);
 
         let playhead = start_secs.max(0.0);
         let target_idx = self
@@ -3008,24 +3035,24 @@ impl EditorWorkspaceState {
             let clip_id = self.timeline_clips[idx].id;
             self.timeline_undo_stack.push(self.timeline_clips.clone());
             self.timeline_redo_stack.clear();
-            let title = spec.title.to_owned();
+            let title_owned = clean_title.to_owned();
             if !self.timeline_clips[idx]
                 .meta
                 .active_effects
                 .iter()
-                .any(|e| e == &title)
+                .any(|e| e == &title_owned)
             {
-                self.timeline_clips[idx].meta.active_effects.push(title);
+                self.timeline_clips[idx].meta.active_effects.push(title_owned);
             }
             self.auto_saved_time = Some(saved_hms);
             return Some((clip_id, false));
         }
 
-        let dur = spec.default_duration_secs.max(1.0);
-        let media_path = preview_png_path.unwrap_or_else(|| format!("fx://{}.png", spec.id));
+        let dur = default_duration_secs.max(1.0);
+        let media_path = preview_png_path.unwrap_or_else(|| format!("fx://{effect_id}.png"));
         let mid = self.add_imported_media(
             media_path,
-            format!("FX - {}.png", spec.title),
+            format!("FX - {clean_title}.png"),
             MediaAssetKind::Photo,
             dur,
             1920,
@@ -3040,8 +3067,8 @@ impl EditorWorkspaceState {
         self.next_timeline_clip_id += 1;
 
         let mut meta = crate::clip::ClipExtendedMeta::default();
-        meta.custom_label = Some(format!("FX: {}", spec.title));
-        meta.active_effects.push(spec.title.to_owned());
+        meta.custom_label = Some(format!("FX: {clean_title}"));
+        meta.active_effects.push(clean_title.to_owned());
 
         let mut blend = capcut_core::editor::VideoBlendSettings::default();
         blend.opacity = 36.0;

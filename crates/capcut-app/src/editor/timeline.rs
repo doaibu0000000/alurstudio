@@ -1099,9 +1099,11 @@ pub(super) fn show_timeline_panel(
         Some("Default text".to_owned())
     } else if let Some(ref p) = ui_state.dragging_text_item {
         Some(p.label().to_owned())
+    } else if let Some(ref p) = ui_state.dragging_sticker_item {
+        Some(p.label().to_owned())
     } else {
         ui_state
-            .dragging_sticker_item
+            .dragging_effect_item
             .as_ref()
             .map(|p| p.label().to_owned())
     };

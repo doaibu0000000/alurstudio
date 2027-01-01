@@ -155,6 +155,24 @@ mod tests {
         assert_eq!(EffectsTreeGroup::ALL.len(), 3);
         assert!(!EffectsTreeGroup::Favorites.has_children());
         assert_eq!(EffectsTreeGroup::VideoEffects.children().len(), 28);
+        assert_eq!(EffectsTreeGroup::VideoEffects.children()[2], EffectsTreeChild::VideoHaidudu);
+        assert_eq!(EffectsTreeChild::VideoTrending.capcut_category_id(), Some("27296"));
+        assert_eq!(EffectsTreeChild::VideoHaidudu.capcut_category_id(), Some("2037716955"));
+        assert_eq!(EffectsTreeChild::BodyTrending.capcut_category_id(), Some("27343"));
+        for &cat in EffectsTreeGroup::VideoEffects
+            .children()
+            .iter()
+            .chain(EffectsTreeGroup::BodyEffects.children().iter())
+        {
+            assert!(
+                cat.capcut_category_id().is_some(),
+                "Every CapCut 10.2 effect category must carry a category_id: {cat:?}"
+            );
+        }
+        assert_eq!(EffectPanelMetrics::SEARCH_PLACEHOLDER, "Search for effects");
+        assert_eq!(EffectPanelMetrics::EMPTY_NO_RESULTS, "No results found");
+        assert_eq!(EffectPanelMetrics::TREE_MIN_WIDTH, 96.0);
+        assert_eq!(EffectPanelMetrics::TREE_MAX_WIDTH, 232.0);
         assert_eq!(EffectsTreeGroup::BodyEffects.children().len(), 17);
         assert_eq!(
             EffectsTreeSelection::default(),
