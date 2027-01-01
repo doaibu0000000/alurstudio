@@ -170,7 +170,13 @@ pub(super) struct StickersUiState {
     pub cat_commercial_only: bool,
     pub cat_filter_open: bool,
     pub cat_scroll_y: f32,
+    pub cat_overscroll_down: f32,
+    pub cat_overscroll_up: f32,
+    pub cat_overscroll_at: f64,
+    pub cat_scroll_to_bottom_once: bool,
+    pub cat_vscroll_drag_offset: Option<f32>,
     pub last_cat_child: Option<StickerTreeChild>,
+    pub last_synced_tree_nav: Option<StickerTreeSelection>,
     pub shapes_scroll_y: f32,
     pub giphy_search: String,
     pub giphy_scroll_y: f32,
@@ -336,17 +342,50 @@ pub(super) fn show_stickers_left_tree(
     }
     let mut tree_row_count: usize = 0;
     let mut shapes_natural_row_idx: usize = 0;
+    let mut selected_row_idx: Option<usize> = None;
     for g in StickerTreeGroup::ALL {
         if g.is_footer_docked() {
             shapes_natural_row_idx = tree_row_count;
         }
         tree_row_count += 1;
         if state.is_sticker_group_expanded(g) {
-            tree_row_count += g.children().len();
+            for &ch in g.children() {
+                if state.selected_sticker_nav == StickerTreeSelection::GroupChild(g, ch) {
+                    selected_row_idx = Some(tree_row_count);
+                }
+                tree_row_count += 1;
+            }
         }
     }
     let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0 + 8.0;
     let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
+
+    // Keep the newly active category row visible inside the left tree whenever overscroll or
+    // programmatic navigation advances categories (`SingleCategoryPanel.qml` `scrollToTab`).
+    let st_id = stickers_ui_state_id();
+    let last_synced_nav = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .and_then(|s| s.last_synced_tree_nav);
+    if last_synced_nav != Some(state.selected_sticker_nav) {
+        if let Some(sel_idx) = selected_row_idx {
+            let row_top_content =
+                StickerPanelMetrics::TREE_TOP_PADDING + (sel_idx as f32) * StickerPanelMetrics::TREE_ROW_PITCH;
+            let row_bot_content = row_top_content + 28.0;
+            let visible_h = (tree_rect.height() - 34.0).max(40.0);
+            if row_top_content < ui_state.sticker_tree_scroll_y + 8.0 {
+                ui_state.sticker_tree_scroll_y = (row_top_content - 8.0).clamp(0.0, tree_max_scroll);
+            } else if row_bot_content > ui_state.sticker_tree_scroll_y + visible_h {
+                ui_state.sticker_tree_scroll_y =
+                    (row_bot_content - visible_h + 4.0).clamp(0.0, tree_max_scroll);
+            }
+        }
+        ui.ctx().data_mut(|d| {
+            let mut s = d.get_temp::<StickersUiState>(st_id).unwrap_or_default();
+            s.last_synced_tree_nav = Some(state.selected_sticker_nav);
+            d.insert_temp(st_id, s);
+        });
+    }
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.1 {
@@ -726,13 +765,13 @@ fn paint_sticker_entries_with_selection<'a>(
     scroll_y: &mut f32,
     selected_preview_id: &mut Option<String>,
     allow_star: bool,
-    next_category_footer: Option<(Option<StickerTreeChild>, bool)>,
     id_salt: &'static str,
-) -> Option<StickerTreeChild> {
+) {
     let preview = selected_preview_id.clone();
-    let (clicked, advance_to) = paint_sticker_entry_grid(
+    let (clicked, _) = paint_sticker_entry_grid(
         ui,
         body_r,
+        body_r.max.x + 12.0,
         items,
         state,
         ui_state,
@@ -744,13 +783,13 @@ fn paint_sticker_entries_with_selection<'a>(
         scroll_y,
         preview.as_deref(),
         allow_star,
-        next_category_footer,
+        None,
+        None,
         id_salt,
     );
     if clicked.is_some() {
         *selected_preview_id = clicked;
     }
-    advance_to
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -769,7 +808,7 @@ fn paint_sticker_grid_with_selection(
     id_salt: &'static str,
 ) {
     let entries: Vec<StickerGridEntry<'_>> = items.iter().copied().map(StickerGridEntry::Builtin).collect();
-    let _ = paint_sticker_entries_with_selection(
+    paint_sticker_entries_with_selection(
         ui,
         body_r,
         &entries,
@@ -783,7 +822,6 @@ fn paint_sticker_grid_with_selection(
         scroll_y,
         selected_preview_id,
         allow_star,
-        None,
         id_salt,
     );
 }
@@ -906,7 +944,7 @@ fn show_stickers_yours_favorites_panel(
             );
         }
     } else {
-        let _ = paint_sticker_entries_with_selection(
+        paint_sticker_entries_with_selection(
             ui,
             body_r,
             &fav_entries,
@@ -920,7 +958,6 @@ fn show_stickers_yours_favorites_panel(
             &mut sst.fav_scroll_y,
             &mut sst.selected_preview_id,
             true,
-            None,
             "ed_stk_fav_grid",
         );
     }
@@ -963,10 +1000,60 @@ fn show_stickers_brand_panel(
     );
 }
 
+/// Continuous category overscroll threshold (`SingleCategoryPanel.qml`, `t_38_5` -> `t_40_8`):
+/// scrolling ~2 wheel notches past the bottom/top edge advances cleanly to the next/previous category.
+const STICKER_OVERSCROLL_SWITCH_THRESHOLD_PX: f32 = 64.0;
+const STICKER_OVERSCROLL_IDLE_RESET_SECS: f64 = 0.45;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StickerCategorySwitch {
+    Next(StickerTreeChild),
+    Prev(StickerTreeChild),
+}
+
+struct StickerGridScrollSection<'a> {
+    heading: &'a str,
+    accent: StickerCategoryAccent,
+}
+
+struct StickerGridContinuousNav<'a> {
+    prev_cat: Option<StickerTreeChild>,
+    next_cat: Option<StickerTreeChild>,
+    overscroll_down: &'a mut f32,
+    overscroll_up: &'a mut f32,
+    overscroll_at: &'a mut f64,
+    scroll_to_bottom_once: &'a mut bool,
+    vscroll_drag_offset: &'a mut Option<f32>,
+}
+
+/// CapCut `10.2.0.4372` `loading_more.gif` (`15×11.5px`) dual oscillating cyan/pink dots painted
+/// directly above `"Keep scrolling to view more"` during overscroll (`t_17_0`, `t_38_5`, `t_40_5`).
+fn paint_capcut_loading_dots(painter: &egui::Painter, center: Pos2, now: f64) {
+    let phase = (now * 6.0).sin() as f32;
+    let dx = 3.4 * phase;
+    let r_cyan = 2.75 + 0.35 * phase;
+    let r_pink = 2.75 - 0.35 * phase;
+    let cyan = Color32::from_rgb(0x00, 0xE5, 0xEE);
+    let pink = Color32::from_rgb(0xFE, 0x2C, 0x55);
+    if phase >= 0.0 {
+        painter.circle_filled(Pos2::new(center.x - dx, center.y), r_pink, pink);
+        painter.circle_filled(Pos2::new(center.x + dx, center.y), r_cyan, cyan);
+    } else {
+        painter.circle_filled(Pos2::new(center.x + dx, center.y), r_cyan, cyan);
+        painter.circle_filled(Pos2::new(center.x - dx, center.y), r_pink, pink);
+    }
+}
+
 fn next_sticker_category(child: StickerTreeChild) -> Option<StickerTreeChild> {
     let cats = StickerTreeGroup::Stickers.children();
     let idx = cats.iter().position(|&c| c == child)?;
     cats.get(idx + 1).copied()
+}
+
+fn prev_sticker_category(child: StickerTreeChild) -> Option<StickerTreeChild> {
+    let cats = StickerTreeGroup::Stickers.children();
+    let idx = cats.iter().position(|&c| c == child)?;
+    idx.checked_sub(1).and_then(|p| cats.get(p).copied())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -985,7 +1072,11 @@ fn show_stickers_category_panel(
 ) {
     if sst.last_cat_child != Some(child) {
         sst.last_cat_child = Some(child);
-        sst.cat_scroll_y = 0.0;
+        if !sst.cat_scroll_to_bottom_once {
+            sst.cat_scroll_y = 0.0;
+        }
+        sst.cat_overscroll_down = 0.0;
+        sst.cat_overscroll_up = 0.0;
     }
 
     let pad_x = 12.0;
@@ -1025,35 +1116,11 @@ fn show_stickers_category_panel(
     } else {
         format!("Results ({})", sst.cat_search.trim())
     };
-    let head_y = (top_y + 36.0).round();
-    let head_w = cleartype_text.measure_width(
-        ui,
-        &heading,
-        11.5,
-        CtWeight::Medium,
-        Color32::from_rgb(0xD8, 0xD8, 0xE0),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(left_x, head_y),
-        &heading,
-        11.5,
-        CtWeight::Medium,
-        Color32::from_rgb(0xD8, 0xD8, 0xE0),
-        panel_bg,
-    );
-    if !searching {
-        let accent = child.category_accent();
-        if !matches!(accent, StickerCategoryAccent::None) {
-            paint_sticker_category_accent(
-                ui.painter(),
-                Pos2::new(left_x + head_w + 10.0, head_y),
-                accent,
-                1.12,
-            );
-        }
-    }
+    let section_accent = if searching {
+        StickerCategoryAccent::None
+    } else {
+        child.category_accent()
+    };
 
     let mut entries: Vec<StickerGridEntry<'_>> = Vec::new();
     if use_live_capcut_stickers(sst) {
@@ -1101,8 +1168,12 @@ fn show_stickers_category_panel(
         }
     }
 
+    // CapCut `10.2.0.4372` `SingleCategoryPanel.qml` (`t_2_5` -> `t_37_0` -> `t_42_5`):
+    // scrollable grid starts directly below search box (`top_y + 30.0`) with the `22px` section
+    // heading (`Trending` / `Christmas`) scrolling cleanly out of view as the user scrolls down,
+    // keeping Row 0 anchored at exact `top_y + 52.0` when `scroll_y == 0.0`.
     let body_r = Rect::from_min_max(
-        Pos2::new(left_x, (top_y + 52.0).round()),
+        Pos2::new(left_x, (top_y + 30.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
     );
     if entries.is_empty() {
@@ -1119,10 +1190,20 @@ fn show_stickers_category_panel(
             sst.cat_commercial_only = false;
         }
     } else {
-        let footer_cfg = (!searching).then_some((next_sticker_category(child), true));
-        if let Some(next_child) = paint_sticker_entries_with_selection(
+        let preview = sst.selected_preview_id.clone();
+        let continuous_nav = (!searching).then(|| StickerGridContinuousNav {
+            prev_cat: prev_sticker_category(child),
+            next_cat: next_sticker_category(child),
+            overscroll_down: &mut sst.cat_overscroll_down,
+            overscroll_up: &mut sst.cat_overscroll_up,
+            overscroll_at: &mut sst.cat_overscroll_at,
+            scroll_to_bottom_once: &mut sst.cat_scroll_to_bottom_once,
+            vscroll_drag_offset: &mut sst.cat_vscroll_drag_offset,
+        });
+        let (clicked, cat_switch) = paint_sticker_entry_grid(
             ui,
             body_r,
+            content_rect.max.x,
             &entries,
             state,
             ui_state,
@@ -1132,14 +1213,37 @@ fn show_stickers_category_panel(
             uv,
             now,
             &mut sst.cat_scroll_y,
-            &mut sst.selected_preview_id,
+            preview.as_deref(),
             true,
-            footer_cfg,
+            Some(StickerGridScrollSection {
+                heading: &heading,
+                accent: section_accent,
+            }),
+            continuous_nav,
             "ed_stk_cat_grid",
-        ) {
-            state.select_sticker_child(StickerTreeGroup::Stickers, next_child);
-            sst.last_cat_child = Some(next_child);
-            sst.cat_scroll_y = 0.0;
+        );
+        if clicked.is_some() {
+            sst.selected_preview_id = clicked;
+        }
+        if let Some(sw) = cat_switch {
+            match sw {
+                StickerCategorySwitch::Next(next_child) => {
+                    state.select_sticker_child(StickerTreeGroup::Stickers, next_child);
+                    sst.last_cat_child = Some(next_child);
+                    sst.cat_scroll_y = 0.0;
+                    sst.cat_scroll_to_bottom_once = false;
+                    sst.cat_overscroll_down = 0.0;
+                    sst.cat_overscroll_up = 0.0;
+                }
+                StickerCategorySwitch::Prev(prev_child) => {
+                    state.select_sticker_child(StickerTreeGroup::Stickers, prev_child);
+                    sst.last_cat_child = Some(prev_child);
+                    sst.cat_scroll_to_bottom_once = true;
+                    sst.cat_overscroll_down = 0.0;
+                    sst.cat_overscroll_up = 0.0;
+                }
+            }
+            ui.ctx().request_repaint();
         }
     }
 
@@ -1692,6 +1796,7 @@ fn show_stickers_ai_generated_panel(
 fn paint_sticker_entry_grid<'a>(
     ui: &mut egui::Ui,
     body_r: Rect,
+    scrollbar_right_x: f32,
     items: &[StickerGridEntry<'a>],
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -1703,23 +1808,170 @@ fn paint_sticker_entry_grid<'a>(
     scroll_y: &mut f32,
     selected_id: Option<&str>,
     allow_star: bool,
-    next_category_footer: Option<(Option<StickerTreeChild>, bool)>,
+    section_header: Option<StickerGridScrollSection<'_>>,
+    mut continuous_nav: Option<StickerGridContinuousNav<'_>>,
     id_salt: &'static str,
-) -> (Option<String>, Option<StickerTreeChild>) {
+) -> (Option<String>, Option<StickerCategorySwitch>) {
     let gap = StickerPanelMetrics::CARD_GAP;
     let cols = 3usize;
     let card_size = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
         .clamp(StickerPanelMetrics::CARD_MIN_SIZE, StickerPanelMetrics::CARD_MAX_SIZE);
     let rows = items.len().div_ceil(cols);
-    let footer_h = if next_category_footer.is_some() { 34.0 } else { 0.0 };
-    let total_h = (rows as f32) * (card_size + gap) + footer_h + 6.0;
-    update_grid_scroll(ui, body_r, total_h, scroll_y);
+    let header_h = if section_header.is_some() { 22.0 } else { 0.0 };
+    let footer_h = if continuous_nav.is_some() { 44.0 } else { 0.0 };
+    let total_h = header_h + (rows as f32) * (card_size + gap) + footer_h + 4.0;
+    let max_s = (total_h - body_r.height()).max(0.0);
+
+    if let Some(ref mut nav) = continuous_nav
+        && *nav.scroll_to_bottom_once
+    {
+        *scroll_y = max_s;
+        *nav.scroll_to_bottom_once = false;
+    }
+
+    let mut cat_switch: Option<StickerCategorySwitch> = None;
+    let mut scrollbar_interacting = false;
+
+    // Interactive CapCut right-edge slim vertical scrollbar (`4px` rounded pill, `t_2_5` / `t_37_0` / `t_42_5`).
+    if max_s > 0.5 && body_r.height() > 28.0 {
+        let track_top = (body_r.min.y + 4.0).round();
+        let track_bot = (body_r.max.y - 4.0).max(track_top + 20.0).round();
+        let track_h = (track_bot - track_top).max(20.0);
+        let ratio = (body_r.height() / total_h.max(1.0)).clamp(0.08, 0.95);
+        let thumb_h = (track_h * ratio).max(24.0).min(track_h).round();
+        let travel = (track_h - thumb_h).max(1.0);
+        let sb_x = (scrollbar_right_x - 6.0).max(body_r.max.x + 1.0).round();
+        let thumb_y = (track_top + (*scroll_y / max_s).clamp(0.0, 1.0) * travel).round();
+        let thumb_vis = Rect::from_min_size(Pos2::new(sb_x, thumb_y), Vec2::new(4.0, thumb_h));
+        let sb_hit = Rect::from_min_max(
+            Pos2::new(sb_x - 3.0, track_top),
+            Pos2::new(sb_x + 7.0, track_bot),
+        );
+        let sb_resp = ui.interact(
+            sb_hit,
+            egui::Id::NULL.with((id_salt, "vscroll")),
+            Sense::click_and_drag(),
+        );
+        let sb_down = sb_resp.is_pointer_button_down_on() || sb_resp.dragged();
+        if let Some(ref mut nav) = continuous_nav {
+            if sb_down && nav.vscroll_drag_offset.is_none() {
+                if let Some(p) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| sb_resp.interact_pointer_pos())
+                {
+                    *nav.vscroll_drag_offset = if thumb_vis.contains(p) {
+                        Some(p.y - thumb_vis.min.y)
+                    } else {
+                        Some(thumb_h * 0.5)
+                    };
+                }
+            }
+            if sb_down || sb_resp.clicked() {
+                scrollbar_interacting = true;
+                let grab = nav.vscroll_drag_offset.unwrap_or(thumb_h * 0.5);
+                if let Some(p) = sb_resp
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                {
+                    let frac = ((p.y - grab - track_top) / travel).clamp(0.0, 1.0);
+                    *scroll_y = (frac * max_s).clamp(0.0, max_s);
+                    *nav.overscroll_down = 0.0;
+                    *nav.overscroll_up = 0.0;
+                }
+            }
+            if sb_resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                *nav.vscroll_drag_offset = None;
+            }
+        } else if sb_down || sb_resp.clicked() {
+            scrollbar_interacting = true;
+            if let Some(p) = sb_resp
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
+                let frac = ((p.y - thumb_h * 0.5 - track_top) / travel).clamp(0.0, 1.0);
+                *scroll_y = (frac * max_s).clamp(0.0, max_s);
+            }
+        }
+        let new_thumb_y = (track_top + (*scroll_y / max_s).clamp(0.0, 1.0) * travel).round();
+        let final_thumb = Rect::from_min_size(Pos2::new(sb_x, new_thumb_y), Vec2::new(4.0, thumb_h));
+        let sb_col = if sb_resp.hovered() || scrollbar_interacting {
+            Color32::from_rgb(0x74, 0x74, 0x7C)
+        } else {
+            Color32::from_rgb(0x52, 0x52, 0x59)
+        };
+        ui.painter().rect_filled(final_thumb, CornerRadius::same(2), sb_col);
+    }
+
+    // Wheel scroll + CapCut `10.2.0.4372` `SingleCategoryPanel.qml` overscroll category switch.
+    if !scrollbar_interacting {
+        if let Some(ref mut nav) = continuous_nav {
+            let mut scrolled = false;
+            if ui.rect_contains_pointer(body_r) {
+                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                if dy < -0.1 {
+                    scrolled = true;
+                    if *scroll_y >= max_s - 0.5 {
+                        if let Some(next_c) = nav.next_cat {
+                            *nav.overscroll_down += -dy;
+                            *nav.overscroll_up = 0.0;
+                            *nav.overscroll_at = now;
+                            if *nav.overscroll_down >= STICKER_OVERSCROLL_SWITCH_THRESHOLD_PX {
+                                cat_switch = Some(StickerCategorySwitch::Next(next_c));
+                            } else if !cfg!(test) {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                            }
+                        }
+                    } else {
+                        *scroll_y = (*scroll_y - dy * 0.85).clamp(0.0, max_s);
+                        *nav.overscroll_down = 0.0;
+                        *nav.overscroll_up = 0.0;
+                    }
+                } else if dy > 0.1 {
+                    scrolled = true;
+                    if *scroll_y <= 0.5 {
+                        if let Some(prev_c) = nav.prev_cat {
+                            *nav.overscroll_up += dy;
+                            *nav.overscroll_down = 0.0;
+                            *nav.overscroll_at = now;
+                            if *nav.overscroll_up >= STICKER_OVERSCROLL_SWITCH_THRESHOLD_PX {
+                                cat_switch = Some(StickerCategorySwitch::Prev(prev_c));
+                            } else if !cfg!(test) {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                            }
+                        }
+                    } else {
+                        *scroll_y = (*scroll_y - dy * 0.85).clamp(0.0, max_s);
+                        *nav.overscroll_down = 0.0;
+                        *nav.overscroll_up = 0.0;
+                    }
+                }
+            }
+            if !scrolled
+                && now > 0.0
+                && (*nav.overscroll_down > 0.0 || *nav.overscroll_up > 0.0)
+                && (now - *nav.overscroll_at) > STICKER_OVERSCROLL_IDLE_RESET_SECS
+            {
+                *nav.overscroll_down = 0.0;
+                *nav.overscroll_up = 0.0;
+            }
+            *scroll_y = scroll_y.clamp(0.0, max_s);
+        } else {
+            update_grid_scroll(ui, body_r, total_h, scroll_y);
+        }
+    }
+
+    let pull_up_px = continuous_nav
+        .as_ref()
+        .filter(|n| n.prev_cat.is_some() && *n.overscroll_up > 0.5)
+        .map_or(0.0, |n| (*n.overscroll_up * 0.45).clamp(0.0, 28.0).round());
+    let pulling_down = continuous_nav
+        .as_ref()
+        .is_some_and(|n| n.next_cat.is_some() && *n.overscroll_down > 0.5);
 
     let mut preview_clicked: Option<String> = None;
     let mut preview_state_clicked: Option<StickerPreviewState> = None;
     let mut toggle_fav_id: Option<String> = None;
     let mut insert_entry: Option<StickerDragPayload> = None;
-    let mut advance_category: Option<StickerTreeChild> = None;
     let tile_bg = {
         let [br, bg_c, bb] = StickerPanelMetrics::CARD_TILE_RGB;
         Color32::from_rgb(br, bg_c, bb)
@@ -1727,7 +1979,55 @@ fn paint_sticker_entry_grid<'a>(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
         ui.set_clip_rect(body_r);
-        let grid_top = (body_r.min.y - *scroll_y).round();
+
+        if pull_up_px > 2.0 {
+            paint_capcut_loading_dots(
+                ui.painter(),
+                Pos2::new(body_r.center().x, body_r.min.y + 7.0),
+                now,
+            );
+            if let Some(ct) = cleartype_text.as_deref_mut() {
+                ct.paint_center_w(
+                    ui,
+                    Pos2::new(body_r.center().x, body_r.min.y + 20.0),
+                    "Keep scrolling to view more",
+                    10.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0x7D, 0x7D, 0x85),
+                    panel_bg,
+                );
+            }
+        }
+
+        let content_top = (body_r.min.y + pull_up_px - *scroll_y).round();
+        if let Some(sec) = section_header {
+            let head_y = (content_top + 6.0).round();
+            if head_y + 12.0 >= body_r.min.y && head_y - 12.0 <= body_r.max.y {
+                if let Some(ct) = cleartype_text.as_deref_mut() {
+                    let head_fg = Color32::from_rgb(0xD8, 0xD8, 0xE0);
+                    let head_w =
+                        ct.measure_width(ui, sec.heading, 11.5, CtWeight::Medium, head_fg, panel_bg);
+                    ct.paint_left_center_w(
+                        ui,
+                        Pos2::new(body_r.min.x, head_y),
+                        sec.heading,
+                        11.5,
+                        CtWeight::Medium,
+                        head_fg,
+                        panel_bg,
+                    );
+                    if !matches!(sec.accent, StickerCategoryAccent::None) {
+                        paint_sticker_category_accent(
+                            ui.painter(),
+                            Pos2::new(body_r.min.x + head_w + 10.0, head_y),
+                            sec.accent,
+                            1.12,
+                        );
+                    }
+                }
+            }
+        }
+        let grid_top = (content_top + header_h).round();
 
         for (idx, &entry) in items.iter().enumerate() {
             let col = idx % cols;
@@ -1959,36 +2259,55 @@ fn paint_sticker_entry_grid<'a>(
             });
         }
 
-        // Exact CapCut `10.2.0.4372` `SingleCategoryPanel.qml` bottom footer (`pc_material_scroll_next` / `pc_no_more`).
-        if let Some((next_cat, _)) = next_category_footer {
+        // Exact CapCut `10.2.0.4372` `SingleCategoryPanel.qml` bottom footer:
+        // `loading_more.gif` (`15×11.5px`) dual cyan/pink dots + `"Keep scrolling to view more"`
+        // (`pc_material_scroll_next`, `LVFont.OverlineRegular10`, `LVColor.Grey1`), or
+        // `"No more results"` (`pc_no_more`) on the last category (`t_38_5`, `t_40_5`, `en.po`).
+        if let Some(ref nav) = continuous_nav {
             let fy = (grid_top + (rows as f32) * (card_size + gap) + 4.0).round();
-            let fr = Rect::from_min_size(Pos2::new(body_r.min.x, fy), Vec2::new(body_r.width(), 24.0));
+            let fr = Rect::from_min_size(Pos2::new(body_r.min.x, fy), Vec2::new(body_r.width(), 38.0));
             if fr.max.y >= body_r.min.y && fr.min.y <= body_r.max.y {
-                if let Some(next_c) = next_cat {
+                if let Some(next_c) = nav.next_cat {
                     let fresp = ui.interact(
                         fr.intersect(body_r),
                         egui::Id::NULL.with((id_salt, "next_cat")),
                         Sense::click(),
                     );
-                    let lbl = format!("Next: {} >", next_c.label());
+                    let show_dots = pulling_down;
+                    if show_dots {
+                        paint_capcut_loading_dots(
+                            ui.painter(),
+                            Pos2::new(fr.center().x, fy + 8.0),
+                            now,
+                        );
+                    }
+                    let text_y = if show_dots { fy + 24.0 } else { fy + 16.0 };
                     let fg = if fresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        Color32::from_rgb(0x8A, 0x8A, 0x94)
+                        Color32::from_rgb(0x7D, 0x7D, 0x85)
                     };
                     if let Some(ct) = cleartype_text.as_deref_mut() {
-                        ct.paint_center_w(ui, fr.center(), &lbl, 10.5, CtWeight::Regular, fg, panel_bg);
+                        ct.paint_center_w(
+                            ui,
+                            Pos2::new(fr.center().x, text_y),
+                            "Keep scrolling to view more",
+                            10.0,
+                            CtWeight::Regular,
+                            fg,
+                            panel_bg,
+                        );
                     }
-                    if fresp.clicked() {
-                        advance_category = Some(next_c);
+                    if fresp.clicked() && cat_switch.is_none() {
+                        cat_switch = Some(StickerCategorySwitch::Next(next_c));
                     }
                 } else if let Some(ct) = cleartype_text.as_deref_mut() {
                     ct.paint_center_w(
                         ui,
-                        fr.center(),
-                        "No more",
-                        10.5,
+                        Pos2::new(fr.center().x, fy + 16.0),
+                        "No more results",
+                        10.0,
                         CtWeight::Regular,
                         Color32::from_rgb(0x6E, 0x6E, 0x76),
                         panel_bg,
@@ -2009,5 +2328,5 @@ fn paint_sticker_entry_grid<'a>(
         ui_state.previewing_sticker = Some(preview_st);
     }
 
-    (preview_clicked, advance_category)
+    (preview_clicked, cat_switch)
 }
