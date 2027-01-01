@@ -118,9 +118,9 @@ pub fn show_video_inspector_panel(
         let mut tx = header_rect.min.x + 12.0;
         for &tab in StickerInspectorTab::ALL.iter() {
             let active = state.sticker_inspector_tab == tab;
-            // CapCut `10.2.0.4372` `DraftInspectorShape` (`pc_shape_property_tab_shape => "Shapes"`).
+            // CapCut `10.2.0.4372` `DraftInspectorShape` (`shape_pc => "Vector image"`).
             let label = if is_shape_selection && tab == StickerInspectorTab::Stickers {
-                "Shapes"
+                "Vector image"
             } else {
                 tab.label()
             };

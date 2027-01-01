@@ -1423,13 +1423,19 @@ impl ClipShapeSpec {
         };
         Self {
             kind,
-            width_px: if is_line { 420.0 } else { 400.0 },
-            height_px: if is_line { 0.0 } else { 400.0 },
-            lock_aspect: true,
+            width_px: 569.0,
+            height_px: if is_line {
+                0.0
+            } else if matches!(kind, StickerShapeKind::Triangle | StickerShapeKind::Trapezoid) {
+                492.0
+            } else {
+                569.0
+            },
+            lock_aspect: false,
             opacity_pct: 100.0,
             fill_enabled: !is_line,
             fill_mode: ShapeFillMode::Solid,
-            fill_color_rgb: [0xFF, 0xFF, 0xFF],
+            fill_color_rgb: [0x94, 0x94, 0x94],
             fill_gradient_end_rgb: [0x00, 0xC1, 0xCD],
             fill_gradient_angle_deg: 0.0,
             fill_opacity_pct: 100.0,
@@ -1442,11 +1448,11 @@ impl ClipShapeSpec {
                 ShapeEndpointCap::None
             },
             stroke_color_rgb: if is_line {
-                [0xFF, 0xFF, 0xFF]
+                [0x94, 0x94, 0x94]
             } else {
-                [0x00, 0x00, 0x00]
+                [0xCC, 0xCC, 0xCC]
             },
-            stroke_weight: if is_line { 24.0 } else { 10.0 },
+            stroke_weight: if is_line { 12.0 } else { 8.0 },
             stroke_opacity_pct: 100.0,
             radius_enabled: !is_line && kind != StickerShapeKind::Circle,
             corner_radius: 0.0,
@@ -1454,9 +1460,9 @@ impl ClipShapeSpec {
             corner_radii: [0.0, 0.0, 0.0, 0.0],
             shadow_enabled: false,
             shadow_color_rgb: [0x00, 0x00, 0x00],
-            shadow_distance: 30.0,
+            shadow_distance: 10.0,
             shadow_angle_deg: 45.0,
-            shadow_opacity_pct: 30.0,
+            shadow_opacity_pct: 50.0,
             custom_points,
         }
     }
@@ -1487,13 +1493,13 @@ impl ClipShapeSpec {
     }
 
     /// Exact CapCut `10.2.0.4372` `MainTimeLineSegmentShape.qml` segment pill title
-    /// (`pc_shape_timeline_tag_shape => "Shapes"`, `pc_shape_timeline_tag_custom => "Custom shape"`).
+    /// (`shape_pc => "Vector image"`, `pc_shape_timeline_tag_custom => "Custom shape"`).
     #[must_use]
     pub const fn timeline_tag_label(&self) -> &'static str {
         if matches!(self.kind, crate::sticker_library::StickerShapeKind::AnchorBox) {
             "Custom shape"
         } else {
-            "Shapes"
+            "Vector image"
         }
     }
 
