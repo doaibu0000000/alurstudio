@@ -1,6 +1,11 @@
-//! CapCut 10.0 Panel 1 `Stickers` tab (`MediaMainTab::Stickers`):
-//! Left navigation tree (`Yours`, `Stickers` [35 categories], `Shapes`, `GIPHY`)
-//! and right-hand view modules.
+//! CapCut `10.2.0.4372` Panel 1 `Stickers` tab (`MediaMainTab::Stickers`, `StickerInspector.qml`,
+//! `SingleCategoryPanel.qml`, `FourthCategoryTabPanel.qml`, `FundamentalShapeGridView.qml`,
+//! `GiphyPanel.qml`, `OnlineResourceInfoView.qml`):
+//! Left navigation tree (`Yours`, `Stickers` [35 categories], `Shapes`, `GIPHY`),
+//! runtime local CapCut `10.2.0.4372` WebP sticker library with graceful built-in fallback,
+//! and drag-to-timeline support.
+
+use std::path::PathBuf;
 
 use capcut_core::editor::{
     EditorPalette, StickerCategoryAccent, StickerPanelMetrics, StickerTreeChild, StickerTreeGroup,
@@ -20,8 +25,13 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
+use super::sticker_catalog_win::{
+    CapCutStickerEntry, capcut_sticker_catalog, ensure_capcut_sticker_png,
+    with_sticker_texture_cache,
+};
 use super::sticker_raster::{
-    ensure_sticker_png, insert_sticker_png_to_overlay_track, paint_sticker_card_artwork,
+    ensure_sticker_png, insert_sticker_png_to_overlay_track,
+    insert_sticker_png_to_overlay_track_at, paint_sticker_card_artwork,
 };
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_brand_empty_space_panel, paint_catalog_card_overlay_controls,
@@ -31,16 +41,109 @@ use super::text_yours_ui::{
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
-/// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Stickers` tab.
+/// Drag-to-timeline payload initiated from `Stickers`, `Shapes`, `GIPHY`, or `Yours > Favorites`
+/// (`OnlineResourceInfoView.qml` `Drag.supportedActions: Qt.CopyAction`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum StickerDragPayload {
+    LiveCapCut {
+        effect_id: String,
+        title: String,
+        thumb_path: PathBuf,
+        duration_secs: f64,
+    },
+    Builtin {
+        id: &'static str,
+        title: &'static str,
+        motif: StickerVisualMotif,
+        accent_rgb: [u8; 3],
+        duration_secs: f64,
+    },
+}
+
+impl StickerDragPayload {
+    #[must_use]
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::LiveCapCut { title, .. } => title.as_str(),
+            Self::Builtin { title, .. } => title,
+        }
+    }
+}
+
+/// Commits a dragged `Stickers` / `Shapes` / `GIPHY` / `Favorites` card onto the Timeline
+/// overlay track (`track_index >= 1`) at `drop_secs`.
+pub(super) fn drop_sticker_payload_on_timeline(
+    payload: StickerDragPayload,
+    drop_secs: f64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) -> bool {
+    match payload {
+        StickerDragPayload::LiveCapCut {
+            effect_id,
+            title,
+            thumb_path,
+            duration_secs,
+        } => {
+            state.mark_sticker_downloaded(&effect_id);
+            if let Some((png_path, w, h)) = ensure_capcut_sticker_png(&effect_id, &thumb_path) {
+                let fname = format!("{title}.png");
+                return insert_sticker_png_to_overlay_track_at(
+                    state,
+                    ui_state,
+                    png_path,
+                    fname,
+                    duration_secs,
+                    w,
+                    h,
+                    drop_secs,
+                    &title,
+                    now,
+                );
+            }
+            false
+        }
+        StickerDragPayload::Builtin {
+            id,
+            title,
+            motif,
+            accent_rgb,
+            duration_secs,
+        } => {
+            state.mark_sticker_downloaded(id);
+            if let Some((png_path, w, h)) = ensure_sticker_png(id, motif, accent_rgb) {
+                let fname = format!("{title}.png");
+                return insert_sticker_png_to_overlay_track_at(
+                    state,
+                    ui_state,
+                    png_path,
+                    fname,
+                    duration_secs,
+                    w,
+                    h,
+                    drop_secs,
+                    title,
+                    now,
+                );
+            }
+            false
+        }
+    }
+}
+
+/// Persistent ephemeral UI state for CapCut `10.2.0.4372` Panel 1 `Stickers` tab.
 #[derive(Clone, Default)]
 pub(super) struct StickersUiState {
     pub commercial_only: bool,
     pub filter_popup_open: bool,
+    pub fav_search: String,
     pub fav_scroll_y: f32,
     pub cat_search: String,
     pub cat_commercial_only: bool,
     pub cat_filter_open: bool,
     pub cat_scroll_y: f32,
+    pub last_cat_child: Option<StickerTreeChild>,
     pub shapes_scroll_y: f32,
     pub giphy_search: String,
     pub giphy_scroll_y: f32,
@@ -52,6 +155,13 @@ pub(super) struct StickersUiState {
     pub brand_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub selected_preview_id: Option<String>,
+    /// Allows unit tests to explicitly enable live local CapCut `10.2.0.4372` cache rendering
+    /// while keeping legacy slot-coordinate E2E tests 100% deterministic across machines.
+    pub enable_live_capcut_in_test: bool,
+}
+
+fn use_live_capcut_stickers(sst: &StickersUiState) -> bool {
+    (!cfg!(test) || sst.enable_live_capcut_in_test) && !capcut_sticker_catalog().is_empty()
 }
 
 /// Temp storage ID for `StickersUiState` (used by editor & deterministic UI tests).
@@ -498,6 +608,95 @@ pub(super) fn show_stickers_panel_content(
     ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
+#[derive(Clone, Copy)]
+enum StickerGridEntry<'a> {
+    Live(&'a CapCutStickerEntry),
+    Builtin(&'static StickerItemSpec),
+}
+
+impl StickerGridEntry<'_> {
+    fn id(&self) -> &str {
+        match self {
+            Self::Live(e) => e.effect_id.as_str(),
+            Self::Builtin(s) => s.id,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Live(e) => e.title.as_str(),
+            Self::Builtin(s) => s.title,
+        }
+    }
+
+    fn pro(&self) -> bool {
+        match self {
+            Self::Live(e) => e.pro,
+            Self::Builtin(s) => s.pro,
+        }
+    }
+
+    fn to_drag_payload(&self) -> StickerDragPayload {
+        match self {
+            Self::Live(e) => StickerDragPayload::LiveCapCut {
+                effect_id: e.effect_id.clone(),
+                title: e.title.clone(),
+                thumb_path: e.thumb_path.clone(),
+                duration_secs: e.default_duration_secs,
+            },
+            Self::Builtin(s) => StickerDragPayload::Builtin {
+                id: s.id,
+                title: s.title,
+                motif: s.motif,
+                accent_rgb: s.accent_rgb,
+                duration_secs: s.default_duration_secs,
+            },
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_sticker_entries_with_selection<'a>(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[StickerGridEntry<'a>],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: Option<&mut ClearTypeTextCache>,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    selected_preview_id: &mut Option<String>,
+    allow_star: bool,
+    next_category_footer: Option<(Option<StickerTreeChild>, bool)>,
+    id_salt: &'static str,
+) -> Option<StickerTreeChild> {
+    let preview = selected_preview_id.clone();
+    let (clicked, advance_to) = paint_sticker_entry_grid(
+        ui,
+        body_r,
+        items,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        scroll_y,
+        preview.as_deref(),
+        allow_star,
+        next_category_footer,
+        id_salt,
+    );
+    if clicked.is_some() {
+        *selected_preview_id = clicked;
+    }
+    advance_to
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_sticker_grid_with_selection(
     ui: &mut egui::Ui,
@@ -513,24 +712,24 @@ fn paint_sticker_grid_with_selection(
     allow_star: bool,
     id_salt: &'static str,
 ) {
-    let preview = selected_preview_id.clone();
-    let clicked = paint_sticker_card_grid(
+    let entries: Vec<StickerGridEntry<'_>> = items.iter().copied().map(StickerGridEntry::Builtin).collect();
+    let _ = paint_sticker_entries_with_selection(
         ui,
         body_r,
-        items,
+        &entries,
         state,
         ui_state,
         editor_icons,
+        None,
+        rgb(EditorPalette::PANEL_BG),
         uv,
         now,
         scroll_y,
-        preview.as_deref(),
+        selected_preview_id,
         allow_star,
+        None,
         id_salt,
     );
-    if clicked.is_some() {
-        *selected_preview_id = clicked;
-    }
 }
 
 fn cycle_ai_showcase_prompt(sst: &mut StickersUiState) {
@@ -567,23 +766,77 @@ fn show_stickers_yours_favorites_panel(
         &mut sst.filter_popup_open,
         "ed_stk_fav_filter_btn",
     );
+    // CapCut `10.2.0.4372` `FourthCategoryTabPanel.qml` (`StickerInspector.qml:642`):
+    // `searchDefaultShowText: "Search for stickers"` sits beside the Commercial filter button.
+    let search_r = Rect::from_min_max(
+        Pos2::new(left_x, top_y),
+        Pos2::new(
+            (flt_r.min.x - 6.0).max(left_x + 90.0),
+            top_y + StickerPanelMetrics::SEARCH_BOX_HEIGHT,
+        ),
+    );
+    paint_panel_search_box(
+        ui,
+        search_r,
+        &mut sst.fav_search,
+        StickerPanelMetrics::SEARCH_PLACEHOLDER,
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        "ed_stk_fav_search",
+    );
 
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 32.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 90.0)),
     );
 
-    let fav_items: Vec<&'static StickerItemSpec> = STICKER_CATALOG
+    let q = sst.fav_search.trim().to_ascii_lowercase();
+    let mut fav_entries: Vec<StickerGridEntry<'_>> = Vec::new();
+    if use_live_capcut_stickers(sst) {
+        let live = capcut_sticker_catalog();
+        for fid in &state.favorite_sticker_ids {
+            if let Some(entry) = live.find_by_id(fid) {
+                let com_ok = !sst.commercial_only || entry.commercial_free;
+                let q_ok = q.is_empty()
+                    || entry.title.to_ascii_lowercase().contains(&q)
+                    || entry.category_keywords.contains(&q);
+                if com_ok && q_ok {
+                    fav_entries.push(StickerGridEntry::Live(entry));
+                }
+            }
+        }
+    }
+    for s in STICKER_CATALOG
         .iter()
         .chain(SHAPE_CATALOG.iter())
         .chain(GIPHY_CATALOG.iter())
-        .filter(|s| {
-            state.is_sticker_favorite(s.id) && (!sst.commercial_only || s.commercial_free)
-        })
-        .collect();
+    {
+        if state.is_sticker_favorite(s.id)
+            && (!sst.commercial_only || s.commercial_free)
+            && (q.is_empty()
+                || s.title.to_ascii_lowercase().contains(&q)
+                || s.keywords.to_ascii_lowercase().contains(&q))
+        {
+            fav_entries.push(StickerGridEntry::Builtin(s));
+        }
+    }
 
-    if fav_items.is_empty() {
-        if paint_favorites_empty_with_cta(
+    if fav_entries.is_empty() {
+        if !q.is_empty() || sst.commercial_only {
+            if paint_empty_search_reset_cta_with_caption(
+                ui,
+                body_r,
+                Some(StickerPanelMetrics::EMPTY_NO_CONTENT),
+                "Clear search & filters",
+                egui::Id::NULL.with("ed_stk_fav_empty_reset"),
+                cleartype_text,
+                panel_bg,
+            ) {
+                sst.fav_search.clear();
+                sst.commercial_only = false;
+            }
+        } else if paint_favorites_empty_with_cta(
             ui,
             body_r,
             cleartype_text,
@@ -597,18 +850,21 @@ fn show_stickers_yours_favorites_panel(
             );
         }
     } else {
-        paint_sticker_grid_with_selection(
+        let _ = paint_sticker_entries_with_selection(
             ui,
             body_r,
-            &fav_items,
+            &fav_entries,
             state,
             ui_state,
             editor_icons,
+            Some(cleartype_text),
+            panel_bg,
             uv,
             now,
             &mut sst.fav_scroll_y,
             &mut sst.selected_preview_id,
             true,
+            None,
             "ed_stk_fav_grid",
         );
     }
@@ -651,6 +907,12 @@ fn show_stickers_brand_panel(
     );
 }
 
+fn next_sticker_category(child: StickerTreeChild) -> Option<StickerTreeChild> {
+    let cats = StickerTreeGroup::Stickers.children();
+    let idx = cats.iter().position(|&c| c == child)?;
+    cats.get(idx + 1).copied()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_stickers_category_panel(
     ui: &mut egui::Ui,
@@ -665,6 +927,11 @@ fn show_stickers_category_panel(
     uv: Rect,
     now: f64,
 ) {
+    if sst.last_cat_child != Some(child) {
+        sst.last_cat_child = Some(child);
+        sst.cat_scroll_y = 0.0;
+    }
+
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
@@ -689,14 +956,15 @@ fn show_stickers_category_panel(
         ui,
         search_r,
         &mut sst.cat_search,
-        "People are searching panah",
+        StickerPanelMetrics::SEARCH_PLACEHOLDER,
         editor_icons.media_bar_search.id(),
         cleartype_text,
         uv,
         "ed_stk_cat_search",
     );
 
-    let heading = if sst.cat_search.trim().is_empty() {
+    let searching = !sst.cat_search.trim().is_empty();
+    let heading = if !searching {
         child.label().to_owned()
     } else {
         format!("Results ({})", sst.cat_search.trim())
@@ -719,7 +987,7 @@ fn show_stickers_category_panel(
         Color32::from_rgb(0xD8, 0xD8, 0xE0),
         panel_bg,
     );
-    if sst.cat_search.trim().is_empty() {
+    if !searching {
         let accent = child.category_accent();
         if !matches!(accent, StickerCategoryAccent::None) {
             paint_sticker_category_accent(
@@ -731,21 +999,61 @@ fn show_stickers_category_panel(
         }
     }
 
-    let items = filter_sticker_catalog(
-        StickerCatalogKind::Sticker,
-        Some(child),
-        &sst.cat_search,
-        sst.cat_commercial_only,
-    );
+    let mut entries: Vec<StickerGridEntry<'_>> = Vec::new();
+    if use_live_capcut_stickers(sst) {
+        let live = capcut_sticker_catalog();
+        if searching {
+            for e in live.search(&sst.cat_search, sst.cat_commercial_only) {
+                entries.push(StickerGridEntry::Live(e));
+            }
+            if entries.is_empty() {
+                for s in filter_sticker_catalog(
+                    StickerCatalogKind::Sticker,
+                    Some(child),
+                    &sst.cat_search,
+                    sst.cat_commercial_only,
+                ) {
+                    entries.push(StickerGridEntry::Builtin(s));
+                }
+            }
+        } else {
+            let live_cat_all = live.items_for_category(child, false);
+            if !live_cat_all.is_empty() {
+                for e in live.items_for_category(child, sst.cat_commercial_only) {
+                    entries.push(StickerGridEntry::Live(e));
+                }
+            } else {
+                // Gracefully fall back to built-in stickers for categories not yet cached in rp.db.
+                for s in filter_sticker_catalog(
+                    StickerCatalogKind::Sticker,
+                    Some(child),
+                    "",
+                    sst.cat_commercial_only,
+                ) {
+                    entries.push(StickerGridEntry::Builtin(s));
+                }
+            }
+        }
+    } else {
+        for s in filter_sticker_catalog(
+            StickerCatalogKind::Sticker,
+            Some(child),
+            &sst.cat_search,
+            sst.cat_commercial_only,
+        ) {
+            entries.push(StickerGridEntry::Builtin(s));
+        }
+    }
+
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 52.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
     );
-    if items.is_empty() {
+    if entries.is_empty() {
         if paint_empty_search_reset_cta_with_caption(
             ui,
             body_r,
-            Some("No matching stickers found"),
+            Some(StickerPanelMetrics::EMPTY_NO_CONTENT),
             "Clear search & filters",
             egui::Id::NULL.with("ed_stk_cat_empty_reset"),
             cleartype_text,
@@ -755,20 +1063,28 @@ fn show_stickers_category_panel(
             sst.cat_commercial_only = false;
         }
     } else {
-        paint_sticker_grid_with_selection(
+        let footer_cfg = (!searching).then_some((next_sticker_category(child), true));
+        if let Some(next_child) = paint_sticker_entries_with_selection(
             ui,
             body_r,
-            &items,
+            &entries,
             state,
             ui_state,
             editor_icons,
+            Some(cleartype_text),
+            panel_bg,
             uv,
             now,
             &mut sst.cat_scroll_y,
             &mut sst.selected_preview_id,
             true,
+            footer_cfg,
             "ed_stk_cat_grid",
-        );
+        ) {
+            state.select_sticker_child(StickerTreeGroup::Stickers, next_child);
+            sst.last_cat_child = Some(next_child);
+            sst.cat_scroll_y = 0.0;
+        }
     }
 
     if sst.cat_filter_open {
@@ -848,7 +1164,7 @@ fn show_stickers_giphy_panel(
         ui,
         search_r,
         &mut sst.giphy_search,
-        "Search GIPHY",
+        StickerPanelMetrics::GIPHY_SEARCH_PLACEHOLDER,
         editor_icons.media_bar_search.id(),
         cleartype_text,
         uv,
@@ -864,7 +1180,7 @@ fn show_stickers_giphy_panel(
         if paint_empty_search_reset_cta_with_caption(
             ui,
             body_r,
-            Some("No GIPHY results found"),
+            Some(StickerPanelMetrics::EMPTY_NO_CONTENT),
             "Clear search",
             egui::Id::NULL.with("ed_stk_giphy_empty_reset"),
             cleartype_text,
@@ -1313,39 +1629,50 @@ fn show_stickers_ai_generated_panel(
 }
 
 /// Shared 3-column sticker/shape/GIPHY card grid used across `Yours > Favorites`,
-/// `Stickers` categories, `Shapes`, and `GIPHY`.
+/// `Stickers` categories, `Shapes`, and `GIPHY`, supporting live CapCut `10.2.0.4372` WebP
+/// thumbnails (`OnlineResourceInfoView.qml`), built-in vector fallbacks, drag-to-timeline,
+/// and `SingleCategoryPanel.qml` next-category footer navigation.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_sticker_card_grid(
+fn paint_sticker_entry_grid<'a>(
     ui: &mut egui::Ui,
     body_r: Rect,
-    items: &[&'static StickerItemSpec],
+    items: &[StickerGridEntry<'a>],
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
+    mut cleartype_text: Option<&mut ClearTypeTextCache>,
+    panel_bg: Color32,
     uv: Rect,
     now: f64,
     scroll_y: &mut f32,
     selected_id: Option<&str>,
     allow_star: bool,
+    next_category_footer: Option<(Option<StickerTreeChild>, bool)>,
     id_salt: &'static str,
-) -> Option<String> {
+) -> (Option<String>, Option<StickerTreeChild>) {
     let gap = StickerPanelMetrics::CARD_GAP;
     let cols = 3usize;
     let card_size = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
         .clamp(StickerPanelMetrics::CARD_MIN_SIZE, StickerPanelMetrics::CARD_MAX_SIZE);
     let rows = items.len().div_ceil(cols);
-    let total_h = (rows as f32) * (card_size + gap) + 6.0;
+    let footer_h = if next_category_footer.is_some() { 34.0 } else { 0.0 };
+    let total_h = (rows as f32) * (card_size + gap) + footer_h + 6.0;
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
-    let mut toggle_fav: Option<&'static StickerItemSpec> = None;
-    let mut insert_spec: Option<&'static StickerItemSpec> = None;
+    let mut toggle_fav_id: Option<String> = None;
+    let mut insert_entry: Option<StickerDragPayload> = None;
+    let mut advance_category: Option<StickerTreeChild> = None;
+    let tile_bg = {
+        let [br, bg_c, bb] = StickerPanelMetrics::CARD_TILE_RGB;
+        Color32::from_rgb(br, bg_c, bb)
+    };
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
         ui.set_clip_rect(body_r);
         let grid_top = (body_r.min.y - *scroll_y).round();
 
-        for (idx, &spec) in items.iter().enumerate() {
+        for (idx, &entry) in items.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
             let cr = Rect::from_min_size(
@@ -1355,6 +1682,9 @@ pub(super) fn paint_sticker_card_grid(
                 ),
                 Vec2::splat(card_size),
             );
+            if cr.max.y < body_r.min.y - card_size || cr.min.y > body_r.max.y + card_size {
+                continue;
+            }
             let act_r = Rect::from_min_size(
                 Pos2::new((cr.max.x - 22.0).round(), (cr.max.y - 22.0).round()),
                 Vec2::splat(18.0),
@@ -1364,10 +1694,11 @@ pub(super) fn paint_sticker_card_grid(
                 Vec2::splat(18.0),
             );
 
+            let card_vis = cr.intersect(body_r);
             let card_resp = ui.interact(
-                cr.intersect(body_r),
+                card_vis,
                 egui::Id::NULL.with((id_salt, "card", idx)),
-                Sense::click(),
+                Sense::click_and_drag(),
             );
             let act_resp = ui.interact(
                 act_r.intersect(body_r),
@@ -1390,20 +1721,44 @@ pub(super) fn paint_sticker_card_grid(
             if hovered {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let is_selected = selected_id == Some(spec.id);
-            let [br, bg_c, bb] = spec.bg_rgb;
-            let card_bg = Color32::from_rgb(br, bg_c, bb);
+            let eid = entry.id();
+            let is_selected = selected_id == Some(eid);
             ui.painter().rect_filled(
                 cr,
                 CornerRadius::same(StickerPanelMetrics::CARD_CORNER_RADIUS),
-                card_bg,
+                tile_bg,
             );
-            paint_sticker_card_artwork(
-                ui.painter(),
-                cr.shrink(StickerPanelMetrics::CARD_ART_INSET),
-                spec.motif,
-                spec.accent_rgb,
-            );
+
+            let art_r = cr.shrink(StickerPanelMetrics::CARD_ART_INSET);
+            match entry {
+                StickerGridEntry::Live(live_e) => {
+                    let thumb = with_sticker_texture_cache(ui.ctx(), |cache| {
+                        cache.get_or_request_thumb(ui.ctx(), &live_e.effect_id, &live_e.thumb_path)
+                    });
+                    if let Some((tex, [tw, th])) = thumb {
+                        // Exact `OnlineResourceInfoView.qml` `Image.PreserveAspectFit`.
+                        let aw = art_r.width().max(1.0);
+                        let ah = art_r.height().max(1.0);
+                        let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
+                        let (dw, dh) = if aspect >= aw / ah {
+                            (aw, (aw / aspect).max(1.0))
+                        } else {
+                            ((ah * aspect).max(1.0), ah)
+                        };
+                        let dst = Rect::from_center_size(art_r.center(), Vec2::new(dw, dh));
+                        ui.painter().image(tex.id(), dst, uv, Color32::WHITE);
+                    } else {
+                        ui.painter().rect_filled(
+                            art_r.shrink(8.0),
+                            CornerRadius::same(6),
+                            Color32::from_rgb(0x36, 0x36, 0x3C),
+                        );
+                    }
+                }
+                StickerGridEntry::Builtin(spec) => {
+                    paint_sticker_card_artwork(ui.painter(), art_r, spec.motif, spec.accent_rgb);
+                }
+            }
 
             let border_stroke = if hovered || is_selected {
                 Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
@@ -1417,8 +1772,8 @@ pub(super) fn paint_sticker_card_grid(
                 StrokeKind::Inside,
             );
 
-            let is_fav = state.is_sticker_favorite(spec.id);
-            let downloaded = state.is_sticker_downloaded(spec.id);
+            let is_fav = state.is_sticker_favorite(eid);
+            let downloaded = state.is_sticker_downloaded(eid);
             paint_catalog_card_overlay_controls(
                 ui.painter(),
                 cr,
@@ -1426,7 +1781,7 @@ pub(super) fn paint_sticker_card_grid(
                 act_r,
                 editor_icons,
                 uv,
-                spec.pro,
+                entry.pro(),
                 allow_star,
                 is_fav,
                 downloaded,
@@ -1435,46 +1790,77 @@ pub(super) fn paint_sticker_card_grid(
                 act_resp.hovered(),
             );
 
-            if star_resp.as_ref().is_some_and(egui::Response::clicked) {
-                toggle_fav = Some(spec);
+            if card_resp.dragged()
+                && ui_state.dragging_sticker_item.is_none()
+                && card_resp.drag_delta().length() > 4.0
+            {
+                ui_state.dragging_sticker_item = Some(entry.to_drag_payload());
+                preview_clicked = Some(eid.to_owned());
+            } else if star_resp.as_ref().is_some_and(egui::Response::clicked) {
+                toggle_fav_id = Some(eid.to_owned());
             } else if act_resp.clicked() || card_resp.double_clicked() {
-                insert_spec = Some(spec);
+                insert_entry = Some(entry.to_drag_payload());
+                preview_clicked = Some(eid.to_owned());
             } else if card_resp.clicked() {
-                preview_clicked = Some(spec.id.to_owned());
+                preview_clicked = Some(eid.to_owned());
             }
 
             if let Some(sr) = star_resp {
                 sr.on_hover_text(if is_fav { "Remove from Favorites" } else { "Add to Favorites" });
             }
             act_resp.on_hover_text(if downloaded { "Add to track" } else { "Download & add" });
-            card_resp.on_hover_text(if spec.pro {
-                format!("{} (Pro)", spec.title)
+            card_resp.on_hover_text(if entry.pro() {
+                format!("{} (Pro)", entry.title())
             } else {
-                spec.title.to_owned()
+                entry.title().to_owned()
             });
+        }
+
+        // Exact CapCut `10.2.0.4372` `SingleCategoryPanel.qml` bottom footer (`pc_material_scroll_next` / `pc_no_more`).
+        if let Some((next_cat, _)) = next_category_footer {
+            let fy = (grid_top + (rows as f32) * (card_size + gap) + 4.0).round();
+            let fr = Rect::from_min_size(Pos2::new(body_r.min.x, fy), Vec2::new(body_r.width(), 24.0));
+            if fr.max.y >= body_r.min.y && fr.min.y <= body_r.max.y {
+                if let Some(next_c) = next_cat {
+                    let fresp = ui.interact(
+                        fr.intersect(body_r),
+                        egui::Id::NULL.with((id_salt, "next_cat")),
+                        Sense::click(),
+                    );
+                    let lbl = format!("Next: {} >", next_c.label());
+                    let fg = if fresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0x8A, 0x8A, 0x94)
+                    };
+                    if let Some(ct) = cleartype_text.as_deref_mut() {
+                        ct.paint_center_w(ui, fr.center(), &lbl, 10.5, CtWeight::Regular, fg, panel_bg);
+                    }
+                    if fresp.clicked() {
+                        advance_category = Some(next_c);
+                    }
+                } else if let Some(ct) = cleartype_text.as_deref_mut() {
+                    ct.paint_center_w(
+                        ui,
+                        fr.center(),
+                        "No more",
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x6E, 0x6E, 0x76),
+                        panel_bg,
+                    );
+                }
+            }
         }
     });
 
-    if let Some(spec) = toggle_fav {
-        state.toggle_favorite_sticker(spec.id);
-    } else if let Some(spec) = insert_spec {
-        state.mark_sticker_downloaded(spec.id);
-        if let Some((png_path, w, h)) = ensure_sticker_png(spec.id, spec.motif, spec.accent_rgb) {
-            let fname = format!("{}.png", spec.title);
-            insert_sticker_png_to_overlay_track(
-                state,
-                ui_state,
-                png_path,
-                fname,
-                spec.default_duration_secs,
-                w,
-                h,
-                spec.title,
-                now,
-            );
-        }
-        preview_clicked = Some(spec.id.to_owned());
+    if let Some(fid) = toggle_fav_id {
+        state.toggle_favorite_sticker(&fid);
+    } else if let Some(payload) = insert_entry {
+        let playhead = state.timeline_playhead_secs;
+        let _ = drop_sticker_payload_on_timeline(payload, playhead, state, ui_state, now);
     }
 
-    preview_clicked
+    (preview_clicked, advance_category)
 }

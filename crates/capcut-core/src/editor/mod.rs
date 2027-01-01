@@ -82,11 +82,27 @@ mod tests {
         assert_eq!(StickerTreeGroup::ALL.len(), 4);
         assert!(!StickerTreeGroup::Shapes.has_children());
         assert_eq!(StickerTreeGroup::Yours.children(), &[StickerTreeChild::Favorites]);
-        assert_eq!(StickerTreeGroup::Stickers.children().len(), 34);
+        assert_eq!(StickerTreeGroup::Stickers.children().len(), 35);
         assert_eq!(
             StickerTreeGroup::Stickers.children()[0],
             StickerTreeChild::StickersTrending
         );
+        assert_eq!(
+            StickerTreeGroup::Stickers.children()[3],
+            StickerTreeChild::StickersHaidudu
+        );
+        assert_eq!(StickerTreeChild::StickersTrending.capcut_category_id(), Some("1212"));
+        assert_eq!(StickerTreeChild::StickersHaidudu.capcut_category_id(), Some("2037716953"));
+        assert_eq!(StickerPanelMetrics::SEARCH_PLACEHOLDER, "Search for stickers");
+        assert_eq!(StickerPanelMetrics::EMPTY_NO_CONTENT, "No content");
+        assert_eq!(StickerPanelMetrics::TREE_MIN_WIDTH, 96.0);
+        assert_eq!(StickerPanelMetrics::TREE_MAX_WIDTH, 232.0);
+        for &cat in StickerTreeGroup::Stickers.children() {
+            assert!(
+                cat.capcut_category_id().is_some(),
+                "Every CapCut 10.2 sticker category must have a category_id: {cat:?}"
+            );
+        }
         assert!(!StickerTreeGroup::Stickers
             .children()
             .contains(&StickerTreeChild::StickersAiGenerated));

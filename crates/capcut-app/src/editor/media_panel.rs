@@ -2012,13 +2012,32 @@ pub(super) fn show_media_panel(
         ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x + header_rect.width()).min(max_scroll_x);
     }
 
-    // --- 1B. Body Split: Left Accordion Tree (`108px`) + Right Import/AI Content ---
-    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
-        .min((body_rect.width() * 0.32).round())
-        .max(88.0);
+    // --- 1B. Body Split: Left Accordion Tree (`108px` default; Stickers supports CapCut 10.2 `96..=232px` drag resize) ---
+    let base_tree_w = if state.active_media_tab == MediaMainTab::Stickers {
+        if let Some(custom_w) = ui_state.sticker_tree_width {
+            let max_w = if body_rect.width() >= 512.0 {
+                capcut_core::editor::StickerPanelMetrics::TREE_MAX_WIDTH
+            } else {
+                (body_rect.width() * 0.45)
+                    .round()
+                    .max(capcut_core::editor::StickerPanelMetrics::TREE_DEFAULT_WIDTH)
+            };
+            custom_w
+                .clamp(capcut_core::editor::StickerPanelMetrics::TREE_MIN_WIDTH, max_w)
+                .round()
+        } else {
+            EditorLayoutMetrics::MEDIA_TREE_WIDTH
+                .min((body_rect.width() * 0.32).round())
+                .max(88.0)
+        }
+    } else {
+        EditorLayoutMetrics::MEDIA_TREE_WIDTH
+            .min((body_rect.width() * 0.32).round())
+            .max(88.0)
+    };
     let tree_rect = Rect::from_min_max(
         body_rect.min,
-        Pos2::new(body_rect.min.x + tree_w, body_rect.max.y),
+        Pos2::new(body_rect.min.x + base_tree_w, body_rect.max.y),
     );
     let content_rect = Rect::from_min_max(
         Pos2::new(tree_rect.max.x, body_rect.min.y),
@@ -2026,14 +2045,41 @@ pub(super) fn show_media_panel(
     );
 
     // Hairline vertical divider between left tree and right content (`#070709` measured 1:1 from CapCut 10.0).
+    let div_x = tree_rect.max.x;
     ui.painter().rect_filled(
         Rect::from_min_size(
-            Pos2::new(tree_rect.max.x, body_rect.min.y),
+            Pos2::new(div_x, body_rect.min.y),
             Vec2::new(1.0, body_rect.height()),
         ),
         CornerRadius::ZERO,
         Color32::from_rgb(0x07, 0x07, 0x09),
     );
+    // CapCut `10.2.0.4372` `StickerInspector.qml:366-375` `VEDragArea` resizable left tree (`96..=232px`).
+    if state.active_media_tab == MediaMainTab::Stickers {
+        let drag_r = Rect::from_min_max(
+            Pos2::new(div_x - 3.0, body_rect.min.y),
+            Pos2::new(div_x + 4.0, body_rect.max.y),
+        );
+        let dresp = ui.interact(drag_r, egui::Id::NULL.with("ed_stk_tree_drag"), Sense::drag());
+        if dresp.hovered() || dresp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if dresp.dragged()
+            && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let max_w = if body_rect.width() >= 512.0 {
+                capcut_core::editor::StickerPanelMetrics::TREE_MAX_WIDTH
+            } else {
+                (body_rect.width() * 0.45)
+                    .round()
+                    .max(capcut_core::editor::StickerPanelMetrics::TREE_DEFAULT_WIDTH)
+            };
+            let next_w = (p.x - body_rect.min.x)
+                .clamp(capcut_core::editor::StickerPanelMetrics::TREE_MIN_WIDTH, max_w)
+                .round();
+            ui_state.sticker_tree_width = Some(next_w);
+        }
+    }
 
     // Left Tree Accordion: switches between Media (`NewMediaInspector.qml`) and Text
     // (`NewTextInspector.qml`: `Add text`, `Yours v`, `Text effects v`, `Text template v`,

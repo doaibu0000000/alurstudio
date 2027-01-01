@@ -1,0 +1,653 @@
+//! Zero-dependency runtime CapCut Desktop `10.2.0.4372` `Stickers` catalog, `Cache/image` WebP
+//! thumbnail loader, and high-res transparent RGBA PNG export bridge
+//! (`ressdk_db` panel `4952857189624A7B67341B4DE51BAD3E`, `effect_type = 2`).
+//!
+//! Reads the user's local CapCut Desktop cache strictly read-only at runtime (never ships or
+//! modifies proprietary CapCut files):
+//! - Catalog metadata across all cached CapCut `10.2.0.4372` sticker categories via dynamic
+//!   `winsqlite3.dll` from `%LOCALAPPDATA%\CapCut\User Data\Cache\ressdk_db\*\rp.db`.
+//! - Card thumbnails (`static_img` / `small` transparent WebP, typically `600×600` to `800×800`)
+//!   resolved via pure-Rust RFC 1321 MD5 of the URL path tail (`md5(uri_tail)`) into
+//!   `%LOCALAPPDATA%\CapCut\User Data\Cache\image\<md5>` and decoded off-thread with Windows WIC.
+//! - On Timeline insertion or drag-drop, exports a cached high-res transparent RGBA PNG
+//!   (up to `512px`, preserving exact aspect ratio & alpha) into AlurStudio's temp sticker cache
+//!   so live Player compositing and FFmpeg Export render the exact CapCut sticker crisply.
+
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+
+use capcut_core::editor::{StickerTreeChild, StickerTreeGroup};
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+
+#[cfg(windows)]
+use super::bubble_catalog_win::{
+    capcut_user_cache_root, list_capcut_ressdk_dbs, query_capcut_http_cache_sqlite,
+};
+use super::bubble_catalog_win::{
+    extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+};
+use super::font_preview_wic::{DecodedFontPreview, decode_image_rgba_fitted};
+use super::sticker_raster::write_rgba_png;
+
+/// One real CapCut Desktop `10.2.0.4372` `Stickers` catalog entry (`effect_type = 2`).
+#[derive(Clone, Debug)]
+pub struct CapCutStickerEntry {
+    pub effect_id: String,
+    pub title: String,
+    pub pro: bool,
+    pub commercial_free: bool,
+    pub category_ids: Vec<String>,
+    pub category_keywords: String,
+    pub thumb_path: PathBuf,
+    pub default_duration_secs: f64,
+}
+
+/// Deduplicated, category-indexed catalog of locally cached CapCut `10.2.0.4372` stickers.
+#[derive(Default, Debug)]
+pub struct CapCutStickerCatalog {
+    pub all: Vec<CapCutStickerEntry>,
+    pub by_category: HashMap<String, Vec<usize>>,
+    pub by_id: HashMap<String, usize>,
+}
+
+impl CapCutStickerCatalog {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    #[must_use]
+    pub fn find_by_id(&self, effect_id: &str) -> Option<&CapCutStickerEntry> {
+        self.by_id.get(effect_id).and_then(|&idx| self.all.get(idx))
+    }
+
+    #[must_use]
+    pub fn items_for_category(
+        &self,
+        child: StickerTreeChild,
+        commercial_only: bool,
+    ) -> Vec<&CapCutStickerEntry> {
+        let Some(cid) = child.capcut_category_id() else {
+            return Vec::new();
+        };
+        let Some(indices) = self.by_category.get(cid) else {
+            return Vec::new();
+        };
+        indices
+            .iter()
+            .filter_map(|&idx| self.all.get(idx))
+            .filter(|e| !commercial_only || e.commercial_free)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn search(&self, query: &str, commercial_only: bool) -> Vec<&CapCutStickerEntry> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self
+                .all
+                .iter()
+                .filter(|e| !commercial_only || e.commercial_free)
+                .collect();
+        }
+        self.all
+            .iter()
+            .filter(|e| {
+                (!commercial_only || e.commercial_free)
+                    && (e.title.to_ascii_lowercase().contains(&q)
+                        || e.category_keywords.contains(&q)
+                        || e.effect_id == q)
+            })
+            .collect()
+    }
+}
+
+/// Returns the cached CapCut Desktop `10.2.0.4372` `Stickers` catalog (empty on hosts without
+/// local CapCut Desktop cache so callers gracefully fall back to built-in `STICKER_CATALOG`).
+pub fn capcut_sticker_catalog() -> &'static CapCutStickerCatalog {
+    static CATALOG: OnceLock<CapCutStickerCatalog> = OnceLock::new();
+    CATALOG.get_or_init(load_capcut_sticker_catalog)
+}
+
+/// Finds a live CapCut `10.2.0.4372` sticker entry by `effect_id`.
+#[must_use]
+pub fn find_capcut_sticker_by_id(effect_id: &str) -> Option<&'static CapCutStickerEntry> {
+    capcut_sticker_catalog().find_by_id(effect_id)
+}
+
+/// Computes CapCut `10.2.0.4372`'s `Cache\image\<md5>` key from a cover URL:
+/// strips `?query`, takes the trailing path segment (`uri_tail`), and returns lowercase MD5 hex.
+#[must_use]
+pub fn uri_tail_md5_hex(url: &str) -> Option<String> {
+    let base = url.split('?').next()?;
+    let tail = base.rsplit('/').next()?;
+    if tail.is_empty() {
+        return None;
+    }
+    Some(md5_hex(tail.as_bytes()))
+}
+
+fn resolve_cached_cover_path(
+    image_cache_dir: &Path,
+    static_url: Option<&str>,
+    small_url: Option<&str>,
+) -> Option<PathBuf> {
+    // Prefer `static_img` (full-resolution 600..800px transparent static WebP) over animated
+    // `small` (`.awebp`) so both card thumbnails and inserted Timeline PNGs decode crisply.
+    for url in [static_url, small_url].into_iter().flatten() {
+        if url.is_empty() {
+            continue;
+        }
+        if let Some(tail_hash) = uri_tail_md5_hex(url) {
+            let p = image_cache_dir.join(tail_hash);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let full_hash = md5_hex(url.as_bytes());
+        let p = image_cache_dir.join(full_hash);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn read_png_ihdr_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Decodes a real CapCut sticker WebP (`thumb_path`) into a cached high-res transparent RGBA PNG
+/// (up to `512px`, preserving exact aspect ratio and alpha) for Timeline overlay + Export.
+#[must_use]
+pub fn ensure_capcut_sticker_png(
+    effect_id: &str,
+    thumb_path: &Path,
+) -> Option<(String, u32, u32)> {
+    let dir = std::env::temp_dir().join("alurstudio_sticker_cache_v3");
+    let _ = std::fs::create_dir_all(&dir);
+    let safe_id: String = effect_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let png_path = dir.join(format!("cc_{safe_id}.png"));
+    if let Some((w, h)) = read_png_ihdr_dimensions(&png_path) {
+        return Some((png_path.to_string_lossy().replace('\\', "/"), w, h));
+    }
+    let decoded = decode_image_rgba_fitted(thumb_path, 512)?;
+    let w = decoded.width as u32;
+    let h = decoded.height as u32;
+    if !write_rgba_png(&png_path, w, h, &decoded.rgba) {
+        return None;
+    }
+    Some((png_path.to_string_lossy().replace('\\', "/"), w, h))
+}
+
+/// Background-threaded LRU GPU texture cache for live CapCut `10.2.0.4372` sticker card thumbnails
+/// (`178px` = exact 2× Retina for `89×89` cards).
+pub struct StickerTextureCache {
+    thumbs: HashMap<String, (TextureHandle, [usize; 2])>,
+    lru: VecDeque<String>,
+    in_flight: HashSet<String>,
+    failed: HashSet<String>,
+    req_tx: Option<mpsc::Sender<(String, PathBuf, egui::Context)>>,
+    res_rx: Option<mpsc::Receiver<(String, Option<DecodedFontPreview>)>>,
+}
+
+const STICKER_THUMB_LRU_MAX: usize = 240;
+
+impl Default for StickerTextureCache {
+    fn default() -> Self {
+        Self {
+            thumbs: HashMap::new(),
+            lru: VecDeque::new(),
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+            req_tx: None,
+            res_rx: None,
+        }
+    }
+}
+
+impl StickerTextureCache {
+    fn ensure_worker(&mut self) {
+        if self.req_tx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel::<(String, PathBuf, egui::Context)>();
+        let (rtx, rrx) = mpsc::channel::<(String, Option<DecodedFontPreview>)>();
+        std::thread::Builder::new()
+            .name("alur-sticker-thumb-wic".to_owned())
+            .spawn(move || {
+                while let Ok((key, path, ctx)) = rx.recv() {
+                    let decoded = decode_image_rgba_fitted(&path, 178);
+                    let _ = rtx.send((key, decoded));
+                    ctx.request_repaint();
+                }
+            })
+            .ok();
+        self.req_tx = Some(tx);
+        self.res_rx = Some(rrx);
+    }
+
+    pub fn poll_uploads(&mut self, ctx: &egui::Context) {
+        let mut uploaded = 0usize;
+        if let Some(rx) = &self.res_rx {
+            while uploaded < 24 {
+                let Ok((key, decoded)) = rx.try_recv() else {
+                    break;
+                };
+                self.in_flight.remove(&key);
+                if let Some(img) = decoded {
+                    let color = ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
+                    let tex = ctx.load_texture(
+                        format!("capcut_sticker_thumb_{key}"),
+                        color,
+                        TextureOptions::LINEAR,
+                    );
+                    self.thumbs.insert(key.clone(), (tex, [img.width, img.height]));
+                    self.lru.retain(|k| k != &key);
+                    self.lru.push_back(key);
+                    while self.lru.len() > STICKER_THUMB_LRU_MAX {
+                        if let Some(old) = self.lru.pop_front() {
+                            self.thumbs.remove(&old);
+                        }
+                    }
+                    uploaded += 1;
+                } else {
+                    self.failed.insert(key);
+                }
+            }
+        }
+    }
+
+    pub fn get_or_request_thumb(
+        &mut self,
+        ctx: &egui::Context,
+        effect_id: &str,
+        thumb_path: &Path,
+    ) -> Option<(TextureHandle, [usize; 2])> {
+        if let Some((tex, sz)) = self.thumbs.get(effect_id) {
+            return Some((tex.clone(), *sz));
+        }
+        if self.failed.contains(effect_id) || self.in_flight.contains(effect_id) {
+            return None;
+        }
+        self.ensure_worker();
+        if let Some(tx) = &self.req_tx {
+            self.in_flight.insert(effect_id.to_owned());
+            let _ = tx.send((effect_id.to_owned(), thumb_path.to_path_buf(), ctx.clone()));
+        }
+        None
+    }
+}
+
+/// Global thread-safe helper to poll/fetch CapCut sticker thumbnail textures stored in `egui::Context`.
+pub fn with_sticker_texture_cache<R>(
+    ctx: &egui::Context,
+    f: impl FnOnce(&mut StickerTextureCache) -> R,
+) -> R {
+    let id = egui::Id::NULL.with("ed_capcut_sticker_tex_cache_v1");
+    let cell = ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with::<Arc<Mutex<StickerTextureCache>>>(id, || {
+            Arc::new(Mutex::new(StickerTextureCache::default()))
+        })
+        .clone()
+    });
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    guard.poll_uploads(ctx);
+    f(&mut guard)
+}
+
+// ============================================================================
+// Pure-Rust CapCut `10.2.0.4372` Sticker JSON parser & `rp.db` loader
+// ============================================================================
+
+fn known_sticker_category_map() -> HashMap<&'static str, &'static str> {
+    let mut map = HashMap::new();
+    for &child in StickerTreeGroup::Stickers.children() {
+        if let Some(cid) = child.capcut_category_id() {
+            map.insert(cid, child.label());
+        }
+    }
+    map
+}
+
+fn extract_json_category_ids(obj: &str) -> Vec<String> {
+    let Some(pos) = obj.find("\"category_ids\"") else {
+        return Vec::new();
+    };
+    let rest = &obj[pos + "\"category_ids\"".len()..];
+    let Some(lb) = rest.find('[') else {
+        return Vec::new();
+    };
+    let Some(rb) = rest[lb + 1..].find(']') else {
+        return Vec::new();
+    };
+    let inner = &rest[lb + 1..lb + 1 + rb];
+    inner
+        .split(',')
+        .filter_map(|tok| {
+            let clean = tok.trim().trim_matches('"').trim();
+            (!clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| clean.to_owned())
+        })
+        .collect()
+}
+
+fn extract_json_u64_field(obj: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let mut offset = 0usize;
+    while let Some(pos) = obj[offset..].find(&needle) {
+        let after = offset + pos + needle.len();
+        let rest = obj[after..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val = after_colon.trim_start().trim_start_matches('"');
+            let end = val
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(val.len());
+            if end > 0
+                && let Ok(num) = val[..end].parse::<u64>()
+            {
+                return Some(num);
+            }
+        }
+        offset = after;
+    }
+    None
+}
+
+/// Parses one `effect_item_list` array inside a CapCut `10.2.0.4372` `get_panel_info` or
+/// `get_resources_by_category_id` JSON response into `CapCutStickerEntry` records.
+/// Only keeps `effect_type == 2` items whose local `Cache\image` cover exists (unless
+/// `image_cache_dir` is `None`, used by unit tests to validate JSON extraction directly).
+pub fn parse_capcut_sticker_items_from_json(
+    json: &str,
+    default_category_id: Option<&str>,
+    image_cache_dir: Option<&Path>,
+) -> Vec<CapCutStickerEntry> {
+    let cat_labels = known_sticker_category_map();
+    let mut out = Vec::new();
+    let mut search_pos = 0usize;
+
+    while let Some(rel) = json[search_pos..].find("\"effect_item_list\"") {
+        let key_end = search_pos + rel + "\"effect_item_list\"".len();
+        let after_key = &json[key_end..];
+        let Some(arr_off) = after_key.find('[') else {
+            break;
+        };
+        let arr_start = key_end + arr_off;
+        let bytes = json.as_bytes();
+        let mut i = arr_start + 1;
+
+        while i < bytes.len() {
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] == b']' {
+                break;
+            }
+            if bytes[i] != b'{' {
+                break;
+            }
+            let obj_start = i;
+            let Some(obj_end) = find_matching_brace(bytes, obj_start) else {
+                break;
+            };
+            let obj = &json[obj_start..=obj_end];
+            i = obj_end + 1;
+
+            // Stickers are strictly `effect_type == 2`.
+            if extract_json_u64_field(obj, "effect_type") != Some(2) {
+                continue;
+            }
+            let Some(effect_id) = extract_json_string(obj, "effect_id")
+                .or_else(|| extract_json_string(obj, "id"))
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let raw_title = extract_json_string(obj, "title").unwrap_or_default();
+            let title = if raw_title.trim().is_empty() {
+                format!("Sticker {effect_id}")
+            } else {
+                raw_title.trim().to_owned()
+            };
+            let commercial_free = extract_json_bool(obj, "is_business").unwrap_or(false);
+            let biz_str = extract_json_string(obj, "json_str").unwrap_or_default();
+            let pro = biz_str.contains("\"is_vip\":true")
+                || biz_str.contains("\"is_vip\": true")
+                || biz_str.contains("\"subscribe_package\":\"Pro\"");
+
+            let static_url = extract_json_string(obj, "static_img");
+            let small_url = extract_json_string(obj, "small");
+            let thumb_path = if let Some(dir) = image_cache_dir {
+                let Some(p) = resolve_cached_cover_path(
+                    dir,
+                    static_url.as_deref(),
+                    small_url.as_deref(),
+                ) else {
+                    continue;
+                };
+                p
+            } else {
+                PathBuf::from(static_url.or(small_url).unwrap_or_default())
+            };
+
+            let mut category_ids = extract_json_category_ids(obj);
+            if let Some(def_cid) = default_category_id
+                && !def_cid.is_empty()
+                && !category_ids.iter().any(|c| c == def_cid)
+            {
+                category_ids.insert(0, def_cid.to_owned());
+            }
+
+            let mut kw_parts: Vec<String> = Vec::new();
+            for cid in &category_ids {
+                if let Some(&lbl) = cat_labels.get(cid.as_str()) {
+                    kw_parts.push(lbl.to_ascii_lowercase());
+                }
+            }
+
+            out.push(CapCutStickerEntry {
+                effect_id,
+                title,
+                pro,
+                commercial_free,
+                category_ids,
+                category_keywords: kw_parts.join(" "),
+                thumb_path,
+                default_duration_secs: 3.0,
+            });
+        }
+        search_pos = i.min(json.len());
+    }
+    out
+}
+
+fn push_entries_into_catalog(
+    catalog: &mut CapCutStickerCatalog,
+    entries: Vec<CapCutStickerEntry>,
+    explicit_cat_id: Option<&str>,
+    known_cats: &HashMap<&'static str, &'static str>,
+) {
+    for entry in entries {
+        let mut target_cats: Vec<String> = entry
+            .category_ids
+            .iter()
+            .filter(|cid| known_cats.contains_key(cid.as_str()))
+            .cloned()
+            .collect();
+        if let Some(cid) = explicit_cat_id
+            && known_cats.contains_key(cid)
+            && !target_cats.iter().any(|c| c == cid)
+        {
+            target_cats.insert(0, cid.to_owned());
+        }
+        if target_cats.is_empty() {
+            continue;
+        }
+
+        let idx = if let Some(&existing_idx) = catalog.by_id.get(&entry.effect_id) {
+            // Merge any newly discovered category memberships + keywords.
+            if let Some(existing) = catalog.all.get_mut(existing_idx) {
+                for cid in &target_cats {
+                    if !existing.category_ids.iter().any(|c| c == cid) {
+                        existing.category_ids.push(cid.clone());
+                        if let Some(&lbl) = known_cats.get(cid.as_str()) {
+                            if !existing.category_keywords.is_empty() {
+                                existing.category_keywords.push(' ');
+                            }
+                            existing.category_keywords.push_str(&lbl.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            existing_idx
+        } else {
+            let new_idx = catalog.all.len();
+            catalog.by_id.insert(entry.effect_id.clone(), new_idx);
+            catalog.all.push(entry);
+            new_idx
+        };
+
+        for cid in target_cats {
+            let list = catalog.by_category.entry(cid).or_default();
+            if !list.contains(&idx) {
+                list.push(idx);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
+    let Some(cache_root) = capcut_user_cache_root() else {
+        return CapCutStickerCatalog::default();
+    };
+    let img_dir = cache_root.join("image");
+    if !img_dir.is_dir() {
+        return CapCutStickerCatalog::default();
+    }
+    let dbs = list_capcut_ressdk_dbs(&cache_root);
+    if dbs.is_empty() {
+        return CapCutStickerCatalog::default();
+    }
+
+    let known_cats = known_sticker_category_map();
+    let mut catalog = CapCutStickerCatalog::default();
+
+    // 1. Primary Stickers panel (`4952857189624A7B67341B4DE51BAD3E`) carries Trending (`1212`) first.
+    for db_path in &dbs {
+        let panel_jsons = query_capcut_http_cache_sqlite(
+            db_path,
+            "SELECT response_body FROM http_cache \
+             WHERE url LIKE '%4952857189624A7B67341B4DE51BAD3E%' \
+             ORDER BY timestamp DESC",
+            |text| text.contains("\"effect_item_list\""),
+        );
+        for body in panel_jsons {
+            let entries = parse_capcut_sticker_items_from_json(&body, Some("1212"), Some(&img_dir));
+            push_entries_into_catalog(&mut catalog, entries, Some("1212"), &known_cats);
+        }
+    }
+
+    // 2. Per-category `_default_` responses populate all other cached CapCut 10.2 sticker categories.
+    for db_path in &dbs {
+        let cat_jsons = query_capcut_http_cache_sqlite(
+            db_path,
+            "SELECT response_body FROM http_cache \
+             WHERE url LIKE '%get_resources_by_category_id%' \
+             AND url LIKE '%_default_%' \
+             ORDER BY timestamp DESC",
+            |text| {
+                text.contains("\"effect_item_list\"")
+                    && (text.contains("\"effect_type\":2") || text.contains("\"effect_type\": 2"))
+            },
+        );
+        for body in cat_jsons {
+            let head_end = body
+                .char_indices()
+                .map(|(i, _)| i)
+                .take_while(|&i| i <= 512)
+                .last()
+                .unwrap_or(0);
+            let top_cid = extract_json_u64_field(&body[..head_end], "category_id")
+                .map(|n| n.to_string());
+            let entries = parse_capcut_sticker_items_from_json(
+                &body,
+                top_cid.as_deref(),
+                Some(&img_dir),
+            );
+            push_entries_into_catalog(&mut catalog, entries, top_cid.as_deref(), &known_cats);
+        }
+    }
+
+    catalog
+}
+
+#[cfg(not(windows))]
+fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
+    CapCutStickerCatalog::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_tail_md5_and_sticker_json_parser_match_capcut_10_2_schema() {
+        let sample_url = "https://p16-heycan-img-sign-sg.ibyteimg.com/tos-alisg-i-j6daoa426t-sg/0ffc587b04d74c71a257efd68519d043~tplv-j6daoa426t-resize:0:0.webp?x-expires=1830314324&x-signature=abc";
+        let tail_h = uri_tail_md5_hex(sample_url).expect("tail hash");
+        assert_eq!(
+            tail_h,
+            md5_hex(b"0ffc587b04d74c71a257efd68519d043~tplv-j6daoa426t-resize:0:0.webp")
+        );
+
+        let sample_json = r#"{"data":{"category_id":1212,"effect_item_list":[{"common_attr":{"id":"7609368250786532613","effect_id":"7609368250786532613","effect_type":2,"title":"Teeth Meme EN Laughing","is_business":true,"category_ids":[1212,2037714258],"business_info":{"json_str":"{\"is_vip\":true,\"subscribe_package\":\"Pro\"}"},"cover_url":{"small":"https://example.com/a.awebp?x=1","static_img":"https://example.com/b.webp?x=2"}}},{"common_attr":{"id":"999","effect_id":"999","effect_type":49,"title":"Not A Sticker"}}]}}"#;
+        let items = parse_capcut_sticker_items_from_json(sample_json, Some("1212"), None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].effect_id, "7609368250786532613");
+        assert_eq!(items[0].title, "Teeth Meme EN Laughing");
+        assert!(items[0].pro);
+        assert!(items[0].commercial_free);
+        assert!(items[0].category_ids.iter().any(|c| c == "1212"));
+        assert!(items[0].category_ids.iter().any(|c| c == "2037714258"));
+        assert!(items[0].category_keywords.contains("trending"));
+        assert!(items[0].category_keywords.contains("animal meme"));
+    }
+
+    #[test]
+    fn capcut_10_2_live_sticker_catalog_and_png_export_work_when_installed() {
+        let cat = capcut_sticker_catalog();
+        if cat.is_empty() {
+            return;
+        }
+        assert!(
+            cat.all.len() >= 100,
+            "Expected hundreds of cached CapCut 10.2 stickers, got {}",
+            cat.all.len()
+        );
+        let trending = cat.items_for_category(StickerTreeChild::StickersTrending, false);
+        assert!(
+            !trending.is_empty(),
+            "Trending (1212) must contain cached CapCut 10.2 stickers"
+        );
+        let first = trending[0];
+        assert!(first.thumb_path.is_file());
+        let (png_path, w, h) =
+            ensure_capcut_sticker_png(&first.effect_id, &first.thumb_path).expect("PNG export");
+        assert!(w >= 32 && h >= 32 && w <= 512 && h <= 512);
+        let bytes = std::fs::read(&png_path).expect("PNG readable");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+}

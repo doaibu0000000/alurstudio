@@ -1097,9 +1097,11 @@ pub(super) fn show_timeline_panel(
     let dragging_media = ui_state.dragging_media_id;
     let dragging_text_label: Option<String> = if ui_state.dragging_default_text {
         Some("Default text".to_owned())
+    } else if let Some(ref p) = ui_state.dragging_text_item {
+        Some(p.label().to_owned())
     } else {
         ui_state
-            .dragging_text_item
+            .dragging_sticker_item
             .as_ref()
             .map(|p| p.label().to_owned())
     };
