@@ -551,6 +551,7 @@ pub(super) fn trigger_enhance_quality_for_clip(
     ui_state
         .enhance_quality_in_flight
         .retain(|(cid, _)| *cid != clip.id);
+    ui_state.enhance_quality_failed.remove(&clip.id);
 
     if !clip.quick_tools.enhance_quality || !Path::new(&asset.path).is_file() {
         ui_state.enhance_quality_queued_clips.remove(&clip.id);
@@ -1598,6 +1599,7 @@ pub(super) fn trigger_video_fx_processing_for_clip(
     if let Some(prev_flag) = ui_state.video_fx_cancel_flags.remove(&clip.id) {
         prev_flag.store(true, Ordering::Relaxed);
     }
+    ui_state.video_fx_failed.remove(&clip.id);
     let cancel = Arc::new(AtomicBool::new(false));
     ui_state.video_fx_in_flight.insert((clip.id, sig));
     ui_state
@@ -2673,6 +2675,7 @@ pub(super) fn prune_orphaned_clip_tasks(
     let before = ui_state.enhance_quality_in_flight.len();
     ui_state.enhance_quality_in_flight.retain(|&(cid, _)| clip_exists(cid));
     changed |= ui_state.enhance_quality_in_flight.len() != before;
+    ui_state.enhance_quality_failed.retain(|&cid, _| clip_exists(cid));
 
     // 3. Auto removal
     let orphan_rmbg_flags: Vec<u64> = ui_state
@@ -2734,6 +2737,7 @@ pub(super) fn prune_orphaned_clip_tasks(
     let before = ui_state.video_fx_in_flight.len();
     ui_state.video_fx_in_flight.retain(|&(cid, _)| clip_exists(cid));
     changed |= ui_state.video_fx_in_flight.len() != before;
+    ui_state.video_fx_failed.retain(|&cid, _| clip_exists(cid));
 
     // 6. Audio background workers (`Enhance voice`, `Isolate voice`, `Audio translator`, `Normalize loudness`)
     let orphan_ev: Vec<u64> = ui_state
@@ -2887,6 +2891,7 @@ pub(super) fn poll_video_basic_async(
                 let clip_alive = state.timeline_clips.iter().any(|c| c.id == clip_id);
                 ui_state.video_fx_progress.remove(&clip_id);
                 ui_state.video_fx_cancel_flags.remove(&clip_id);
+                ui_state.video_fx_failed.remove(&clip_id);
                 if was_active && clip_alive {
                     ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
                     if is_photo {
@@ -2914,6 +2919,7 @@ pub(super) fn poll_video_basic_async(
                 ui_state.video_fx_progress.remove(&clip_id);
                 ui_state.video_fx_cancel_flags.remove(&clip_id);
                 if was_active && clip_alive && !message.is_empty() {
+                    ui_state.video_fx_failed.insert(clip_id, sig);
                     ui_state.show_toast(message, now);
                 }
             }
@@ -3019,6 +3025,7 @@ pub(super) fn poll_video_basic_async(
                     ui_state.enhance_quality_queued_clips.remove(&clip_id);
                     ui_state.enhance_quality_progress.remove(&clip_id);
                     ui_state.enhance_quality_cancel_flags.remove(&clip_id);
+                    ui_state.enhance_quality_failed.remove(&clip_id);
                     ui_state.task_center_last_finished =
                         Some((ENHANCE_QUALITY_TASK_LABEL.to_owned(), now));
                     ui_state.task_center_last_finished_clip_id = Some(clip_id);
@@ -3047,6 +3054,7 @@ pub(super) fn poll_video_basic_async(
                     if clip_alive {
                         dequeue_pending_clip_visual_tasks(clip_id, state, ui_state, ui.ctx(), now);
                         if !message.is_empty() {
+                            ui_state.enhance_quality_failed.insert(clip_id, eq_sig);
                             ui_state.show_timeline_toast(message, now);
                         }
                     }
@@ -3322,5 +3330,81 @@ pub(super) fn poll_video_basic_async(
                 ui_state.show_toast("Canvas brand image applied", now);
             }
         }
+    }
+}
+
+/// Synchronizes `Enhance quality` and combined `VideoFx` (e.g. `Optical flow`) background workers
+/// across all timeline clips after `Project > Global edits > Make video clearer` is applied,
+/// retried, or removed (`FunctionAssistantEnhanceQualityViewModel`).
+pub(super) fn sync_global_quality_workers(
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+    is_apply_or_retry: bool,
+) {
+    if is_apply_or_retry {
+        ui_state.enhance_quality_failed.clear();
+        ui_state.video_fx_failed.clear();
+        for clip in &state.timeline_clips {
+            let needs = state.global_enhance_quality_clip_needs(clip);
+            if !needs.any() {
+                continue;
+            }
+            let active = (needs.enhance_quality && clip.quick_tools.enhance_quality)
+                || (needs.optical_flow && clip.quick_tools.optical_flow);
+            if !active {
+                continue;
+            }
+            let Some(asset) = state.media_by_id(clip.media_id).cloned() else {
+                continue;
+            };
+            let is_photo = asset.kind == MediaAssetKind::Photo;
+            if is_enhance_quality_only_clip(clip, is_photo) {
+                let eq_sig = clip.enhance_quality_signature(&asset.path);
+                if !ui_state.enhance_quality_in_flight.contains(&(clip.id, eq_sig)) {
+                    trigger_enhance_quality_for_clip(clip, &asset, ui_state, ctx, now);
+                }
+            } else {
+                trigger_video_fx_processing_for_clip(clip, &asset, ui_state, ctx);
+            }
+            ui_state.timeline_clip_still_keys.remove(&clip.id);
+            ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+        }
+    } else {
+        ui_state.enhance_quality_failed.clear();
+        ui_state.video_fx_failed.clear();
+        for clip in &state.timeline_clips {
+            let cid = clip.id;
+            if !clip.quick_tools.enhance_quality {
+                if let Some(flag) = ui_state.enhance_quality_cancel_flags.remove(&cid) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                ui_state.enhance_quality_queued_clips.remove(&cid);
+                ui_state.enhance_quality_progress.remove(&cid);
+                ui_state
+                    .enhance_quality_in_flight
+                    .retain(|(c, _)| *c != cid);
+                dequeue_pending_clip_visual_tasks(cid, state, ui_state, ctx, now);
+            }
+            let Some(asset) = state.media_by_id(clip.media_id).cloned() else {
+                continue;
+            };
+            let is_photo = asset.kind == MediaAssetKind::Photo;
+            if !has_other_combined_video_fx(clip, is_photo) {
+                if let Some(flag) = ui_state.video_fx_cancel_flags.remove(&cid) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                ui_state.video_fx_progress.remove(&cid);
+                ui_state.video_fx_in_flight.retain(|(c, _)| *c != cid);
+            }
+            ui_state.timeline_clip_still_keys.remove(&cid);
+            ui_state.timeline_clip_fast_scrub_keys.remove(&cid);
+        }
+    }
+    ui_state.timeline_still_key = None;
+    ui_state.timeline_seek_dirty = true;
+    if state.is_playing {
+        start_timeline_playback_engine(state, ui_state, ctx);
     }
 }

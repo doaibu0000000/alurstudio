@@ -1378,6 +1378,9 @@ impl EditorWorkspaceState {
         }
         let changed = self.timeline_clips != prev;
         if changed {
+            if !enabled {
+                self.sync_global_quality_flag_after_manual_disable();
+            }
             self.record_timeline_undo_snapshot(prev);
         }
         changed
@@ -1472,6 +1475,9 @@ impl EditorWorkspaceState {
         }
 
         if self.timeline_clips != prev {
+            if enh_next == Some(false) {
+                self.sync_global_quality_flag_after_manual_disable();
+            }
             self.record_timeline_undo_snapshot(prev);
         }
         (enh_next, stab_next)
@@ -1739,6 +1745,9 @@ impl EditorWorkspaceState {
         }
         let changed = self.timeline_clips != prev;
         if changed {
+            if !enabled {
+                self.sync_global_quality_flag_after_manual_disable();
+            }
             self.record_timeline_undo_snapshot(prev);
         }
         changed

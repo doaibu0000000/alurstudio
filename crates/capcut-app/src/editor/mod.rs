@@ -411,6 +411,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.enhance_quality_in_flight.clear();
     ui_state.enhance_quality_progress.clear();
     ui_state.enhance_quality_queued_clips.clear();
+    ui_state.enhance_quality_failed.clear();
     ui_state.auto_removal_in_flight.clear();
     ui_state.auto_removal_progress.clear();
     ui_state.auto_removal_progress_exact.clear();
@@ -418,6 +419,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.custom_removal_progress.clear();
     ui_state.video_fx_in_flight.clear();
     ui_state.video_fx_progress.clear();
+    ui_state.video_fx_failed.clear();
     ui_state.enhance_voice_progress.clear();
     ui_state.isolate_voice_progress.clear();
     ui_state.audio_translator_progress.clear();
@@ -523,6 +525,79 @@ pub(crate) fn compute_global_voice_progress(
         let pct = (progress_sum / active_count as f32).clamp(0.0, 100.0);
         let wave = if pct < 100.0 { merged_peaks } else { Vec::new() };
         (pct, any_failed, wave)
+    }
+}
+
+/// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantEnhanceQualityViewModel`
+/// progress (`0.0..=100.0`), failure flag, and clickable clip thumbnails (`imageListModel`)
+/// across all active eligible visual clips.
+pub(crate) fn compute_global_quality_progress(
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+) -> (f32, bool, Vec<project_inspector::GlobalQualityClipThumb>) {
+    let mut active_count = 0usize;
+    let mut progress_sum = 0.0_f32;
+    let mut any_failed = false;
+    let mut thumbs: Vec<project_inspector::GlobalQualityClipThumb> = Vec::new();
+
+    for clip in &state.timeline_clips {
+        let needs = state.global_enhance_quality_clip_needs(clip);
+        if !needs.any() {
+            continue;
+        }
+        let active = (needs.enhance_quality && clip.quick_tools.enhance_quality)
+            || (needs.optical_flow && clip.quick_tools.optical_flow);
+        if !active {
+            continue;
+        }
+        active_count += 1;
+        let failed = ui_state.enhance_quality_failed.contains_key(&clip.id)
+            || ui_state.video_fx_failed.contains_key(&clip.id);
+        if failed {
+            any_failed = true;
+            // Matches CapCut `VECreator.dll @ 0x183e87f70`: failed clips settle to 100%
+            // so once all jobs end, `progress >= 100` surfaces `"Couldn't apply to some clips. Retry."`.
+            progress_sum += 100.0;
+        } else if let Some(&phase) = ui_state.enhance_quality_progress.get(&clip.id) {
+            progress_sum += phase.progress_pct();
+        } else if let Some((_, pct)) = ui_state.video_fx_progress.get(&clip.id) {
+            progress_sum += f32::from((*pct).min(100));
+        } else if ui_state
+            .enhance_quality_in_flight
+            .iter()
+            .any(|(cid, _)| *cid == clip.id)
+            || ui_state
+                .video_fx_in_flight
+                .iter()
+                .any(|(cid, _)| *cid == clip.id)
+        {
+            progress_sum += 0.0;
+        } else {
+            progress_sum += 100.0;
+        }
+
+        thumbs.push(project_inspector::GlobalQualityClipThumb {
+            clip_id: clip.id,
+            start_secs: clip.start_secs,
+            texture: ui_state.media_textures.get(&clip.media_id).cloned(),
+        });
+    }
+
+    if active_count == 0 {
+        (100.0, false, Vec::new())
+    } else {
+        let pct = (progress_sum / active_count as f32).clamp(0.0, 100.0);
+        if pct < 100.0 {
+            thumbs.sort_by(|a, b| {
+                a.start_secs
+                    .total_cmp(&b.start_secs)
+                    .then_with(|| a.clip_id.cmp(&b.clip_id))
+            });
+            thumbs.truncate(6);
+            (pct, any_failed, thumbs)
+        } else {
+            (pct, any_failed, Vec::new())
+        }
     }
 }
 
@@ -1347,6 +1422,8 @@ pub struct EditorUiState {
     pub video_fx_progress: HashMap<u64, (String, u8)>,
     /// Per-clip cooperative cancellation flags for combined `Video > Basic` FFmpeg workers.
     pub video_fx_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
+    /// Failed `clip_id -> sig` combined VideoFx records (surfaced by `Make video clearer` Retry).
+    pub video_fx_failed: HashMap<u64, u64>,
     /// Live 1-decimal `Video > Basic > Stabilize` analysis progress per `clip_id` (`0.0..=100.0`).
     pub stabilize_progress_pct: HashMap<u64, f32>,
     /// Clips whose `Stabilize` job is queued (`Waiting`, `0%` ring) behind another active visual
@@ -1370,6 +1447,8 @@ pub struct EditorUiState {
     pub enhance_quality_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     /// Cached enhanced media path keyed by `clip.enhance_quality_signature(&asset.path)`.
     pub enhance_quality_cache: HashMap<u64, std::path::PathBuf>,
+    /// Failed `clip_id -> eq_sig` Enhance quality records (surfaced by `Make video clearer` Retry).
+    pub enhance_quality_failed: HashMap<u64, u64>,
     /// Live CapCut 10.0 `Video > Remove BG > Auto removal` phase per `clip_id`
     /// (`Queued` -> `DownloadingModel(1..=10)` -> `Processing(1..=99)`).
     pub auto_removal_progress: HashMap<u64, ::timeline::AutoRemovalPhase>,
@@ -2766,6 +2845,16 @@ pub fn show_editor_workspace(
             retry_clicked: false,
             audio_changed: false,
         };
+        let (quality_progress_pct, quality_has_failed, quality_thumbs) =
+            compute_global_quality_progress(state, ui_state);
+        let mut quality_status = project_inspector::GlobalQualityUiStatus {
+            progress_pct: quality_progress_pct,
+            has_failed: quality_has_failed,
+            clip_thumbs: quality_thumbs,
+            retry_clicked: false,
+            quality_changed: false,
+            jump_to_clip_id: None,
+        };
         if let Some(body_rect) = project_inspector::show_project_inspector_panel(
             ui,
             rects.details,
@@ -2773,6 +2862,7 @@ pub fn show_editor_workspace(
             &mut ui_state.project_inspector_scroll_y,
             &mut vol_status,
             &mut voice_status,
+            &mut quality_status,
             editor_icons,
             cleartype_text,
             &mut proj_toast,
@@ -2785,6 +2875,22 @@ pub fn show_editor_workspace(
         }
         if voice_status.retry_clicked {
             ui_state.enhance_voice_failed.clear();
+        }
+        if quality_status.retry_clicked || quality_status.quality_changed {
+            video_basic_workers::sync_global_quality_workers(
+                state,
+                ui_state,
+                ui.ctx(),
+                now_secs,
+                true,
+            );
+        }
+        if let Some(jump_cid) = quality_status.jump_to_clip_id
+            && let Some(clip) = state.timeline_clips.iter().find(|c| c.id == jump_cid)
+        {
+            state.timeline_playhead_secs = clip.start_secs.max(0.0);
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
         }
         if vol_status.audio_changed || voice_status.audio_changed {
             timeline_layout::sync_track_live_audio(state, ui_state);
@@ -3299,6 +3405,21 @@ pub fn show_editor_workspace(
         if state.is_playing && ui_state.timeline_playback.is_some() {
             playback::start_timeline_playback_engine(state, ui_state, ui.ctx());
         }
+    }
+    if project_inspector::show_global_quality_remove_modal(
+        ui,
+        full,
+        state,
+        editor_icons,
+        cleartype_text,
+    ) {
+        video_basic_workers::sync_global_quality_workers(
+            state,
+            ui_state,
+            ui.ctx(),
+            now_secs,
+            false,
+        );
     }
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {

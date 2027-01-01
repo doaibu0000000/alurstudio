@@ -38614,6 +38614,7 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
             let mut toast = None;
             let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -38621,6 +38622,7 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38650,6 +38652,7 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
             let mut toast = None;
             let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -38657,6 +38660,7 @@ fn capcut_10_2_global_make_colors_better_ui_modal_modified_banner_and_guide_e2e_
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38916,6 +38920,7 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
             let mut toast = None;
             let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -38923,6 +38928,7 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -38959,6 +38965,7 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
             let mut toast = None;
             let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -38966,6 +38973,7 @@ fn capcut_10_2_global_make_colors_consistent_ui_source_dialog_thumb_modal_and_gu
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39295,6 +39303,7 @@ fn capcut_10_2_global_make_volume_consistent_ui_progress_modal_modified_failed_a
                 audio_changed: false,
             };
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -39302,6 +39311,7 @@ fn capcut_10_2_global_make_volume_consistent_ui_progress_modal_modified_failed_a
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39341,6 +39351,7 @@ fn capcut_10_2_global_make_volume_consistent_ui_progress_modal_modified_failed_a
                 audio_changed: false,
             };
             let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -39348,6 +39359,7 @@ fn capcut_10_2_global_make_volume_consistent_ui_progress_modal_modified_failed_a
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39614,6 +39626,7 @@ fn capcut_10_2_global_make_voice_clearer_ui_slider_analyze_modal_modified_failed
                 retry_clicked: false,
                 audio_changed: false,
             };
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -39621,6 +39634,7 @@ fn capcut_10_2_global_make_voice_clearer_ui_slider_analyze_modal_modified_failed
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39660,6 +39674,7 @@ fn capcut_10_2_global_make_voice_clearer_ui_slider_analyze_modal_modified_failed
                 retry_clicked: false,
                 audio_changed: false,
             };
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus::default();
             let _ = crate::project_inspector::show_project_inspector_panel(
                 ui,
                 panel_rect,
@@ -39667,6 +39682,7 @@ fn capcut_10_2_global_make_voice_clearer_ui_slider_analyze_modal_modified_failed
                 &mut ui_st.project_inspector_scroll_y,
                 &mut vol_st,
                 &mut voice_st,
+                &mut quality_st,
                 &icons,
                 ct,
                 &mut toast,
@@ -39904,4 +39920,414 @@ fn capcut_10_2_global_make_voice_clearer_ui_slider_analyze_modal_modified_failed
     assert!(!st.timeline_clips.iter().find(|c| c.id == c2).unwrap().quick_tools.enhance_voice);
     assert!(st.undo_timeline());
     assert!(st.global_enhance_voice_summary().is_checked);
+}
+
+#[test]
+fn capcut_10_2_global_make_video_clearer_ui_analyze_thumbs_modal_modified_failed_and_guide_e2e_rea() {
+    let ctx = egui::Context::default();
+    let icons = crate::editor_icons::EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("GlobalQualityE2E", "C:/Projects");
+    st.details.frame_rate = "30.00fps".to_owned();
+    let mut ui_st = EditorUiState::default();
+
+    // Seed an audio clip + a 4K 30fps video clip (both ineligible on a 30fps timeline -> disabled).
+    let (aud_mid, _) = st.upsert_imported_media(
+        "C:/Media/bgm.wav".to_owned(),
+        "bgm.wav".to_owned(),
+        MediaAssetKind::Audio,
+        5.0,
+        0,
+        0,
+        0.0,
+        "19:00:00".to_owned(),
+    );
+    let (uhd_mid, _) = st.upsert_imported_media(
+        "C:/Media/4k30.mp4".to_owned(),
+        "4k30.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        3840,
+        2160,
+        30.0,
+        "19:00:00".to_owned(),
+    );
+    let _a1 = st
+        .add_media_to_timeline(aud_mid, 0.0, 1.0, "19:00:00".to_owned())
+        .expect("add audio clip");
+    let _v4k = st
+        .add_media_to_timeline(uhd_mid, 0.0, 1.0, "19:00:00".to_owned())
+        .expect("add 4K 30fps clip");
+    st.clear_timeline_selection();
+    st.project_inspector_tab = ProjectInspectorTab::Project;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(420.0, 48.0), Vec2::new(360.0, 620.0));
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
+            let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let (pct, failed, thumbs) = super::compute_global_quality_progress(st, ui_st);
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus {
+                progress_pct: pct,
+                has_failed: failed,
+                clip_thumbs: thumbs,
+                retry_clicked: false,
+                quality_changed: false,
+                jump_to_clip_id: None,
+            };
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
+                &mut voice_st,
+                &mut quality_st,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            if quality_st.retry_clicked {
+                ui_st.enhance_quality_failed.clear();
+                ui_st.video_fx_failed.clear();
+            }
+            if let Some(jump_cid) = quality_st.jump_to_clip_id
+                && let Some(clip) = st.timeline_clips.iter().find(|c| c.id == jump_cid)
+            {
+                st.timeline_playhead_secs = clip.start_secs;
+            }
+            let _ = crate::project_inspector::show_global_quality_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let read_rect = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     id: egui::Id|
+     -> Option<Rect> {
+        let mut found = None;
+        let mut raw = egui::RawInput::default();
+        raw.time = Some(t);
+        raw.screen_rect = Some(screen);
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut toast = None;
+            let mut vol_st = crate::project_inspector::GlobalVolumeUiStatus::default();
+            let mut voice_st = crate::project_inspector::GlobalVoiceUiStatus::default();
+            let (pct, failed, thumbs) = super::compute_global_quality_progress(st, ui_st);
+            let mut quality_st = crate::project_inspector::GlobalQualityUiStatus {
+                progress_pct: pct,
+                has_failed: failed,
+                clip_thumbs: thumbs,
+                retry_clicked: false,
+                quality_changed: false,
+                jump_to_clip_id: None,
+            };
+            let _ = crate::project_inspector::show_project_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                &mut ui_st.project_inspector_scroll_y,
+                &mut vol_st,
+                &mut voice_st,
+                &mut quality_st,
+                &icons,
+                ct,
+                &mut toast,
+            );
+            let _ = crate::project_inspector::show_global_quality_remove_modal(
+                ui,
+                screen,
+                st,
+                &icons,
+                ct,
+            );
+            found = ui.ctx().read_response(id).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        found
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Audio + 4K 30fps on 30fps timeline keeps Make video clearer disabled.
+    run_frame(&mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let chk_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.15,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 4usize)),
+    )
+    .expect("Make video clearer checkbox must render");
+    assert!(st.global_enhance_quality_summary().is_disabled);
+    click_at(&mut st, &mut ui_st, &mut ct, 0.2, chk_rect.center());
+    assert!(!st.global_edits[4]);
+
+    // 2. Add a 720p video clip at 5.0s -> card enables; >= 300ms hover opens guide popup.
+    let (hd_mid, _) = st.upsert_imported_media(
+        "C:/Media/720p.mp4".to_owned(),
+        "720p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1280,
+        720,
+        30.0,
+        "19:00:01".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline_on_track(hd_mid, 0.0, 1.0, 0, 5.0, false, "19:00:01".to_owned())
+        .expect("add 720p video clip 1");
+    assert!((st.timeline_clips.iter().find(|c| c.id == c1).unwrap().start_secs - 5.0).abs() < 1e-4);
+    st.clear_timeline_selection();
+    run_frame(&mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+    assert!(!st.global_enhance_quality_summary().is_disabled);
+
+    let guide_zone = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.45,
+        egui::Id::NULL.with("ed_proj_ge_quality_guide_zone"),
+    )
+    .expect("Make video clearer guide hover zone must render");
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    run_frame(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        vec![egui::Event::PointerMoved(guide_zone.center())],
+    );
+    assert!(
+        ctx.memory(|m| m.area_rect(egui::Id::NULL.with("ed_proj_quality_guide_window")).is_some()),
+        "enhance quality guide window must appear after >= 300ms hover"
+    );
+
+    // 3. Clicking checkbox enables Enhance quality on clip 1.
+    click_at(&mut st, &mut ui_st, &mut ct, 1.1, chk_rect.center());
+    assert!(st.global_edits[4]);
+    assert!(st.global_enhance_quality_summary().is_checked);
+    assert_eq!(st.global_quality_enhance_auto_ids, vec![c1]);
+    assert!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .quick_tools
+            .enhance_quality
+    );
+
+    // 4. While enhance_quality worker reports 24.2% then 68.5%, analyzeComponent shows clickable
+    //    32x32 clip thumbnails; clicking thumbnail jumps playhead to c1 (5.0s).
+    st.timeline_playhead_secs = 0.0;
+    ui_st
+        .enhance_quality_progress
+        .insert(c1, ::timeline::EnhanceQualityPhase::Enhancing(24.2));
+    let (pct_det, failed_det, thumbs_det) = super::compute_global_quality_progress(&st, &ui_st);
+    assert!((pct_det - 24.2).abs() < 0.01 && !failed_det && thumbs_det.len() == 1);
+    assert_eq!(
+        st.global_enhance_quality_summary().title_for_progress(pct_det),
+        "Making video clearer... 24.2%"
+    );
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.25, vec![]);
+    let thumb_rect = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.28,
+        egui::Id::NULL.with(("ed_proj_ge_quality_thumb", 0usize)),
+    )
+    .expect("32x32 clip thumbnail inside Make video clearer analyzeComponent must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.32, thumb_rect.center());
+    assert!((st.timeline_playhead_secs - 5.0).abs() < 1e-4);
+
+    // Progress > 60% shows tag pills (`Enhance quality`, `Stabilize`, `Optical flow`).
+    ui_st
+        .enhance_quality_progress
+        .insert(c1, ::timeline::EnhanceQualityPhase::Enhancing(68.5));
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.4, vec![]);
+
+    // 5. Completing enhancement hides analyzeComponent and settles to 100% (`showSettings: false`).
+    ui_st.enhance_quality_progress.remove(&c1);
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.55, vec![]);
+    assert!(
+        read_rect(
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            1.58,
+            egui::Id::NULL.with(("ed_proj_ge_quality_thumb", 0usize)),
+        )
+        .is_none(),
+        "analyzeComponent clip thumbnails must hide once progress reaches 100%"
+    );
+
+    // 6. Adding an eligible 1080p photo clip shows `"Project has been modified. Apply"`; clicking Apply enables c2.
+    let (photo_mid, _) = st.upsert_imported_media(
+        "C:/Media/photo_hd.png".to_owned(),
+        "photo_hd.png".to_owned(),
+        MediaAssetKind::Photo,
+        4.0,
+        1920,
+        1080,
+        0.0,
+        "19:00:02".to_owned(),
+    );
+    let c2 = st
+        .add_media_to_timeline_on_track(photo_mid, 0.0, 1.0, 0, 10.0, false, "19:00:02".to_owned())
+        .expect("add 1080p photo clip 2");
+    st.clear_timeline_selection();
+    run_frame(&mut st, &mut ui_st, &mut ct, 1.8, vec![]);
+    let apply_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.85,
+        egui::Id::NULL.with("ed_proj_ge_quality_apply_link"),
+    )
+    .expect("Make video clearer modified Apply link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 1.9, apply_link.center());
+    assert!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .quick_tools
+            .enhance_quality
+    );
+    assert!(!st.global_enhance_quality_summary().is_modified);
+
+    // 7. Failed clip surfaces `"Couldn't apply to some clips. Retry."`; clicking Retry clears failures.
+    ui_st.enhance_quality_failed.insert(c2, 0xCAFE);
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.1, vec![]);
+    let retry_link = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.15,
+        egui::Id::NULL.with("ed_proj_ge_quality_retry_link"),
+    )
+    .expect("Make video clearer failed Retry link must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.2, retry_link.center());
+    assert!(ui_st.enhance_quality_failed.is_empty());
+
+    // 8. Clicking checked box opens `"Remove quality enhancement?"` modal; Cancel keeps state,
+    //    Remove disables auto-applied Enhance quality on both clips, Undo restores atomically.
+    let chk_rect2 = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.4,
+        egui::Id::NULL.with(("ed_proj_ge_chk", 4usize)),
+    )
+    .expect("Make video clearer checkbox must remain visible");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.45, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.55, vec![]);
+
+    let cancel_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.6,
+        egui::Id::NULL.with("ed_proj_quality_remove_cancel_btn"),
+    )
+    .expect("Cancel button in Remove quality enhancement? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 2.65, cancel_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(st.global_enhance_quality_summary().is_checked);
+
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.8, vec![]);
+    click_at(&mut st, &mut ui_st, &mut ct, 2.85, chk_rect2.center());
+    assert!(crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    run_frame(&mut st, &mut ui_st, &mut ct, 2.95, vec![]);
+    let remove_btn = read_rect(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.0,
+        egui::Id::NULL.with("ed_proj_quality_remove_confirm_btn"),
+    )
+    .expect("Remove button in Remove quality enhancement? modal must render");
+    click_at(&mut st, &mut ui_st, &mut ct, 3.05, remove_btn.center());
+    assert!(!crate::project_inspector::is_project_inspector_modal_open(&ctx));
+    assert!(!st.global_enhance_quality_summary().is_checked);
+    assert!(
+        !st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .quick_tools
+            .enhance_quality
+    );
+    assert!(
+        !st.timeline_clips
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .quick_tools
+            .enhance_quality
+    );
+    assert!(st.undo_timeline());
+    assert!(st.global_enhance_quality_summary().is_checked);
 }
