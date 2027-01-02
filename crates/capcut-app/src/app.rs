@@ -300,10 +300,6 @@ impl AlurStudioApp {
             0x001C_1C1C,
         );
 
-        // Silently pre-mount the standby Windows `IFileOpenDialog` on its dedicated STA thread
-        // now that we are in the Editor so clicking `"From device"` opens in ~10ms.
-        crate::media_import::prewarm_media_file_dialog();
-
         ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::new(
             EditorLayoutMetrics::MIN_WINDOW_WIDTH,
             EditorLayoutMetrics::MIN_WINDOW_HEIGHT,
