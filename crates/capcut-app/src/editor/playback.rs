@@ -103,6 +103,30 @@ pub(super) fn poll_media_imports_and_playback(
         }
     }
 
+    // Drain non-blocking background photo decodes (WIC / FFmpeg fallback) so the Player UI thread
+    // never spawns `ffmpeg.exe` synchronously while painting.
+    if let Some(ref rx) = ui_state.media_photo_image_rx {
+        while let Ok((asset_id, img_opt)) = rx.try_recv() {
+            ui_state.media_photo_image_in_flight.remove(&asset_id);
+            if let Some(ci) = img_opt {
+                ui_state.media_photo_images.insert(asset_id, Arc::new(ci));
+            } else {
+                ui_state.media_photo_image_failed.insert(asset_id);
+            }
+        }
+    }
+
+    // Drain non-blocking background `.trf` stabilize trajectory hydrations for reopened projects.
+    if let Some(ref rx) = ui_state.stabilize_trf_rx {
+        while let Ok((motion_sig, traj_opt)) = rx.try_recv() {
+            if let Some(traj) = traj_opt {
+                ui_state.stabilize_trajectories.insert(motion_sig, traj);
+                ui_state.timeline_still_key = None;
+                ui_state.timeline_seek_dirty = true;
+            }
+        }
+    }
+
     for ev in events {
         match ev {
             MediaImportEvent::Added(item) => {

@@ -574,13 +574,19 @@ pub(super) fn resolve_color_match_ref_feature(
         return cached_feat.clone().map(|f| (sig, f));
     }
 
-    let feat = media::decode_video_frame_at(path, 0.0, None).map(|frame| {
-        ::timeline::extract_color_match_feature(
-            &frame.rgba,
-            frame.width as usize,
-            frame.height as usize,
-        )
-    });
+    // Prefer native Windows WIC (`~2 ms`, zero process spawn) for still image references,
+    // falling back to FFmpeg only for video files or exotic image formats.
+    let feat = super::font_preview_wic::decode_image_rgba_fitted(path, 512)
+        .map(|dec| ::timeline::extract_color_match_feature(&dec.rgba, dec.width, dec.height))
+        .or_else(|| {
+            media::decode_video_frame_at(path, 0.0, None).map(|frame| {
+                ::timeline::extract_color_match_feature(
+                    &frame.rgba,
+                    frame.width as usize,
+                    frame.height as usize,
+                )
+            })
+        });
     ui_state.color_match_ref_feature = Some((ref_path.to_owned(), sig, feat.clone()));
     feat.map(|f| (sig, f))
 }
