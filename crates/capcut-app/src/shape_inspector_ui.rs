@@ -1,25 +1,29 @@
-//! CapCut `10.2.0.4372` `Vector image` Shape Inspector (`ShapeEditSettingSubView.qml` + `en.po`).
+//! CapCut `10.2.0.4372` `Vector image` Shape Inspector (`ShapeEditSettingSubView.qml` +
+//! `PanelSettingsGroup.qml` + `ParamSettingSliderView.qml` + `VESpinBoxSlider.qml` +
+//! `VENamedSpinBox.qml` + `VEDoubleSpinBox.qml` + `VEComboBox.qml` + `VEColorComboBox.qml`).
 //!
-//! 1:1 parity with CapCut `10.2.0.4372` across all 5 collapsible `PanelSettingsGroup` sections:
-//! 1. **Transform**: `Size` (`W` / `H` `VENamedSpinBox` + `16×22` lock button + `< ◇ >`), `Scale`,
-//!    `Uniform scale`, `Position`, `Rotate` (+ dial), Alignment bar, and `Opacity` (`0..=100%`).
-//! 2. **Fill** (hidden for Line/Arrow/open Custom Bezier): `Color` (`84×22` `ColorComboBoxEx` pill
-//!    opening CapCut's `Solid | Gradient` + full SV/Hue/Eyedropper/Hex/RGB/81-swatch picker) + `Opacity`.
-//! 3. **Stroke**: `Style` (`VEComboBox` dropdown with `Solid`/`Dashed`/`Dotted` line icons),
-//!    `Cap` (`Start`/`End` `VEComboBox` dropdowns with `None`/`Arrow`/`Round` cap icons for Line/Arrow/open Custom),
-//!    `Color` (`84×22` `VEColorComboBox` pill + full Color Picker), `Weight` (`1..=100`), `Opacity`.
-//! 4. **Corner radius** (closed polygonal shapes): `88×22` top-left corner `VENamedSpinBox` + `42×22`
-//!    Rectangle independent-corners button opening CapCut's `196×64` 2×2 corner grid popup (`TL`/`TR`/`BL`/`BR`).
-//! 5. **Shadow**: `Color` (`84×22` `VEColorComboBox` pill + full Color Picker), `Distance` (`0..=100`),
-//!    `Angle` (`-180..=180°` DualWay center-zero slider), and `Opacity` (`0..=100%`).
+//! Pixel-exact 1:1 layout verified against CapCut `10.2.0.4372` QML & live screenshots:
+//! - Margins `12px`, `valueLeftMargin = 68px`, `rowHeight = 22px`, `rowSpacing = 16px`,
+//!   `groupHeaderHeight = 22px`, `dataY = 38px`, NO horizontal dividers between groups.
+//! - Spinboxes: `86×22` (`68px #1C1C1C` + `2px` gap + `16px #3B3B3B` stepper) on `Size`/`Position`/
+//!   `Rotate`; `72×22` (`54px #1C1C1C` + `2px` + `16px #3B3B3B`) + `18px` slider gap + `4px` KF gap.
+//! - Sliders: `2px` track (`#404040` inactive / `#FAFAFA` active), `8×13` white rounded thumb,
+//!   and `1×8px` `#FAFAFA` center-zero tick for `Shadow > Angle` (`DualWay`).
+//! - Checkboxes: `12×12` cyan `#00C1CD` with crisp white checkmark.
+//! - Closed `VEComboBox`: text-only (`Solid`, `Start  None`, `End  Arrow`) + crisp white chevron;
+//!   opened dropdown popup displays checkmark `✓` + text + right preview icons.
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{
+    EditorPalette, SegmentAlignment, TransformKeyframeGroup, TRANSFORM_MAX_SCALE_TOAST,
+    TRANSFORM_POS_MAX, TRANSFORM_POS_MIN, TRANSFORM_ROTATE_MAX, TRANSFORM_ROTATE_MIN,
+    TRANSFORM_SCALE_EDIT_MAX, TRANSFORM_SCALE_EDIT_MIN,
+};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    ClipShapeSpec, EditorWorkspaceState, ShapeEndpointCap, ShapeFillMode, ShapeStrokeStyle,
-    TransformInspectorSummary,
+    ClipShapeSpec, EditorWorkspaceState, KeyframeNavState, ShapeEndpointCap, ShapeFillMode,
+    ShapeStrokeStyle, TransformInspectorSummary, TransformScaleAxis, UniformScaleCheckState,
 };
 
 use crate::app::rgb;
@@ -28,10 +32,30 @@ use crate::editor::color_picker_ui::show_capcut_color_picker_popup;
 use crate::editor_icons::EditorIconTextures;
 use crate::video_transform_ui::{
     VideoInspectorFeedback, begin_drag_undo_snapshot, commit_drag_undo_snapshot,
-    estimate_transform_section_height, paint_numeric_spinbox_split,
-    paint_numeric_spinbox_split_prefix, paint_small_caret,
-    render_transform_section_with_top_slot,
+    paint_interactive_keyframe_cluster, paint_numeric_spinbox_split,
+    paint_numeric_spinbox_split_prefix, paint_rotating_dial, paint_small_caret,
+    scale_pct_to_slider_t, slider_t_to_scale_pct,
 };
+
+const ROW_H: f32 = 22.0;
+const ROW_SPACING: f32 = 16.0;
+const ROW_ADVANCE: f32 = ROW_H + ROW_SPACING; // 38.0
+const SLIDER_LABEL_H: f32 = 14.0;
+const SLIDER_ADVANCE: f32 = SLIDER_LABEL_H + ROW_H + ROW_SPACING; // 52.0
+const GROUP_HDR_EXPANDED_ADVANCE: f32 = ROW_H + ROW_SPACING; // 38.0 (`dataY = titleHeight + 16`)
+const GROUP_HDR_COLLAPSED_ADVANCE: f32 = ROW_H + ROW_SPACING; // 38.0 (`titleHeight + basicColumn.spacing`)
+const VALUE_LEFT_MARGIN: f32 = 68.0; // `ShapeEditSettingSubView.qml:20` (`CAPCUT ? 68 : 56`)
+const KF_W: f32 = 32.0;
+const SPINBOX_SLIDER_W: f32 = 72.0; // `VESpinBoxSlider.qml:405`
+const SPINBOX_SLIDER_LEFT_MARGIN: f32 = 18.0; // `VESpinBoxSlider.qml:132`
+const SPINBOX_KF_RIGHT_MARGIN: f32 = 4.0; // `ParamSettingSliderView.qml:59`
+
+const BTN_LEVEL2_BG: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+const BTN_LEVEL2_HOVER: Color32 = Color32::from_rgb(0x47, 0x47, 0x4B);
+const LABEL_COLOR: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xE0);
+const LABEL_DISABLED: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x74);
+const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(0x7D, 0x7D, 0x82);
+const WHITE0: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShapeInspectorPopup {
@@ -92,7 +116,7 @@ fn mutate_selected_shapes(
     }
 }
 
-/// Renders the full CapCut `10.2.0.4372` `Vector image` Inspector tab body inside `scroll_rect`.
+/// Renders the exact CapCut `10.2.0.4372` `Vector image` Inspector tab body inside `scroll_rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_shape_inspector_basic_tab(
     ui: &mut egui::Ui,
@@ -116,38 +140,55 @@ pub fn render_shape_inspector_basic_tab(
         .data(|d| d.get_temp::<ShapeInspectorUiState>(ui_state_id))
         .unwrap_or_default();
 
-    // Estimate exact scrollable height for smooth wheel & scrollbar clamping.
-    let tf_h = estimate_transform_section_height(state.transform_expanded, summary.uniform_state)
-        + if state.transform_expanded { 80.0 } else { 0.0 }; // Size + Opacity
+    // Compute exact scrollable content height matching `ShapeEditSettingSubView.qml`.
+    let tf_h = if state.transform_expanded {
+        let extra_scale = if summary.uniform_state == UniformScaleCheckState::Checked {
+            0.0
+        } else {
+            SLIDER_ADVANCE
+        };
+        GROUP_HDR_EXPANDED_ADVANCE
+            + ROW_ADVANCE // Size
+            + SLIDER_ADVANCE + extra_scale // Scale / Width + Height
+            + ROW_ADVANCE // Uniform scale
+            + ROW_ADVANCE // Position
+            + ROW_ADVANCE // Rotate
+            + ROW_ADVANCE // Align bar
+            + SLIDER_ADVANCE // Opacity
+    } else {
+        GROUP_HDR_COLLAPSED_ADVANCE
+    };
     let fill_h = if !shape.supports_fill() {
         0.0
     } else if s_ui.fill_expanded {
-        48.0 + 36.0 + 44.0
+        GROUP_HDR_EXPANDED_ADVANCE + ROW_ADVANCE + SLIDER_ADVANCE
     } else {
-        44.0
+        GROUP_HDR_COLLAPSED_ADVANCE
     };
     let stroke_h = if s_ui.stroke_expanded {
-        48.0 + 36.0
-            + if shape.supports_endpoint_caps() { 36.0 } else { 0.0 }
-            + 36.0
-            + 44.0
-            + 44.0
+        GROUP_HDR_EXPANDED_ADVANCE
+            + ROW_ADVANCE // Style
+            + if shape.supports_endpoint_caps() { ROW_ADVANCE } else { 0.0 } // Cap
+            + ROW_ADVANCE // Color
+            + SLIDER_ADVANCE // Weight
+            + SLIDER_ADVANCE // Opacity
     } else {
-        44.0
+        GROUP_HDR_COLLAPSED_ADVANCE
     };
     let radius_h = if !shape.supports_corner_radius() {
         0.0
     } else if s_ui.radius_expanded {
-        48.0 + 36.0
+        GROUP_HDR_EXPANDED_ADVANCE + ROW_ADVANCE
     } else {
-        44.0
+        GROUP_HDR_COLLAPSED_ADVANCE
     };
     let shadow_h = if s_ui.shadow_expanded {
-        48.0 + 36.0 + 44.0 + 44.0 + 44.0
+        GROUP_HDR_EXPANDED_ADVANCE + ROW_ADVANCE + SLIDER_ADVANCE * 3.0
     } else {
-        44.0
+        GROUP_HDR_COLLAPSED_ADVANCE
     };
-    let total_h = tf_h + fill_h + stroke_h + radius_h + shadow_h + 36.0;
+    // `topPadding: 16` + all groups (last row already carries trailing `16px` `bottomPadding`).
+    let total_h = 16.0 + tf_h + fill_h + stroke_h + radius_h + shadow_h;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
 
     let popup_blocks_scroll = matches!(
@@ -171,8 +212,8 @@ pub fn render_shape_inspector_basic_tab(
     }
 
     let left_x = (scroll_rect.min.x + 12.0).round();
-    let right_x = (scroll_rect.max.x - 14.0).round();
-    let content_w = (right_x - left_x).max(140.0);
+    let right_x = (scroll_rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(160.0);
 
     let mut fill_color_anchor = Rect::NOTHING;
     let mut stroke_color_anchor = Rect::NOTHING;
@@ -184,33 +225,13 @@ pub fn render_shape_inspector_basic_tab(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         ui.set_clip_rect(scroll_rect);
-        let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
+        let mut y = (scroll_rect.min.y + 16.0 - *scroll_y).round();
 
-        // 1. Transform section (`pc_shape_property_basic`): Size (W/H + lock + `< ◇ >`), Scale,
-        //    Uniform scale, Position, Rotate, Alignment bar, and Opacity (`0..=100%`).
-        let shape_for_size = shape.clone();
-        let mut size_slot = |ui: &mut egui::Ui,
-                             state: &mut EditorWorkspaceState,
-                             y: &mut f32,
-                             ct: &mut ClearTypeTextCache| {
-            render_shape_size_row(ui, state, &shape_for_size, left_x, right_x, y, panel_bg, ct);
-        };
-        let mut reset_shape_tf = |state: &mut EditorWorkspaceState| {
-            let def = ClipShapeSpec::default_for(shape.kind);
-            mutate_selected_shapes(state, true, |s| {
-                if !(s.is_custom_shape() && !s.is_awaiting_custom_draw()) {
-                    s.width_px = def.width_px;
-                    s.height_px = def.height_px;
-                    s.line_dx = def.line_dx;
-                    s.line_dy = def.line_dy;
-                }
-                s.lock_aspect = def.lock_aspect;
-                s.opacity_pct = 100.0;
-            });
-        };
-        render_transform_section_with_top_slot(
+        // 1. `Transform` section (`pc_shape_property_basic`, exact `ShapeEditSettingSubView.qml:86-912`).
+        render_shape_transform_section(
             ui,
             state,
+            &shape,
             summary,
             left_x,
             right_x,
@@ -221,35 +242,10 @@ pub fn render_shape_inspector_basic_tab(
             cleartype_text,
             uv,
             feedback,
-            Some(&mut size_slot),
-            Some(&mut reset_shape_tf),
         );
-        if state.transform_expanded {
-            if let Some((next_op, rec_undo)) = render_shape_param_slider_row(
-                ui,
-                "ed_shp_basic_opacity",
-                "Opacity",
-                shape.opacity_pct,
-                0.0..=100.0,
-                100.0,
-                "%",
-                false,
-                true,
-                left_x,
-                right_x,
-                &mut y,
-                panel_bg,
-                state,
-                cleartype_text,
-            ) {
-                mutate_selected_shapes(state, rec_undo, |s| s.opacity_pct = next_op);
-                feedback.pause_playback = true;
-            }
-        }
 
         // 2. `Fill` section (`pc_shape_property_fill`, hidden for Line / Arrow / open Custom Bezier).
         if shape.supports_fill() {
-            paint_section_divider(ui, left_x, right_x, &mut y);
             let hdr = render_shape_group_header(
                 ui,
                 "ed_shp_fill",
@@ -294,19 +290,20 @@ pub fn render_shape_inspector_basic_tab(
                     "ed_shp_fill_col_cb",
                     "Color",
                     shape.fill_color_rgb,
-                    (shape.fill_mode == ShapeFillMode::Gradient).then_some(shape.fill_gradient_end_rgb),
+                    (shape.fill_mode == ShapeFillMode::Gradient)
+                        .then_some(shape.fill_gradient_end_rgb),
                     s_ui.active_popup == Some(ShapeInspectorPopup::FillColor),
                     enabled,
                     left_x,
                     right_x,
                     &mut y,
                     panel_bg,
-                    editor_icons,
                     cleartype_text,
                 );
                 fill_color_anchor = anc;
                 if clicked && enabled {
-                    s_ui.active_popup = if s_ui.active_popup == Some(ShapeInspectorPopup::FillColor) {
+                    s_ui.active_popup = if s_ui.active_popup == Some(ShapeInspectorPopup::FillColor)
+                    {
                         None
                     } else {
                         Some(ShapeInspectorPopup::FillColor)
@@ -336,7 +333,6 @@ pub fn render_shape_inspector_basic_tab(
         }
 
         // 3. `Stroke` section (`pc_shape_property_stroke`).
-        paint_section_divider(ui, left_x, right_x, &mut y);
         let st_hdr = render_shape_group_header(
             ui,
             "ed_shp_stroke",
@@ -377,7 +373,7 @@ pub fn render_shape_inspector_basic_tab(
         }
         if s_ui.stroke_expanded {
             let enabled = shape.stroke_enabled;
-            // `Style`: CapCut `VEComboBox` dropdown (`Solid` / `Dashed` / `Dotted` + line icon).
+            // `Style`: CapCut `VEComboBox` (closed = `"Solid" ⌄`; popup = `✓ Solid [line]`).
             let (st_anc, st_clicked) = render_stroke_style_combo_row(
                 ui,
                 shape.stroke_style,
@@ -387,7 +383,6 @@ pub fn render_shape_inspector_basic_tab(
                 right_x,
                 &mut y,
                 panel_bg,
-                editor_icons,
                 cleartype_text,
             );
             stroke_style_anchor = st_anc;
@@ -399,7 +394,7 @@ pub fn render_shape_inspector_basic_tab(
                 };
             }
 
-            // `Cap`: Start / End CapCut `VEComboBox` dropdowns (`Line`, `Arrow`, open `Custom`).
+            // `Cap`: `Start  None ⌄` & `End  Arrow ⌄` (`110×22`, `18px` gap).
             if shape.supports_endpoint_caps() {
                 let (s_anc, s_click, e_anc, e_click) = render_shape_cap_combos_row(
                     ui,
@@ -409,16 +404,16 @@ pub fn render_shape_inspector_basic_tab(
                     s_ui.active_popup == Some(ShapeInspectorPopup::CapEnd),
                     enabled,
                     left_x,
-                    right_x,
+                    content_w,
                     &mut y,
                     panel_bg,
-                    editor_icons,
                     cleartype_text,
                 );
                 cap_start_anchor = s_anc;
                 cap_end_anchor = e_anc;
                 if s_click && enabled {
-                    s_ui.active_popup = if s_ui.active_popup == Some(ShapeInspectorPopup::CapStart) {
+                    s_ui.active_popup = if s_ui.active_popup == Some(ShapeInspectorPopup::CapStart)
+                    {
                         None
                     } else {
                         Some(ShapeInspectorPopup::CapStart)
@@ -432,7 +427,7 @@ pub fn render_shape_inspector_basic_tab(
                 }
             }
 
-            // `Color`: CapCut `84×22` `VEColorComboBox` dropdown + `< ◇ >`.
+            // `Color`: CapCut `84×22` `VEColorComboBox` (`64×18` swatch + `⌄`) + `< ◇ >`.
             let (sc_anc, sc_clicked) = render_shape_color_combo_row(
                 ui,
                 "ed_shp_st_col_cb",
@@ -445,7 +440,6 @@ pub fn render_shape_inspector_basic_tab(
                 right_x,
                 &mut y,
                 panel_bg,
-                editor_icons,
                 cleartype_text,
             );
             stroke_color_anchor = sc_anc;
@@ -502,7 +496,6 @@ pub fn render_shape_inspector_basic_tab(
 
         // 4. `Corner radius` section (`pc_shape_property_rounded`, closed polygonal shapes).
         if shape.supports_corner_radius() {
-            paint_section_divider(ui, left_x, right_x, &mut y);
             let rd_hdr = render_shape_group_header(
                 ui,
                 "ed_shp_radius",
@@ -545,7 +538,6 @@ pub fn render_shape_inspector_basic_tab(
                     left_x,
                     &mut y,
                     panel_bg,
-                    editor_icons,
                     cleartype_text,
                     feedback,
                 );
@@ -562,7 +554,6 @@ pub fn render_shape_inspector_basic_tab(
         }
 
         // 5. `Shadow` section (`pc_shape_property_shadow`).
-        paint_section_divider(ui, left_x, right_x, &mut y);
         let sh_hdr = render_shape_group_header(
             ui,
             "ed_shp_shadow",
@@ -612,7 +603,6 @@ pub fn render_shape_inspector_basic_tab(
                 right_x,
                 &mut y,
                 panel_bg,
-                editor_icons,
                 cleartype_text,
             );
             shadow_color_anchor = shc_anc;
@@ -686,19 +676,38 @@ pub fn render_shape_inspector_basic_tab(
         }
     });
 
-    // Right-edge slim vertical scrollbar when `Vector image` Inspector overflows vertically.
+    // Right-edge CapCut `VEFlickable` vertical scrollbar (`6px` `#828282` pill, `2px` right inset, interactive drag).
     if max_scroll > 0.5 && scroll_rect.height() > 28.0 {
-        let track_h = (scroll_rect.height() - 8.0).max(20.0);
-        let ratio = (scroll_rect.height() / total_h.max(1.0)).clamp(0.12, 0.95);
-        let thumb_h = (track_h * ratio).max(24.0).min(track_h).round();
+        let track_h = (scroll_rect.height() - 6.0).max(20.0);
+        let ratio = (scroll_rect.height() / total_h.max(1.0)).clamp(0.14, 0.95);
+        let thumb_h = (track_h * ratio).max(28.0).min(track_h).round();
         let travel = (track_h - thumb_h).max(1.0);
-        let thumb_y = (scroll_rect.min.y + 4.0 + (*scroll_y / max_scroll) * travel).round();
+        let thumb_y = (scroll_rect.min.y + 3.0 + (*scroll_y / max_scroll) * travel).round();
         let thumb_r = Rect::from_min_size(
-            Pos2::new((scroll_rect.max.x - 6.0).round(), thumb_y),
-            Vec2::new(4.0, thumb_h),
+            Pos2::new((scroll_rect.max.x - 8.0).round(), thumb_y),
+            Vec2::new(6.0, thumb_h),
         );
+        let sb_resp = ui.interact(
+            thumb_r.expand2(Vec2::new(2.0, 0.0)),
+            egui::Id::NULL.with("ed_shp_vscroll"),
+            Sense::drag(),
+        );
+        if sb_resp.hovered() || sb_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if sb_resp.dragged() {
+            let dy = sb_resp.drag_delta().y;
+            if dy.abs() > 0.01 {
+                *scroll_y = (*scroll_y + (dy / travel) * max_scroll).clamp(0.0, max_scroll);
+            }
+        }
+        let sb_col = if sb_resp.hovered() || sb_resp.dragged() {
+            Color32::from_rgb(0x9C, 0x9C, 0xA0)
+        } else {
+            Color32::from_rgb(0x82, 0x82, 0x82)
+        };
         ui.painter()
-            .rect_filled(thumb_r, CornerRadius::same(2), Color32::from_rgb(0x52, 0x52, 0x59));
+            .rect_filled(thumb_r, CornerRadius::same(3), sb_col);
     }
 
     // --- Active Floating Popups (rendered at Foreground order outside clip rect) ---
@@ -834,39 +843,66 @@ pub fn render_shape_inspector_basic_tab(
     ui.ctx().data_mut(|d| d.insert_temp(ui_state_id, s_ui));
 }
 
-struct GroupHeaderOutcome {
-    toggled_check: bool,
-    toggled_fold: bool,
-    clicked_reset: bool,
+/// Paints a crisp CapCut `VEComboBox` / `VEColorComboBox` down/up chevron (`8×4.5px`).
+fn paint_combo_chevron(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
+    let st = Stroke::new(1.45, color);
+    if up {
+        painter.line_segment(
+            [Pos2::new(center.x - 3.6, center.y + 1.8), Pos2::new(center.x, center.y - 2.0)],
+            st,
+        );
+        painter.line_segment(
+            [Pos2::new(center.x, center.y - 2.0), Pos2::new(center.x + 3.6, center.y + 1.8)],
+            st,
+        );
+    } else {
+        painter.line_segment(
+            [Pos2::new(center.x - 3.6, center.y - 1.8), Pos2::new(center.x, center.y + 2.0)],
+            st,
+        );
+        painter.line_segment(
+            [Pos2::new(center.x, center.y + 2.0), Pos2::new(center.x + 3.6, center.y - 1.8)],
+            st,
+        );
+    }
 }
 
-fn paint_section_divider(ui: &egui::Ui, left_x: f32, right_x: f32, y: &mut f32) {
-    *y += 4.0;
-    ui.painter().hline(
-        left_x..=right_x,
-        y.round(),
-        Stroke::new(1.0, Color32::from_rgb(0x2F, 0x2F, 0x35)),
+/// Paints a crisp white `✓` checkmark inside a checkbox or `VEComboBox` selected menu row.
+fn paint_white_checkmark(painter: &egui::Painter, center: Pos2, scale: f32, color: Color32) {
+    let st = Stroke::new(1.5, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 3.0 * scale, center.y + 0.2 * scale),
+            Pos2::new(center.x - 0.7 * scale, center.y + 2.5 * scale),
+        ],
+        st,
     );
-    *y += 12.0;
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 0.7 * scale, center.y + 2.5 * scale),
+            Pos2::new(center.x + 3.3 * scale, center.y - 2.3 * scale),
+        ],
+        st,
+    );
 }
 
-/// Paints a visual CapCut `< ◇ >` keyframe cluster (`34×22`) matching `VEKeyFrame` in
-/// `ShapeEditSettingSubView.qml` (aligned flush with `Transform` row keyframes).
+/// Paints a visual CapCut `< ◇ >` keyframe cluster (`32×22`) matching `VEKeyFrame` in
+/// `ShapeEditSettingSubView.qml`.
 fn paint_shape_keyframe_glyphs(ui: &egui::Ui, rect: Rect, enabled: bool) {
     let cy = rect.center().y.round();
     let cx = rect.center().x.round();
-    let arrow_col = Color32::from_rgb(0x60, 0x60, 0x66);
+    let arrow_col = Color32::from_rgb(0x5A, 0x5A, 0x60);
     let arrow_st = Stroke::new(1.2, arrow_col);
     ui.painter()
-        .line_segment([Pos2::new(cx - 9.2, cy - 3.6), Pos2::new(cx - 12.6, cy)], arrow_st);
+        .line_segment([Pos2::new(cx - 9.0, cy - 3.5), Pos2::new(cx - 12.2, cy)], arrow_st);
     ui.painter()
-        .line_segment([Pos2::new(cx - 12.6, cy), Pos2::new(cx - 9.2, cy + 3.6)], arrow_st);
+        .line_segment([Pos2::new(cx - 12.2, cy), Pos2::new(cx - 9.0, cy + 3.5)], arrow_st);
     ui.painter()
-        .line_segment([Pos2::new(cx + 9.2, cy - 3.6), Pos2::new(cx + 12.6, cy)], arrow_st);
+        .line_segment([Pos2::new(cx + 9.0, cy - 3.5), Pos2::new(cx + 12.2, cy)], arrow_st);
     ui.painter()
-        .line_segment([Pos2::new(cx + 12.6, cy), Pos2::new(cx + 9.2, cy + 3.6)], arrow_st);
+        .line_segment([Pos2::new(cx + 12.2, cy), Pos2::new(cx + 9.0, cy + 3.5)], arrow_st);
 
-    let d = 4.6;
+    let d = 4.8;
     let pts = vec![
         Pos2::new(cx, cy - d),
         Pos2::new(cx + d, cy),
@@ -879,9 +915,585 @@ fn paint_shape_keyframe_glyphs(ui: &egui::Ui, rect: Rect, enabled: bool) {
         Color32::from_rgb(0x52, 0x52, 0x58)
     };
     ui.painter()
-        .add(egui::Shape::closed_line(pts, Stroke::new(1.45, d_col)));
+        .add(egui::Shape::closed_line(pts, Stroke::new(1.5, d_col)));
 }
 
+/// Paints exact CapCut `lock.svg` / `unlock.svg` (`8×14`) inside the `16×22` `#2D2D32` button
+/// between `W` and `H` (verified pixel-for-pixel from CapCut `10.2.0.4372` Screenshot 1).
+fn paint_aspect_lock_glyph(painter: &egui::Painter, center: Pos2, locked: bool, color: Color32) {
+    let st = Stroke::new(1.4, color);
+    // Top inverted-U arch (`y: -6 .. -1.5`, width `6px`).
+    let top_pts = vec![
+        Pos2::new(center.x - 3.0, center.y - 1.5),
+        Pos2::new(center.x - 3.0, center.y - 4.0),
+        Pos2::new(center.x - 1.6, center.y - 5.6),
+        Pos2::new(center.x + 1.6, center.y - 5.6),
+        Pos2::new(center.x + 3.0, center.y - 4.0),
+        Pos2::new(center.x + 3.0, center.y - 1.5),
+    ];
+    // Bottom U arch (`y: +1.5 .. +6`, width `6px`).
+    let bot_pts = vec![
+        Pos2::new(center.x - 3.0, center.y + 1.5),
+        Pos2::new(center.x - 3.0, center.y + 4.0),
+        Pos2::new(center.x - 1.6, center.y + 5.6),
+        Pos2::new(center.x + 1.6, center.y + 5.6),
+        Pos2::new(center.x + 3.0, center.y + 4.0),
+        Pos2::new(center.x + 3.0, center.y + 1.5),
+    ];
+    painter.add(egui::Shape::line(top_pts, st));
+    painter.add(egui::Shape::line(bot_pts, st));
+    if locked {
+        // Connected vertical stem through center when aspect ratio is locked (`lock.svg`).
+        painter.line_segment(
+            [Pos2::new(center.x, center.y - 3.0), Pos2::new(center.x, center.y + 3.0)],
+            Stroke::new(1.5, color),
+        );
+    }
+}
+
+/// Renders the exact CapCut `10.2.0.4372` `Transform` group (`ShapeEditSettingSubView.qml:86-912`):
+/// Header (`Transform ▴`, `↺`, `< ◇ >`), `Size` (`W` `86×22`, `16×22` lock, `H` `86×22`, `< ◇ >`),
+/// `Scale` (or `Scale width`/`Scale height`), `Uniform scale` (`36×16` cyan switch),
+/// `Position` (`X` `86×22` + `12px` + `Y` `86×22`), `Rotate` (`86×22` + `32px` + `22×22` dial),
+/// Alignment bar (`294×22` `#3B3B3B`), and `Opacity` (`0..=100%`).
+#[allow(clippy::too_many_arguments)]
+fn render_shape_transform_section(
+    ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
+    shape: &ClipShapeSpec,
+    summary: TransformInspectorSummary,
+    left_x: f32,
+    right_x: f32,
+    content_w: f32,
+    y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    feedback: &mut VideoInspectorFeedback,
+) {
+    // --- Header: `Transform ▴/▾` + `↺` + interactive `< ◇ >` ---
+    let hdr_cy = (*y + ROW_H * 0.5).round();
+    let tf_w = cleartype_text.measure_width(ui, "Transform", 12.0, CtWeight::SemiBold, WHITE0, panel_bg);
+    let fold_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(tf_w + 20.0, ROW_H));
+    let fold_resp = ui.interact(fold_r, egui::Id::NULL.with("ed_shp_tf_fold"), Sense::click());
+    if fold_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, hdr_cy),
+        "Transform",
+        12.0,
+        CtWeight::SemiBold,
+        WHITE0,
+        panel_bg,
+    );
+    paint_small_caret(
+        ui.painter(),
+        Pos2::new((left_x + tf_w + 8.0).round(), hdr_cy),
+        state.transform_expanded,
+        Color32::from_rgb(0x9C, 0x9C, 0xA2),
+    );
+    if fold_resp.clicked() {
+        state.transform_expanded = !state.transform_expanded;
+    }
+
+    let kf_hdr = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
+    paint_interactive_keyframe_cluster(
+        ui,
+        "ed_tf_kf_all",
+        kf_hdr,
+        summary.kf_all,
+        TransformKeyframeGroup::All,
+        state,
+        feedback,
+    );
+    let rst_r = Rect::from_min_size(
+        Pos2::new((kf_hdr.min.x - 10.0 - 16.0).round(), (hdr_cy - 8.0).round()),
+        Vec2::splat(16.0),
+    );
+    let rst_resp = ui
+        .interact(rst_r.expand(2.0), egui::Id::NULL.with("ed_shp_tf_rst"), Sense::click())
+        .on_hover_text("Reset");
+    let rst_tint = if rst_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xC8, 0xC8, 0xCE)
+    };
+    ui.painter()
+        .image(editor_icons.insp_reset.id(), rst_r, uv, rst_tint);
+    if rst_resp.clicked() {
+        let _ = state.reset_transform_all();
+        let def = ClipShapeSpec::default_for(shape.kind);
+        mutate_selected_shapes(state, true, |s| {
+            if !(s.is_custom_shape() && !s.is_awaiting_custom_draw()) {
+                s.width_px = def.width_px;
+                s.height_px = def.height_px;
+                s.line_dx = def.line_dx;
+                s.line_dy = def.line_dy;
+            }
+            s.lock_aspect = def.lock_aspect;
+            s.opacity_pct = 100.0;
+        });
+        feedback.pause_playback = true;
+    }
+
+    if !state.transform_expanded {
+        *y += GROUP_HDR_COLLAPSED_ADVANCE;
+        return;
+    }
+    *y += GROUP_HDR_EXPANDED_ADVANCE;
+
+    // Common column X (`valueLeftMargin = 68`).
+    let val_x = (left_x + VALUE_LEFT_MARGIN).round();
+
+    // --- 1. `Size` (`W` `86×22`, `8px` gap, `16×22` lock, `8px` gap, `H` `86×22`, `< ◇ >`) ---
+    render_shape_size_row(ui, state, shape, left_x, right_x, val_x, y, panel_bg, cleartype_text);
+
+    // --- 2. `Scale` (or `Scale width` + `Scale height`) ---
+    let is_uniform_checked = summary.uniform_state == UniformScaleCheckState::Checked;
+    let first_scale_label = if is_uniform_checked { "Scale" } else { "Scale width" };
+    let first_kf_group = if is_uniform_checked {
+        TransformKeyframeGroup::ScaleUniform
+    } else {
+        TransformKeyframeGroup::ScaleX
+    };
+    render_shape_scale_slider_row(
+        ui,
+        "ed_shp_scale_x",
+        left_x,
+        right_x,
+        y,
+        first_scale_label,
+        summary.scale_x.value,
+        summary.scale_x.is_mix,
+        summary.kf_scale_x,
+        first_kf_group,
+        TransformScaleAxis::ScaleOrWidth,
+        panel_bg,
+        state,
+        cleartype_text,
+        feedback,
+    );
+    if !is_uniform_checked {
+        render_shape_scale_slider_row(
+            ui,
+            "ed_shp_scale_y",
+            left_x,
+            right_x,
+            y,
+            "Scale height",
+            summary.scale_y.value,
+            summary.scale_y.is_mix,
+            summary.kf_scale_y,
+            TransformKeyframeGroup::ScaleY,
+            TransformScaleAxis::Height,
+            panel_bg,
+            state,
+            cleartype_text,
+            feedback,
+        );
+    }
+
+    // --- 3. `Uniform scale` (`VESwitchButton` `36×16` flush right) ---
+    let uni_cy = (*y + ROW_H * 0.5).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, uni_cy),
+        "Uniform scale",
+        11.0,
+        CtWeight::Regular,
+        LABEL_COLOR,
+        panel_bg,
+    );
+    let sw_r = Rect::from_min_size(
+        Pos2::new((right_x - 36.0).round(), (uni_cy - 8.0).round()),
+        Vec2::new(36.0, 16.0),
+    );
+    if summary.uniform_state == UniformScaleCheckState::PartiallyChecked {
+        let dw = cleartype_text.measure_width(ui, "-", 11.0, CtWeight::Regular, LABEL_COLOR, panel_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((sw_r.min.x - 6.0 - dw).round(), uni_cy),
+            "-",
+            11.0,
+            CtWeight::Regular,
+            LABEL_COLOR,
+            panel_bg,
+        );
+    }
+    let sw_resp = ui.interact(sw_r, egui::Id::NULL.with("ed_shp_uniform"), Sense::click());
+    if sw_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let sw_on = summary.uniform_state == UniformScaleCheckState::Checked;
+    ui.painter().rect_filled(
+        sw_r,
+        CornerRadius::same(8),
+        if sw_on {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0x4A, 0x4A, 0x4E)
+        },
+    );
+    let thumb_cx = if sw_on { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 };
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_cx, sw_r.center().y), 6.0, Color32::WHITE);
+    if sw_resp.clicked() && state.set_transform_uniform_scale(!sw_on) {
+        feedback.pause_playback = true;
+    }
+    *y += ROW_ADVANCE;
+
+    // --- 4. `Position` (`X` `86×22` + `12px` + `Y` `86×22` + interactive `< ◇ >`) ---
+    let pos_cy = (*y + ROW_H * 0.5).round();
+    let pos_lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(56.0, ROW_H));
+    let pos_lbl_resp = ui.interact(pos_lbl_r, egui::Id::NULL.with("ed_shp_pos_lbl"), Sense::click());
+    if pos_lbl_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, pos_cy),
+        "Position",
+        11.0,
+        CtWeight::Regular,
+        LABEL_COLOR,
+        panel_bg,
+    );
+    if pos_lbl_resp.double_clicked() && state.reset_transform_position() {
+        feedback.pause_playback = true;
+    }
+    let kf_pos = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
+    paint_interactive_keyframe_cluster(
+        ui,
+        "ed_tf_kf_pos",
+        kf_pos,
+        summary.kf_position,
+        TransformKeyframeGroup::Position,
+        state,
+        feedback,
+    );
+    let max_two_w = (kf_pos.min.x - 6.0 - val_x - 12.0).max(116.0);
+    let pos_bw = 86.0_f32.min((max_two_w * 0.5).floor());
+    let x_box = Rect::from_min_size(Pos2::new(val_x, *y), Vec2::new(pos_bw, ROW_H));
+    let y_box = Rect::from_min_size(Pos2::new((x_box.max.x + 12.0).round(), *y), Vec2::new(pos_bw, ROW_H));
+    let x_res = paint_numeric_spinbox_split_prefix(
+        ui,
+        "ed_shp_pos_x",
+        x_box,
+        summary.pos_x.value,
+        summary.pos_x.is_mix,
+        TRANSFORM_POS_MIN..=TRANSFORM_POS_MAX,
+        1.0,
+        0,
+        "",
+        "X",
+        cleartype_text,
+        state,
+    );
+    if let Some(nv) = x_res.new_value {
+        state.apply_transform_position(true, nv.round(), x_res.record_undo);
+        feedback.pause_playback = true;
+    }
+    if x_res.commit_drag_undo {
+        commit_drag_undo_snapshot(ui, state);
+    }
+    let y_res = paint_numeric_spinbox_split_prefix(
+        ui,
+        "ed_shp_pos_y",
+        y_box,
+        summary.pos_y.value,
+        summary.pos_y.is_mix,
+        TRANSFORM_POS_MIN..=TRANSFORM_POS_MAX,
+        1.0,
+        0,
+        "",
+        "Y",
+        cleartype_text,
+        state,
+    );
+    if let Some(nv) = y_res.new_value {
+        state.apply_transform_position(false, nv.round(), y_res.record_undo);
+        feedback.pause_playback = true;
+    }
+    if y_res.commit_drag_undo {
+        commit_drag_undo_snapshot(ui, state);
+    }
+    *y += ROW_ADVANCE;
+
+    // --- 5. `Rotate` (`86×22` + `32px` + `VERotatingDial` `22×22` + interactive `< ◇ >`) ---
+    let rot_cy = (*y + ROW_H * 0.5).round();
+    let rot_lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(56.0, ROW_H));
+    let rot_lbl_resp = ui.interact(rot_lbl_r, egui::Id::NULL.with("ed_shp_rot_lbl"), Sense::click());
+    if rot_lbl_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, rot_cy),
+        "Rotate",
+        11.0,
+        CtWeight::Regular,
+        LABEL_COLOR,
+        panel_bg,
+    );
+    if rot_lbl_resp.double_clicked() && state.reset_transform_rotate() {
+        feedback.pause_playback = true;
+    }
+    let kf_rot = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
+    paint_interactive_keyframe_cluster(
+        ui,
+        "ed_tf_kf_rot",
+        kf_rot,
+        summary.kf_rotate,
+        TransformKeyframeGroup::Rotate,
+        state,
+        feedback,
+    );
+    let rot_w = 86.0_f32.min((kf_rot.min.x - 36.0 - val_x).max(66.0));
+    let rot_box = Rect::from_min_size(Pos2::new(val_x, *y), Vec2::new(rot_w, ROW_H));
+    let rot_res = paint_numeric_spinbox_split(
+        ui,
+        "ed_shp_rot",
+        rot_box,
+        summary.rotate_deg.value,
+        summary.rotate_deg.is_mix,
+        TRANSFORM_ROTATE_MIN..=TRANSFORM_ROTATE_MAX,
+        0.5,
+        2,
+        "°",
+        cleartype_text,
+        state,
+    );
+    if let Some(nv) = rot_res.new_value {
+        let rounded = (nv * 100.0).round() / 100.0;
+        state.apply_transform_rotate(rounded, rot_res.record_undo);
+        feedback.pause_playback = true;
+    }
+    if rot_res.commit_drag_undo {
+        commit_drag_undo_snapshot(ui, state);
+    }
+    let dial_x = (rot_box.max.x + 32.0)
+        .min(kf_rot.min.x - 28.0)
+        .max(rot_box.max.x + 8.0)
+        .round();
+    let dial_r = Rect::from_min_size(Pos2::new(dial_x, *y), Vec2::splat(22.0));
+    paint_rotating_dial(ui, dial_r, summary.rotate_deg.value, state, feedback);
+    *y += ROW_ADVANCE;
+
+    // --- 6. Alignment Bar (`segAlignItem`, `ShapeEditSettingSubView.qml:655-824`, `294×22` `#3B3B3B`) ---
+    let bar_w = 294.0_f32.min(content_w);
+    let align_bar = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(bar_w, ROW_H));
+    ui.painter()
+        .rect_filled(align_bar, CornerRadius::same(4), BTN_LEVEL2_BG);
+    let scale_x = bar_w / 294.0;
+    let align_icons: [(&egui::TextureHandle, SegmentAlignment); 8] = [
+        (&editor_icons.insp_align_left, SegmentAlignment::Left),
+        (&editor_icons.insp_align_hcenter, SegmentAlignment::HorizontalCenter),
+        (&editor_icons.insp_align_right, SegmentAlignment::Right),
+        (&editor_icons.insp_align_top, SegmentAlignment::Top),
+        (&editor_icons.insp_align_vcenter, SegmentAlignment::VerticalCenter),
+        (&editor_icons.insp_align_bottom, SegmentAlignment::Bottom),
+        (&editor_icons.insp_dist_h, SegmentAlignment::DistributeHorizontally),
+        (&editor_icons.insp_dist_v, SegmentAlignment::DistributeVertically),
+    ];
+    // `spaceline`: `2×18` at `leftMargin = 218` (`LVColor.White0A`).
+    let sep_x = (align_bar.min.x + 218.0 * scale_x).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(sep_x, align_bar.min.y + 2.0), Vec2::new(1.5, 18.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x4E, 0x4E, 0x52),
+    );
+    let btn_w = (26.0 * scale_x).max(16.0);
+    for (idx, (tex, align)) in align_icons.into_iter().enumerate() {
+        let bx = if idx < 6 {
+            align_bar.min.x + (6.0 + (idx as f32) * 35.0) * scale_x
+        } else {
+            align_bar.min.x + (228.0 + ((idx - 6) as f32) * 35.0) * scale_x
+        };
+        let brect = Rect::from_min_size(Pos2::new(bx.round(), align_bar.min.y), Vec2::new(btn_w, ROW_H));
+        let enabled = !align.is_distribution() || summary.can_distribute;
+        let bresp = ui
+            .interact(
+                brect,
+                egui::Id::NULL.with(("ed_shp_align", align.code())),
+                Sense::click(),
+            )
+            .on_hover_text(align.tooltip());
+        if enabled && bresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter()
+                .rect_filled(brect.shrink(1.0), CornerRadius::same(3), BTN_LEVEL2_HOVER);
+        }
+        let ico_r = Rect::from_center_size(brect.center(), Vec2::new((24.0 * scale_x).min(24.0), 20.0));
+        let tint = if enabled {
+            WHITE0
+        } else {
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 72)
+        };
+        ui.painter().image(tex.id(), ico_r, uv, tint);
+        if enabled && bresp.clicked() && state.apply_segment_alignment(align) {
+            feedback.pause_playback = true;
+        }
+    }
+    *y += ROW_ADVANCE;
+
+    // --- 7. `Opacity` (`0..=100%`, exact `ParamSettingSliderView`) ---
+    if let Some((next_op, rec_undo)) = render_shape_param_slider_row(
+        ui,
+        "ed_shp_basic_opacity",
+        "Opacity",
+        shape.opacity_pct,
+        0.0..=100.0,
+        100.0,
+        "%",
+        false,
+        true,
+        left_x,
+        right_x,
+        y,
+        panel_bg,
+        state,
+        cleartype_text,
+    ) {
+        mutate_selected_shapes(state, rec_undo, |s| s.opacity_pct = next_op);
+        feedback.pause_playback = true;
+    }
+}
+
+/// CapCut `ParamSettingSliderView` for Transform `Scale` / `Scale width` / `Scale height`.
+#[allow(clippy::too_many_arguments)]
+fn render_shape_scale_slider_row(
+    ui: &mut egui::Ui,
+    id: &str,
+    left_x: f32,
+    right_x: f32,
+    y: &mut f32,
+    label: &str,
+    value: f32,
+    is_mix: bool,
+    kf_nav: KeyframeNavState,
+    kf_group: TransformKeyframeGroup,
+    axis: TransformScaleAxis,
+    panel_bg: Color32,
+    state: &mut EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+    feedback: &mut VideoInspectorFeedback,
+) {
+    let lbl_w = cleartype_text.measure_width(ui, label, 11.0, CtWeight::Regular, LABEL_COLOR, panel_bg);
+    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y - 1.0), Vec2::new(lbl_w + 6.0, SLIDER_LABEL_H));
+    let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((id, "lbl")), Sense::click());
+    if lbl_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, (*y + 5.0).round()),
+        label,
+        11.0,
+        CtWeight::Regular,
+        LABEL_COLOR,
+        panel_bg,
+    );
+    if lbl_resp.double_clicked() && state.reset_transform_scale(axis) {
+        feedback.pause_playback = true;
+    }
+
+    let row_y = (*y + SLIDER_LABEL_H).round();
+    let kf_r = Rect::from_min_size(Pos2::new(right_x - KF_W, row_y), Vec2::new(KF_W, ROW_H));
+    paint_interactive_keyframe_cluster(
+        ui,
+        &format!("{id}_kf"),
+        kf_r,
+        kf_nav,
+        kf_group,
+        state,
+        feedback,
+    );
+
+    let box_r = Rect::from_min_size(
+        Pos2::new((kf_r.min.x - SPINBOX_KF_RIGHT_MARGIN - SPINBOX_SLIDER_W).round(), row_y),
+        Vec2::new(SPINBOX_SLIDER_W, ROW_H),
+    );
+    let spin_res = paint_numeric_spinbox_split(
+        ui,
+        id,
+        box_r,
+        value,
+        is_mix,
+        TRANSFORM_SCALE_EDIT_MIN..=TRANSFORM_SCALE_EDIT_MAX,
+        1.0,
+        0,
+        "%",
+        cleartype_text,
+        state,
+    );
+    if spin_res.overflowed_max {
+        feedback.toast = Some(TRANSFORM_MAX_SCALE_TOAST);
+    }
+    if let Some(nv) = spin_res.new_value {
+        state.apply_transform_scale(axis, nv.round(), spin_res.record_undo);
+        feedback.pause_playback = true;
+    }
+    if spin_res.commit_drag_undo {
+        commit_drag_undo_snapshot(ui, state);
+    }
+
+    let sl_r = Rect::from_min_size(
+        Pos2::new(left_x, row_y),
+        Vec2::new((box_r.min.x - SPINBOX_SLIDER_LEFT_MARGIN - left_x).max(40.0), ROW_H),
+    );
+    let sresp = ui.interact(sl_r, egui::Id::NULL.with((id, "sl")), Sense::click_and_drag());
+    if sresp.hovered() || sresp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if sresp.drag_started() {
+        begin_drag_undo_snapshot(ui, state);
+    }
+    if (sresp.clicked() || sresp.dragged())
+        && let Some(p) = sresp.interact_pointer_pos()
+    {
+        let t = ((p.x - (sl_r.min.x + 4.0)) / (sl_r.width() - 8.0).max(1.0)).clamp(0.0, 1.0);
+        let nv = slider_t_to_scale_pct(t);
+        if is_mix || (nv - value).abs() > 0.01 {
+            state.apply_transform_scale(axis, nv, sresp.clicked() && !sresp.dragged());
+            feedback.pause_playback = true;
+        }
+    }
+    if sresp.drag_stopped() {
+        commit_drag_undo_snapshot(ui, state);
+    }
+
+    let cy = sl_r.center().y.round();
+    let track = Rect::from_min_size(Pos2::new(sl_r.min.x, cy - 1.0), Vec2::new(sl_r.width(), 2.0));
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x40, 0x40, 0x40));
+    let frac = scale_pct_to_slider_t(if is_mix { 100.0 } else { value });
+    let knob_x = (sl_r.min.x + 4.0 + frac * (sl_r.width() - 8.0)).round();
+    ui.painter().rect_filled(
+        Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y)),
+        CornerRadius::same(1),
+        WHITE0,
+    );
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(8.0, 13.0)),
+        CornerRadius::same(4),
+        Color32::WHITE,
+    );
+
+    *y += SLIDER_ADVANCE;
+}
+
+struct GroupHeaderOutcome {
+    toggled_check: bool,
+    toggled_fold: bool,
+    clicked_reset: bool,
+}
+
+/// CapCut `PanelSettingsGroup` header (`12×12` cyan checkbox with crisp WHITE checkmark, `8px` gap,
+/// `12px` SemiBold title + solid fold caret, `16×16` Reset `↺` + `10px` + `32×22` `< ◇ >`).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_group_header(
     ui: &mut egui::Ui,
@@ -898,39 +1510,31 @@ fn render_shape_group_header(
     uv: Rect,
 ) -> GroupHeaderOutcome {
     let cyan = rgb(EditorPalette::BRAND_CYAN);
-    let cy = (*y + 11.0).round();
+    let cy = (*y + ROW_H * 0.5).round();
 
-    let chk_r = Rect::from_min_size(Pos2::new(left_x, (cy - 7.0).round()), Vec2::splat(14.0));
-    let chk_resp = ui.interact(chk_r.expand(2.0), egui::Id::NULL.with((salt, "chk")), Sense::click());
+    let chk_r = Rect::from_min_size(Pos2::new(left_x, (cy - 6.0).round()), Vec2::splat(12.0));
+    let chk_resp = ui.interact(chk_r.expand(3.0), egui::Id::NULL.with((salt, "chk")), Sense::click());
     if chk_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    ui.painter().rect(
-        chk_r,
-        CornerRadius::same(3),
-        if checked { cyan } else { Color32::from_rgb(0x2F, 0x2F, 0x34) },
-        Stroke::new(1.0, if checked { cyan } else { Color32::from_rgb(0x52, 0x52, 0x5A) }),
-        StrokeKind::Inside,
-    );
     if checked {
-        let c = chk_r.center();
-        let st = Stroke::new(1.5, Color32::from_rgb(0x0E, 0x16, 0x18));
-        ui.painter().line_segment([Pos2::new(c.x - 3.2, c.y), Pos2::new(c.x - 0.8, c.y + 2.6)], st);
-        ui.painter().line_segment([Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.6)], st);
+        ui.painter().rect_filled(chk_r, CornerRadius::same(3), cyan);
+        paint_white_checkmark(ui.painter(), chk_r.center(), 0.92, WHITE0);
+    } else {
+        ui.painter().rect(
+            chk_r,
+            CornerRadius::same(3),
+            Color32::from_rgb(0x26, 0x26, 0x26),
+            Stroke::new(1.1, Color32::from_rgb(0x64, 0x64, 0x6A)),
+            StrokeKind::Inside,
+        );
     }
 
     let title_x = chk_r.max.x + 8.0;
-    let title_w = cleartype_text.measure_width(
-        ui,
-        title,
-        12.0,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
+    let title_w = cleartype_text.measure_width(ui, title, 12.0, CtWeight::SemiBold, WHITE0, panel_bg);
     let fold_r = Rect::from_min_size(
         Pos2::new(title_x - 2.0, *y),
-        Vec2::new((title_w + 22.0).max(52.0), 22.0),
+        Vec2::new((title_w + 22.0).max(52.0), ROW_H),
     );
     let fold_resp = ui.interact(fold_r, egui::Id::NULL.with((salt, "fold")), Sense::click());
     if fold_resp.hovered() {
@@ -942,27 +1546,25 @@ fn render_shape_group_header(
         title,
         12.0,
         CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        WHITE0,
         panel_bg,
     );
     paint_small_caret(
         ui.painter(),
         Pos2::new((title_x + title_w + 8.0).round(), cy),
         expanded,
-        Color32::from_rgb(0xA4, 0xA4, 0xAC),
+        Color32::from_rgb(0x9C, 0x9C, 0xA2),
     );
 
-    // Right-aligned `< ◇ >` keyframe cluster + `↺` Reset button (exact CapCut `PanelSettingsGroup` order).
-    let kf_w = 34.0;
-    let kf_r = Rect::from_min_size(Pos2::new(right_x - kf_w, *y), Vec2::new(kf_w, 22.0));
+    let kf_r = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
     paint_shape_keyframe_glyphs(ui, kf_r, checked);
 
     let rst_r = Rect::from_min_size(
-        Pos2::new((kf_r.min.x - 24.0).round(), (cy - 9.0).round()),
-        Vec2::splat(18.0),
+        Pos2::new((kf_r.min.x - 10.0 - 16.0).round(), (cy - 8.0).round()),
+        Vec2::splat(16.0),
     );
     let rst_resp = ui
-        .interact(rst_r, egui::Id::NULL.with((salt, "rst")), Sense::click())
+        .interact(rst_r.expand(2.0), egui::Id::NULL.with((salt, "rst")), Sense::click())
         .on_hover_text("Reset");
     if rst_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -978,7 +1580,11 @@ fn render_shape_group_header(
         },
     );
 
-    *y += 34.0;
+    *y += if expanded {
+        GROUP_HDR_EXPANDED_ADVANCE
+    } else {
+        GROUP_HDR_COLLAPSED_ADVANCE
+    };
     GroupHeaderOutcome {
         toggled_check: chk_resp.clicked(),
         toggled_fold: fold_resp.clicked(),
@@ -986,7 +1592,7 @@ fn render_shape_group_header(
     }
 }
 
-/// CapCut `ShapeEditSettingSubView.qml:120-260` `Size` row (`W [ 569 ▴▾] [🔒] H [ 569 ▴▾] < ◇ >`).
+/// CapCut `ShapeEditSettingSubView.qml:120-260` `Size` row (`W [ 320 ↕] [🔓] H [ 0 ↕] < ◇ >`).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_size_row(
     ui: &mut egui::Ui,
@@ -994,12 +1600,13 @@ fn render_shape_size_row(
     shape: &ClipShapeSpec,
     left_x: f32,
     right_x: f32,
+    val_x: f32,
     y: &mut f32,
     panel_bg: Color32,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let cy = (*y + 11.0).round();
-    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(56.0, 22.0));
+    let cy = (*y + ROW_H * 0.5).round();
+    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(56.0, ROW_H));
     let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with("ed_shp_sz_lbl"), Sense::click());
     if lbl_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1010,7 +1617,7 @@ fn render_shape_size_row(
         "Size",
         11.0,
         CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        LABEL_COLOR,
         panel_bg,
     );
     if lbl_resp.double_clicked() && !(shape.is_custom_shape() && !shape.is_awaiting_custom_draw()) {
@@ -1023,24 +1630,17 @@ fn render_shape_size_row(
         });
     }
 
-    let kf_w = 34.0;
-    let kf_r = Rect::from_min_size(Pos2::new(right_x - kf_w, *y), Vec2::new(kf_w, 22.0));
+    let kf_r = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
     paint_shape_keyframe_glyphs(ui, kf_r, true);
 
-    let boxes_left = (left_x + 76.0)
-        .min(kf_r.min.x - 166.0)
-        .max(left_x + 56.0);
-    let lock_w = 18.0;
-    let gap = 6.0;
-    let avail = (kf_r.min.x - 6.0 - boxes_left - lock_w - gap * 2.0).max(108.0);
-    let bw = (avail * 0.5).floor();
+    let lock_w = 16.0;
+    let gap = 8.0;
+    let avail = (kf_r.min.x - 6.0 - val_x - lock_w - gap * 2.0).max(112.0);
+    let bw = 86.0_f32.min((avail * 0.5).floor());
 
-    let w_r = Rect::from_min_size(Pos2::new(boxes_left.round(), *y), Vec2::new(bw, 22.0));
-    let lock_r = Rect::from_min_size(Pos2::new((w_r.max.x + gap).round(), *y), Vec2::new(lock_w, 22.0));
-    let h_r = Rect::from_min_size(
-        Pos2::new((lock_r.max.x + gap).round(), *y),
-        Vec2::new((kf_r.min.x - 6.0 - (lock_r.max.x + gap)).max(52.0), 22.0),
-    );
+    let w_r = Rect::from_min_size(Pos2::new(val_x, *y), Vec2::new(bw, ROW_H));
+    let lock_r = Rect::from_min_size(Pos2::new((w_r.max.x + gap).round(), *y), Vec2::new(lock_w, ROW_H));
+    let h_r = Rect::from_min_size(Pos2::new((lock_r.max.x + gap).round(), *y), Vec2::new(bw, ROW_H));
 
     let dim_min = if shape.is_line_shape() || shape.is_custom_open_path() {
         0.0
@@ -1111,7 +1711,7 @@ fn render_shape_size_row(
         commit_drag_undo_snapshot(ui, state);
     }
 
-    // Aspect lock button (`ShapeEditSettingSubView.qml:179`: `#2D2D32` rounded pill + chain/lock glyph).
+    // Aspect lock button (`ShapeEditSettingSubView.qml:179`: `16×22`, `#2D2D32`, `radius: 4`).
     let lock_resp = ui
         .interact(lock_r, egui::Id::NULL.with("ed_shp_sz_lock"), Sense::click())
         .on_hover_text(if shape.lock_aspect {
@@ -1123,46 +1723,28 @@ fn render_shape_size_row(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let lock_bg = if lock_resp.hovered() {
-        Color32::from_rgb(0x38, 0x38, 0x3F)
+        Color32::from_rgb(0x3B, 0x3B, 0x42)
     } else {
         Color32::from_rgb(0x2D, 0x2D, 0x32)
     };
     ui.painter().rect_filled(lock_r, CornerRadius::same(4), lock_bg);
-    let lc = lock_r.center();
     let lcol = if shape.lock_aspect {
         rgb(EditorPalette::BRAND_CYAN)
     } else {
-        Color32::from_rgb(0x98, 0x98, 0xA0)
+        Color32::from_rgb(0xD8, 0xD8, 0xDC)
     };
-    // Crisp vertical link/padlock silhouette matching CapCut `lock.svg` / `unlock.svg` (`8×14`).
-    ui.painter().rect_stroke(
-        Rect::from_center_size(Pos2::new(lc.x, lc.y - 3.2), Vec2::new(5.5, 5.2)),
-        CornerRadius::same(2),
-        Stroke::new(1.2, lcol),
-        StrokeKind::Inside,
-    );
-    ui.painter().rect_stroke(
-        Rect::from_center_size(Pos2::new(lc.x, lc.y + 3.2), Vec2::new(5.5, 5.2)),
-        CornerRadius::same(2),
-        Stroke::new(1.2, lcol),
-        StrokeKind::Inside,
-    );
-    if shape.lock_aspect {
-        ui.painter().line_segment(
-            [Pos2::new(lc.x, lc.y - 1.8), Pos2::new(lc.x, lc.y + 1.8)],
-            Stroke::new(1.4, lcol),
-        );
-    }
+    paint_aspect_lock_glyph(ui.painter(), lock_r.center(), shape.lock_aspect, lcol);
     if lock_resp.clicked() {
         let next = !shape.lock_aspect;
         mutate_selected_shapes(state, true, |s| s.lock_aspect = next);
     }
-    *y += 34.0;
+    *y += ROW_ADVANCE;
 }
 
-/// CapCut `ParamSettingSliderView` (`2px` track + `7×13` vertical white capsule knob + `70×22`
-/// split spinbox with `▴▾` steppers & keyboard edit + `34×22` `< ◇ >` keyframe cluster).
-/// Supports both `Normal` and `DualWay` (center-zero, e.g. `Shadow > Angle`) slider bars!
+/// CapCut `ParamSettingSliderView` (`isWrap = true`):
+/// `14px` label row + `22px` slider/spinbox/keyframe row + `16px` `rowSpacing` = `52px`.
+/// Track `2px` (`#404040` / `#FAFAFA`), `8×13` white rounded thumb, `18px` gap to `72×22` spinbox,
+/// `4px` gap to `32×22` `< ◇ >`. Supports `Normal` and `DualWay` (`1×8px` `#FAFAFA` center tick).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_param_slider_row(
     ui: &mut egui::Ui,
@@ -1182,20 +1764,16 @@ fn render_shape_param_slider_row(
     cleartype_text: &mut ClearTypeTextCache,
 ) -> Option<(f32, bool)> {
     let mut out: Option<(f32, bool)> = None;
-    let text_col = if enabled {
-        rgb(EditorPalette::TEXT_PRIMARY)
-    } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x74)
-    };
+    let text_col = if enabled { LABEL_COLOR } else { LABEL_DISABLED };
     let lbl_w = cleartype_text.measure_width(ui, label, 11.0, CtWeight::Regular, text_col, panel_bg);
-    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y - 2.0), Vec2::new(lbl_w + 6.0, 16.0));
+    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y - 1.0), Vec2::new(lbl_w + 6.0, SLIDER_LABEL_H));
     let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with((id, "lbl")), Sense::click());
     if enabled && lbl_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(left_x, (*y + 6.0).round()),
+        Pos2::new(left_x, (*y + 5.0).round()),
         label,
         11.0,
         CtWeight::Regular,
@@ -1206,15 +1784,13 @@ fn render_shape_param_slider_row(
         out = Some((default_val, true));
     }
 
-    let row_y = (*y + 18.0).round();
-    let kf_w = 34.0;
-    let kf_r = Rect::from_min_size(Pos2::new(right_x - kf_w, row_y), Vec2::new(kf_w, 22.0));
+    let row_y = (*y + SLIDER_LABEL_H).round();
+    let kf_r = Rect::from_min_size(Pos2::new(right_x - KF_W, row_y), Vec2::new(KF_W, ROW_H));
     paint_shape_keyframe_glyphs(ui, kf_r, enabled);
 
-    let box_w = 70.0;
     let box_r = Rect::from_min_size(
-        Pos2::new((kf_r.min.x - 6.0 - box_w).round(), row_y),
-        Vec2::new(box_w, 22.0),
+        Pos2::new((kf_r.min.x - SPINBOX_KF_RIGHT_MARGIN - SPINBOX_SLIDER_W).round(), row_y),
+        Vec2::new(SPINBOX_SLIDER_W, ROW_H),
     );
     let min_v = *range.start();
     let max_v = *range.end();
@@ -1239,23 +1815,34 @@ fn render_shape_param_slider_row(
             commit_drag_undo_snapshot(ui, state);
         }
     } else {
-        let bg = Color32::from_rgb(0x28, 0x28, 0x2C);
-        ui.painter().rect_filled(box_r, CornerRadius::same(4), bg);
+        let val_r = Rect::from_min_max(box_r.min, Pos2::new(box_r.max.x - 18.0, box_r.max.y));
+        let stp_r = Rect::from_min_max(Pos2::new(box_r.max.x - 16.0, box_r.min.y), box_r.max);
+        let bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+        ui.painter().rect_filled(val_r, CornerRadius::same(4), bg);
+        ui.painter()
+            .rect_filled(stp_r, CornerRadius::same(4), Color32::from_rgb(0x2D, 0x2D, 0x30));
         let txt = format!("{}{unit}", value.round() as i32);
         cleartype_text.paint_center_w(
             ui,
-            box_r.center(),
+            val_r.center(),
             &txt,
             10.5,
             CtWeight::Regular,
-            Color32::from_rgb(0x6E, 0x6E, 0x74),
+            LABEL_DISABLED,
             bg,
         );
+        let scx = stp_r.center().x;
+        let scy = stp_r.center().y;
+        let dst = Stroke::new(1.3, LABEL_DISABLED);
+        ui.painter().line_segment([Pos2::new(scx - 2.5, scy - 2.2), Pos2::new(scx, scy - 4.6)], dst);
+        ui.painter().line_segment([Pos2::new(scx, scy - 4.6), Pos2::new(scx + 2.5, scy - 2.2)], dst);
+        ui.painter().line_segment([Pos2::new(scx - 2.5, scy + 2.2), Pos2::new(scx, scy + 4.6)], dst);
+        ui.painter().line_segment([Pos2::new(scx, scy + 4.6), Pos2::new(scx + 2.5, scy + 2.2)], dst);
     }
 
     let sl_r = Rect::from_min_size(
         Pos2::new(left_x, row_y),
-        Vec2::new((box_r.min.x - 12.0 - left_x).max(40.0), 22.0),
+        Vec2::new((box_r.min.x - SPINBOX_SLIDER_LEFT_MARGIN - left_x).max(40.0), ROW_H),
     );
     let span = (max_v - min_v).max(1e-4);
     if enabled {
@@ -1273,7 +1860,7 @@ fn render_shape_param_slider_row(
         if (sresp.clicked() || sresp.dragged())
             && let Some(pos) = sresp.interact_pointer_pos()
         {
-            let t = ((pos.x - (sl_r.min.x + 5.0)) / (sl_r.width() - 10.0).max(1.0)).clamp(0.0, 1.0);
+            let t = ((pos.x - (sl_r.min.x + 4.0)) / (sl_r.width() - 8.0).max(1.0)).clamp(0.0, 1.0);
             let nv = (min_v + t * span).round().clamp(min_v, max_v);
             if (nv - value).abs() > 1e-3 {
                 out = Some((nv, sresp.clicked() && !sresp.dragged()));
@@ -1289,16 +1876,16 @@ fn render_shape_param_slider_row(
     let cy = sl_r.center().y.round();
     let track = Rect::from_min_size(Pos2::new(sl_r.min.x, cy - 1.0), Vec2::new(sl_r.width(), 2.0));
     ui.painter()
-        .rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x46, 0x46, 0x4A));
-    let knob_x = (sl_r.min.x + 5.0 + frac * (sl_r.width() - 10.0)).round();
+        .rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x40, 0x40, 0x40));
+    let knob_x = (sl_r.min.x + 4.0 + frac * (sl_r.width() - 8.0)).round();
     let active_col = if enabled {
-        Color32::from_rgb(0xD8, 0xD8, 0xDE)
+        WHITE0
     } else {
         Color32::from_rgb(0x66, 0x66, 0x6C)
     };
     if dual_way {
         let zero_frac = ((0.0 - min_v) / span).clamp(0.0, 1.0);
-        let zero_x = (sl_r.min.x + 5.0 + zero_frac * (sl_r.width() - 10.0)).round();
+        let zero_x = (sl_r.min.x + 4.0 + zero_frac * (sl_r.width() - 8.0)).round();
         let (x0, x1) = if knob_x >= zero_x {
             (zero_x, knob_x)
         } else {
@@ -1309,11 +1896,11 @@ fn render_shape_param_slider_row(
             CornerRadius::same(1),
             active_col,
         );
-        // Subtle center zero tick (`VESpinBoxSlider.SliderType.DualWay`).
+        // Exact CapCut `VEDualWaySlider` center zero tick (`1px × 8px`, `#FAFAFA`).
         ui.painter().rect_filled(
-            Rect::from_center_size(Pos2::new(zero_x, cy), Vec2::new(2.0, 6.0)),
+            Rect::from_center_size(Pos2::new(zero_x, cy), Vec2::new(1.0, 8.0)),
             CornerRadius::ZERO,
-            Color32::from_rgb(0x78, 0x78, 0x80),
+            active_col,
         );
     } else {
         ui.painter().rect_filled(
@@ -1328,16 +1915,17 @@ fn render_shape_param_slider_row(
         Color32::from_rgb(0x84, 0x84, 0x8A)
     };
     ui.painter().rect_filled(
-        Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(7.0, 13.0)),
-        CornerRadius::same(3),
+        Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(8.0, 13.0)),
+        CornerRadius::same(4),
         knob_col,
     );
 
-    *y += 44.0;
+    *y += SLIDER_ADVANCE;
     out
 }
 
-/// CapCut `VEColorComboBox` / `ColorComboBoxEx` `84×22` trigger row (`Color` + `[swatch ▾]` + `< ◇ >`).
+/// CapCut `VEColorComboBox` / `ColorComboBoxEx` (`84×22` `#3B3B3B` pill at `left_x + 68`,
+/// inner `64×18` swatch at `+2,+2` with `2px` radius, right crisp white chevron + `< ◇ >`).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_color_combo_row(
     ui: &mut egui::Ui,
@@ -1351,15 +1939,10 @@ fn render_shape_color_combo_row(
     right_x: f32,
     y: &mut f32,
     panel_bg: Color32,
-    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> (Rect, bool) {
-    let cy = (*y + 11.0).round();
-    let fg = if enabled {
-        rgb(EditorPalette::TEXT_PRIMARY)
-    } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x74)
-    };
+    let cy = (*y + ROW_H * 0.5).round();
+    let fg = if enabled { LABEL_COLOR } else { LABEL_DISABLED };
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(left_x, cy),
@@ -1370,26 +1953,28 @@ fn render_shape_color_combo_row(
         panel_bg,
     );
 
-    let kf_w = 34.0;
-    let kf_r = Rect::from_min_size(Pos2::new(right_x - kf_w, *y), Vec2::new(kf_w, 22.0));
+    let kf_r = Rect::from_min_size(Pos2::new(right_x - KF_W, *y), Vec2::new(KF_W, ROW_H));
     paint_shape_keyframe_glyphs(ui, kf_r, enabled);
 
-    let cb_x = (left_x + 76.0).round();
-    let cb_r = Rect::from_min_size(Pos2::new(cb_x, *y), Vec2::new(84.0, 22.0));
+    let cb_x = (left_x + VALUE_LEFT_MARGIN).round();
+    let cb_r = Rect::from_min_size(Pos2::new(cb_x, *y), Vec2::new(84.0, ROW_H));
     let resp = ui.interact(cb_r, egui::Id::NULL.with(salt), Sense::click());
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let frame_bg = if enabled && (resp.hovered() || popup_open) {
-        Color32::from_rgb(0x3B, 0x3B, 0x42)
+    let frame_bg = if !enabled {
+        Color32::from_rgb(0x2D, 0x2D, 0x30)
+    } else if resp.hovered() || popup_open {
+        BTN_LEVEL2_HOVER
     } else {
-        Color32::from_rgb(0x2D, 0x2D, 0x32)
+        BTN_LEVEL2_BG
     };
     ui.painter().rect_filled(cb_r, CornerRadius::same(4), frame_bg);
 
+    // Exact `VEColorComboBox_cf1a5f0.qml:109`: `width: 64, height: 18, radius: 2, leftMargin: 2, topMargin: 2`.
     let swatch_r = Rect::from_min_size(
         Pos2::new(cb_r.min.x + 2.0, cb_r.min.y + 2.0),
-        Vec2::new(62.0, 18.0),
+        Vec2::new(64.0, 18.0),
     );
     let alpha_u8 = if enabled { 255 } else { 90 };
     if let Some(rgb_end) = grad_end {
@@ -1397,15 +1982,21 @@ fn render_shape_color_combo_row(
         let step_w = swatch_r.width() / (steps as f32);
         for i in 0..steps {
             let t = (i as f32) / ((steps - 1) as f32);
-            let r = (f32::from(rgb_start[0]) + (f32::from(rgb_end[0]) - f32::from(rgb_start[0])) * t)
+            let r = (f32::from(rgb_start[0])
+                + (f32::from(rgb_end[0]) - f32::from(rgb_start[0])) * t)
                 .round() as u8;
-            let g = (f32::from(rgb_start[1]) + (f32::from(rgb_end[1]) - f32::from(rgb_start[1])) * t)
+            let g = (f32::from(rgb_start[1])
+                + (f32::from(rgb_end[1]) - f32::from(rgb_start[1])) * t)
                 .round() as u8;
-            let b = (f32::from(rgb_start[2]) + (f32::from(rgb_end[2]) - f32::from(rgb_start[2])) * t)
+            let b = (f32::from(rgb_start[2])
+                + (f32::from(rgb_end[2]) - f32::from(rgb_start[2])) * t)
                 .round() as u8;
             let sr = Rect::from_min_max(
                 Pos2::new(swatch_r.min.x + (i as f32) * step_w, swatch_r.min.y),
-                Pos2::new((swatch_r.min.x + ((i + 1) as f32) * step_w + 0.5).min(swatch_r.max.x), swatch_r.max.y),
+                Pos2::new(
+                    (swatch_r.min.x + ((i + 1) as f32) * step_w + 0.5).min(swatch_r.max.x),
+                    swatch_r.max.y,
+                ),
             );
             let cr = if i == 0 {
                 CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 }
@@ -1425,26 +2016,21 @@ fn render_shape_color_combo_row(
         );
     }
 
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let arrow_r = Rect::from_center_size(
-        Pos2::new((cb_r.max.x - 10.0).round(), cb_r.center().y.round()),
-        Vec2::new(12.0, 7.0),
-    );
-    let arrow_tex = if popup_open {
-        editor_icons.text_spin_up.id()
-    } else {
-        editor_icons.text_color_chevron.id()
-    };
     let arrow_col = if !enabled {
-        Color32::from_rgb(0x66, 0x66, 0x6C)
+        LABEL_DISABLED
     } else if resp.hovered() || popup_open {
         Color32::WHITE
     } else {
-        Color32::from_rgb(0xDF, 0xDF, 0xE4)
+        Color32::from_rgb(0xE8, 0xE8, 0xEC)
     };
-    ui.painter().image(arrow_tex, arrow_r, uv, arrow_col);
+    paint_combo_chevron(
+        ui.painter(),
+        Pos2::new((cb_r.max.x - 9.0).round(), cy),
+        popup_open,
+        arrow_col,
+    );
 
-    *y += 34.0;
+    *y += ROW_ADVANCE;
     (cb_r, resp.clicked())
 }
 
@@ -1528,7 +2114,9 @@ fn paint_cap_preview(
     }
 }
 
-/// CapCut `ShapeEditSettingSubView.qml:1126-1157` `Style` `VEComboBox` row.
+/// CapCut `ShapeEditSettingSubView.qml:1126-1157` + `VEComboBox.qml` `Style` row:
+/// Closed combo displays text ONLY (`Solid` / `Dashed` / `Dotted`) + right chevron `⌄`
+/// spanning `left_x + 68 .. right_x - 4`, `#3B3B3B` fill (icons appear in the opened popup!).
 #[allow(clippy::too_many_arguments)]
 fn render_stroke_style_combo_row(
     ui: &mut egui::Ui,
@@ -1539,15 +2127,10 @@ fn render_stroke_style_combo_row(
     right_x: f32,
     y: &mut f32,
     panel_bg: Color32,
-    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> (Rect, bool) {
-    let cy = (*y + 11.0).round();
-    let fg = if enabled {
-        rgb(EditorPalette::TEXT_PRIMARY)
-    } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x74)
-    };
+    let cy = (*y + ROW_H * 0.5).round();
+    let fg = if enabled { LABEL_COLOR } else { LABEL_DISABLED };
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(left_x, cy),
@@ -1558,53 +2141,43 @@ fn render_stroke_style_combo_row(
         panel_bg,
     );
 
-    let cb_x = (left_x + 76.0).round();
-    let cb_r = Rect::from_min_max(Pos2::new(cb_x, *y), Pos2::new(right_x, *y + 22.0));
+    let cb_x = (left_x + VALUE_LEFT_MARGIN).round();
+    let cb_r = Rect::from_min_max(Pos2::new(cb_x, *y), Pos2::new((right_x - 4.0).max(cb_x + 60.0), *y + ROW_H));
     let resp = ui.interact(cb_r, egui::Id::NULL.with("ed_shp_style_cb"), Sense::click());
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let bg = if enabled && (resp.hovered() || popup_open) {
-        Color32::from_rgb(0x3B, 0x3B, 0x42)
+    let bg = if !enabled {
+        Color32::from_rgb(0x2D, 0x2D, 0x30)
+    } else if resp.hovered() || popup_open {
+        BTN_LEVEL2_HOVER
     } else {
-        Color32::from_rgb(0x2D, 0x2D, 0x32)
+        BTN_LEVEL2_BG
     };
     ui.painter().rect_filled(cb_r, CornerRadius::same(4), bg);
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(cb_r.min.x + 8.0, cy),
         style.label(),
-        10.5,
+        11.0,
         CtWeight::Regular,
-        fg,
+        if enabled { WHITE0 } else { LABEL_DISABLED },
         bg,
     );
-
-    let line_r = Rect::from_min_max(
-        Pos2::new((cb_r.max.x - 54.0).max(cb_r.min.x + 56.0), cb_r.min.y + 4.0),
-        Pos2::new(cb_r.max.x - 22.0, cb_r.max.y - 4.0),
-    );
-    if line_r.width() >= 14.0 {
-        paint_stroke_style_preview(ui.painter(), line_r, style, fg);
-    }
-
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let arrow_r = Rect::from_center_size(
+    paint_combo_chevron(
+        ui.painter(),
         Pos2::new((cb_r.max.x - 10.0).round(), cy),
-        Vec2::new(12.0, 7.0),
+        popup_open,
+        if enabled { WHITE0 } else { LABEL_DISABLED },
     );
-    let arrow_tex = if popup_open {
-        editor_icons.text_spin_up.id()
-    } else {
-        editor_icons.text_color_chevron.id()
-    };
-    ui.painter().image(arrow_tex, arrow_r, uv, fg);
 
-    *y += 34.0;
+    *y += ROW_ADVANCE;
     (cb_r, resp.clicked())
 }
 
-/// CapCut `ShapeEditSettingSubView.qml:1160-1219` `Cap` (`Start` & `End` side-by-side `VEComboBox`es).
+/// CapCut `ShapeEditSettingSubView.qml:1160-1219` + `VEComboBox.qml` `Cap` row:
+/// Two `110×22` `#3B3B3B` combo boxes (`Start  None ⌄` and `End  Arrow ⌄`) with `18px` gap
+/// (`showConstantFrontTextInDisplayBox: true`: muted `#7D7D82` front label + `8px` + `#FAFAFA` value).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_cap_combos_row(
     ui: &mut egui::Ui,
@@ -1614,18 +2187,13 @@ fn render_shape_cap_combos_row(
     end_open: bool,
     enabled: bool,
     left_x: f32,
-    right_x: f32,
+    content_w: f32,
     y: &mut f32,
     panel_bg: Color32,
-    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> (Rect, bool, Rect, bool) {
-    let cy = (*y + 11.0).round();
-    let fg = if enabled {
-        rgb(EditorPalette::TEXT_PRIMARY)
-    } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x74)
-    };
+    let cy = (*y + ROW_H * 0.5).round();
+    let fg = if enabled { LABEL_COLOR } else { LABEL_DISABLED };
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(left_x, cy),
@@ -1636,21 +2204,23 @@ fn render_shape_cap_combos_row(
         panel_bg,
     );
 
-    let left = (left_x + 76.0).round();
-    let gap = 8.0;
-    let bw = (((right_x - left) - gap) * 0.5).floor().max(64.0);
-    let s_r = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(bw, 22.0));
-    let e_r = Rect::from_min_size(
-        Pos2::new((s_r.max.x + gap).round(), *y),
-        Vec2::new((right_x - (s_r.max.x + gap)).max(64.0), 22.0),
-    );
+    let left = (left_x + VALUE_LEFT_MARGIN).round();
+    let avail = (content_w - VALUE_LEFT_MARGIN - 4.0).max(132.0);
+    let (bw, gap) = if content_w > 310.0 && avail >= 238.0 {
+        (110.0, 18.0)
+    } else if avail >= 226.0 {
+        (110.0, (avail - 220.0).clamp(6.0, 18.0))
+    } else {
+        (((avail - 8.0) * 0.5).floor().max(64.0), 8.0)
+    };
+    let s_r = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(bw, ROW_H));
+    let e_r = Rect::from_min_size(Pos2::new((s_r.max.x + gap).round(), *y), Vec2::new(bw, ROW_H));
 
     let paint_one = |ui: &mut egui::Ui,
                      rect: Rect,
                      salt: &'static str,
                      prefix: &str,
                      cap: ShapeEndpointCap,
-                     is_start: bool,
                      open: bool,
                      ct: &mut ClearTypeTextCache|
      -> bool {
@@ -1658,43 +2228,40 @@ fn render_shape_cap_combos_row(
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let bg = if enabled && (resp.hovered() || open) {
-            Color32::from_rgb(0x3B, 0x3B, 0x42)
+        let bg = if !enabled {
+            Color32::from_rgb(0x2D, 0x2D, 0x30)
+        } else if resp.hovered() || open {
+            BTN_LEVEL2_HOVER
         } else {
-            Color32::from_rgb(0x2D, 0x2D, 0x32)
+            BTN_LEVEL2_BG
         };
         ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+        let pref_col = if enabled { PLACEHOLDER_COLOR } else { LABEL_DISABLED };
+        let pw = ct.measure_width(ui, prefix, 11.0, CtWeight::Regular, pref_col, bg);
         ct.paint_left_center_w(
             ui,
-            Pos2::new(rect.min.x + 7.0, cy),
+            Pos2::new((rect.min.x + 8.0).round(), cy),
             prefix,
-            10.0,
+            11.0,
             CtWeight::Regular,
-            if enabled {
-                Color32::from_rgb(0x9A, 0x9A, 0xA4)
-            } else {
-                Color32::from_rgb(0x62, 0x62, 0x68)
-            },
+            pref_col,
             bg,
         );
-        let icon_r = Rect::from_min_max(
-            Pos2::new((rect.max.x - 42.0).max(rect.min.x + 38.0), rect.min.y + 4.0),
-            Pos2::new(rect.max.x - 20.0, rect.max.y - 4.0),
+        ct.paint_left_center_w(
+            ui,
+            Pos2::new((rect.min.x + 8.0 + pw + 8.0).round(), cy),
+            cap.label(),
+            11.0,
+            CtWeight::Regular,
+            if enabled { WHITE0 } else { LABEL_DISABLED },
+            bg,
         );
-        if icon_r.width() >= 12.0 {
-            paint_cap_preview(ui.painter(), icon_r, cap, is_start, fg);
-        }
-        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        let arrow_r = Rect::from_center_size(
-            Pos2::new((rect.max.x - 9.5).round(), cy),
-            Vec2::new(11.0, 6.5),
+        paint_combo_chevron(
+            ui.painter(),
+            Pos2::new((rect.max.x - 10.0).round(), cy),
+            open,
+            if enabled { WHITE0 } else { LABEL_DISABLED },
         );
-        let arrow_tex = if open {
-            editor_icons.text_spin_up.id()
-        } else {
-            editor_icons.text_color_chevron.id()
-        };
-        ui.painter().image(arrow_tex, arrow_r, uv, fg);
         resp.clicked()
     };
 
@@ -1704,7 +2271,6 @@ fn render_shape_cap_combos_row(
         "ed_shp_cap_start_cb",
         "Start",
         start_cap,
-        true,
         start_open,
         cleartype_text,
     );
@@ -1714,12 +2280,11 @@ fn render_shape_cap_combos_row(
         "ed_shp_cap_end_cb",
         "End",
         end_cap,
-        false,
         end_open,
         cleartype_text,
     );
 
-    *y += 34.0;
+    *y += ROW_ADVANCE;
     (s_r, s_click, e_r, e_click)
 }
 
@@ -1732,7 +2297,6 @@ fn paint_corner_arc_glyph(painter: &egui::Painter, rect: Rect, corner_idx: usize
     let y1 = rect.max.y - 2.0;
     let r = 3.2;
     let pts = match corner_idx {
-        // Top-left `⌜`
         0 => vec![
             Pos2::new(x0, y1),
             Pos2::new(x0, y0 + r),
@@ -1740,7 +2304,6 @@ fn paint_corner_arc_glyph(painter: &egui::Painter, rect: Rect, corner_idx: usize
             Pos2::new(x0 + r, y0),
             Pos2::new(x1, y0),
         ],
-        // Top-right `⌝`
         1 => vec![
             Pos2::new(x0, y0),
             Pos2::new(x1 - r, y0),
@@ -1748,7 +2311,6 @@ fn paint_corner_arc_glyph(painter: &egui::Painter, rect: Rect, corner_idx: usize
             Pos2::new(x1, y0 + r),
             Pos2::new(x1, y1),
         ],
-        // Bottom-right `⌟`
         2 => vec![
             Pos2::new(x1, y0),
             Pos2::new(x1, y1 - r),
@@ -1756,7 +2318,6 @@ fn paint_corner_arc_glyph(painter: &egui::Painter, rect: Rect, corner_idx: usize
             Pos2::new(x1 - r, y1),
             Pos2::new(x0, y1),
         ],
-        // Bottom-left `⌞`
         _ => vec![
             Pos2::new(x0, y0),
             Pos2::new(x0, y1 - r),
@@ -1768,7 +2329,7 @@ fn paint_corner_arc_glyph(painter: &egui::Painter, rect: Rect, corner_idx: usize
     painter.add(egui::Shape::line(pts, st));
 }
 
-/// CapCut `ShapeEditSettingSubView.qml:1395-1575` `Corner radius` row (`[⌜ 0 ▴▾]` + `[▢ ▾]`).
+/// CapCut `ShapeEditSettingSubView.qml:1428-1575` `Corner radius` row (`[⌜ 0 ↕]` + `[▢ ⌄]`).
 #[allow(clippy::too_many_arguments)]
 fn render_shape_corner_radius_row(
     ui: &mut egui::Ui,
@@ -1778,18 +2339,14 @@ fn render_shape_corner_radius_row(
     left_x: f32,
     y: &mut f32,
     panel_bg: Color32,
-    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     feedback: &mut VideoInspectorFeedback,
 ) -> (Rect, bool) {
     let enabled = shape.radius_enabled;
-    let cy = (*y + 11.0).round();
-    let fg = if enabled {
-        rgb(EditorPalette::TEXT_PRIMARY)
-    } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x74)
-    };
-    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(76.0, 22.0));
+    let cy = (*y + ROW_H * 0.5).round();
+    let fg = if enabled { LABEL_COLOR } else { LABEL_DISABLED };
+    let lbl_w = cleartype_text.measure_width(ui, "Corner radius", 11.0, CtWeight::Regular, fg, panel_bg);
+    let lbl_r = Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(lbl_w + 4.0, ROW_H));
     let lbl_resp = ui.interact(lbl_r, egui::Id::NULL.with("ed_shp_rad_lbl"), Sense::click());
     if enabled && lbl_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1812,8 +2369,8 @@ fn render_shape_corner_radius_row(
         feedback.pause_playback = true;
     }
 
-    let spin_x = (left_x + 86.0).round();
-    let spin_r = Rect::from_min_size(Pos2::new(spin_x, *y), Vec2::new(88.0, 22.0));
+    let spin_x = (left_x + VALUE_LEFT_MARGIN).max(left_x + lbl_w + 8.0).round();
+    let spin_r = Rect::from_min_size(Pos2::new(spin_x, *y), Vec2::new(88.0, ROW_H));
     let is_mixed_corners = shape.per_corner_enabled
         && shape.corner_radii.iter().any(|&v| (v - shape.corner_radii[0]).abs() > 0.5);
     if enabled {
@@ -1844,18 +2401,29 @@ fn render_shape_corner_radius_row(
             commit_drag_undo_snapshot(ui, state);
         }
     } else {
-        let bg = Color32::from_rgb(0x28, 0x28, 0x2C);
-        ui.painter().rect_filled(spin_r, CornerRadius::same(4), bg);
+        let val_r = Rect::from_min_max(spin_r.min, Pos2::new(spin_r.max.x - 18.0, spin_r.max.y));
+        let stp_r = Rect::from_min_max(Pos2::new(spin_r.max.x - 16.0, spin_r.min.y), spin_r.max);
+        let bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+        ui.painter().rect_filled(val_r, CornerRadius::same(4), bg);
+        ui.painter()
+            .rect_filled(stp_r, CornerRadius::same(4), Color32::from_rgb(0x2D, 0x2D, 0x30));
         let txt = format!("{}", shape.corner_radius.round() as i32);
         cleartype_text.paint_center_w(
             ui,
-            Pos2::new(spin_r.center().x + 4.0, cy),
+            Pos2::new((val_r.min.x + 18.0 + val_r.max.x) * 0.5, cy),
             &txt,
             10.5,
             CtWeight::Regular,
-            Color32::from_rgb(0x6E, 0x6E, 0x74),
+            LABEL_DISABLED,
             bg,
         );
+        let scx = stp_r.center().x;
+        let scy = stp_r.center().y;
+        let dst = Stroke::new(1.3, LABEL_DISABLED);
+        ui.painter().line_segment([Pos2::new(scx - 2.5, scy - 2.2), Pos2::new(scx, scy - 4.6)], dst);
+        ui.painter().line_segment([Pos2::new(scx, scy - 4.6), Pos2::new(scx + 2.5, scy - 2.2)], dst);
+        ui.painter().line_segment([Pos2::new(scx - 2.5, scy + 2.2), Pos2::new(scx, scy + 4.6)], dst);
+        ui.painter().line_segment([Pos2::new(scx, scy + 4.6), Pos2::new(scx + 2.5, scy + 2.2)], dst);
     }
     paint_corner_arc_glyph(
         ui.painter(),
@@ -1864,13 +2432,13 @@ fn render_shape_corner_radius_row(
         if enabled {
             Color32::from_rgb(0xB4, 0xB4, 0xBC)
         } else {
-            Color32::from_rgb(0x62, 0x62, 0x68)
+            LABEL_DISABLED
         },
     );
 
-    // Individual-corners button (`outermostRect`, `42×22`, `leftMargin: 10`).
+    // Individual-corners button (`outermostRect`, `42×22`, `leftMargin: 12`, `#3B3B3B`).
     let can_per_corner = enabled && shape.supports_per_corner_radius();
-    let btn_r = Rect::from_min_size(Pos2::new((spin_r.max.x + 10.0).round(), *y), Vec2::new(42.0, 22.0));
+    let btn_r = Rect::from_min_size(Pos2::new((spin_r.max.x + 12.0).round(), *y), Vec2::new(42.0, ROW_H));
     let mut btn_resp = ui.interact(btn_r, egui::Id::NULL.with("ed_shp_rect_cr_btn"), Sense::click());
     if !shape.supports_per_corner_radius() {
         btn_resp = btn_resp.on_hover_text(
@@ -1882,46 +2450,42 @@ fn render_shape_corner_radius_row(
     let btn_bg = if popup_open {
         Color32::from_rgb(0x22, 0x22, 0x26)
     } else if can_per_corner && btn_resp.hovered() {
-        Color32::from_rgb(0x3B, 0x3B, 0x42)
+        BTN_LEVEL2_HOVER
+    } else if can_per_corner {
+        BTN_LEVEL2_BG
     } else {
-        Color32::from_rgb(0x2D, 0x2D, 0x32)
+        Color32::from_rgb(0x2D, 0x2D, 0x30)
     };
     ui.painter().rect(
         btn_r,
         CornerRadius::same(4),
         btn_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x45)),
+        Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4C)),
         StrokeKind::Inside,
     );
     let ico_col = if can_per_corner {
         if shape.per_corner_enabled {
             rgb(EditorPalette::BRAND_CYAN)
         } else {
-            Color32::from_rgb(0xD8, 0xD8, 0xE0)
+            WHITE0
         }
     } else {
         Color32::from_rgb(0x5E, 0x5E, 0x66)
     };
-    // 4-corner rounded rectangle icon (`rect.svg`).
     ui.painter().rect_stroke(
         Rect::from_center_size(Pos2::new(btn_r.min.x + 13.0, cy), Vec2::splat(11.0)),
         CornerRadius::same(3),
         Stroke::new(1.3, ico_col),
         StrokeKind::Inside,
     );
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let arrow_r = Rect::from_center_size(
+    paint_combo_chevron(
+        ui.painter(),
         Pos2::new((btn_r.max.x - 9.0).round(), cy),
-        Vec2::new(11.0, 6.5),
+        popup_open,
+        ico_col,
     );
-    let arrow_tex = if popup_open {
-        editor_icons.text_spin_up.id()
-    } else {
-        editor_icons.text_color_chevron.id()
-    };
-    ui.painter().image(arrow_tex, arrow_r, uv, ico_col);
 
-    *y += 34.0;
+    *y += ROW_ADVANCE;
     (btn_r, btn_resp.clicked())
 }
 
@@ -1968,10 +2532,12 @@ fn show_fill_color_ex_popup(
                 StrokeKind::Inside,
             );
 
-            // `Solid` | `Gradient` segmented tabs (`pc_shape_color_panel_pure` / `_gradient`).
-            let tab_r = Rect::from_min_size(Pos2::new(rect.min.x + 12.0, rect.min.y + 6.0), Vec2::new(pop_w - 24.0, 24.0));
+            let tab_r = Rect::from_min_size(
+                Pos2::new(rect.min.x + 12.0, rect.min.y + 6.0),
+                Vec2::new(pop_w - 24.0, 24.0),
+            );
             ui.painter()
-                .rect_filled(tab_r, CornerRadius::same(5), Color32::from_rgb(0x1C, 0x1C, 0x1E));
+                .rect_filled(tab_r, CornerRadius::same(5), Color32::from_rgb(0x1C, 0x1C, 0x1C));
             let half_w = tab_r.width() * 0.5;
             for (i, mode) in ShapeFillMode::ALL.iter().enumerate() {
                 let mr = Rect::from_min_size(
@@ -1984,9 +2550,9 @@ fn show_fill_color_ex_popup(
                 }
                 let active = shape.fill_mode == *mode;
                 let pill_bg = if active {
-                    Color32::from_rgb(0x3A, 0x3A, 0x40)
+                    BTN_LEVEL2_BG
                 } else {
-                    Color32::from_rgb(0x1C, 0x1C, 0x1E)
+                    Color32::from_rgb(0x1C, 0x1C, 0x1C)
                 };
                 if active {
                     ui.painter().rect_filled(mr.shrink(1.5), CornerRadius::same(4), pill_bg);
@@ -2006,7 +2572,6 @@ fn show_fill_color_ex_popup(
                 }
             }
 
-            // Gradient stop selector bar + Angle slider when `Gradient` tab is active.
             if is_grad {
                 let bar_r = Rect::from_min_size(
                     Pos2::new(rect.min.x + 16.0, rect.min.y + 40.0),
@@ -2024,7 +2589,10 @@ fn show_fill_color_ex_popup(
                     ui.painter().rect_filled(
                         Rect::from_min_max(
                             Pos2::new(bar_r.min.x + (i as f32) * sw, bar_r.min.y),
-                            Pos2::new((bar_r.min.x + ((i + 1) as f32) * sw + 0.5).min(bar_r.max.x), bar_r.max.y),
+                            Pos2::new(
+                                (bar_r.min.x + ((i + 1) as f32) * sw + 0.5).min(bar_r.max.x),
+                                bar_r.max.y,
+                            ),
                         ),
                         CornerRadius::ZERO,
                         Color32::from_rgb(r, g, b),
@@ -2036,7 +2604,6 @@ fn show_fill_color_ex_popup(
                     Stroke::new(1.0, Color32::from_rgb(0x48, 0x48, 0x50)),
                     StrokeKind::Inside,
                 );
-                // Clickable Start (`0`) and End (`1`) gradient color stop handles.
                 for (stop_idx, (sx, scol)) in [
                     (bar_r.min.x, Color32::from_rgb(c0[0], c0[1], c0[2])),
                     (bar_r.max.x, Color32::from_rgb(c1[0], c1[1], c1[2])),
@@ -2045,7 +2612,8 @@ fn show_fill_color_ex_popup(
                 .enumerate()
                 {
                     let sr = Rect::from_center_size(Pos2::new(sx, bar_r.center().y), Vec2::splat(16.0));
-                    let sresp = ui.interact(sr, egui::Id::NULL.with(("ed_shp_grad_stop", stop_idx)), Sense::click());
+                    let sresp =
+                        ui.interact(sr, egui::Id::NULL.with(("ed_shp_grad_stop", stop_idx)), Sense::click());
                     if sresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -2064,7 +2632,6 @@ fn show_fill_color_ex_popup(
                     }
                 }
 
-                // `Angle` row (`-180°..=180°`).
                 let ang_y = rect.min.y + 72.0;
                 cleartype_text.paint_left_center_w(
                     ui,
@@ -2072,25 +2639,18 @@ fn show_fill_color_ex_popup(
                     "Angle",
                     10.5,
                     CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    LABEL_COLOR,
                     bg,
                 );
                 let val_txt = format!("{}°", shape.fill_gradient_angle_deg.round() as i32);
-                let vw = cleartype_text.measure_width(
-                    ui,
-                    &val_txt,
-                    10.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
-                    bg,
-                );
+                let vw = cleartype_text.measure_width(ui, &val_txt, 10.0, CtWeight::Medium, WHITE0, bg);
                 cleartype_text.paint_left_center_w(
                     ui,
                     Pos2::new((rect.max.x - 12.0 - vw).round(), ang_y),
                     &val_txt,
                     10.0,
                     CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    WHITE0,
                     bg,
                 );
                 let sl_r = Rect::from_min_max(
@@ -2119,11 +2679,14 @@ fn show_fill_color_ex_popup(
                 }
                 let tr = Rect::from_center_size(sl_r.center(), Vec2::new(sl_r.width(), 2.0));
                 ui.painter()
-                    .rect_filled(tr, CornerRadius::same(1), Color32::from_rgb(0x46, 0x46, 0x4A));
+                    .rect_filled(tr, CornerRadius::same(1), Color32::from_rgb(0x40, 0x40, 0x40));
                 let frac = ((shape.fill_gradient_angle_deg + 180.0) / 360.0).clamp(0.0, 1.0);
                 let kx = (tr.min.x + tr.width() * frac).round();
-                ui.painter()
-                    .rect_filled(Rect::from_center_size(Pos2::new(kx, tr.center().y), Vec2::new(6.0, 12.0)), CornerRadius::same(3), Color32::WHITE);
+                ui.painter().rect_filled(
+                    Rect::from_center_size(Pos2::new(kx, tr.center().y), Vec2::new(7.0, 12.0)),
+                    CornerRadius::same(3),
+                    Color32::WHITE,
+                );
             }
         });
 
@@ -2155,7 +2718,7 @@ fn show_fill_color_ex_popup(
     close
 }
 
-/// Floating CapCut `VEComboBox` popup for `Stroke > Style` (`Solid` / `Dashed` / `Dotted` + icons).
+/// Floating CapCut `VEComboBox` popup for `Stroke > Style` (`✓` + label + right line icon).
 fn show_stroke_style_dropdown_popup(
     ui: &mut egui::Ui,
     anchor: Rect,
@@ -2168,13 +2731,13 @@ fn show_stroke_style_dropdown_popup(
         ShapeStrokeStyle::Dotted,
     ];
     let pop_w = anchor.width().max(156.0);
-    let row_h = 26.0;
-    let pop_h = (items.len() as f32) * row_h + 8.0;
+    let row_h = 28.0;
+    let pop_h = (items.len() as f32) * row_h + 12.0;
     let screen = ui.ctx().content_rect();
-    let pop_y = if anchor.max.y + 3.0 + pop_h <= screen.max.y - 6.0 {
-        anchor.max.y + 3.0
+    let pop_y = if anchor.max.y + 4.0 + pop_h <= screen.max.y - 6.0 {
+        anchor.max.y + 4.0
     } else {
-        (anchor.min.y - 3.0 - pop_h).max(screen.min.y + 6.0)
+        (anchor.min.y - 4.0 - pop_h).max(screen.min.y + 6.0)
     };
     let pop_r = Rect::from_min_size(Pos2::new(anchor.min.x.round(), pop_y.round()), Vec2::new(pop_w, pop_h));
 
@@ -2186,18 +2749,18 @@ fn show_stroke_style_dropdown_popup(
         .constrain(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(pop_r.size(), Sense::click());
-            let bg = Color32::from_rgb(0x26, 0x26, 0x28);
+            let bg = Color32::from_rgb(0x28, 0x28, 0x2A);
             ui.painter().rect(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(4),
                 bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)),
                 StrokeKind::Inside,
             );
             for (i, st) in items.iter().enumerate() {
                 let rr = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (i as f32) * row_h),
-                    Vec2::new(rect.width() - 8.0, row_h),
+                    Pos2::new(rect.min.x + 6.0, rect.min.y + 6.0 + (i as f32) * row_h),
+                    Vec2::new(rect.width() - 12.0, row_h - 4.0),
                 );
                 let resp = ui.interact(rr, egui::Id::NULL.with(("ed_shp_style_opt", i)), Sense::click());
                 if resp.hovered() {
@@ -2205,32 +2768,35 @@ fn show_stroke_style_dropdown_popup(
                 }
                 let active = *st == current;
                 let row_bg = if resp.hovered() {
-                    Color32::from_rgb(0x36, 0x36, 0x3C)
+                    Color32::from_rgb(0x3A, 0x3A, 0x3F)
                 } else {
                     bg
                 };
                 if resp.hovered() {
                     ui.painter().rect_filled(rr, CornerRadius::same(4), row_bg);
                 }
-                let fg = if active {
-                    rgb(EditorPalette::BRAND_CYAN)
-                } else {
-                    rgb(EditorPalette::TEXT_PRIMARY)
-                };
+                if active {
+                    paint_white_checkmark(
+                        ui.painter(),
+                        Pos2::new(rr.min.x + 11.0, rr.center().y),
+                        1.05,
+                        WHITE0,
+                    );
+                }
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(rr.min.x + 8.0, rr.center().y.round()),
+                    Pos2::new(rr.min.x + 26.0, rr.center().y.round()),
                     st.label(),
-                    10.5,
-                    if active { CtWeight::Medium } else { CtWeight::Regular },
-                    fg,
+                    11.0,
+                    CtWeight::Regular,
+                    WHITE0,
                     row_bg,
                 );
                 let lr = Rect::from_min_max(
-                    Pos2::new(rr.max.x - 48.0, rr.min.y + 5.0),
-                    Pos2::new(rr.max.x - 8.0, rr.max.y - 5.0),
+                    Pos2::new(rr.max.x - 42.0, rr.min.y + 4.0),
+                    Pos2::new(rr.max.x - 8.0, rr.max.y - 4.0),
                 );
-                paint_stroke_style_preview(ui.painter(), lr, *st, fg);
+                paint_stroke_style_preview(ui.painter(), lr, *st, WHITE0);
                 if resp.clicked() {
                     picked = Some(*st);
                     close = true;
@@ -2251,7 +2817,7 @@ fn show_stroke_style_dropdown_popup(
     (picked, close)
 }
 
-/// Floating CapCut `VEComboBox` popup for `Stroke > Cap` (`Start` or `End`: `None`/`Arrow`/`Round`).
+/// Floating CapCut `VEComboBox` popup for `Stroke > Cap` (`✓` + `None`/`Arrow`/`Round` + right cap icon).
 fn show_cap_dropdown_popup(
     ui: &mut egui::Ui,
     salt: &'static str,
@@ -2265,14 +2831,14 @@ fn show_cap_dropdown_popup(
         ShapeEndpointCap::Arrow,
         ShapeEndpointCap::Round,
     ];
-    let pop_w = anchor.width().max(114.0);
-    let row_h = 26.0;
-    let pop_h = (items.len() as f32) * row_h + 8.0;
+    let pop_w = anchor.width().max(122.0);
+    let row_h = 28.0;
+    let pop_h = (items.len() as f32) * row_h + 12.0;
     let screen = ui.ctx().content_rect();
-    let pop_y = if anchor.max.y + 3.0 + pop_h <= screen.max.y - 6.0 {
-        anchor.max.y + 3.0
+    let pop_y = if anchor.max.y + 4.0 + pop_h <= screen.max.y - 6.0 {
+        anchor.max.y + 4.0
     } else {
-        (anchor.min.y - 3.0 - pop_h).max(screen.min.y + 6.0)
+        (anchor.min.y - 4.0 - pop_h).max(screen.min.y + 6.0)
     };
     let pop_r = Rect::from_min_size(Pos2::new(anchor.min.x.round(), pop_y.round()), Vec2::new(pop_w, pop_h));
 
@@ -2284,18 +2850,18 @@ fn show_cap_dropdown_popup(
         .constrain(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(pop_r.size(), Sense::click());
-            let bg = Color32::from_rgb(0x26, 0x26, 0x28);
+            let bg = Color32::from_rgb(0x28, 0x28, 0x2A);
             ui.painter().rect(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(4),
                 bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)),
                 StrokeKind::Inside,
             );
             for (i, cap) in items.iter().enumerate() {
                 let rr = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (i as f32) * row_h),
-                    Vec2::new(rect.width() - 8.0, row_h),
+                    Pos2::new(rect.min.x + 6.0, rect.min.y + 6.0 + (i as f32) * row_h),
+                    Vec2::new(rect.width() - 12.0, row_h - 4.0),
                 );
                 let resp = ui.interact(rr, egui::Id::NULL.with((salt, i)), Sense::click());
                 if resp.hovered() {
@@ -2303,32 +2869,35 @@ fn show_cap_dropdown_popup(
                 }
                 let active = *cap == current;
                 let row_bg = if resp.hovered() {
-                    Color32::from_rgb(0x36, 0x36, 0x3C)
+                    Color32::from_rgb(0x3A, 0x3A, 0x3F)
                 } else {
                     bg
                 };
                 if resp.hovered() {
                     ui.painter().rect_filled(rr, CornerRadius::same(4), row_bg);
                 }
-                let fg = if active {
-                    rgb(EditorPalette::BRAND_CYAN)
-                } else {
-                    rgb(EditorPalette::TEXT_PRIMARY)
-                };
+                if active {
+                    paint_white_checkmark(
+                        ui.painter(),
+                        Pos2::new(rr.min.x + 10.0, rr.center().y),
+                        1.05,
+                        WHITE0,
+                    );
+                }
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(rr.min.x + 8.0, rr.center().y.round()),
+                    Pos2::new(rr.min.x + 24.0, rr.center().y.round()),
                     cap.label(),
-                    10.5,
-                    if active { CtWeight::Medium } else { CtWeight::Regular },
-                    fg,
+                    11.0,
+                    CtWeight::Regular,
+                    WHITE0,
                     row_bg,
                 );
                 let ir = Rect::from_min_max(
-                    Pos2::new(rr.max.x - 32.0, rr.min.y + 5.0),
-                    Pos2::new(rr.max.x - 8.0, rr.max.y - 5.0),
+                    Pos2::new(rr.max.x - 28.0, rr.min.y + 4.0),
+                    Pos2::new(rr.max.x - 6.0, rr.max.y - 4.0),
                 );
-                paint_cap_preview(ui.painter(), ir, *cap, is_start, fg);
+                paint_cap_preview(ui.painter(), ir, *cap, is_start, WHITE0);
                 if resp.clicked() {
                     picked = Some(*cap);
                     close = true;
@@ -2349,7 +2918,7 @@ fn show_cap_dropdown_popup(
     (picked, close)
 }
 
-/// CapCut `ShapeEditSettingSubView.qml:1577-1668` `rectCirclePopup` (`196×64` `#303030`, border
+/// CapCut `ShapeEditSettingSubView.qml:1577-1668` `rectCirclePopup` (`198×68` `#303030`, border
 /// `#434344`, 2×2 grid of `88×22` individual Rectangle corner spinboxes `TL`, `TR`, `BL`, `BR`).
 fn show_rect_corner_grid_popup(
     ui: &mut egui::Ui,
@@ -2390,9 +2959,6 @@ fn show_rect_corner_grid_popup(
                 Stroke::new(1.0, Color32::from_rgb(0x43, 0x43, 0x44)),
                 StrokeKind::Inside,
             );
-            // Grid layout matching `ShapeEditSettingSubView.qml`:
-            // Row 0: [TopLeft (idx 0), TopRight (idx 1)]
-            // Row 1: [BottomLeft (idx 3), BottomRight (idx 2)]
             let cells: [(usize, usize, usize, &'static str); 4] = [
                 (0, 0, 0, "ed_shp_cr_tl"),
                 (1, 0, 1, "ed_shp_cr_tr"),
@@ -2401,8 +2967,11 @@ fn show_rect_corner_grid_popup(
             ];
             for (col, row, cidx, salt) in cells {
                 let cr = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 8.0 + (col as f32) * 94.0, rect.min.y + 8.0 + (row as f32) * 30.0),
-                    Vec2::new(88.0, 22.0),
+                    Pos2::new(
+                        rect.min.x + 8.0 + (col as f32) * 94.0,
+                        rect.min.y + 8.0 + (row as f32) * 30.0,
+                    ),
+                    Vec2::new(88.0, ROW_H),
                 );
                 let sres = paint_numeric_spinbox_split_prefix(
                     ui,

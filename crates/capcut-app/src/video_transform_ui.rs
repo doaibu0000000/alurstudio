@@ -998,7 +998,7 @@ fn paint_numeric_spinbox_inner(
     }
 
     let resp = ui.interact(rect, field_id, Sense::click_and_drag());
-    let stepper_w = if split_stepper { 18.0 } else { 14.0 };
+    let stepper_w = if split_stepper { 16.0 } else { 14.0 };
     let stepper_x = rect.max.x - stepper_w;
     let pointer_on_stepper = resp
         .hover_pos()
@@ -1025,23 +1025,23 @@ fn paint_numeric_spinbox_inner(
     };
 
     if split_stepper {
-        let gap = 3.0;
+        let gap = 2.0;
         let val_rect = Rect::from_min_max(rect.min, Pos2::new(stepper_x - gap, rect.max.y));
         let step_rect = Rect::from_min_max(Pos2::new(stepper_x, rect.min.y), rect.max);
         let val_bg = if (resp.hovered() && !pointer_on_stepper) || resp.dragged() {
-            Color32::from_rgb(0x20, 0x20, 0x23)
+            Color32::from_rgb(0x22, 0x22, 0x25)
         } else {
-            Color32::from_rgb(0x18, 0x18, 0x1A)
+            Color32::from_rgb(0x1C, 0x1C, 0x1C)
         };
         let step_bg = if pointer_on_stepper {
-            Color32::from_rgb(0x48, 0x48, 0x4E)
+            Color32::from_rgb(0x48, 0x48, 0x4C)
         } else {
-            Color32::from_rgb(0x3C, 0x3C, 0x40)
+            Color32::from_rgb(0x3B, 0x3B, 0x3B)
         };
         ui.painter().rect_filled(val_rect, CornerRadius::same(4), val_bg);
         ui.painter().rect_filled(step_rect, CornerRadius::same(4), step_bg);
 
-        let fg = rgb(EditorPalette::TEXT_PRIMARY);
+        let fg = Color32::from_rgb(0xFA, 0xFA, 0xFA);
         let tw = cleartype_text.measure_width(ui, &display, 11.0, CtWeight::Regular, fg, val_bg);
         let val_center_x = if prefix.is_empty() {
             val_rect.center().x
@@ -1052,7 +1052,7 @@ fn paint_numeric_spinbox_inner(
                 prefix,
                 10.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0x8E, 0x8E, 0x96),
+                Color32::from_rgb(0x7D, 0x7D, 0x82),
                 val_bg,
             );
             (val_rect.min.x + 18.0 + val_rect.max.x) * 0.5
@@ -1073,23 +1073,23 @@ fn paint_numeric_spinbox_inner(
         let chev_fg = if pointer_on_stepper {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xEA, 0xEA, 0xEE)
+            Color32::from_rgb(0xEB, 0xEB, 0xEB)
         };
-        let st = Stroke::new(1.5, chev_fg);
+        let st = Stroke::new(1.45, chev_fg);
         ui.painter().line_segment(
-            [Pos2::new(cx - 2.8, cy - 2.3), Pos2::new(cx, cy - 5.0)],
+            [Pos2::new(cx - 2.6, cy - 2.2), Pos2::new(cx, cy - 4.8)],
             st,
         );
         ui.painter().line_segment(
-            [Pos2::new(cx, cy - 5.0), Pos2::new(cx + 2.8, cy - 2.3)],
+            [Pos2::new(cx, cy - 4.8), Pos2::new(cx + 2.6, cy - 2.2)],
             st,
         );
         ui.painter().line_segment(
-            [Pos2::new(cx - 2.8, cy + 2.3), Pos2::new(cx, cy + 5.0)],
+            [Pos2::new(cx - 2.6, cy + 2.2), Pos2::new(cx, cy + 4.8)],
             st,
         );
         ui.painter().line_segment(
-            [Pos2::new(cx, cy + 5.0), Pos2::new(cx + 2.8, cy + 2.3)],
+            [Pos2::new(cx, cy + 4.8), Pos2::new(cx + 2.6, cy + 2.2)],
             st,
         );
     } else {
@@ -1218,7 +1218,7 @@ fn format_plain_number(val: f32, decimals: usize) -> String {
 /// `22×22` circular dial with `#2B2B2F` inner fill, `1px #444347` ring (`radius = 9.0`),
 /// `±10°` `#00C1CD` cyan indicator arc centered on `radian_sweep`, and `#E0E0E0` pointer spoke
 /// starting at `pointer_margin = 3.0`.
-fn paint_rotating_dial(
+pub(crate) fn paint_rotating_dial(
     ui: &mut egui::Ui,
     dial_rect: Rect,
     rotate_deg: f32,
@@ -1302,11 +1302,11 @@ fn paint_rotating_dial(
     // Paint exact CapCut `VERotatingDial.qml:96-147` Canvas layers.
     let radius = 9.0_f32;
     let rad = rotate_deg.to_radians();
-    // 1. Inner fill + outer ring (`drawBkCircle`).
+    // 1. Inner fill + outer ring (`drawBkCircle`: `LVColor.Fill_Background_Level2` = `#1C1C1C`, ring `#444347`).
     ui.painter().circle(
         dc,
         radius,
-        Color32::from_rgb(0x2B, 0x2B, 0x2F),
+        Color32::from_rgb(0x1C, 0x1C, 0x1C),
         Stroke::new(1.0, Color32::from_rgb(0x44, 0x43, 0x47)),
     );
     // 2. Cyan ±10° arc indicator (`drawArcSlider`: `radian_size = 10°`, `Brand_Primary_Default`).
