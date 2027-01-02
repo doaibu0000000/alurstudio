@@ -159,9 +159,6 @@ pub(super) fn poll_media_imports_and_playback(
                         ui_state.media_textures.insert(id, tex);
                     }
                     ui_state.reset_player_cache();
-                    if let Some(asset) = state.media_by_id(id) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                    }
                 } else if prev_selected != Some(id) && batch_total <= 1 {
                     ui_state.reset_player_cache();
                 }
@@ -203,9 +200,6 @@ pub(super) fn poll_media_imports_and_playback(
                     state.update_imported_media_metadata(id, duration_secs, width, height, fps);
                     if state.selected_media_id == Some(id) {
                         ui_state.player_still_req_key = None;
-                    }
-                    if let Some(asset) = state.media_by_id(id) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                     }
                 }
             }

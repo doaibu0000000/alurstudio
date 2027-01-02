@@ -439,6 +439,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.normalize_loudness_failed.clear();
     ui_state.reduce_noise_failed.clear();
     ui_state.enhance_voice_failed.clear();
+    ui_state.scrub_cache.clear();
     onnx_shot_detect::release_transnetv2_pool();
     onnx_enhance_voice::release_cached_sessions();
 }
@@ -2008,11 +2009,6 @@ impl EditorUiState {
             for (job_id, asset_id) in job_map {
                 self.media_import_jobs.insert(job_id, asset_id);
             }
-            for asset in &state.imported_media {
-                if std::path::Path::new(&asset.path).is_file() {
-                    self.ensure_asset_scrub_cache(asset, ctx.clone());
-                }
-            }
         }
         reverse_worker::prewarm_reversed_audio_for_loaded_project(state, self, ctx.clone());
         self.timeline_still_key = None;
@@ -3183,8 +3179,6 @@ pub fn show_editor_workspace(
                                         ui_state.media_waveforms.insert(id, peaks);
                                     }
                                 }
-                            } else {
-                                ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                             }
                         }
                     }
@@ -4540,10 +4534,6 @@ pub(crate) fn apply_screen_record_edit_action(
         }
         state.clear_media_selection();
         ui_state.reset_player_cache();
-    }
-
-    if let Some(asset) = state.media_by_id(media_id) {
-        ui_state.ensure_asset_scrub_cache(asset, ctx.clone());
     }
 
     // Background thumbnail & filmstrip decode into the existing realtime MediaImportEvent pipeline.

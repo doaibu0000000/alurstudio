@@ -403,10 +403,8 @@ pub(super) fn poll_media_context_async(
                     ui_state.media_textures.remove(&media_id);
                     ui_state.media_filmstrips.remove(&media_id);
                     ui_state.media_timeline_atlases.remove(&media_id);
+                    ui_state.scrub_cache.remove(media_id);
                     ui_state.reset_player_cache();
-                    if let Some(asset) = state.media_by_id(media_id) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                    }
                     ui_state.show_toast(format!("Linked media: {new_name}"), now);
                 }
             }
@@ -468,6 +466,7 @@ pub(super) fn execute_delete_media_now(
         ui_state.media_trim_ranges.remove(id);
         ui_state.media_waveforms.remove(id);
         ui_state.media_restore_luts.remove(id);
+        ui_state.scrub_cache.remove(*id);
     }
     for folder in &mut ui_state.media_folders {
         folder.media_ids.retain(|id| !media_ids.contains(id));
@@ -933,11 +932,6 @@ pub(super) fn show_media_context_menu(
                 );
                 if placed >= 2 {
                     ui_state.reset_player_cache();
-                    for id in &targets {
-                        if let Some(asset) = state.media_by_id(*id) {
-                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                        }
-                    }
                     ui_state.show_toast("Multi-camera clip created", now);
                 }
             }
@@ -978,11 +972,6 @@ pub(super) fn show_media_context_menu(
                     ui_state.timeline_scroll_x = 0.0;
                     ui_state.timeline_scroll_y = 0.0;
                     ui_state.reset_player_cache();
-                    for id in &targets {
-                        if let Some(asset) = state.media_by_id(*id) {
-                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                        }
-                    }
                     ui_state.show_toast(
                         format!("Created new timeline with {added} item(s)"),
                         now,

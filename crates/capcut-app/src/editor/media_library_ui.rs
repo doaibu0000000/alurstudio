@@ -1000,9 +1000,6 @@ pub(super) fn ensure_library_asset_in_workspace(
         });
     }
 
-    if let Some(asset) = state.media_by_id(media_id) {
-        ui_state.ensure_asset_scrub_cache(asset, ctx.clone());
-    }
     media_id
 }
 
@@ -1027,9 +1024,6 @@ pub(super) fn add_library_entry_to_timeline(
     }
     state.clear_media_selection();
     ui_state.reset_player_cache();
-    if let Some(asset) = state.media_by_id(media_id) {
-        ui_state.ensure_asset_scrub_cache(asset, ctx.clone());
-    }
     ui_state.show_toast(format!("Added \"{}\" to track", entry.title), now);
     Some(clip_id)
 }

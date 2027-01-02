@@ -781,7 +781,6 @@ pub(super) fn poll_and_show_split_scenes_modal(
                     ui_state.timeline_scroll_x = 0.0;
                 }
                 ui_state.reset_player_cache();
-                ui_state.ensure_asset_scrub_cache(&asset, ui.ctx().clone());
             }
         }
     }

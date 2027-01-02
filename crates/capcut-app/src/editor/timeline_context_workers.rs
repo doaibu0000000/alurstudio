@@ -755,9 +755,6 @@ pub(super) fn poll_timeline_context_async(
                     state.select_single_timeline_clip(clip_id);
                     state.auto_saved_time = Some(media_import::local_time_hms());
                     ui_state.reset_player_cache();
-                    if let Some(asset) = state.media_by_id(new_media_id) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                    }
                     ui_state.show_timeline_toast(
                         format!("Clip replaced with {}", probed.file_name),
                         now,
@@ -804,9 +801,6 @@ pub(super) fn poll_timeline_context_async(
                             media_import::local_time_hms(),
                         );
                         ui_state.reset_player_cache();
-                        if let Some(asset) = state.media_by_id(new_mid) {
-                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                        }
                         ui_state.show_timeline_toast(
                             format!("AI extend added {:.1}s segment", probed.duration_secs),
                             now,
