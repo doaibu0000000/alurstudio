@@ -14,17 +14,20 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use capcut_core::editor::{FilterTreeChild, FilterTreeGroup};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 #[cfg(windows)]
 use super::bubble_catalog_win::{
-    capcut_user_cache_root, list_capcut_ressdk_dbs, query_capcut_http_cache_sqlite,
+    append_by_category_tsv, capcut_ressdk_fingerprint, capcut_user_cache_root,
+    list_capcut_ressdk_dbs, parse_by_category_tsv_line, query_capcut_http_cache_fast,
+    read_catalog_cache_tsv, sanitize_tsv_field, write_catalog_cache_tsv,
 };
 use super::bubble_catalog_win::{
-    extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    AsyncCatalog, extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    resolve_capcut_image_cached,
 };
 use super::effect_catalog_win::decode_effect_card_thumb_rounded;
 use super::font_preview_wic::DecodedFontPreview;
@@ -95,11 +98,24 @@ impl CapCutFiltersCatalog {
     }
 }
 
+static FILTERS_CATALOG: AsyncCatalog<CapCutFiltersCatalog> = AsyncCatalog::new();
+
+/// Non-blocking UI accessor for CapCut `10.2.0.4372` `Filters` catalog (`0.0ms` on UI thread).
+pub(super) fn try_capcut_filters_catalog(
+    ctx: &egui::Context,
+) -> Option<&'static CapCutFiltersCatalog> {
+    FILTERS_CATALOG.try_get(ctx, "alur-filters-cat", load_capcut_filters_catalog)
+}
+
+/// Proactively warms the `Filters` catalog on the calling background worker thread.
+pub(super) fn prewarm_capcut_filters_catalog_on_bg(ctx: &egui::Context) {
+    FILTERS_CATALOG.ensure_loaded_on_bg_thread(ctx, load_capcut_filters_catalog);
+}
+
 /// Returns the cached CapCut Desktop `10.2.0.4372` `Filters` catalog (empty on hosts without
 /// local CapCut Desktop cache so callers gracefully fall back to built-in `FILTER_CATALOG`).
 pub fn capcut_filters_catalog() -> &'static CapCutFiltersCatalog {
-    static CATALOG: OnceLock<CapCutFiltersCatalog> = OnceLock::new();
-    CATALOG.get_or_init(load_capcut_filters_catalog)
+    FILTERS_CATALOG.get_blocking(load_capcut_filters_catalog)
 }
 
 /// Finds a live CapCut `10.2.0.4372` filter entry by `effect_id`.
@@ -290,15 +306,13 @@ fn resolve_cached_filter_cover(
         if url.is_empty() {
             continue;
         }
-        if let Some(tail_h) = uri_tail_md5_hex(url) {
-            let p = image_cache_dir.join(tail_h);
-            if p.is_file() {
-                return Some(p);
-            }
+        if let Some(tail_h) = uri_tail_md5_hex(url)
+            && let Some(p) = resolve_capcut_image_cached(image_cache_dir, &tail_h)
+        {
+            return Some(p);
         }
         let full_h = md5_hex(url.as_bytes());
-        let p = image_cache_dir.join(full_h);
-        if p.is_file() {
+        if let Some(p) = resolve_capcut_image_cached(image_cache_dir, &full_h) {
             return Some(p);
         }
     }
@@ -464,6 +478,93 @@ fn push_filter_entries(
 }
 
 #[cfg(windows)]
+fn serialize_filters_tsv(cat: &CapCutFiltersCatalog) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(cat.all.len() * 110);
+    for e in &cat.all {
+        let fname = e
+            .thumb_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}",
+            sanitize_tsv_field(&e.effect_id),
+            sanitize_tsv_field(&e.title),
+            u8::from(e.pro),
+            u8::from(e.commercial_free),
+            e.category_ids.join(","),
+            sanitize_tsv_field(&e.category_keywords),
+            sanitize_tsv_field(fname),
+            e.default_intensity_pct
+        );
+    }
+    append_by_category_tsv(&mut out, &cat.by_category);
+    out
+}
+
+#[cfg(windows)]
+fn parse_filters_tsv(raw: &str, img_dir: &Path) -> CapCutFiltersCatalog {
+    let mut catalog = CapCutFiltersCatalog::default();
+    let mut saw_cat_section = false;
+    for line in raw.lines() {
+        if parse_by_category_tsv_line(line, catalog.all.len(), &mut catalog.by_category) {
+            saw_cat_section = true;
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let (
+            Some(id),
+            Some(title),
+            Some(pro_s),
+            Some(com_s),
+            Some(cats_s),
+            Some(kws),
+            Some(fname),
+            Some(int_s),
+        ) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            continue;
+        };
+        let category_ids: Vec<String> = cats_s
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let idx = catalog.all.len();
+        catalog.by_id.insert(id.to_owned(), idx);
+        catalog.all.push(CapCutFilterEntry {
+            effect_id: id.to_owned(),
+            title: title.to_owned(),
+            pro: pro_s == "1",
+            commercial_free: com_s == "1",
+            category_ids,
+            category_keywords: kws.to_owned(),
+            thumb_path: img_dir.join(fname),
+            default_intensity_pct: int_s.parse::<f32>().unwrap_or(80.0),
+        });
+    }
+    if !saw_cat_section {
+        for (idx, e) in catalog.all.iter().enumerate() {
+            for cid in &e.category_ids {
+                catalog.by_category.entry(cid.clone()).or_default().push(idx);
+            }
+        }
+    }
+    catalog
+}
+
+#[cfg(windows)]
 fn load_capcut_filters_catalog() -> CapCutFiltersCatalog {
     let Some(cache_root) = capcut_user_cache_root() else {
         return CapCutFiltersCatalog::default();
@@ -477,18 +578,27 @@ fn load_capcut_filters_catalog() -> CapCutFiltersCatalog {
         return CapCutFiltersCatalog::default();
     }
 
+    let fp = capcut_ressdk_fingerprint(&cache_root, &dbs);
+    if let Some(cached_tsv) = read_catalog_cache_tsv("filters", &fp) {
+        let parsed = parse_filters_tsv(&cached_tsv, &img_dir);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
     let known_cats = known_filter_category_map();
     let mut catalog = CapCutFiltersCatalog::default();
 
     // 1. Primary CapCut `10.2.0.4372` Filters panels (`Featured` `25516`, `effect_type = 12`).
     for db_path in &dbs {
-        let flt_panels = query_capcut_http_cache_sqlite(
+        let flt_panels = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%45B891A3220496BC593322B95BFC197D%' \
-                OR url LIKE '%5EA37FDD6BFC56301222C4898B73B7C4%' \
-                OR url LIKE '%378769661BD6A59A07CD1562FCD0709F%' \
-             ORDER BY timestamp DESC",
+            |url| {
+                url.contains("45B891A3220496BC593322B95BFC197D")
+                    || url.contains("5EA37FDD6BFC56301222C4898B73B7C4")
+                    || url.contains("378769661BD6A59A07CD1562FCD0709F")
+            },
+            false,
             |text| text.contains("\"effect_item_list\""),
         );
         for body in flt_panels {
@@ -500,11 +610,10 @@ fn load_capcut_filters_catalog() -> CapCutFiltersCatalog {
 
     // 2. Per-category `get_resources_by_category_id` caches for Filters (`effect_type = 12`).
     for db_path in &dbs {
-        let cat_jsons = query_capcut_http_cache_sqlite(
+        let cat_jsons = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%get_resources_by_category_id%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("get_resources_by_category_id"),
+            false,
             |text| {
                 text.contains("\"effect_item_list\"")
                     && (text.contains("\"effect_type\":12") || text.contains("\"effect_type\": 12"))
@@ -525,6 +634,9 @@ fn load_capcut_filters_catalog() -> CapCutFiltersCatalog {
         }
     }
 
+    if !catalog.is_empty() {
+        write_catalog_cache_tsv("filters", &fp, &serialize_filters_tsv(&catalog));
+    }
     catalog
 }
 

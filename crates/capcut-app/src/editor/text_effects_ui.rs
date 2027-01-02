@@ -23,8 +23,10 @@ use timeline::{
 };
 
 use super::text_bubble_ui::bubble_grid_metrics;
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::text_effects_catalog_win::{
-    capcut_text_effects_catalog, with_text_effect_thumb_cache, CapCutTextEffectEntry,
+    CapCutTextEffectEntry, capcut_text_effects_catalog, try_capcut_text_effects_catalog,
+    with_text_effect_thumb_cache,
 };
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -420,7 +422,23 @@ pub(super) fn show_text_effects_subtab(
     };
 
     // 3. Build filtered item list (live CapCut 1,016-effect catalog when installed; fallback `TEXT_EFFECT_PRESETS`).
-    let live_catalog = capcut_text_effects_catalog();
+    let live_opt = if cfg!(test) {
+        Some(capcut_text_effects_catalog())
+    } else {
+        try_capcut_text_effects_catalog(ui.ctx())
+    };
+    let grid_rect = Rect::from_min_max(
+        Pos2::new(main_rect.min.x, grid_top),
+        Pos2::new(main_rect.max.x, (main_rect.max.y - 2.0).max(grid_top + 60.0)),
+    );
+    let Some(live_catalog) = live_opt else {
+        let avail_grid_w = (right_x - left_x - 8.0).max(160.0);
+        let (card_sz, col_gap, row_gap) = bubble_grid_metrics(avail_grid_w);
+        let skel_rect = Rect::from_min_max(Pos2::new(left_x, grid_rect.min.y), grid_rect.max);
+        paint_catalog_loading_skeleton_grid(ui, skel_rect, card_sz, card_sz, col_gap, row_gap, false);
+        ui.ctx().data_mut(|d| d.insert_temp(st_id, fx_state));
+        return;
+    };
     let use_live_catalog = !live_catalog.is_empty();
     let q_lower = fx_state.search_query.trim().to_ascii_lowercase();
     let searching = !q_lower.is_empty();
@@ -483,11 +501,6 @@ pub(super) fn show_text_effects_subtab(
         }
         grid_items.extend(matches.into_iter().map(|(idx, _)| FxGridSlot::Fallback(idx)));
     }
-
-    let grid_rect = Rect::from_min_max(
-        Pos2::new(main_rect.min.x, grid_top),
-        Pos2::new(main_rect.max.x, (main_rect.max.y - 2.0).max(grid_top + 60.0)),
-    );
 
     if fx_state.favorites_only && grid_items.is_empty() {
         paint_empty_favorites_state_with_icons(

@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use capcut_core::editor::{EffectsTreeChild, EffectsTreeGroup};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
@@ -22,10 +22,13 @@ use timeline::EffectsCatalogKind;
 
 #[cfg(windows)]
 use super::bubble_catalog_win::{
-    capcut_user_cache_root, list_capcut_ressdk_dbs, query_capcut_http_cache_sqlite,
+    append_by_category_tsv, capcut_ressdk_fingerprint, capcut_user_cache_root,
+    list_capcut_ressdk_dbs, parse_by_category_tsv_line, query_capcut_http_cache_fast,
+    read_catalog_cache_tsv, sanitize_tsv_field, write_catalog_cache_tsv,
 };
 use super::bubble_catalog_win::{
-    extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    AsyncCatalog, extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    resolve_capcut_image_cached,
 };
 use super::font_preview_wic::{
     DecodedFontPreview, decode_image_rgba_native, resample_rgba_area_premul,
@@ -106,12 +109,25 @@ impl CapCutEffectsCatalog {
     }
 }
 
+static EFFECTS_CATALOG: AsyncCatalog<CapCutEffectsCatalog> = AsyncCatalog::new();
+
+/// Non-blocking UI accessor for CapCut `10.2.0.4372` `Effects` catalog (`0.0ms` on UI thread).
+pub(super) fn try_capcut_effects_catalog(
+    ctx: &egui::Context,
+) -> Option<&'static CapCutEffectsCatalog> {
+    EFFECTS_CATALOG.try_get(ctx, "alur-effects-cat", load_capcut_effects_catalog)
+}
+
+/// Proactively warms the `Effects` catalog on the calling background worker thread.
+pub(super) fn prewarm_capcut_effects_catalog_on_bg(ctx: &egui::Context) {
+    EFFECTS_CATALOG.ensure_loaded_on_bg_thread(ctx, load_capcut_effects_catalog);
+}
+
 /// Returns the cached CapCut Desktop `10.2.0.4372` `Effects` catalog (empty on hosts without
 /// local CapCut Desktop cache so callers gracefully fall back to built-in `VIDEO_EFFECT_CATALOG` /
 /// `BODY_EFFECT_CATALOG`).
 pub fn capcut_effects_catalog() -> &'static CapCutEffectsCatalog {
-    static CATALOG: OnceLock<CapCutEffectsCatalog> = OnceLock::new();
-    CATALOG.get_or_init(load_capcut_effects_catalog)
+    EFFECTS_CATALOG.get_blocking(load_capcut_effects_catalog)
 }
 
 /// Finds a live CapCut `10.2.0.4372` effect entry by `effect_id`.
@@ -379,15 +395,13 @@ fn resolve_cached_effect_cover(
         if url.is_empty() {
             continue;
         }
-        if let Some(tail_h) = uri_tail_md5_hex(url) {
-            let p = image_cache_dir.join(tail_h);
-            if p.is_file() {
-                return Some(p);
-            }
+        if let Some(tail_h) = uri_tail_md5_hex(url)
+            && let Some(p) = resolve_capcut_image_cached(image_cache_dir, &tail_h)
+        {
+            return Some(p);
         }
         let full_h = md5_hex(url.as_bytes());
-        let p = image_cache_dir.join(full_h);
-        if p.is_file() {
+        if let Some(p) = resolve_capcut_image_cached(image_cache_dir, &full_h) {
             return Some(p);
         }
     }
@@ -560,6 +574,105 @@ fn push_effect_entries(
 }
 
 #[cfg(windows)]
+fn serialize_effects_tsv(cat: &CapCutEffectsCatalog) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(cat.all.len() * 120);
+    for e in &cat.all {
+        let k = match e.kind {
+            EffectsCatalogKind::Video => 'V',
+            EffectsCatalogKind::Body => 'B',
+        };
+        let fname = e
+            .thumb_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let _ = writeln!(
+            out,
+            "{k}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}",
+            sanitize_tsv_field(&e.effect_id),
+            sanitize_tsv_field(&e.title),
+            u8::from(e.pro),
+            u8::from(e.commercial_free),
+            e.category_ids.join(","),
+            sanitize_tsv_field(&e.category_keywords),
+            sanitize_tsv_field(fname),
+            e.default_duration_secs
+        );
+    }
+    append_by_category_tsv(&mut out, &cat.by_category);
+    out
+}
+
+#[cfg(windows)]
+fn parse_effects_tsv(raw: &str, img_dir: &Path) -> CapCutEffectsCatalog {
+    let mut catalog = CapCutEffectsCatalog::default();
+    let mut saw_cat_section = false;
+    for line in raw.lines() {
+        if parse_by_category_tsv_line(line, catalog.all.len(), &mut catalog.by_category) {
+            saw_cat_section = true;
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let (
+            Some(k_s),
+            Some(id),
+            Some(title),
+            Some(pro_s),
+            Some(com_s),
+            Some(cats_s),
+            Some(kws),
+            Some(fname),
+            Some(dur_s),
+        ) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            continue;
+        };
+        let kind = if k_s == "B" {
+            EffectsCatalogKind::Body
+        } else {
+            EffectsCatalogKind::Video
+        };
+        let category_ids: Vec<String> = cats_s
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let idx = catalog.all.len();
+        catalog.by_id.insert(id.to_owned(), idx);
+        catalog.all.push(CapCutEffectEntry {
+            effect_id: id.to_owned(),
+            title: title.to_owned(),
+            kind,
+            pro: pro_s == "1",
+            commercial_free: com_s == "1",
+            category_ids,
+            category_keywords: kws.to_owned(),
+            thumb_path: img_dir.join(fname),
+            default_duration_secs: dur_s.parse::<f64>().unwrap_or(3.0),
+        });
+    }
+    if !saw_cat_section {
+        for (idx, e) in catalog.all.iter().enumerate() {
+            for cid in &e.category_ids {
+                catalog.by_category.entry(cid.clone()).or_default().push(idx);
+            }
+        }
+    }
+    catalog
+}
+
+#[cfg(windows)]
 fn load_capcut_effects_catalog() -> CapCutEffectsCatalog {
     let Some(cache_root) = capcut_user_cache_root() else {
         return CapCutEffectsCatalog::default();
@@ -573,16 +686,23 @@ fn load_capcut_effects_catalog() -> CapCutEffectsCatalog {
         return CapCutEffectsCatalog::default();
     }
 
+    let fp = capcut_ressdk_fingerprint(&cache_root, &dbs);
+    if let Some(cached_tsv) = read_catalog_cache_tsv("effects", &fp) {
+        let parsed = parse_effects_tsv(&cached_tsv, &img_dir);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
     let known_cats = known_effect_category_map();
     let mut catalog = CapCutEffectsCatalog::default();
 
     // 1. Primary Video effects panel (`75BBAA0533E29226C4F3DEEB49B320D9`, Trending `27296`, `effect_type = 7`).
     for db_path in &dbs {
-        let vfx_panels = query_capcut_http_cache_sqlite(
+        let vfx_panels = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%75BBAA0533E29226C4F3DEEB49B320D9%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("75BBAA0533E29226C4F3DEEB49B320D9"),
+            false,
             |text| text.contains("\"effect_item_list\""),
         );
         for body in vfx_panels {
@@ -599,11 +719,10 @@ fn load_capcut_effects_catalog() -> CapCutEffectsCatalog {
 
     // 2. Primary Body effects panel (`95B371032432AB21FC6B5E1E59B181EA`, Trending `27343`, `effect_type = 8`).
     for db_path in &dbs {
-        let bfx_panels = query_capcut_http_cache_sqlite(
+        let bfx_panels = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%95B371032432AB21FC6B5E1E59B181EA%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("95B371032432AB21FC6B5E1E59B181EA"),
+            false,
             |text| text.contains("\"effect_item_list\""),
         );
         for body in bfx_panels {
@@ -620,11 +739,10 @@ fn load_capcut_effects_catalog() -> CapCutEffectsCatalog {
 
     // 3. Per-category `get_resources_by_category_id` caches for Video effects (`et=7`) & Body effects (`et=8`).
     for db_path in &dbs {
-        let cat_jsons = query_capcut_http_cache_sqlite(
+        let cat_jsons = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%get_resources_by_category_id%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("get_resources_by_category_id"),
+            false,
             |text| {
                 text.contains("\"effect_item_list\"")
                     && (text.contains("\"effect_type\":7")
@@ -665,6 +783,9 @@ fn load_capcut_effects_catalog() -> CapCutEffectsCatalog {
         }
     }
 
+    if !catalog.is_empty() {
+        write_catalog_cache_tsv("effects", &fp, &serialize_effects_tsv(&catalog));
+    }
     catalog
 }
 
@@ -696,6 +817,46 @@ mod tests {
         assert_eq!(bfx[0].title, "Fluid Faults");
         assert_eq!(bfx[0].kind, EffectsCatalogKind::Body);
         assert!(bfx[0].commercial_free);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn effects_tsv_roundtrip_preserves_exact_curated_category_order() {
+        let img_dir = PathBuf::from("C:/tmp/img");
+        let mut cat = CapCutEffectsCatalog::default();
+        cat.all.push(CapCutEffectEntry {
+            effect_id: "e1".into(),
+            title: "First".into(),
+            kind: EffectsCatalogKind::Video,
+            pro: true,
+            commercial_free: false,
+            category_ids: vec!["27296".into(), "27304".into()],
+            category_keywords: "trending nightclub".into(),
+            thumb_path: img_dir.join("aaa"),
+            default_duration_secs: 3.0,
+        });
+        cat.all.push(CapCutEffectEntry {
+            effect_id: "e2".into(),
+            title: "Second".into(),
+            kind: EffectsCatalogKind::Body,
+            pro: false,
+            commercial_free: true,
+            category_ids: vec!["27304".into()],
+            category_keywords: "nightclub".into(),
+            thumb_path: img_dir.join("bbb"),
+            default_duration_secs: 4.5,
+        });
+        cat.by_id.insert("e1".into(), 0);
+        cat.by_id.insert("e2".into(), 1);
+        cat.by_category.insert("27296".into(), vec![0]);
+        cat.by_category.insert("27304".into(), vec![1, 0]);
+
+        let tsv = serialize_effects_tsv(&cat);
+        let parsed = parse_effects_tsv(&tsv, &img_dir);
+        assert_eq!(parsed.all.len(), 2);
+        assert_eq!(parsed.by_category.get("27296").map(Vec::as_slice), Some(&[0][..]));
+        assert_eq!(parsed.by_category.get("27304").map(Vec::as_slice), Some(&[1, 0][..]));
+        assert_eq!(parsed.find_by_id("e2").map(|e| e.title.as_str()), Some("Second"));
     }
 
     #[test]

@@ -19,8 +19,10 @@ use timeline::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::effect_catalog_win::{
-    CapCutEffectEntry, capcut_effects_catalog, with_effect_texture_cache,
+    CapCutEffectEntry, CapCutEffectsCatalog, capcut_effects_catalog, try_capcut_effects_catalog,
+    with_effect_texture_cache,
 };
 use super::effect_thumbs::paint_effect_raster_thumbnail;
 
@@ -140,8 +142,31 @@ pub(super) struct EffectsUiState {
     pub enable_live_capcut_in_test: bool,
 }
 
-fn use_live_capcut_effects(fx_ui: &EffectsUiState) -> bool {
-    (!cfg!(test) || fx_ui.enable_live_capcut_in_test) && !capcut_effects_catalog().is_empty()
+#[derive(Clone, Copy)]
+enum EffectsCatalogSource {
+    Loading,
+    Live(&'static CapCutEffectsCatalog),
+    Builtin,
+}
+
+fn resolve_effects_catalog_source(
+    ctx: &egui::Context,
+    fx_ui: &EffectsUiState,
+) -> EffectsCatalogSource {
+    if cfg!(test) {
+        if fx_ui.enable_live_capcut_in_test {
+            let live = capcut_effects_catalog();
+            if !live.is_empty() {
+                return EffectsCatalogSource::Live(live);
+            }
+        }
+        return EffectsCatalogSource::Builtin;
+    }
+    match try_capcut_effects_catalog(ctx) {
+        None => EffectsCatalogSource::Loading,
+        Some(live) if !live.is_empty() => EffectsCatalogSource::Live(live),
+        Some(_) => EffectsCatalogSource::Builtin,
+    }
 }
 
 /// Temp storage ID for `EffectsUiState` (used by editor & deterministic UI tests).
@@ -459,7 +484,8 @@ pub(super) fn show_effects_panel_content(
         .ctx()
         .data(|d| d.get_temp::<EffectsUiState>(id))
         .unwrap_or_default();
-    sync_effects_preview_selection_with_selected_clip(state, &mut fx_ui);
+    let catalog_src = resolve_effects_catalog_source(ui.ctx(), &fx_ui);
+    sync_effects_preview_selection_with_selected_clip(state, &mut fx_ui, catalog_src);
 
     let selection = state.selected_effects_nav;
     let body = Rect::from_min_max(
@@ -476,6 +502,7 @@ pub(super) fn show_effects_panel_content(
                 show_effects_favorites_view(
                     ui,
                     body,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut fx_ui,
@@ -492,6 +519,7 @@ pub(super) fn show_effects_panel_content(
                     body,
                     content_rect.max.y - 8.0,
                     child,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut fx_ui,
@@ -508,6 +536,7 @@ pub(super) fn show_effects_panel_content(
                     body,
                     content_rect.max.y - 8.0,
                     child,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut fx_ui,
@@ -533,6 +562,7 @@ fn show_video_effects_browser(
     body: Rect,
     bottom_y: f32,
     child: EffectsTreeChild,
+    catalog_src: EffectsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     fx_ui: &mut EffectsUiState,
@@ -546,14 +576,13 @@ fn show_video_effects_browser(
         fx_ui.last_video_child = Some(child);
         fx_ui.video_scroll_y = 0.0;
     }
-    let use_live = use_live_capcut_effects(fx_ui);
     if let Some(next_child) = show_effects_catalog_browser(
         ui,
         body,
         bottom_y,
         EffectsCatalogKind::Video,
         child,
-        use_live,
+        catalog_src,
         state,
         ui_state,
         &mut fx_ui.search_query,
@@ -585,6 +614,7 @@ fn show_body_effects_browser(
     body: Rect,
     bottom_y: f32,
     child: EffectsTreeChild,
+    catalog_src: EffectsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     fx_ui: &mut EffectsUiState,
@@ -598,14 +628,13 @@ fn show_body_effects_browser(
         fx_ui.last_body_child = Some(child);
         fx_ui.body_scroll_y = 0.0;
     }
-    let use_live = use_live_capcut_effects(fx_ui);
     if let Some(next_child) = show_effects_catalog_browser(
         ui,
         body,
         bottom_y,
         EffectsCatalogKind::Body,
         child,
-        use_live,
+        catalog_src,
         state,
         ui_state,
         &mut fx_ui.search_query,
@@ -689,7 +718,7 @@ fn show_effects_catalog_browser(
     bottom_y: f32,
     kind: EffectsCatalogKind,
     child: EffectsTreeChild,
-    use_live: bool,
+    catalog_src: EffectsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     search_query: &mut String,
@@ -725,33 +754,36 @@ fn show_effects_catalog_browser(
     let q = search_query.trim().to_owned();
     let searching = !q.is_empty();
     let mut entries: Vec<EffectGridEntry<'_>> = Vec::new();
-    if use_live {
-        let live = capcut_effects_catalog();
-        if searching {
-            for e in live.search(kind, &q, *commercial_only) {
-                entries.push(EffectGridEntry::Live(e));
-            }
-            if entries.is_empty() {
-                for s in filter_effects_catalog(Some(kind), None, &q, *commercial_only) {
-                    entries.push(EffectGridEntry::Builtin(s));
-                }
-            }
-        } else {
-            let live_cat_all = live.items_for_category(child, false);
-            if !live_cat_all.is_empty() {
-                for e in live.items_for_category(child, *commercial_only) {
+    match catalog_src {
+        EffectsCatalogSource::Loading => {}
+        EffectsCatalogSource::Live(live) => {
+            if searching {
+                for e in live.search(kind, &q, *commercial_only) {
                     entries.push(EffectGridEntry::Live(e));
                 }
+                if entries.is_empty() {
+                    for s in filter_effects_catalog(Some(kind), None, &q, *commercial_only) {
+                        entries.push(EffectGridEntry::Builtin(s));
+                    }
+                }
             } else {
-                for s in filter_effects_catalog(Some(kind), Some(child), "", *commercial_only) {
-                    entries.push(EffectGridEntry::Builtin(s));
+                let live_cat_all = live.items_for_category(child, false);
+                if !live_cat_all.is_empty() {
+                    for e in live.items_for_category(child, *commercial_only) {
+                        entries.push(EffectGridEntry::Live(e));
+                    }
+                } else {
+                    for s in filter_effects_catalog(Some(kind), Some(child), "", *commercial_only) {
+                        entries.push(EffectGridEntry::Builtin(s));
+                    }
                 }
             }
         }
-    } else {
-        let category_filter = if searching { None } else { Some(child) };
-        for s in filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only) {
-            entries.push(EffectGridEntry::Builtin(s));
+        EffectsCatalogSource::Builtin => {
+            let category_filter = if searching { None } else { Some(child) };
+            for s in filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only) {
+                entries.push(EffectGridEntry::Builtin(s));
+            }
         }
     }
 
@@ -759,6 +791,8 @@ fn show_effects_catalog_browser(
     let heading_y = (header_top + 11.0).round();
     let heading_txt = if !searching {
         child.label().to_owned()
+    } else if matches!(catalog_src, EffectsCatalogSource::Loading) {
+        format!("Search \"{q}\"")
     } else {
         format!("Search \"{q}\" ({})", entries.len())
     };
@@ -799,6 +833,23 @@ fn show_effects_catalog_browser(
         Pos2::new(grid_right, bottom_y),
     );
     if !grid_r.is_positive() {
+        return None;
+    }
+
+    if matches!(catalog_src, EffectsCatalogSource::Loading) {
+        let gap = EffectPanelMetrics::GRID_ALIGNED_GAP;
+        let card_w = (((grid_r.width() - gap * 2.0) / 3.0).floor())
+            .clamp(EffectPanelMetrics::CARD_MIN_SIZE, EffectPanelMetrics::CARD_MAX_SIZE);
+        let card_h = (card_w * EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+        paint_catalog_loading_skeleton_grid(
+            ui,
+            grid_r,
+            card_w,
+            card_h,
+            gap,
+            EffectPanelMetrics::CARD_ROW_SPACING,
+            true,
+        );
         return None;
     }
 
@@ -846,6 +897,7 @@ fn show_effects_catalog_browser(
 fn show_effects_favorites_view(
     ui: &mut egui::Ui,
     body: Rect,
+    catalog_src: EffectsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     fx_ui: &mut EffectsUiState,
@@ -944,8 +996,7 @@ fn show_effects_favorites_view(
     };
     let q = fx_ui.fav_search.trim().to_ascii_lowercase();
     let mut fav_entries: Vec<EffectGridEntry<'_>> = Vec::new();
-    if use_live_capcut_effects(fx_ui) {
-        let live = capcut_effects_catalog();
+    if let EffectsCatalogSource::Live(live) = catalog_src {
         for fid in &state.favorite_effect_ids {
             if let Some(entry) = live.find_by_id(fid)
                 && entry.kind == target_kind
@@ -968,6 +1019,27 @@ fn show_effects_favorites_view(
         {
             fav_entries.push(EffectGridEntry::Builtin(spec));
         }
+    }
+
+    if matches!(catalog_src, EffectsCatalogSource::Loading)
+        && !state.favorite_effect_ids.is_empty()
+        && fav_entries.is_empty()
+        && list_r.is_positive()
+    {
+        let gap = EffectPanelMetrics::GRID_ALIGNED_GAP;
+        let card_w = (((list_r.width() - gap * 2.0) / 3.0).floor())
+            .clamp(EffectPanelMetrics::CARD_MIN_SIZE, EffectPanelMetrics::CARD_MAX_SIZE);
+        let card_h = (card_w * EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+        paint_catalog_loading_skeleton_grid(
+            ui,
+            list_r,
+            card_w,
+            card_h,
+            gap,
+            EffectPanelMetrics::CARD_ROW_SPACING,
+            true,
+        );
+        return;
     }
 
     if fav_entries.is_empty() {
@@ -1039,7 +1111,11 @@ fn show_effects_favorites_view(
 fn sync_effects_preview_selection_with_selected_clip(
     state: &EditorWorkspaceState,
     fx_ui: &mut EffectsUiState,
+    catalog_src: EffectsCatalogSource,
 ) {
+    if matches!(catalog_src, EffectsCatalogSource::Loading) {
+        return;
+    }
     let cur = state.selected_timeline_clip().and_then(|c| {
         c.meta
             .active_effects
@@ -1053,8 +1129,8 @@ fn sync_effects_preview_selection_with_selected_clip(
             if fx_ui.last_synced_clip_id != Some(clip_id)
                 || fx_ui.last_synced_fx_title.as_deref() != Some(fx_title.as_str())
             {
-                if use_live_capcut_effects(fx_ui)
-                    && let Some(live) = capcut_effects_catalog()
+                if let EffectsCatalogSource::Live(live_cat) = catalog_src
+                    && let Some(live) = live_cat
                         .all
                         .iter()
                         .find(|e| e.title.eq_ignore_ascii_case(&fx_title))
