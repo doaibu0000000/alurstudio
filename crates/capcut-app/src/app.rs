@@ -1,4 +1,6 @@
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::OnceLock;
 
 use capcut_core::account::AccountSummary;
 use capcut_core::editor::{AppScreen, EditorLayoutMetrics, EditorPalette};
@@ -86,6 +88,31 @@ impl StartupPrewarm {
     }
 }
 
+/// CPU-only Editor icons & font definitions prepared asynchronously on background cores once
+/// Home Frame 1 is already painted on screen so clicking "+ Create project" opens instantaneously.
+struct EditorBackgroundPrewarm {
+    icons: editor_icons::PrewarmedEditorIcons,
+    fonts: FontDefinitions,
+}
+
+impl EditorBackgroundPrewarm {
+    fn spawn(dpi_scale: f32) -> Option<std::thread::JoinHandle<Self>> {
+        std::thread::Builder::new()
+            .name("alur-editor-prewarm".to_owned())
+            .spawn(move || {
+                std::thread::scope(|s| {
+                    let fonts_h = s.spawn(base_font_definitions);
+                    let icons = editor_icons::PrewarmedEditorIcons::rasterize_parallel_for_scale(
+                        dpi_scale,
+                    );
+                    let fonts = fonts_h.join().unwrap_or_else(|_| base_font_definitions());
+                    Self { icons, fonts }
+                })
+            })
+            .ok()
+    }
+}
+
 /// Top-level Rust + egui application state for AlurStudio.
 pub struct AlurStudioApp {
     screen: AppScreen,
@@ -100,9 +127,11 @@ pub struct AlurStudioApp {
     project_autosave: project_persistence::ProjectAutoSaveManager,
     editor_shortcuts_loaded: bool,
     editor_fonts_augmented: bool,
+    home_frames_painted: u8,
+    editor_prewarm: Option<std::thread::JoinHandle<EditorBackgroundPrewarm>>,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
-    /// Lazily initialized on first Editor launch so Home startup skips rasterizing 317 Editor SVGs.
+    /// Lazily uploaded on first Editor launch from background-prewarmed / SSD-cached Editor SVGs.
     editor_icons: Option<editor_icons::EditorIconTextures>,
     cleartype_text: cleartype_text::ClearTypeTextCache,
     brand_mark: Option<egui::TextureHandle>,
@@ -194,6 +223,8 @@ impl AlurStudioApp {
             project_autosave,
             editor_shortcuts_loaded: false,
             editor_fonts_augmented: false,
+            home_frames_painted: 0,
+            editor_prewarm: None,
             suite_textures,
             sidebar_icons,
             editor_icons: None,
@@ -221,12 +252,21 @@ impl AlurStudioApp {
     }
 
     fn enter_editor_chrome(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        let prewarmed = self.editor_prewarm.take().and_then(|h| h.join().ok());
+        let (pre_icons, pre_fonts) = match prewarmed {
+            Some(pre) => (Some(pre.icons), Some(pre.fonts)),
+            None => (None, None),
+        };
         if !self.editor_fonts_augmented {
             self.editor_fonts_augmented = true;
-            ui.ctx().set_fonts(base_font_definitions());
+            ui.ctx()
+                .set_fonts(pre_fonts.unwrap_or_else(base_font_definitions));
         }
         if self.editor_icons.is_none() {
-            self.editor_icons = Some(editor_icons::EditorIconTextures::load(ui.ctx()));
+            self.editor_icons = Some(match pre_icons {
+                Some(icons) => editor_icons::EditorIconTextures::from_prewarmed(ui.ctx(), icons),
+                None => editor_icons::EditorIconTextures::load(ui.ctx()),
+            });
         }
         self.header_state.clear_utility();
         self.screen = AppScreen::Editor;
@@ -504,6 +544,41 @@ fn read_capcut_system_font_bytes() -> Option<Vec<u8>> {
     None
 }
 
+#[cfg(target_os = "windows")]
+fn cached_capcut_system_font_data() -> Option<Arc<FontData>> {
+    static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            read_capcut_system_font_bytes().map(|bytes| Arc::new(FontData::from_owned(bytes)))
+        })
+        .clone()
+}
+
+#[cfg(target_os = "windows")]
+fn cached_windows_font_data(
+    cell: &'static OnceLock<Option<Arc<FontData>>>,
+    path: &str,
+) -> Option<Arc<FontData>> {
+    cell.get_or_init(|| {
+        std::fs::read(path)
+            .ok()
+            .map(|bytes| Arc::new(FontData::from_owned(bytes)))
+    })
+    .clone()
+}
+
+#[cfg(target_os = "windows")]
+fn cached_segoe_ui_font_data() -> Option<Arc<FontData>> {
+    static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    cached_windows_font_data(&CACHE, r"C:\Windows\Fonts\segoeui.ttf")
+}
+
+#[cfg(target_os = "windows")]
+fn cached_segoe_ui_semibold_font_data() -> Option<Arc<FontData>> {
+    static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    cached_windows_font_data(&CACHE, r"C:\Windows\Fonts\seguisb.ttf")
+}
+
 /// Builds ultra-light Home startup `FontDefinitions` (`Inter-*` + `Segoe UI` only, skipping the
 /// 4 bundled `epaint_default_fonts` TTFs and the CapCut `SystemFont/en.ttf` scan until entering
 /// the Editor workspace) so Frame 1 font atlas build completes in a few milliseconds.
@@ -571,11 +646,10 @@ fn build_font_definitions(
     let mut caption_system_chain: Vec<String> = Vec::new();
     #[cfg(target_os = "windows")]
     if include_capcut_system_font {
-        if let Some(bytes) = read_capcut_system_font_bytes() {
-            fonts.font_data.insert(
-                "capcut_system_en".to_owned(),
-                Arc::new(FontData::from_owned(bytes)),
-            );
+        if let Some(font_data) = cached_capcut_system_font_data() {
+            fonts
+                .font_data
+                .insert("capcut_system_en".to_owned(), font_data);
             caption_system_chain.push("capcut_system_en".to_owned());
         }
     }
@@ -585,20 +659,17 @@ fn build_font_definitions(
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-            fonts
-                .font_data
-                .insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(font_data) = cached_segoe_ui_font_data() {
+            fonts.font_data.insert("segoe_ui".to_owned(), font_data);
             if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
                 prop.insert(0, "segoe_ui".to_owned());
             }
             caption_system_chain.push("segoe_ui".to_owned());
         }
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
-            fonts.font_data.insert(
-                "segoe_ui_semibold".to_owned(),
-                Arc::new(FontData::from_owned(bytes)),
-            );
+        if let Some(font_data) = cached_segoe_ui_semibold_font_data() {
+            fonts
+                .font_data
+                .insert("segoe_ui_semibold".to_owned(), font_data);
             fonts.families.insert(
                 FontFamily::Name(BRAND_FONT_FAMILY.into()),
                 vec!["segoe_ui_semibold".to_owned()],
@@ -1074,7 +1145,18 @@ impl eframe::App for AlurStudioApp {
                     home::HomeAction::OpenProject(draft_id) => {
                         self.open_saved_editor_project(&draft_id, ui, is_maximized);
                     }
-                    home::HomeAction::None => {}
+                    home::HomeAction::None => {
+                        if self.home_frames_painted == 0 {
+                            self.home_frames_painted = 1;
+                            ui.ctx().request_repaint();
+                        } else if self.home_frames_painted == 1 {
+                            self.home_frames_painted = 2;
+                            if self.editor_icons.is_none() && self.editor_prewarm.is_none() {
+                                self.editor_prewarm =
+                                    EditorBackgroundPrewarm::spawn(ui.ctx().pixels_per_point());
+                            }
+                        }
+                    }
                 }
             }
             AppScreen::Editor => {

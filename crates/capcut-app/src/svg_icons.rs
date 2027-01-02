@@ -4,7 +4,353 @@
 //! subpixel grid with dark-mode `2*a - a²` coverage lift so thin `1.32px` strokes match
 //! CapCut's crisp, bright rendering without bilinear downscale blur.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+
+const ICON_CACHE_MAGIC: &[u8; 8] = b"ALURICN1";
+const ICON_CACHE_VERSION: u32 = 1;
+const ICON_CACHE_HEADER_LEN: usize = 40;
+const ICON_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+static ICON_CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Deterministic FNV-1a 64-bit specification hasher used to version and auto-invalidate the
+/// binary SSD icon cache whenever any SVG path, color, dimension, or DPI scale changes.
+pub(crate) struct IconSpecHasher(u64);
+
+impl IconSpecHasher {
+    pub(crate) const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    #[inline]
+    pub(crate) fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    #[inline]
+    pub(crate) fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub(crate) fn f32(&mut self, v: f32) {
+        self.bytes(&v.to_bits().to_le_bytes());
+    }
+
+    #[inline]
+    pub(crate) fn str(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.bytes(s.as_bytes());
+    }
+
+    pub(crate) fn draw_ops(&mut self, ops: &[DrawOp]) {
+        self.u32(ops.len() as u32);
+        for op in ops {
+            match *op {
+                DrawOp::FillEvenOdd { path, color } => {
+                    self.u8(1);
+                    self.str(path);
+                    self.bytes(&color.to_array());
+                }
+                DrawOp::FillNonZero { path, color } => {
+                    self.u8(2);
+                    self.str(path);
+                    self.bytes(&color.to_array());
+                }
+                DrawOp::FillMultiLinearGradient {
+                    path,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    stops,
+                } => {
+                    self.u8(3);
+                    self.str(path);
+                    self.f32(x0);
+                    self.f32(y0);
+                    self.f32(x1);
+                    self.f32(y1);
+                    self.u32(stops.len() as u32);
+                    for &(t, rgba) in stops {
+                        self.f32(t);
+                        self.bytes(&rgba);
+                    }
+                }
+                DrawOp::Stroke { path, width, color } => {
+                    self.u8(4);
+                    self.str(path);
+                    self.f32(width);
+                    self.bytes(&color.to_array());
+                }
+                DrawOp::Ellipse {
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    color,
+                } => {
+                    self.u8(5);
+                    self.f32(cx);
+                    self.f32(cy);
+                    self.f32(rx);
+                    self.f32(ry);
+                    self.bytes(&color.to_array());
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+fn fnv1a_64_bytes(data: &[u8]) -> u64 {
+    let mut h = IconSpecHasher::new();
+    h.bytes(data);
+    h.finish()
+}
+
+pub(crate) struct CachedIconPack {
+    pub(crate) images: Vec<ColorImage>,
+    pub(crate) cursors: Vec<egui::CustomCursorImage>,
+}
+
+/// Returns the SSD binary icon cache path for `(kind, scale_key, spec_hash)`.
+/// Disabled under `#[cfg(test)]` so unit tests never touch user profile directories.
+pub(crate) fn icon_cache_path(kind: &str, scale_key: u32, spec_hash: u64) -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        let _ = (kind, scale_key, spec_hash);
+        None
+    }
+    #[cfg(not(test))]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        let mut dir = PathBuf::from(base);
+        dir.push("AlurStudio");
+        dir.push("User Data");
+        dir.push("Cache");
+        dir.push("IconCache");
+        dir.push(format!(
+            "{kind}_v{ICON_CACHE_VERSION}_{scale_key}_{spec_hash:016x}.bin"
+        ));
+        Some(dir)
+    }
+}
+
+/// Loads and strictly verifies a binary icon cache file. Returns `None` on any mismatch,
+/// truncation, corruption, or I/O failure so callers fall back seamlessly to rasterization.
+pub(crate) fn load_icon_cache_from_path(
+    path: &Path,
+    expected_scale: u32,
+    expected_hash: u64,
+    expected_image_dims: &[(usize, usize)],
+    expected_cursor_count: usize,
+) -> Option<CachedIconPack> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < ICON_CACHE_HEADER_LEN || bytes.len() > ICON_CACHE_MAX_BYTES {
+        return None;
+    }
+    if &bytes[0..8] != ICON_CACHE_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    let scale_key = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+    let spec_hash = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let img_count = u32::from_le_bytes(bytes[24..28].try_into().ok()?) as usize;
+    let cur_count = u32::from_le_bytes(bytes[28..32].try_into().ok()?) as usize;
+    let expected_checksum = u64::from_le_bytes(bytes[32..40].try_into().ok()?);
+
+    if version != ICON_CACHE_VERSION
+        || scale_key != expected_scale
+        || spec_hash != expected_hash
+        || img_count != expected_image_dims.len()
+        || cur_count != expected_cursor_count
+    {
+        return None;
+    }
+    if fnv1a_64_bytes(&bytes[ICON_CACHE_HEADER_LEN..]) != expected_checksum {
+        return None;
+    }
+
+    let mut off = ICON_CACHE_HEADER_LEN;
+    let mut images = Vec::with_capacity(img_count);
+    for &(exp_w, exp_h) in expected_image_dims {
+        if off + 8 > bytes.len() {
+            return None;
+        }
+        let w = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?) as usize;
+        let h = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().ok()?) as usize;
+        off += 8;
+        if w != exp_w || h != exp_h || w == 0 || h == 0 || w > 1024 || h > 1024 {
+            return None;
+        }
+        let px_bytes = w.checked_mul(h)?.checked_mul(4)?;
+        if off.checked_add(px_bytes)? > bytes.len() {
+            return None;
+        }
+        let raw = &bytes[off..off + px_bytes];
+        off += px_bytes;
+        let mut pixels = Vec::with_capacity(w * h);
+        for px in raw.chunks_exact(4) {
+            pixels.push(Color32::from_rgba_premultiplied(px[0], px[1], px[2], px[3]));
+        }
+        images.push(ColorImage::new([w, h], pixels));
+    }
+
+    let mut cursors = Vec::with_capacity(cur_count);
+    for _ in 0..cur_count {
+        if off + 8 > bytes.len() {
+            return None;
+        }
+        let w = u16::from_le_bytes(bytes[off..off + 2].try_into().ok()?);
+        let h = u16::from_le_bytes(bytes[off + 2..off + 4].try_into().ok()?);
+        let hot_x = u16::from_le_bytes(bytes[off + 4..off + 6].try_into().ok()?);
+        let hot_y = u16::from_le_bytes(bytes[off + 6..off + 8].try_into().ok()?);
+        off += 8;
+        if w == 0 || h == 0 || w > 128 || h > 128 || hot_x >= w || hot_y >= h {
+            return None;
+        }
+        let px_bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if off.checked_add(px_bytes)? > bytes.len() {
+            return None;
+        }
+        let rgba: Arc<[u8]> = Arc::from(&bytes[off..off + px_bytes]);
+        off += px_bytes;
+        cursors.push(egui::CustomCursorImage {
+            rgba,
+            size: [w, h],
+            hotspot: [hot_x, hot_y],
+        });
+    }
+
+    if off != bytes.len() {
+        return None;
+    }
+    Some(CachedIconPack { images, cursors })
+}
+
+/// Serializes premultiplied `ColorImage`s and straight-RGBA `CustomCursorImage`s into the
+/// versioned checksummed binary icon cache format.
+pub(crate) fn serialize_icon_cache(
+    scale_key: u32,
+    spec_hash: u64,
+    images: &[&ColorImage],
+    cursors: &[&egui::CustomCursorImage],
+) -> Vec<u8> {
+    let payload_est: usize = images
+        .iter()
+        .map(|img| 8 + img.pixels().len() * 4)
+        .sum::<usize>()
+        + cursors
+            .iter()
+            .map(|c| 8 + c.rgba.len())
+            .sum::<usize>();
+    let mut buf = Vec::with_capacity(ICON_CACHE_HEADER_LEN + payload_est);
+    buf.resize(ICON_CACHE_HEADER_LEN, 0);
+
+    for img in images {
+        let [w, h] = img.resolution();
+        buf.extend_from_slice(&(w as u32).to_le_bytes());
+        buf.extend_from_slice(&(h as u32).to_le_bytes());
+        for px in img.pixels() {
+            buf.extend_from_slice(&px.to_array());
+        }
+    }
+    for cur in cursors {
+        buf.extend_from_slice(&cur.size[0].to_le_bytes());
+        buf.extend_from_slice(&cur.size[1].to_le_bytes());
+        buf.extend_from_slice(&cur.hotspot[0].to_le_bytes());
+        buf.extend_from_slice(&cur.hotspot[1].to_le_bytes());
+        buf.extend_from_slice(&cur.rgba);
+    }
+
+    let checksum = fnv1a_64_bytes(&buf[ICON_CACHE_HEADER_LEN..]);
+    buf[0..8].copy_from_slice(ICON_CACHE_MAGIC);
+    buf[8..12].copy_from_slice(&ICON_CACHE_VERSION.to_le_bytes());
+    buf[12..16].copy_from_slice(&scale_key.to_le_bytes());
+    buf[16..24].copy_from_slice(&spec_hash.to_le_bytes());
+    buf[24..28].copy_from_slice(&(images.len() as u32).to_le_bytes());
+    buf[28..32].copy_from_slice(&(cursors.len() as u32).to_le_bytes());
+    buf[32..40].copy_from_slice(&checksum.to_le_bytes());
+    buf
+}
+
+/// Atomically writes serialized icon cache bytes to `path` and prunes older hash versions of the
+/// same `kind_prefix` in the same cache directory.
+pub(crate) fn save_icon_cache_bytes_to_path(path: &Path, kind_prefix: &str, bytes: &[u8]) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let pid = std::process::id();
+    let seq = ICON_CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.tmp.{pid}.{seq}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("icon_cache")
+    );
+    let tmp_path = parent.join(tmp_name);
+    if std::fs::write(&tmp_path, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return;
+    }
+    if std::fs::rename(&tmp_path, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&tmp_path, path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return;
+        }
+    }
+    if let (Some(keep_name), Ok(entries)) = (path.file_name(), std::fs::read_dir(parent)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == keep_name {
+                continue;
+            }
+            if let Some(s) = name.to_str()
+                && s.starts_with(kind_prefix)
+                && s.ends_with(".bin")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Spawns a detached background write-back of serialized icon cache bytes (no-op in tests).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn spawn_save_icon_cache(
+    kind: &'static str,
+    scale_key: u32,
+    spec_hash: u64,
+    bytes: Vec<u8>,
+) {
+    let Some(path) = icon_cache_path(kind, scale_key, spec_hash) else {
+        return;
+    };
+    let kind_prefix = format!("{kind}_v{ICON_CACHE_VERSION}_{scale_key}_");
+    let _ = std::thread::Builder::new()
+        .name(format!("alur-{kind}-cache-save"))
+        .spawn(move || {
+            save_icon_cache_bytes_to_path(&path, &kind_prefix, &bytes);
+        });
+}
 
 /// Pre-rasterized physical-pixel (`16 × pixels_per_point`) sidebar icon textures.
 pub struct SidebarIconTextures {
@@ -164,35 +510,100 @@ impl PrewarmedSidebarIcons {
             Spec::Rect("multi_bar_cancel", 24.0, 24.0, sz_24, sz_24, MULTI_BAR_CANCEL_OPS),
         ];
         let active = &specs[..];
+        let mut hasher = IconSpecHasher::new();
+        hasher.u32(out_size as u32);
+        let mut expected_dims = Vec::with_capacity(active.len());
+        for spec in active {
+            match *spec {
+                Spec::Icon(id, vb, sz, ops) => {
+                    hasher.u8(1);
+                    hasher.str(id);
+                    hasher.f32(vb);
+                    hasher.u32(sz as u32);
+                    hasher.draw_ops(ops);
+                    expected_dims.push((sz, sz));
+                }
+                Spec::Rect(id, vbw, vbh, w, h, ops) => {
+                    hasher.u8(2);
+                    hasher.str(id);
+                    hasher.f32(vbw);
+                    hasher.f32(vbh);
+                    hasher.u32(w as u32);
+                    hasher.u32(h as u32);
+                    hasher.draw_ops(ops);
+                    expected_dims.push((w, h));
+                }
+            }
+        }
+        let spec_hash = hasher.finish();
+        if let Some(cache_path) = icon_cache_path("sidebar_icons", out_size as u32, spec_hash)
+            && let Some(pack) =
+                load_icon_cache_from_path(&cache_path, out_size as u32, spec_hash, &expected_dims, 0)
+        {
+            let images = active
+                .iter()
+                .zip(pack.images)
+                .map(|(spec, img)| {
+                    let id = match *spec {
+                        Spec::Icon(id, ..) | Spec::Rect(id, ..) => id,
+                    };
+                    (id, img)
+                })
+                .collect();
+            return Self {
+                raster_size: out_size,
+                images,
+            };
+        }
+
         let workers = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8))
-            .unwrap_or(4);
-        let chunk_len = active.len().div_ceil(workers);
+            .map(|n| n.get().clamp(1, 12))
+            .unwrap_or(4)
+            .min(active.len());
+        let next_idx = AtomicUsize::new(0);
         let images: Vec<(&'static str, ColorImage)> = std::thread::scope(|s| {
-            let handles: Vec<_> = active
-                .chunks(chunk_len)
-                .map(|chunk| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let next_ref = &next_idx;
                     s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|spec| match *spec {
+                        let mut local = Vec::with_capacity(active.len() / workers + 2);
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= active.len() {
+                                break;
+                            }
+                            let (id, img) = match active[idx] {
                                 Spec::Icon(id, vb, sz, ops) => (id, rasterize_icon(vb, sz, ops)),
                                 Spec::Rect(id, vbw, vbh, w, h, ops) => {
                                     (id, rasterize_linear_rect(vbw, vbh, w, h, ops))
                                 }
-                            })
-                            .collect::<Vec<_>>()
+                            };
+                            local.push((idx, id, img));
+                        }
+                        local
                     })
                 })
                 .collect();
-            let mut out = Vec::with_capacity(active.len());
+            let mut ordered: Vec<Option<(&'static str, ColorImage)>> =
+                (0..active.len()).map(|_| None).collect();
             for h in handles {
                 if let Ok(part) = h.join() {
-                    out.extend(part);
+                    for (idx, id, img) in part {
+                        ordered[idx] = Some((id, img));
+                    }
                 }
             }
-            out
+            ordered
+                .into_iter()
+                .map(|opt| opt.expect("every sidebar icon job completed"))
+                .collect()
         });
+        #[cfg(not(test))]
+        {
+            let refs: Vec<&ColorImage> = images.iter().map(|(_, img)| img).collect();
+            let bytes = serialize_icon_cache(out_size as u32, spec_hash, &refs, &[]);
+            spawn_save_icon_cache("sidebar_icons", out_size as u32, spec_hash, bytes);
+        }
         Self {
             raster_size: out_size,
             images,
@@ -1783,5 +2194,65 @@ mod tests {
             pixel_alpha(&cancel, 12, 7) > 200,
             "solid dark circle body of cancel.svg must be opaque"
         );
+    }
+
+    #[test]
+    fn binary_icon_cache_roundtrip_and_corruption_fallback_are_exact() {
+        let img_a = rasterize_icon(16.0, 16, HOME_NORMAL_OPS);
+        let img_b = rasterize_linear_rect(14.0, 14.0, 18, 18, PRO_DIAMOND_OPS);
+        let cursor = egui::CustomCursorImage {
+            rgba: Arc::from(vec![0x11u8, 0x22, 0x33, 0xFF, 0xAA, 0xBB, 0xCC, 0x80, 0, 0, 0, 0, 255, 255, 255, 255]),
+            size: [2, 2],
+            hotspot: [1, 0],
+        };
+        let scale_key = 100u32;
+        let spec_hash = 0x1234_5678_9ABC_DEF0u64;
+        let bytes = serialize_icon_cache(scale_key, spec_hash, &[&img_a, &img_b], &[&cursor]);
+
+        let dir = std::env::temp_dir().join(format!(
+            "alurstudio_icon_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("test_v1_100_123456789abcdef0.bin");
+        let stale = dir.join("test_v1_100_0000000000000000.bin");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(&stale, b"stale").expect("write stale cache");
+
+        save_icon_cache_bytes_to_path(&path, "test_v1_100_", &bytes);
+        assert!(path.is_file());
+        assert!(!stale.exists(), "older cache hash with matching prefix must be pruned");
+
+        let dims = [(16, 16), (18, 18)];
+        let loaded = load_icon_cache_from_path(&path, scale_key, spec_hash, &dims, 1)
+            .expect("valid cache must decode");
+        assert_eq!(loaded.images[0].resolution(), img_a.resolution());
+        assert_eq!(loaded.images[0].pixels(), img_a.pixels());
+        assert_eq!(loaded.images[1].resolution(), img_b.resolution());
+        assert_eq!(loaded.images[1].pixels(), img_b.pixels());
+        assert_eq!(loaded.cursors[0].size, cursor.size);
+        assert_eq!(loaded.cursors[0].hotspot, cursor.hotspot);
+        assert_eq!(loaded.cursors[0].rgba.as_ref(), cursor.rgba.as_ref());
+
+        // Mismatched hash, scale, dimensions, or cursor count must return None cleanly.
+        assert!(load_icon_cache_from_path(&path, scale_key, spec_hash ^ 1, &dims, 1).is_none());
+        assert!(load_icon_cache_from_path(&path, scale_key + 25, spec_hash, &dims, 1).is_none());
+        assert!(load_icon_cache_from_path(&path, scale_key, spec_hash, &[(16, 16)], 1).is_none());
+        assert!(load_icon_cache_from_path(&path, scale_key, spec_hash, &dims, 0).is_none());
+
+        // Single flipped payload bit must be caught by checksum.
+        let mut flipped = bytes.clone();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 0x01;
+        let bad_path = dir.join("corrupt_bit.bin");
+        std::fs::write(&bad_path, &flipped).expect("write flipped cache");
+        assert!(load_icon_cache_from_path(&bad_path, scale_key, spec_hash, &dims, 1).is_none());
+
+        // Truncated file must return None cleanly without panic.
+        let trunc_path = dir.join("truncated.bin");
+        std::fs::write(&trunc_path, &bytes[..bytes.len() - 7]).expect("write truncated cache");
+        assert!(load_icon_cache_from_path(&trunc_path, scale_key, spec_hash, &dims, 1).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

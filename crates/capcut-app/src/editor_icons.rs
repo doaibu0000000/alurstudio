@@ -3,11 +3,16 @@
 //! Every vector path is extracted directly from CapCut Desktop 9.9.0.4252 Qt RCC resources
 //! via REA and rasterized 1:1 to physical pixels using `svg_icons::rasterize_linear_rect`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, ColorImage, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode};
 
-use crate::svg_icons::{rasterize_linear_rect, DrawOp};
+use crate::svg_icons::{
+    icon_cache_path, load_icon_cache_from_path, rasterize_linear_rect, DrawOp, IconSpecHasher,
+};
+#[cfg(not(test))]
+use crate::svg_icons::{serialize_icon_cache, spawn_save_icon_cache};
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     let pr = ((r as u16 * a as u16 + 127) / 255) as u8;
@@ -375,438 +380,714 @@ fn phys(logical: usize, ppp: f32) -> usize {
     ((logical as f32) * ppp).round().max(logical as f32) as usize
 }
 
+#[derive(Clone, Copy)]
+enum EditorTexFilter {
+    Nearest,
+    Linear,
+}
+
+struct EditorSvgSpec {
+    id: &'static str,
+    vb_w: f32,
+    vb_h: f32,
+    lw: usize,
+    lh: usize,
+    filter: EditorTexFilter,
+    ops: &'static [DrawOp],
+}
+
+struct EditorCursorSpec {
+    vb_w: f32,
+    vb_h: f32,
+    lw: usize,
+    lh: usize,
+    hot_x: f32,
+    hot_y: f32,
+    drop_shadow: bool,
+    ops: &'static [DrawOp],
+}
+
+macro_rules! define_editor_assets {
+    (
+        svgs: [
+            $(($field:ident, $id:literal, $vbw:expr, $vbh:expr, $lw:expr, $lh:expr, $filter:ident, $ops:ident)),* $(,)?
+        ],
+        cursors: [
+            $(($cfield:ident, $cvbw:expr, $cvbh:expr, $clw:expr, $clh:expr, $hx:expr, $hy:expr, $shadow:expr, $cops:ident)),* $(,)?
+        ] $(,)?
+    ) => {
+        const EDITOR_SVG_SPECS: &[EditorSvgSpec] = &[
+            $(
+                EditorSvgSpec {
+                    id: $id,
+                    vb_w: $vbw,
+                    vb_h: $vbh,
+                    lw: $lw,
+                    lh: $lh,
+                    filter: EditorTexFilter::$filter,
+                    ops: $ops,
+                },
+            )*
+        ];
+
+        const EDITOR_CURSOR_SPECS: &[EditorCursorSpec] = &[
+            $(
+                EditorCursorSpec {
+                    vb_w: $cvbw,
+                    vb_h: $cvbh,
+                    lw: $clw,
+                    lh: $clh,
+                    hot_x: $hx,
+                    hot_y: $hy,
+                    drop_shadow: $shadow,
+                    ops: $cops,
+                },
+            )*
+        ];
+
+        impl EditorIconTextures {
+            /// Uploads pre-rasterized Editor icons & cursors into GPU textures (`< 5 ms`).
+            pub fn from_prewarmed(ctx: &egui::Context, pre: PrewarmedEditorIcons) -> Self {
+                let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
+                let target_sk = scale_key(ppp);
+                let pre = if pre.scale_key == target_sk
+                    && pre.svg_images.len() == EDITOR_SVG_SPECS.len()
+                    && pre.svg_cursors.len() == EDITOR_CURSOR_SPECS.len()
+                {
+                    pre
+                } else {
+                    PrewarmedEditorIcons::rasterize_parallel_for_scale(ppp)
+                };
+
+                let mut svg_it = EDITOR_SVG_SPECS.iter().zip(pre.svg_images).map(|(spec, img)| {
+                    let opts = match spec.filter {
+                        EditorTexFilter::Nearest => TextureOptions::NEAREST,
+                        EditorTexFilter::Linear => TextureOptions::LINEAR,
+                    };
+                    ctx.load_texture(spec.id, img, opts)
+                });
+                let mut cur_it = pre.svg_cursors.into_iter();
+
+                Self {
+                    scale_key: pre.scale_key,
+                    $(
+                        $field: svg_it.next().expect("matching editor SVG icon count"),
+                    )*
+                    export_warning_badge: ctx.load_texture(
+                        "ed_export_warning_badge",
+                        pre.warning_badge,
+                        TextureOptions::LINEAR,
+                    ),
+                    th_lock_stripes: ctx.load_texture(
+                        "ed_th_lock_stripes",
+                        pre.lock_stripes,
+                        TextureOptions {
+                            magnification: TextureFilter::Linear,
+                            minification: TextureFilter::Linear,
+                            wrap_mode: TextureWrapMode::Repeat,
+                            mipmap_mode: None,
+                        },
+                    ),
+                    $(
+                        $cfield: cur_it.next().expect("matching editor SVG cursor count"),
+                    )*
+                    cursor_drag_copy: pre.cursor_drag_copy,
+                    cursor_split_h: pre.cursor_split_h,
+                }
+            }
+        }
+    };
+}
+
+/// CPU-only pre-rasterized Editor icon & cursor pack built in parallel across CPU cores
+/// (or hydrated in `< 2 ms` from the versioned checksummed SSD icon cache).
+pub struct PrewarmedEditorIcons {
+    pub scale_key: u32,
+    svg_images: Vec<ColorImage>,
+    warning_badge: ColorImage,
+    lock_stripes: ColorImage,
+    svg_cursors: Vec<egui::CustomCursorImage>,
+    cursor_drag_copy: egui::CustomCursorImage,
+    cursor_split_h: egui::CustomCursorImage,
+}
+
+impl PrewarmedEditorIcons {
+    /// Loads Editor icons from the versioned checksummed SSD cache or rasterizes all 347
+    /// icons & cursors in parallel across available CPU cores (heaviest items scheduled first).
+    #[must_use]
+    pub fn rasterize_parallel_for_scale(ppp: f32) -> Self {
+        let ppp = ppp.clamp(0.5, 4.0);
+        let sk = scale_key(ppp);
+
+        let mut hasher = IconSpecHasher::new();
+        hasher.u32(sk);
+        let mut expected_dims = Vec::with_capacity(EDITOR_SVG_SPECS.len() + 2);
+        for spec in EDITOR_SVG_SPECS {
+            let pw = phys(spec.lw, ppp);
+            let ph = phys(spec.lh, ppp);
+            hasher.str(spec.id);
+            hasher.f32(spec.vb_w);
+            hasher.f32(spec.vb_h);
+            hasher.u32(pw as u32);
+            hasher.u32(ph as u32);
+            hasher.u8(spec.filter as u8);
+            hasher.draw_ops(spec.ops);
+            expected_dims.push((pw, ph));
+        }
+        hasher.str("ed_export_warning_badge_v1");
+        hasher.bytes(include_bytes!("../assets/brand-mark.png"));
+        expected_dims.push((128, 128));
+        hasher.str("ed_th_lock_stripes_v1");
+        expected_dims.push((12, 12));
+        for spec in EDITOR_CURSOR_SPECS {
+            let pw = phys(spec.lw, ppp).min(64);
+            let ph = phys(spec.lh, ppp).min(64);
+            hasher.f32(spec.vb_w);
+            hasher.f32(spec.vb_h);
+            hasher.u32(pw as u32);
+            hasher.u32(ph as u32);
+            hasher.f32(spec.hot_x);
+            hasher.f32(spec.hot_y);
+            hasher.u8(u8::from(spec.drop_shadow));
+            hasher.draw_ops(spec.ops);
+        }
+        let spec_hash = hasher.finish();
+
+        if let Some(cache_path) = icon_cache_path("editor_icons", sk, spec_hash)
+            && let Some(mut pack) = load_icon_cache_from_path(
+                &cache_path,
+                sk,
+                spec_hash,
+                &expected_dims,
+                EDITOR_CURSOR_SPECS.len(),
+            )
+        {
+            let lock_stripes = pack.images.pop().expect("lock_stripes present");
+            let warning_badge = pack.images.pop().expect("warning_badge present");
+            return Self {
+                scale_key: sk,
+                svg_images: pack.images,
+                warning_badge,
+                lock_stripes,
+                svg_cursors: pack.cursors,
+                cursor_drag_copy: build_drag_copy_cursor(ppp),
+                cursor_split_h: build_split_h_cursor(ppp),
+            };
+        }
+
+        enum JobOut {
+            WarningBadge(ColorImage),
+            LockStripes(ColorImage),
+            DragCopy(egui::CustomCursorImage),
+            SplitH(egui::CustomCursorImage),
+            SvgCursor(usize, egui::CustomCursorImage),
+            SvgImage(usize, ColorImage),
+        }
+
+        // Schedule heaviest items first (128x128 SDF badge + Gaussian-blurred cursors) so parallel
+        // work-stealing finishes with near-zero tail latency across all cores.
+        let cursor_base = 4usize;
+        let svg_base = cursor_base + EDITOR_CURSOR_SPECS.len();
+        let total_jobs = svg_base + EDITOR_SVG_SPECS.len();
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 12))
+            .unwrap_or(4)
+            .min(total_jobs);
+        let next_job = AtomicUsize::new(0);
+
+        let parts: Vec<Vec<JobOut>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let next_ref = &next_job;
+                    s.spawn(move || {
+                        let mut local = Vec::with_capacity(total_jobs / workers + 4);
+                        loop {
+                            let job = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if job >= total_jobs {
+                                break;
+                            }
+                            let out = if job == 0 {
+                                JobOut::WarningBadge(build_warning_popup_icon_image())
+                            } else if job == 1 {
+                                JobOut::LockStripes(build_track_lock_stripes_image())
+                            } else if job == 2 {
+                                JobOut::DragCopy(build_drag_copy_cursor(ppp))
+                            } else if job == 3 {
+                                JobOut::SplitH(build_split_h_cursor(ppp))
+                            } else if job < svg_base {
+                                let ci = job - cursor_base;
+                                let spec = &EDITOR_CURSOR_SPECS[ci];
+                                JobOut::SvgCursor(
+                                    ci,
+                                    build_custom_cursor(
+                                        spec.vb_w,
+                                        spec.vb_h,
+                                        spec.lw,
+                                        spec.lh,
+                                        spec.hot_x,
+                                        spec.hot_y,
+                                        ppp,
+                                        spec.drop_shadow,
+                                        spec.ops,
+                                    ),
+                                )
+                            } else {
+                                let si = job - svg_base;
+                                let spec = &EDITOR_SVG_SPECS[si];
+                                JobOut::SvgImage(
+                                    si,
+                                    rasterize_linear_rect(
+                                        spec.vb_w,
+                                        spec.vb_h,
+                                        phys(spec.lw, ppp),
+                                        phys(spec.lh, ppp),
+                                        spec.ops,
+                                    ),
+                                )
+                            };
+                            local.push(out);
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(handles.len());
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    all.push(part);
+                }
+            }
+            all
+        });
+
+        let mut svg_slots: Vec<Option<ColorImage>> =
+            (0..EDITOR_SVG_SPECS.len()).map(|_| None).collect();
+        let mut cursor_slots: Vec<Option<egui::CustomCursorImage>> =
+            (0..EDITOR_CURSOR_SPECS.len()).map(|_| None).collect();
+        let mut warning_badge = None;
+        let mut lock_stripes = None;
+        let mut cursor_drag_copy = None;
+        let mut cursor_split_h = None;
+
+        for part in parts {
+            for item in part {
+                match item {
+                    JobOut::WarningBadge(img) => warning_badge = Some(img),
+                    JobOut::LockStripes(img) => lock_stripes = Some(img),
+                    JobOut::DragCopy(cur) => cursor_drag_copy = Some(cur),
+                    JobOut::SplitH(cur) => cursor_split_h = Some(cur),
+                    JobOut::SvgCursor(idx, cur) => cursor_slots[idx] = Some(cur),
+                    JobOut::SvgImage(idx, img) => svg_slots[idx] = Some(img),
+                }
+            }
+        }
+
+        let svg_images: Vec<ColorImage> = svg_slots
+            .into_iter()
+            .map(|o| o.expect("every editor SVG job completed"))
+            .collect();
+        let svg_cursors: Vec<egui::CustomCursorImage> = cursor_slots
+            .into_iter()
+            .map(|o| o.expect("every editor cursor job completed"))
+            .collect();
+        let warning_badge = warning_badge.expect("warning_badge completed");
+        let lock_stripes = lock_stripes.expect("lock_stripes completed");
+        let cursor_drag_copy = cursor_drag_copy.expect("cursor_drag_copy completed");
+        let cursor_split_h = cursor_split_h.expect("cursor_split_h completed");
+
+        #[cfg(not(test))]
+        {
+            let mut img_refs: Vec<&ColorImage> = Vec::with_capacity(svg_images.len() + 2);
+            img_refs.extend(svg_images.iter());
+            img_refs.push(&warning_badge);
+            img_refs.push(&lock_stripes);
+            let cur_refs: Vec<&egui::CustomCursorImage> = svg_cursors.iter().collect();
+            let bytes = serialize_icon_cache(sk, spec_hash, &img_refs, &cur_refs);
+            spawn_save_icon_cache("editor_icons", sk, spec_hash, bytes);
+        }
+
+        Self {
+            scale_key: sk,
+            svg_images,
+            warning_badge,
+            lock_stripes,
+            svg_cursors,
+            cursor_drag_copy,
+            cursor_split_h,
+        }
+    }
+}
+
 impl EditorIconTextures {
-    /// Rasterizes all editor icons at the display's current physical pixel ratio.
+    /// Rasterizes (or loads from SSD cache) all editor icons in parallel at the display's
+    /// current physical pixel ratio and uploads them to GPU textures.
     pub fn load(ctx: &egui::Context) -> Self {
         let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
-        Self::load_at_scale(ctx, ppp)
+        Self::from_prewarmed(ctx, PrewarmedEditorIcons::rasterize_parallel_for_scale(ppp))
     }
 
     /// Re-rasterizes editor icons if the display DPI scale factor changes.
     pub fn ensure_scale(&mut self, ctx: &egui::Context) {
         let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
         if self.scale_key != scale_key(ppp) {
-            *self = Self::load_at_scale(ctx, ppp);
+            *self = Self::from_prewarmed(
+                ctx,
+                PrewarmedEditorIcons::rasterize_parallel_for_scale(ppp),
+            );
         }
     }
+}
 
-    fn load_at_scale(ctx: &egui::Context, ppp: f32) -> Self {
-        let upload = |id: &str, vb_w: f32, vb_h: f32, lw: usize, lh: usize, ops: &[DrawOp]| {
-            let img = rasterize_linear_rect(vb_w, vb_h, phys(lw, ppp), phys(lh, ppp), ops);
-            ctx.load_texture(id, img, TextureOptions::NEAREST)
-        };
-        let upload_linear = |id: &str, vb_w: f32, vb_h: f32, lw: usize, lh: usize, ops: &[DrawOp]| {
-            let img = rasterize_linear_rect(vb_w, vb_h, phys(lw, ppp), phys(lh, ppp), ops);
-            ctx.load_texture(id, img, TextureOptions::LINEAR)
-        };
-        Self {
-            scale_key: scale_key(ppp),
-            menu_arrow_down: upload("ed_menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
-            menu_arrow_up: upload("ed_menu_arrow_up", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_UP),
-            menu_sub_arrow: upload("ed_menu_sub_arrow", 8.0, 12.0, 8, 12, OPS_MENU_SUB_ARROW),
-            layout_btn: upload("ed_layout_btn", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN),
-            layout_btn_active: upload("ed_layout_btn_active", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN_ACTIVE),
-            layout_arrow_down: upload("ed_layout_arrow_down", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_DOWN),
-            layout_arrow_up: upload("ed_layout_arrow_up", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_UP),
-            menu_check_cyan: upload("ed_menu_check_cyan", 28.0, 28.0, 28, 28, OPS_MENU_CHECK_CYAN),
-            combobox_hook_cyan: upload("ed_combobox_hook_cyan", 12.0, 12.0, 24, 24, OPS_COMBOBOX_HOOK_CYAN),
-            shortcut_keyboard: upload("ed_shortcut_keyboard", 20.0, 20.0, 22, 22, OPS_SHORTCUT_KEYBOARD),
-            shortcut_clear: upload("ed_shortcut_clear", 18.0, 18.0, 18, 18, OPS_SHORTCUT_CLEAR),
-            shortcut_left_mouse: upload("ed_shortcut_left_mouse", 24.0, 24.0, 24, 24, OPS_SHORTCUT_LEFT_MOUSE),
-            shortcut_left: upload("ed_shortcut_left", 28.0, 28.0, 28, 28, OPS_SHORTCUT_LEFT),
-            shortcut_right: upload("ed_shortcut_right", 28.0, 28.0, 28, 28, OPS_SHORTCUT_RIGHT),
-            shortcut_up: upload("ed_shortcut_up", 28.0, 28.0, 28, 28, OPS_SHORTCUT_UP),
-            shortcut_down: upload("ed_shortcut_down", 28.0, 28.0, 28, 28, OPS_SHORTCUT_DOWN),
-            shortcut_plus: upload("ed_shortcut_plus", 28.0, 28.0, 28, 28, OPS_SHORTCUT_PLUS),
-            shortcut_minus: upload("ed_shortcut_minus", 28.0, 28.0, 28, 28, OPS_SHORTCUT_MINUS),
-            shortcut_wave: upload("ed_shortcut_wave", 28.0, 28.0, 28, 28, OPS_SHORTCUT_WAVE),
-            shortcut_alert: upload("ed_shortcut_alert", 12.0, 12.0, 12, 12, OPS_SHORTCUT_ALERT),
-            shortcut_key_ctrl: upload("ed_shortcut_key_ctrl", 26.0, 28.0, 26, 28, OPS_SHORTCUT_KEY_CTRL),
-            shortcut_key_shift: upload("ed_shortcut_key_shift", 34.0, 28.0, 34, 28, OPS_SHORTCUT_KEY_SHIFT),
-            shortcut_key_alt: upload("ed_shortcut_key_alt", 25.0, 28.0, 25, 28, OPS_SHORTCUT_KEY_ALT),
-            shortcut_key_space: upload("ed_shortcut_key_space", 37.0, 28.0, 37, 28, OPS_SHORTCUT_KEY_SPACE),
-            shortcut_key_scroll: upload("ed_shortcut_key_scroll", 35.0, 28.0, 35, 28, OPS_SHORTCUT_KEY_SCROLL),
-            shortcut_key_ctrl_hold: upload("ed_shortcut_key_ctrl_hold", 74.0, 28.0, 74, 28, OPS_SHORTCUT_KEY_CTRL_HOLD),
-            shortcut_key_home: upload("ed_shortcut_key_home", 37.0, 28.0, 37, 28, OPS_SHORTCUT_KEY_HOME),
-            shortcut_key_end: upload("ed_shortcut_key_end", 28.0, 28.0, 28, 28, OPS_SHORTCUT_KEY_END),
-            shortcut_key_enter: upload("ed_shortcut_key_enter", 34.0, 28.0, 34, 28, OPS_SHORTCUT_KEY_ENTER),
-            shortcut_key_tab: upload("ed_shortcut_key_tab", 28.0, 28.0, 28, 28, OPS_SHORTCUT_KEY_TAB),
-            shortcut_key_esc: upload("ed_shortcut_key_esc", 25.0, 28.0, 25, 28, OPS_SHORTCUT_KEY_ESC),
-            shortcut_key_del: upload("ed_shortcut_key_del", 25.0, 28.0, 25, 28, OPS_SHORTCUT_KEY_DEL),
-            shortcut_key_backspace: upload("ed_shortcut_key_backspace", 68.0, 28.0, 68, 28, OPS_SHORTCUT_KEY_BACKSPACE),
-            pro_diamond: upload("ed_pro_diamond", 34.0, 14.0, 34, 14, OPS_PRO_DIAMOND),
-            credits_star: upload("ed_credits_star", 8.0, 8.0, 10, 10, OPS_CREDITS_STAR),
-            share: upload("ed_share", 20.0, 20.0, 20, 20, OPS_SHARE),
-            export: upload("ed_export", 20.0, 20.0, 20, 20, OPS_EXPORT),
-            export_video_film: upload("ed_export_video_film", 20.0, 20.0, 20, 20, OPS_EXPORT_VIDEO_FILM),
-            export_info_bang: upload("ed_export_info_bang", 12.0, 12.0, 12, 12, OPS_EXPORT_INFO_BANG),
-            export_edit_path: upload("ed_export_edit_path", 16.0, 16.0, 16, 16, OPS_EXPORT_EDIT_PATH),
-            export_cover_pencil: upload("ed_export_cover_pencil", 14.0, 14.0, 14, 14, OPS_EXPORT_COVER_PENCIL),
-            export_warning_badge: ctx.load_texture(
-                "ed_export_warning_badge",
-                build_warning_popup_icon_image(),
-                TextureOptions::LINEAR,
-            ),
-            tab_media: upload("ed_tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
-            tab_media_sel: upload("ed_tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
-            tab_audio: upload("ed_tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),
-            tab_audio_sel: upload("ed_tab_audio_sel", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO_SEL),
-            tab_text: upload("ed_tab_text", 21.0, 20.0, 20, 20, OPS_TAB_TEXT),
-            tab_text_sel: upload("ed_tab_text_sel", 21.0, 20.0, 20, 20, OPS_TAB_TEXT_SEL),
-            tab_stickers: upload("ed_tab_stickers", 21.0, 20.0, 20, 20, OPS_TAB_STICKERS),
-            tab_stickers_sel: upload("ed_tab_stickers_sel", 21.0, 20.0, 20, 20, OPS_TAB_STICKERS_SEL),
-            tab_effects: upload("ed_tab_effects", 21.0, 20.0, 20, 20, OPS_TAB_EFFECTS),
-            tab_effects_sel: upload("ed_tab_effects_sel", 21.0, 20.0, 20, 20, OPS_TAB_EFFECTS_SEL),
-            tab_transitions: upload("ed_tab_transitions", 20.0, 20.0, 20, 20, OPS_TAB_TRANSITIONS),
-            tab_transitions_sel: upload("ed_tab_transitions_sel", 20.0, 20.0, 20, 20, OPS_TAB_TRANSITIONS_SEL),
-            tab_captions: upload("ed_tab_captions", 21.0, 20.0, 20, 20, OPS_TAB_CAPTIONS),
-            tab_captions_sel: upload("ed_tab_captions_sel", 21.0, 20.0, 20, 20, OPS_TAB_CAPTIONS_SEL),
-            tab_filters: upload("ed_tab_filters", 21.0, 20.0, 20, 20, OPS_TAB_FILTERS),
-            tab_filters_sel: upload("ed_tab_filters_sel", 21.0, 20.0, 20, 20, OPS_TAB_FILTERS_SEL),
-            tab_adjust: upload("ed_tab_adjust", 21.0, 20.0, 20, 20, OPS_TAB_ADJUST),
-            tab_adjust_sel: upload("ed_tab_adjust_sel", 21.0, 20.0, 20, 20, OPS_TAB_ADJUST_SEL),
-            tab_templates: upload("ed_tab_templates", 21.0, 20.0, 20, 20, OPS_TAB_TEMPLATES),
-            tab_templates_sel: upload("ed_tab_templates_sel", 20.0, 21.0, 20, 20, OPS_TAB_TEMPLATES_SEL),
-            tab_ai_avatar: upload("ed_tab_ai_avatar", 20.0, 20.0, 20, 20, OPS_TAB_AI_AVATAR),
-            tab_ai_avatar_sel: upload("ed_tab_ai_avatar_sel", 20.0, 20.0, 20, 20, OPS_TAB_AI_AVATAR_SEL),
-            tab_scroll_right: upload("ed_tab_scroll_right", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_RIGHT),
-            tab_scroll_left: upload("ed_tab_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
-            import_plus: upload("ed_import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
-            media_bar_import_plus: upload("ed_media_bar_import_plus", 18.0, 18.0, 12, 12, OPS_IMPORT_PLUS),
-            favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
-            text_collection_empty: upload("ed_text_collection_empty", 48.0, 48.0, 48, 48, OPS_TEXT_COLLECTION_EMPTY),
-            media_common_empty: upload("ed_media_common_empty", 49.0, 48.0, 49, 48, OPS_MEDIA_COMMON_EMPTY),
-            presets_empty_icon: upload("ed_presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
-            brand_assets_empty_icon: upload("ed_brand_assets_empty_icon", 36.0, 32.0, 36, 32, OPS_BRAND_ASSETS_EMPTY_ICON),
-            brand_refresh: upload("ed_brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
-            brand_settings: upload("ed_brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
-            panel_refresh_exact: upload("ed_panel_refresh_exact", 16.0, 16.0, 16, 16, OPS_PANEL_REFRESH_EXACT),
-            panel_settings_exact: upload("ed_panel_settings_exact", 18.0, 18.0, 18, 18, OPS_PANEL_SETTINGS_EXACT),
-            ai_font_delete_trash: upload("ed_ai_font_delete_trash", 24.0, 24.0, 18, 18, OPS_AI_FONT_DELETE_TRASH),
-            task_success_filled: upload("ed_task_success_filled", 16.0, 16.0, 16, 16, OPS_TASK_SUCCESS_FILLED),
-            task_close: upload("ed_task_close", 14.0, 14.0, 14, 14, OPS_TASK_CLOSE),
-            task_arrow_down: upload("ed_task_arrow_down", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_DOWN),
-            task_arrow_up: upload("ed_task_arrow_up", 8.0, 8.0, 8, 8, OPS_TASK_ARROW_UP),
-            filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
-            media_bar_search: upload("ed_media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
-            media_bar_search_btn: upload("ed_media_bar_search_btn", 25.0, 25.0, 24, 24, OPS_MEDIA_BAR_SEARCH_BTN),
-            media_bar_grid: upload("ed_media_bar_grid", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_GRID),
-            media_bar_list: upload("ed_media_bar_list", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_LIST),
-            media_bar_sort: upload("ed_media_bar_sort", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_SORT),
-            media_bar_filter: upload("ed_media_bar_filter", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_FILTER),
-            media_bar_filter_active: upload("ed_media_bar_filter_active", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_FILTER_ACTIVE),
-            media_bar_compose_down: upload("ed_media_bar_compose_down", 8.0, 16.0, 8, 16, OPS_MEDIA_BAR_COMPOSE_DOWN),
-            media_bar_compose_up: upload("ed_media_bar_compose_up", 8.0, 16.0, 8, 16, OPS_MEDIA_BAR_COMPOSE_UP),
-            media_bar_compose_down_cyan: upload("ed_media_bar_compose_down_cyan", 8.0, 16.0, 8, 16, OPS_MEDIA_BAR_COMPOSE_DOWN_CYAN),
-            media_bar_compose_up_cyan: upload("ed_media_bar_compose_up_cyan", 8.0, 16.0, 8, 16, OPS_MEDIA_BAR_COMPOSE_UP_CYAN),
-            media_handle_left: upload("ed_media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
-            media_handle_right: upload("ed_media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
-            media_card_add: upload("ed_media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
-            drag_type_video: upload("ed_drag_type_video", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_VIDEO),
-            drag_type_photo: upload("ed_drag_type_photo", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_PHOTO),
-            drag_type_audio_24: upload("ed_drag_type_audio_24", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_AUDIO),
-            drag_type_audio_32: upload("ed_drag_type_audio_32", 24.0, 24.0, 32, 32, OPS_DRAG_TYPE_AUDIO),
-            drag_type_folder: upload("ed_drag_type_folder", 16.0, 14.0, 12, 10, OPS_DRAG_TYPE_FOLDER),
-            ai_clipper: upload("ed_ai_clipper", 20.0, 20.0, 20, 20, OPS_AI_CLIPPER),
-            ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
-            ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
-            record: upload("ed_record", 14.0, 14.0, 18, 18, OPS_RECORD),
-            media_bar_record: upload("ed_media_bar_record", 14.0, 14.0, 14, 14, OPS_RECORD),
-            help_tip: upload("ed_help_tip", 10.0, 10.0, 10, 10, OPS_HELP_TIP),
-            tl_add: upload("ed_tl_add", 24.0, 24.0, 24, 24, OPS_TL_ADD),
-            tl_tab_pin_active: upload(
-                "ed_tl_tab_pin_active",
-                10.0,
-                10.0,
-                10,
-                10,
-                OPS_TL_TAB_PIN_ACTIVE,
-            ),
-            tl_tab_pin_inactive: upload(
-                "ed_tl_tab_pin_inactive",
-                10.0,
-                10.0,
-                10,
-                10,
-                OPS_TL_TAB_PIN_INACTIVE,
-            ),
-            tl_tab_more_active: upload(
-                "ed_tl_tab_more_active",
-                16.0,
-                16.0,
-                16,
-                16,
-                OPS_TL_TAB_MORE_ACTIVE,
-            ),
-            tl_tab_more_inactive: upload(
-                "ed_tl_tab_more_inactive",
-                16.0,
-                16.0,
-                16,
-                16,
-                OPS_TL_TAB_MORE_INACTIVE,
-            ),
-            tl_tab_drop: upload("ed_tl_tab_drop", 20.0, 20.0, 20, 20, OPS_TL_TAB_DROP),
-            tl_select: upload("ed_tl_select", 24.0, 24.0, 24, 24, OPS_TL_SELECT),
-            tl_mode_split: upload("ed_tl_mode_split", 24.0, 24.0, 24, 24, OPS_TL_MODE_SPLIT),
-            tl_mode_select_left: upload("ed_tl_mode_select_left", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_LEFT),
-            tl_mode_select_right: upload("ed_tl_mode_select_right", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_RIGHT),
-            tl_combo_arrow_down: upload("ed_tl_combo_arrow_down", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_DOWN),
-            tl_combo_arrow_up: upload("ed_tl_combo_arrow_up", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_UP),
-            tl_split_arrow_down: upload("ed_tl_split_arrow_down", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_DOWN),
-            tl_split_arrow_up: upload("ed_tl_split_arrow_up", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_UP),
-            tl_undo: upload("ed_tl_undo", 24.0, 24.0, 24, 24, OPS_TL_UNDO),
-            tl_redo: upload("ed_tl_redo", 24.0, 24.0, 24, 24, OPS_TL_REDO),
-            tl_delete_left: upload("ed_tl_delete_left", 24.0, 24.0, 24, 24, OPS_TL_DELETE_LEFT),
-            tl_delete_right: upload("ed_tl_delete_right", 24.0, 24.0, 24, 24, OPS_TL_DELETE_RIGHT),
-            tl_split: upload("ed_tl_split", 24.0, 24.0, 24, 24, OPS_TL_SPLIT),
-            tl_delete: upload("ed_tl_delete", 24.0, 24.0, 24, 24, OPS_TL_DELETE),
-            tl_marker: upload("ed_tl_marker", 24.0, 24.0, 24, 24, OPS_TL_MARKER),
-            tl_marker_delete: upload("ed_tl_marker_delete", 24.0, 24.0, 24, 24, OPS_TL_MARKER_DELETE),
-            tl_crop: upload("ed_tl_crop", 24.0, 24.0, 24, 24, OPS_TL_CROP),
-            tl_more_actions: upload("ed_tl_more_actions", 24.0, 24.0, 24, 24, OPS_TL_MORE_ACTIONS),
-            tl_freeze: upload("ed_tl_freeze", 24.0, 24.0, 24, 24, OPS_TL_FREEZE),
-            tl_reverse: upload("ed_tl_reverse", 24.0, 24.0, 24, 24, OPS_TL_REVERSE),
-            tl_mirror: upload("ed_tl_mirror", 24.0, 24.0, 24, 24, OPS_TL_MIRROR),
-            tl_rotate: upload("ed_tl_rotate", 24.0, 24.0, 24, 24, OPS_TL_ROTATE),
-            tl_video_expand: upload("ed_tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
-            tl_split_scenes: upload("ed_tl_split_scenes", 24.0, 24.0, 24, 24, OPS_TL_SPLIT_SCENES),
-            tl_auto_removal: upload("ed_tl_auto_removal", 24.0, 24.0, 24, 24, OPS_TL_AUTO_REMOVAL),
-            tl_auto_removal_on: upload("ed_tl_auto_removal_on", 24.0, 24.0, 24, 24, OPS_TL_AUTO_REMOVAL_ON),
-            tl_auto_adjust: upload("ed_tl_auto_adjust", 24.0, 24.0, 24, 24, OPS_TL_AUTO_ADJUST),
-            tl_auto_adjust_on: upload("ed_tl_auto_adjust_on", 24.0, 24.0, 24, 24, OPS_TL_AUTO_ADJUST_ON),
-            tl_enhance_visuals: upload("ed_tl_enhance_visuals", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_VISUALS),
-            tl_enhance_visuals_on: upload("ed_tl_enhance_visuals_on", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_VISUALS_ON),
-            tl_extract_audio: upload("ed_tl_extract_audio", 24.0, 24.0, 24, 24, OPS_TL_EXTRACT_AUDIO),
-            tl_extract_audio_on: upload("ed_tl_extract_audio_on", 24.0, 24.0, 24, 24, OPS_TL_EXTRACT_AUDIO_ON),
-            tl_enhance_audio: upload("ed_tl_enhance_audio", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_AUDIO),
-            tl_enhance_audio_on: upload("ed_tl_enhance_audio_on", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_AUDIO_ON),
-            tl_enhance_quality: upload("ed_tl_enhance_quality", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_QUALITY),
-            tl_enhance_quality_on: upload("ed_tl_enhance_quality_on", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_QUALITY_ON),
-            tl_transcript: upload("ed_tl_transcript", 24.0, 24.0, 24, 24, OPS_TL_TRANSCRIPT),
-            tl_transcript_on: upload("ed_tl_transcript_on", 24.0, 24.0, 24, 24, OPS_TL_TRANSCRIPT_ON),
-            tl_ai_beat: upload("ed_tl_ai_beat", 24.0, 24.0, 24, 24, OPS_TL_AI_BEAT),
-            tl_ai_beat_on: upload("ed_tl_ai_beat_on", 24.0, 24.0, 24, 24, OPS_TL_AI_BEAT_ON),
-            tl_normalize_loudness: upload("ed_tl_normalize_loudness", 24.0, 24.0, 24, 24, OPS_TL_NORMALIZE_LOUDNESS),
-            tl_normalize_loudness_on: upload("ed_tl_normalize_loudness_on", 24.0, 24.0, 24, 24, OPS_TL_NORMALIZE_LOUDNESS_ON),
-            tl_enhance_voice: upload("ed_tl_enhance_voice", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_VOICE),
-            tl_enhance_voice_on: upload("ed_tl_enhance_voice_on", 24.0, 24.0, 24, 24, OPS_TL_ENHANCE_VOICE_ON),
-            tl_reduce_noise: upload("ed_tl_reduce_noise", 24.0, 24.0, 24, 24, OPS_TL_REDUCE_NOISE),
-            tl_reduce_noise_on: upload("ed_tl_reduce_noise_on", 24.0, 24.0, 24, 24, OPS_TL_REDUCE_NOISE_ON),
-            tl_vocal_isolation: upload("ed_tl_vocal_isolation", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION),
-            tl_vocal_isolation_on: upload("ed_tl_vocal_isolation_on", 24.0, 24.0, 24, 24, OPS_TL_VOCAL_ISOLATION_ON),
-            tl_magnet_on: upload("ed_tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
-            tl_magnet_off: upload("ed_tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
-            tl_snap_on: upload("ed_tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
-            tl_snap_off: upload("ed_tl_snap_off", 24.0, 24.0, 24, 24, OPS_TL_SNAP_OFF),
-            tl_linkage_on: upload("ed_tl_linkage_on", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_ON),
-            tl_linkage_off: upload("ed_tl_linkage_off", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_OFF),
-            tl_preview_off: upload("ed_tl_preview_off", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_OFF),
-            tl_preview_on: upload("ed_tl_preview_on", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_ON),
-            tl_zoom_fit: upload("ed_tl_zoom_fit", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_FIT),
-            tl_zoom_out: upload("ed_tl_zoom_out", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_OUT),
-            tl_zoom_in: upload("ed_tl_zoom_in", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_IN),
-            tl_playhead: upload("ed_tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
-            tl_playhead_pressed: upload("ed_tl_playhead_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_PRESSED),
-            tl_playhead_adsorb: upload("ed_tl_playhead_adsorb", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB),
-            tl_playhead_adsorb_pressed: upload("ed_tl_playhead_adsorb_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB_PRESSED),
-            player_menu: upload("ed_player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
-            player_play: upload("ed_player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
-            player_pause: upload("ed_player_pause", 28.0, 28.0, 28, 28, OPS_PLAYER_PAUSE),
-            player_safe_off_tiktok: upload("ed_player_safe_off_tiktok", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_OFF_TIKTOK),
-            player_safe_on_tiktok: upload("ed_player_safe_on_tiktok", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_ON_TIKTOK),
-            player_safe_on_youtube: upload("ed_player_safe_on_youtube", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_ON_YOUTUBE),
-            player_safe_on_instagram: upload("ed_player_safe_on_instagram", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_ON_INSTAGRAM),
-            player_safe_menu_tiktok: upload("ed_player_safe_menu_tiktok", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_MENU_TIKTOK),
-            player_safe_menu_youtube: upload("ed_player_safe_menu_youtube", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_MENU_YOUTUBE),
-            player_safe_menu_instagram: upload("ed_player_safe_menu_instagram", 24.0, 24.0, 24, 24, OPS_PLAYER_SAFE_MENU_INSTAGRAM),
-            player_scale_disable: upload("ed_player_scale_disable", 24.0, 24.0, 28, 28, OPS_PLAYER_SCALE_DISABLE),
-            player_scale_enable: upload("ed_player_scale_enable", 24.0, 24.0, 28, 28, OPS_PLAYER_SCALE_ENABLE),
-            player_scale_down: upload("ed_player_scale_down", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_DOWN),
-            player_scale_up: upload("ed_player_scale_up", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_UP),
-            player_scale_slider: upload("ed_player_scale_slider", 8.0, 12.0, 8, 12, OPS_PLAYER_SCALE_SLIDER),
-            player_fullscreen: upload("ed_player_fullscreen", 14.0, 14.0, 14, 14, OPS_PLAYER_FULLSCREEN),
-            player_quit_fullscreen: upload("ed_player_quit_fullscreen", 28.0, 28.0, 28, 28, OPS_PLAYER_QUIT_FULLSCREEN),
-            player_progress_dot: upload("ed_player_progress_dot", 8.0, 8.0, 16, 16, OPS_PLAYER_PROGRESS_DOT),
-            player_edit_close: upload_linear("ed_player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
-            player_edit_rotate: upload_linear("ed_player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
-            player_edit_cursor_scale: upload_linear("ed_player_edit_cursor_scale", 30.0, 20.0, 30, 20, OPS_PLAYER_EDIT_CURSOR_SCALE),
-            checkbox_checked: upload("ed_checkbox_checked", 12.0, 12.0, 12, 12, OPS_CHECKBOX_CHECKED),
-            checkbox_partial: upload("ed_checkbox_partial", 12.0, 12.0, 12, 12, OPS_CHECKBOX_PARTIAL),
-            linkage_icon_effect: upload("ed_linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
-            linkage_icon_filter: upload("ed_linkage_icon_filter", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_FILTER),
-            linkage_icon_adjust: upload("ed_linkage_icon_adjust", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_ADJUST),
-            voiceover_mic_warning: upload("ed_voiceover_mic_warning", 10.0, 11.0, 10, 11, OPS_VOICEOVER_MIC_WARNING),
-            voiceover_win_close: upload("ed_voiceover_win_close", 32.0, 32.0, 32, 32, OPS_VOICEOVER_WIN_CLOSE),
-            voiceover_vip_subscribed: upload("ed_voiceover_vip_subscribed", 12.0, 12.0, 12, 12, OPS_VOICEOVER_VIP_SUBSCRIBED),
-            voiceover_combo_down: upload("ed_voiceover_combo_down", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_DOWN),
-            voiceover_combo_up: upload("ed_voiceover_combo_up", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_UP),
-            voiceover_spin_up: upload("ed_voiceover_spin_up", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_UP),
-            voiceover_spin_down: upload("ed_voiceover_spin_down", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_DOWN),
-            quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
-            editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
-            tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
-            th_video: upload("ed_th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
-            th_audio: upload("ed_th_audio", 16.0, 16.0, 16, 16, OPS_TH_AUDIO),
-            th_text: upload("ed_th_text", 16.0, 16.0, 16, 16, OPS_TH_TEXT),
-            th_sticker: upload("ed_th_sticker", 16.0, 16.0, 16, 16, OPS_TH_STICKER),
-            th_lock_off: upload("ed_th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
-            th_lock_on: upload("ed_th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
-            th_hide_off: upload("ed_th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),
-            th_hide_on: upload("ed_th_hide_on", 16.0, 16.0, 16, 16, OPS_TH_HIDE_ON),
-            th_mute_off: upload("ed_th_mute_off", 16.0, 16.0, 16, 16, OPS_TH_MUTE_OFF),
-            th_mute_on: upload("ed_th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
-            th_more: upload("ed_th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
-            th_cover_edit: upload("ed_th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
-            th_cover_del: upload("ed_th_cover_del", 12.0, 12.0, 12, 12, OPS_TH_COVER_DEL),
-            th_lock_stripes: ctx.load_texture(
-                "ed_th_lock_stripes",
-                build_track_lock_stripes_image(),
-                TextureOptions {
-                    magnification: TextureFilter::Linear,
-                    minification: TextureFilter::Linear,
-                    wrap_mode: TextureWrapMode::Repeat,
-                    mipmap_mode: None,
-                },
-            ),
-            insp_reset: upload("ed_insp_reset", 23.0, 22.0, 18, 18, OPS_INSP_RESET),
-            insp_align_left: upload("ed_insp_align_left", 26.0, 23.0, 26, 22, OPS_INSP_ALIGN_LEFT),
-            insp_align_hcenter: upload("ed_insp_align_hcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_HCENTER),
-            insp_align_right: upload("ed_insp_align_right", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_RIGHT),
-            insp_align_top: upload("ed_insp_align_top", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_TOP),
-            insp_align_vcenter: upload("ed_insp_align_vcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_VCENTER),
-            insp_align_bottom: upload("ed_insp_align_bottom", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_BOTTOM),
-            insp_dist_h: upload("ed_insp_dist_h", 26.0, 23.0, 26, 22, OPS_INSP_DIST_H),
-            insp_dist_v: upload("ed_insp_dist_v", 26.0, 23.0, 26, 22, OPS_INSP_DIST_V),
-            proj_analyze_star: upload("ed_proj_analyze_star", 16.0, 16.0, 16, 16, OPS_PROJ_ANALYZE_STAR),
-            proj_vip_diamond: upload("ed_proj_vip_diamond", 14.0, 14.0, 14, 14, OPS_PROJ_VIP_DIAMOND),
-            proj_auto_adjust: upload("ed_proj_auto_adjust", 24.0, 24.0, 24, 24, OPS_PROJ_AUTO_ADJUST),
-            proj_color_match: upload("ed_proj_color_match", 24.0, 24.0, 24, 24, OPS_PROJ_COLOR_MATCH),
-            proj_loudness: upload("ed_proj_loudness", 24.0, 24.0, 24, 24, OPS_PROJ_LOUDNESS),
-            proj_enhance_voice: upload("ed_proj_enhance_voice", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_VOICE),
-            proj_retouch: upload("ed_proj_retouch", 24.0, 24.0, 24, 24, OPS_PROJ_RETOUCH),
-            proj_enhance_quality: upload("ed_proj_enhance_quality", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_QUALITY),
-            rec_move_grip: upload("ed_rec_move_grip", 24.0, 24.0, 24, 24, OPS_REC_MOVE_GRIP),
-            rec_camera_on: upload("ed_rec_camera_on", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_ON),
-            rec_camera_off: upload("ed_rec_camera_off", 24.0, 24.0, 24, 24, OPS_REC_CAMERA_OFF),
-            rec_mic_on: upload("ed_rec_mic_on", 24.0, 24.0, 24, 24, OPS_REC_MIC_ON),
-            rec_mic_off: upload("ed_rec_mic_off", 24.0, 24.0, 24, 24, OPS_REC_MIC_OFF),
-            rec_start_dot: upload("ed_rec_start_dot", 24.0, 24.0, 20, 20, OPS_REC_START_DOT),
-            rec_pause_circle: upload_linear("ed_rec_pause_circle", 36.0, 36.0, 36, 36, OPS_REC_PAUSE_CIRCLE),
-            rec_resume_play: upload_linear("ed_rec_resume_play", 20.0, 20.0, 20, 20, OPS_REC_RESUME_PLAY),
-            rec_stop_circle: upload_linear("ed_rec_stop_circle", 36.0, 36.0, 36, 36, OPS_REC_STOP_CIRCLE),
-            rec_range_slider_left: upload("ed_rec_range_slider_left", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_LEFT),
-            rec_range_slider_right: upload("ed_rec_range_slider_right", 12.0, 28.0, 12, 28, OPS_REC_RANGE_SLIDER_RIGHT),
-            rec_arrow_down: upload("ed_rec_arrow_down", 8.0, 16.0, 8, 16, OPS_REC_ARROW_DOWN),
-            rec_little_star: upload("ed_rec_little_star", 14.0, 15.0, 14, 15, OPS_REC_LITTLE_STAR),
-            rec_tts_badge: upload_linear("ed_rec_tts_badge", 24.0, 24.0, 24, 24, OPS_REC_TTS_BADGE),
-            font_fav_false: upload("ed_font_fav_false", 16.0, 16.0, 16, 16, OPS_FONT_FAV_FALSE),
-            font_fav_true: upload("ed_font_fav_true", 16.0, 16.0, 16, 16, OPS_FONT_FAV_TRUE),
-            font_download: upload("ed_font_download", 16.0, 16.0, 16, 16, OPS_FONT_DOWNLOAD),
-            font_scroll_up: upload("ed_font_scroll_up", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_UP),
-            font_scroll_down: upload("ed_font_scroll_down", 8.0, 8.0, 8, 8, OPS_FONT_SCROLL_DOWN),
-            font_pick_check: upload("ed_font_pick_check", 28.0, 28.0, 28, 28, OPS_FONT_PICK_CHECK),
-            text_spin_up: upload("ed_text_spin_up", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_UP),
-            text_spin_down: upload("ed_text_spin_down", 14.0, 8.0, 14, 8, OPS_TEXT_SPIN_DOWN),
-            text_color_chevron: upload("ed_text_color_chevron", 14.0, 8.0, 14, 8, OPS_TEXT_COLOR_CHEVRON),
-            text_pat_bold: upload("ed_text_pat_bold", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_BOLD),
-            text_pat_underline: upload("ed_text_pat_underline", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_UNDERLINE),
-            text_pat_italic: upload("ed_text_pat_italic", 26.0, 22.0, 26, 22, OPS_TEXT_PAT_ITALIC),
-            text_case_upper: upload("ed_text_case_upper", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_UPPER),
-            text_case_lower: upload("ed_text_case_lower", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_LOWER),
-            text_case_title: upload("ed_text_case_title", 26.0, 22.0, 26, 22, OPS_TEXT_CASE_TITLE),
-            text_align_left_sel: upload("ed_text_align_left_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_SEL),
-            text_align_left_def: upload("ed_text_align_left_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_LEFT_DEF),
-            text_align_hcenter_sel: upload("ed_text_align_hcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_SEL),
-            text_align_hcenter_def: upload("ed_text_align_hcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_HCENTER_DEF),
-            text_align_right_sel: upload("ed_text_align_right_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_SEL),
-            text_align_right_def: upload("ed_text_align_right_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_RIGHT_DEF),
-            text_align_vtop_sel: upload("ed_text_align_vtop_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_SEL),
-            text_align_vtop_def: upload("ed_text_align_vtop_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VTOP_DEF),
-            text_align_vcenter_sel: upload("ed_text_align_vcenter_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_SEL),
-            text_align_vcenter_def: upload("ed_text_align_vcenter_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VCENTER_DEF),
-            text_align_vbottom_sel: upload("ed_text_align_vbottom_sel", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_SEL),
-            text_align_vbottom_def: upload("ed_text_align_vbottom_def", 14.0, 14.0, 14, 14, OPS_TEXT_ALIGN_VBOTTOM_DEF),
-            preset_style_none: upload_linear("ed_preset_style_none", 25.0, 25.0, 24, 24, OPS_PRESET_STYLE_NONE),
-            preset_style_unfold: upload_linear("ed_preset_style_unfold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_UNFOLD),
-            preset_style_fold: upload_linear("ed_preset_style_fold", 12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD),
-            text_bg_square: upload_linear("ed_text_bg_square", 40.0, 40.0, 40, 40, OPS_TEXT_BG_SQUARE),
-            text_bg_wrap: upload_linear("ed_text_bg_wrap", 40.0, 40.0, 40, 40, OPS_TEXT_BG_WRAP),
-            text_curve_icon: upload_linear("ed_text_curve_icon", 62.0, 62.0, 62, 62, OPS_TEXT_CURVE_ICON),
-            filter_funnel_icon: upload_linear("ed_filter_funnel_icon", 14.0, 10.0, 14, 10, OPS_FILTER_FUNNEL_ICON),
-            kf_left_active: upload("ed_kf_left_active", 6.0, 16.0, 6, 16, OPS_KF_LEFT_ACTIVE),
-            kf_left_inactive: upload("ed_kf_left_inactive", 6.0, 16.0, 6, 16, OPS_KF_LEFT_INACTIVE),
-            kf_right_active: upload("ed_kf_right_active", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_ACTIVE),
-            kf_right_inactive: upload("ed_kf_right_inactive", 6.0, 16.0, 6, 16, OPS_KF_RIGHT_INACTIVE),
-            kf_add_unhovered: upload("ed_kf_add_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_UNHOVERED),
-            kf_add_hovered: upload("ed_kf_add_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADD_HOVERED),
-            kf_added_unhovered: upload("ed_kf_added_unhovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_UNHOVERED),
-            kf_added_hovered: upload("ed_kf_added_hovered", 12.0, 17.0, 12, 17, OPS_KF_ADDED_HOVERED),
-            rmbg_smart_brush: upload_linear("ed_rmbg_smart_brush", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_BRUSH),
-            rmbg_smart_eraser: upload_linear("ed_rmbg_smart_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_SMART_ERASER),
-            rmbg_brush: upload_linear("ed_rmbg_brush", 16.0, 16.0, 16, 16, OPS_RMBG_BRUSH),
-            rmbg_eraser: upload_linear("ed_rmbg_eraser", 16.0, 16.0, 16, 16, OPS_RMBG_ERASER),
-            tr_close: upload_linear("ed_tr_close", 16.0, 16.0, 16, 16, OPS_TR_CLOSE),
-            tr_search: upload_linear("ed_tr_search", 18.0, 18.0, 16, 16, OPS_TR_SEARCH),
-            tr_search_close: upload_linear("ed_tr_search_close", 18.0, 19.0, 18, 18, OPS_TR_SEARCH_CLOSE),
-            tr_prev: upload_linear("ed_tr_prev", 22.0, 23.0, 18, 18, OPS_TR_PREV),
-            tr_next: upload_linear("ed_tr_next", 22.0, 23.0, 18, 18, OPS_TR_NEXT),
-            tr_show_cuts: upload_linear("ed_tr_show_cuts", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS),
-            tr_show_cuts_active: upload_linear("ed_tr_show_cuts_active", 24.0, 24.0, 24, 24, OPS_TR_SHOW_CUTS_ACTIVE),
-            tr_edit: upload_linear("ed_tr_edit", 24.0, 24.0, 24, 24, OPS_TR_EDIT),
-            tr_edit_active: upload_linear("ed_tr_edit_active", 24.0, 24.0, 24, 24, OPS_TR_EDIT_ACTIVE),
-            tr_remove_fillers: upload_linear("ed_tr_remove_fillers", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS),
-            tr_remove_fillers_active: upload_linear("ed_tr_remove_fillers_active", 16.0, 16.0, 16, 16, OPS_TR_REMOVE_FILLERS_ACTIVE),
-            tr_auto_captions: upload_linear("ed_tr_auto_captions", 16.0, 16.0, 16, 16, OPS_TR_AUTO_CAPTIONS),
-            tr_fold: upload_linear("ed_tr_fold", 16.0, 16.0, 16, 16, OPS_TR_FOLD),
-            tr_expand: upload_linear("ed_tr_expand", 16.0, 16.0, 16, 16, OPS_TR_EXPAND),
-            tr_warning: upload_linear("ed_tr_warning", 48.0, 48.0, 48, 48, OPS_TR_WARNING),
-            tr_warning_yellow: upload_linear("ed_tr_warning_yellow", 12.0, 12.0, 12, 12, OPS_TR_WARNING_YELLOW),
-            tr_cancel_banner: upload_linear("ed_tr_cancel_banner", 14.0, 14.0, 14, 14, OPS_TR_CANCEL_BANNER),
-            tr_loading_done: upload_linear("ed_tr_loading_done", 14.0, 14.0, 14, 14, OPS_TR_LOADING_DONE),
-            tr_tip_delete: upload_linear("ed_tr_tip_delete", 20.0, 20.0, 16, 16, OPS_TR_TIP_DELETE),
-            tr_tip_restore: upload_linear("ed_tr_tip_restore", 20.0, 20.0, 16, 16, OPS_TR_TIP_RESTORE),
-            tr_tip_unmark: upload_linear("ed_tr_tip_unmark", 20.0, 20.0, 16, 16, OPS_TR_TIP_UNMARK),
-            cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
-            cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
-            cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
-            cursor_cut_right: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_RIGHT),
-            // CapCut 10.0 REA (`MainTimeLineSegment.qml:1076-1079`): `multi_cutLeft.svg` / `multi_cutRight.svg`
-            // (`QSize(40, 40)`, vertical trim bar centered at `(14, 12)`).
-            cursor_multi_cut_left: build_custom_cursor(42.0, 40.0, 40, 40, 14.0, 12.0, ppp, false, OPS_CURSOR_MULTI_CUT_LEFT),
-            cursor_multi_cut_right: build_custom_cursor(42.0, 40.0, 40, 40, 14.0, 12.0, ppp, false, OPS_CURSOR_MULTI_CUT_RIGHT),
-            // CapCut 9.9 REA `MainTimeLineCursorViewModel::setHoverCursor` (`0x1829c8d61`):
-            // `QIcon(":/TimeLine/resources/Cursor/movable_cursor.svg").pixmap(QSize(21, 21))`,
-            // rasterized via Qt SVG Tiny 1.2 (`QSvgRenderer` ignores `<filter>`, so zero drop shadow).
-            cursor_movable_horizontal: build_custom_cursor(25.0, 25.0, 21, 21, 12.0, 12.0, ppp, false, OPS_CURSOR_MOVABLE_HORIZONTAL),
-            // CapCut 9.9 / Qt `DragCopyCursor` (`VEDataItem.qml` `Drag.supportedActions: Qt.CopyAction`):
-            // native Windows `IDC_ARROW` + crisp `9×9` white-filled black-bordered `[+]` copy badge
-            // (because `winit` maps `CursorIcon::Copy` to plain `IDC_ARROW` on Windows).
-            cursor_drag_copy: build_drag_copy_cursor(ppp),
-            // CapCut 10.0 / Windows OLE `DROPEFFECT_NONE` (`media_1797901335517_42446ebf.png`):
-            // crisp `14×14` circular red forbidden `⊘` icon on white disk, hotspot centered.
-            cursor_drag_forbidden: build_custom_cursor(
-                16.0,
-                16.0,
-                16,
-                16,
-                8.0,
-                8.0,
-                ppp,
-                false,
-                OPS_CURSOR_DRAG_FORBIDDEN,
-            ),
-            // CapCut 10.0 REA (`VECreator.dll` `0x182a080f8..0x182a082f1`):
-            // - Split (`Cutting`): `cut.svg`, `QSize(21, 21)`, hotspot `(0, 8)`.
-            // - Select leftward (`ForwardSelect`): `forwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(4, 8)`.
-            // - Select rightward (`BackwardSelect`): `backwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(19, 8)`.
-            cursor_split_cut: build_custom_cursor(21.0, 21.0, 21, 21, 0.0, 8.0, ppp, false, OPS_CURSOR_SPLIT_CUT),
-            // CapCut 10.1 `TimeMarkEditDialog.qml:209` (`cursorShape: Qt.SplitHCursor`, `←||→` double-bar):
-            cursor_split_h: build_split_h_cursor(ppp),
-            cursor_select_leftward: build_custom_cursor(24.0, 24.0, 24, 24, 4.0, 8.0, ppp, false, OPS_CURSOR_SELECT_LEFTWARD),
-            cursor_select_rightward: build_custom_cursor(24.0, 24.0, 24, 24, 19.0, 8.0, ppp, false, OPS_CURSOR_SELECT_RIGHTWARD),
-        }
-    }
+define_editor_assets! {
+    svgs: [
+        (menu_arrow_down, "ed_menu_arrow_down", 12.0, 8.0, 12, 8, Nearest, OPS_MENU_ARROW_DOWN),
+        (menu_arrow_up, "ed_menu_arrow_up", 12.0, 8.0, 12, 8, Nearest, OPS_MENU_ARROW_UP),
+        (menu_sub_arrow, "ed_menu_sub_arrow", 8.0, 12.0, 8, 12, Nearest, OPS_MENU_SUB_ARROW),
+        (layout_btn, "ed_layout_btn", 20.0, 20.0, 22, 22, Nearest, OPS_LAYOUT_BTN),
+        (layout_btn_active, "ed_layout_btn_active", 20.0, 20.0, 22, 22, Nearest, OPS_LAYOUT_BTN_ACTIVE),
+        (layout_arrow_down, "ed_layout_arrow_down", 14.0, 8.0, 12, 7, Nearest, OPS_LAYOUT_ARROW_DOWN),
+        (layout_arrow_up, "ed_layout_arrow_up", 14.0, 8.0, 12, 7, Nearest, OPS_LAYOUT_ARROW_UP),
+        (menu_check_cyan, "ed_menu_check_cyan", 28.0, 28.0, 28, 28, Nearest, OPS_MENU_CHECK_CYAN),
+        (combobox_hook_cyan, "ed_combobox_hook_cyan", 12.0, 12.0, 24, 24, Nearest, OPS_COMBOBOX_HOOK_CYAN),
+        (shortcut_keyboard, "ed_shortcut_keyboard", 20.0, 20.0, 22, 22, Nearest, OPS_SHORTCUT_KEYBOARD),
+        (shortcut_clear, "ed_shortcut_clear", 18.0, 18.0, 18, 18, Nearest, OPS_SHORTCUT_CLEAR),
+        (shortcut_left_mouse, "ed_shortcut_left_mouse", 24.0, 24.0, 24, 24, Nearest, OPS_SHORTCUT_LEFT_MOUSE),
+        (shortcut_left, "ed_shortcut_left", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_LEFT),
+        (shortcut_right, "ed_shortcut_right", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_RIGHT),
+        (shortcut_up, "ed_shortcut_up", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_UP),
+        (shortcut_down, "ed_shortcut_down", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_DOWN),
+        (shortcut_plus, "ed_shortcut_plus", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_PLUS),
+        (shortcut_minus, "ed_shortcut_minus", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_MINUS),
+        (shortcut_wave, "ed_shortcut_wave", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_WAVE),
+        (shortcut_alert, "ed_shortcut_alert", 12.0, 12.0, 12, 12, Nearest, OPS_SHORTCUT_ALERT),
+        (shortcut_key_ctrl, "ed_shortcut_key_ctrl", 26.0, 28.0, 26, 28, Nearest, OPS_SHORTCUT_KEY_CTRL),
+        (shortcut_key_shift, "ed_shortcut_key_shift", 34.0, 28.0, 34, 28, Nearest, OPS_SHORTCUT_KEY_SHIFT),
+        (shortcut_key_alt, "ed_shortcut_key_alt", 25.0, 28.0, 25, 28, Nearest, OPS_SHORTCUT_KEY_ALT),
+        (shortcut_key_space, "ed_shortcut_key_space", 37.0, 28.0, 37, 28, Nearest, OPS_SHORTCUT_KEY_SPACE),
+        (shortcut_key_scroll, "ed_shortcut_key_scroll", 35.0, 28.0, 35, 28, Nearest, OPS_SHORTCUT_KEY_SCROLL),
+        (shortcut_key_ctrl_hold, "ed_shortcut_key_ctrl_hold", 74.0, 28.0, 74, 28, Nearest, OPS_SHORTCUT_KEY_CTRL_HOLD),
+        (shortcut_key_home, "ed_shortcut_key_home", 37.0, 28.0, 37, 28, Nearest, OPS_SHORTCUT_KEY_HOME),
+        (shortcut_key_end, "ed_shortcut_key_end", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_KEY_END),
+        (shortcut_key_enter, "ed_shortcut_key_enter", 34.0, 28.0, 34, 28, Nearest, OPS_SHORTCUT_KEY_ENTER),
+        (shortcut_key_tab, "ed_shortcut_key_tab", 28.0, 28.0, 28, 28, Nearest, OPS_SHORTCUT_KEY_TAB),
+        (shortcut_key_esc, "ed_shortcut_key_esc", 25.0, 28.0, 25, 28, Nearest, OPS_SHORTCUT_KEY_ESC),
+        (shortcut_key_del, "ed_shortcut_key_del", 25.0, 28.0, 25, 28, Nearest, OPS_SHORTCUT_KEY_DEL),
+        (shortcut_key_backspace, "ed_shortcut_key_backspace", 68.0, 28.0, 68, 28, Nearest, OPS_SHORTCUT_KEY_BACKSPACE),
+        (pro_diamond, "ed_pro_diamond", 34.0, 14.0, 34, 14, Nearest, OPS_PRO_DIAMOND),
+        (credits_star, "ed_credits_star", 8.0, 8.0, 10, 10, Nearest, OPS_CREDITS_STAR),
+        (share, "ed_share", 20.0, 20.0, 20, 20, Nearest, OPS_SHARE),
+        (export, "ed_export", 20.0, 20.0, 20, 20, Nearest, OPS_EXPORT),
+        (export_video_film, "ed_export_video_film", 20.0, 20.0, 20, 20, Nearest, OPS_EXPORT_VIDEO_FILM),
+        (export_info_bang, "ed_export_info_bang", 12.0, 12.0, 12, 12, Nearest, OPS_EXPORT_INFO_BANG),
+        (export_edit_path, "ed_export_edit_path", 16.0, 16.0, 16, 16, Nearest, OPS_EXPORT_EDIT_PATH),
+        (export_cover_pencil, "ed_export_cover_pencil", 14.0, 14.0, 14, 14, Nearest, OPS_EXPORT_COVER_PENCIL),
+        (tab_media, "ed_tab_media", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_MEDIA),
+        (tab_media_sel, "ed_tab_media_sel", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_MEDIA_SEL),
+        (tab_audio, "ed_tab_audio", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_AUDIO),
+        (tab_audio_sel, "ed_tab_audio_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_AUDIO_SEL),
+        (tab_text, "ed_tab_text", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_TEXT),
+        (tab_text_sel, "ed_tab_text_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_TEXT_SEL),
+        (tab_stickers, "ed_tab_stickers", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_STICKERS),
+        (tab_stickers_sel, "ed_tab_stickers_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_STICKERS_SEL),
+        (tab_effects, "ed_tab_effects", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_EFFECTS),
+        (tab_effects_sel, "ed_tab_effects_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_EFFECTS_SEL),
+        (tab_transitions, "ed_tab_transitions", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_TRANSITIONS),
+        (tab_transitions_sel, "ed_tab_transitions_sel", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_TRANSITIONS_SEL),
+        (tab_captions, "ed_tab_captions", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_CAPTIONS),
+        (tab_captions_sel, "ed_tab_captions_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_CAPTIONS_SEL),
+        (tab_filters, "ed_tab_filters", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_FILTERS),
+        (tab_filters_sel, "ed_tab_filters_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_FILTERS_SEL),
+        (tab_adjust, "ed_tab_adjust", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_ADJUST),
+        (tab_adjust_sel, "ed_tab_adjust_sel", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_ADJUST_SEL),
+        (tab_templates, "ed_tab_templates", 21.0, 20.0, 20, 20, Nearest, OPS_TAB_TEMPLATES),
+        (tab_templates_sel, "ed_tab_templates_sel", 20.0, 21.0, 20, 20, Nearest, OPS_TAB_TEMPLATES_SEL),
+        (tab_ai_avatar, "ed_tab_ai_avatar", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_AI_AVATAR),
+        (tab_ai_avatar_sel, "ed_tab_ai_avatar_sel", 20.0, 20.0, 20, 20, Nearest, OPS_TAB_AI_AVATAR_SEL),
+        (tab_scroll_right, "ed_tab_scroll_right", 24.0, 24.0, 24, 24, Nearest, OPS_TAB_SCROLL_RIGHT),
+        (tab_scroll_left, "ed_tab_scroll_left", 24.0, 24.0, 24, 24, Nearest, OPS_TAB_SCROLL_LEFT),
+        (import_plus, "ed_import_plus", 18.0, 18.0, 18, 18, Nearest, OPS_IMPORT_PLUS),
+        (media_bar_import_plus, "ed_media_bar_import_plus", 18.0, 18.0, 12, 12, Nearest, OPS_IMPORT_PLUS),
+        (favorites_empty_box, "ed_favorites_empty_box", 36.0, 30.0, 36, 30, Nearest, OPS_FAVORITES_EMPTY_BOX),
+        (text_collection_empty, "ed_text_collection_empty", 48.0, 48.0, 48, 48, Nearest, OPS_TEXT_COLLECTION_EMPTY),
+        (media_common_empty, "ed_media_common_empty", 49.0, 48.0, 49, 48, Nearest, OPS_MEDIA_COMMON_EMPTY),
+        (presets_empty_icon, "ed_presets_empty_icon", 32.0, 32.0, 32, 32, Nearest, OPS_PRESETS_EMPTY_ICON),
+        (brand_assets_empty_icon, "ed_brand_assets_empty_icon", 36.0, 32.0, 36, 32, Nearest, OPS_BRAND_ASSETS_EMPTY_ICON),
+        (brand_refresh, "ed_brand_refresh", 16.0, 16.0, 16, 16, Nearest, OPS_BRAND_REFRESH),
+        (brand_settings, "ed_brand_settings", 16.0, 16.0, 16, 16, Nearest, OPS_BRAND_SETTINGS),
+        (panel_refresh_exact, "ed_panel_refresh_exact", 16.0, 16.0, 16, 16, Nearest, OPS_PANEL_REFRESH_EXACT),
+        (panel_settings_exact, "ed_panel_settings_exact", 18.0, 18.0, 18, 18, Nearest, OPS_PANEL_SETTINGS_EXACT),
+        (ai_font_delete_trash, "ed_ai_font_delete_trash", 24.0, 24.0, 18, 18, Nearest, OPS_AI_FONT_DELETE_TRASH),
+        (task_success_filled, "ed_task_success_filled", 16.0, 16.0, 16, 16, Nearest, OPS_TASK_SUCCESS_FILLED),
+        (task_close, "ed_task_close", 14.0, 14.0, 14, 14, Nearest, OPS_TASK_CLOSE),
+        (task_arrow_down, "ed_task_arrow_down", 8.0, 8.0, 8, 8, Nearest, OPS_TASK_ARROW_DOWN),
+        (task_arrow_up, "ed_task_arrow_up", 8.0, 8.0, 8, 8, Nearest, OPS_TASK_ARROW_UP),
+        (filter_funnel_bars, "ed_filter_funnel_bars", 16.0, 16.0, 16, 16, Nearest, OPS_FILTER_FUNNEL_BARS),
+        (media_bar_search, "ed_media_bar_search", 16.0, 16.0, 16, 16, Nearest, OPS_MEDIA_BAR_SEARCH),
+        (media_bar_search_btn, "ed_media_bar_search_btn", 25.0, 25.0, 24, 24, Nearest, OPS_MEDIA_BAR_SEARCH_BTN),
+        (media_bar_grid, "ed_media_bar_grid", 20.0, 20.0, 20, 20, Nearest, OPS_MEDIA_BAR_GRID),
+        (media_bar_list, "ed_media_bar_list", 20.0, 20.0, 20, 20, Nearest, OPS_MEDIA_BAR_LIST),
+        (media_bar_sort, "ed_media_bar_sort", 20.0, 20.0, 20, 20, Nearest, OPS_MEDIA_BAR_SORT),
+        (media_bar_filter, "ed_media_bar_filter", 20.0, 20.0, 20, 20, Nearest, OPS_MEDIA_BAR_FILTER),
+        (media_bar_filter_active, "ed_media_bar_filter_active", 20.0, 20.0, 20, 20, Nearest, OPS_MEDIA_BAR_FILTER_ACTIVE),
+        (media_bar_compose_down, "ed_media_bar_compose_down", 8.0, 16.0, 8, 16, Nearest, OPS_MEDIA_BAR_COMPOSE_DOWN),
+        (media_bar_compose_up, "ed_media_bar_compose_up", 8.0, 16.0, 8, 16, Nearest, OPS_MEDIA_BAR_COMPOSE_UP),
+        (media_bar_compose_down_cyan, "ed_media_bar_compose_down_cyan", 8.0, 16.0, 8, 16, Nearest, OPS_MEDIA_BAR_COMPOSE_DOWN_CYAN),
+        (media_bar_compose_up_cyan, "ed_media_bar_compose_up_cyan", 8.0, 16.0, 8, 16, Nearest, OPS_MEDIA_BAR_COMPOSE_UP_CYAN),
+        (media_handle_left, "ed_media_handle_left", 3.0, 18.0, 3, 18, Nearest, OPS_MEDIA_HANDLE_LEFT),
+        (media_handle_right, "ed_media_handle_right", 3.0, 18.0, 3, 18, Nearest, OPS_MEDIA_HANDLE_RIGHT),
+        (media_card_add, "ed_media_card_add", 18.0, 18.0, 18, 18, Nearest, OPS_MEDIA_CARD_ADD),
+        (drag_type_video, "ed_drag_type_video", 24.0, 24.0, 24, 24, Nearest, OPS_DRAG_TYPE_VIDEO),
+        (drag_type_photo, "ed_drag_type_photo", 24.0, 24.0, 24, 24, Nearest, OPS_DRAG_TYPE_PHOTO),
+        (drag_type_audio_24, "ed_drag_type_audio_24", 24.0, 24.0, 24, 24, Nearest, OPS_DRAG_TYPE_AUDIO),
+        (drag_type_audio_32, "ed_drag_type_audio_32", 24.0, 24.0, 32, 32, Nearest, OPS_DRAG_TYPE_AUDIO),
+        (drag_type_folder, "ed_drag_type_folder", 16.0, 14.0, 12, 10, Nearest, OPS_DRAG_TYPE_FOLDER),
+        (ai_clipper, "ed_ai_clipper", 20.0, 20.0, 20, 20, Nearest, OPS_AI_CLIPPER),
+        (ai_generate, "ed_ai_generate", 16.0, 16.0, 18, 18, Nearest, OPS_AI_GENERATE),
+        (ai_avatars, "ed_ai_avatars", 16.0, 16.0, 18, 18, Nearest, OPS_AI_AVATARS),
+        (record, "ed_record", 14.0, 14.0, 18, 18, Nearest, OPS_RECORD),
+        (media_bar_record, "ed_media_bar_record", 14.0, 14.0, 14, 14, Nearest, OPS_RECORD),
+        (help_tip, "ed_help_tip", 10.0, 10.0, 10, 10, Nearest, OPS_HELP_TIP),
+        (tl_add, "ed_tl_add", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ADD),
+        (tl_tab_pin_active, "ed_tl_tab_pin_active", 10.0, 10.0, 10, 10, Nearest, OPS_TL_TAB_PIN_ACTIVE),
+        (tl_tab_pin_inactive, "ed_tl_tab_pin_inactive", 10.0, 10.0, 10, 10, Nearest, OPS_TL_TAB_PIN_INACTIVE),
+        (tl_tab_more_active, "ed_tl_tab_more_active", 16.0, 16.0, 16, 16, Nearest, OPS_TL_TAB_MORE_ACTIVE),
+        (tl_tab_more_inactive, "ed_tl_tab_more_inactive", 16.0, 16.0, 16, 16, Nearest, OPS_TL_TAB_MORE_INACTIVE),
+        (tl_tab_drop, "ed_tl_tab_drop", 20.0, 20.0, 20, 20, Nearest, OPS_TL_TAB_DROP),
+        (tl_select, "ed_tl_select", 24.0, 24.0, 24, 24, Nearest, OPS_TL_SELECT),
+        (tl_mode_split, "ed_tl_mode_split", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MODE_SPLIT),
+        (tl_mode_select_left, "ed_tl_mode_select_left", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MODE_SELECT_LEFT),
+        (tl_mode_select_right, "ed_tl_mode_select_right", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MODE_SELECT_RIGHT),
+        (tl_combo_arrow_down, "ed_tl_combo_arrow_down", 14.0, 8.0, 14, 8, Nearest, OPS_TL_COMBO_ARROW_DOWN),
+        (tl_combo_arrow_up, "ed_tl_combo_arrow_up", 14.0, 8.0, 14, 8, Nearest, OPS_TL_COMBO_ARROW_UP),
+        (tl_split_arrow_down, "ed_tl_split_arrow_down", 12.0, 8.0, 12, 8, Nearest, OPS_TL_SPLIT_ARROW_DOWN),
+        (tl_split_arrow_up, "ed_tl_split_arrow_up", 12.0, 8.0, 12, 8, Nearest, OPS_TL_SPLIT_ARROW_UP),
+        (tl_undo, "ed_tl_undo", 24.0, 24.0, 24, 24, Nearest, OPS_TL_UNDO),
+        (tl_redo, "ed_tl_redo", 24.0, 24.0, 24, 24, Nearest, OPS_TL_REDO),
+        (tl_delete_left, "ed_tl_delete_left", 24.0, 24.0, 24, 24, Nearest, OPS_TL_DELETE_LEFT),
+        (tl_delete_right, "ed_tl_delete_right", 24.0, 24.0, 24, 24, Nearest, OPS_TL_DELETE_RIGHT),
+        (tl_split, "ed_tl_split", 24.0, 24.0, 24, 24, Nearest, OPS_TL_SPLIT),
+        (tl_delete, "ed_tl_delete", 24.0, 24.0, 24, 24, Nearest, OPS_TL_DELETE),
+        (tl_marker, "ed_tl_marker", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MARKER),
+        (tl_marker_delete, "ed_tl_marker_delete", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MARKER_DELETE),
+        (tl_crop, "ed_tl_crop", 24.0, 24.0, 24, 24, Nearest, OPS_TL_CROP),
+        (tl_more_actions, "ed_tl_more_actions", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MORE_ACTIONS),
+        (tl_freeze, "ed_tl_freeze", 24.0, 24.0, 24, 24, Nearest, OPS_TL_FREEZE),
+        (tl_reverse, "ed_tl_reverse", 24.0, 24.0, 24, 24, Nearest, OPS_TL_REVERSE),
+        (tl_mirror, "ed_tl_mirror", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MIRROR),
+        (tl_rotate, "ed_tl_rotate", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ROTATE),
+        (tl_video_expand, "ed_tl_video_expand", 24.0, 24.0, 24, 24, Nearest, OPS_TL_VIDEO_EXPAND),
+        (tl_split_scenes, "ed_tl_split_scenes", 24.0, 24.0, 24, 24, Nearest, OPS_TL_SPLIT_SCENES),
+        (tl_auto_removal, "ed_tl_auto_removal", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AUTO_REMOVAL),
+        (tl_auto_removal_on, "ed_tl_auto_removal_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AUTO_REMOVAL_ON),
+        (tl_auto_adjust, "ed_tl_auto_adjust", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AUTO_ADJUST),
+        (tl_auto_adjust_on, "ed_tl_auto_adjust_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AUTO_ADJUST_ON),
+        (tl_enhance_visuals, "ed_tl_enhance_visuals", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_VISUALS),
+        (tl_enhance_visuals_on, "ed_tl_enhance_visuals_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_VISUALS_ON),
+        (tl_extract_audio, "ed_tl_extract_audio", 24.0, 24.0, 24, 24, Nearest, OPS_TL_EXTRACT_AUDIO),
+        (tl_extract_audio_on, "ed_tl_extract_audio_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_EXTRACT_AUDIO_ON),
+        (tl_enhance_audio, "ed_tl_enhance_audio", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_AUDIO),
+        (tl_enhance_audio_on, "ed_tl_enhance_audio_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_AUDIO_ON),
+        (tl_enhance_quality, "ed_tl_enhance_quality", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_QUALITY),
+        (tl_enhance_quality_on, "ed_tl_enhance_quality_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_QUALITY_ON),
+        (tl_transcript, "ed_tl_transcript", 24.0, 24.0, 24, 24, Nearest, OPS_TL_TRANSCRIPT),
+        (tl_transcript_on, "ed_tl_transcript_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_TRANSCRIPT_ON),
+        (tl_ai_beat, "ed_tl_ai_beat", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AI_BEAT),
+        (tl_ai_beat_on, "ed_tl_ai_beat_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_AI_BEAT_ON),
+        (tl_normalize_loudness, "ed_tl_normalize_loudness", 24.0, 24.0, 24, 24, Nearest, OPS_TL_NORMALIZE_LOUDNESS),
+        (tl_normalize_loudness_on, "ed_tl_normalize_loudness_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_NORMALIZE_LOUDNESS_ON),
+        (tl_enhance_voice, "ed_tl_enhance_voice", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_VOICE),
+        (tl_enhance_voice_on, "ed_tl_enhance_voice_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ENHANCE_VOICE_ON),
+        (tl_reduce_noise, "ed_tl_reduce_noise", 24.0, 24.0, 24, 24, Nearest, OPS_TL_REDUCE_NOISE),
+        (tl_reduce_noise_on, "ed_tl_reduce_noise_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_REDUCE_NOISE_ON),
+        (tl_vocal_isolation, "ed_tl_vocal_isolation", 24.0, 24.0, 24, 24, Nearest, OPS_TL_VOCAL_ISOLATION),
+        (tl_vocal_isolation_on, "ed_tl_vocal_isolation_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_VOCAL_ISOLATION_ON),
+        (tl_magnet_on, "ed_tl_magnet_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MAGNET_ON),
+        (tl_magnet_off, "ed_tl_magnet_off", 24.0, 24.0, 24, 24, Nearest, OPS_TL_MAGNET_OFF),
+        (tl_snap_on, "ed_tl_snap_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_SNAP_ON),
+        (tl_snap_off, "ed_tl_snap_off", 24.0, 24.0, 24, 24, Nearest, OPS_TL_SNAP_OFF),
+        (tl_linkage_on, "ed_tl_linkage_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_LINKAGE_ON),
+        (tl_linkage_off, "ed_tl_linkage_off", 24.0, 24.0, 24, 24, Nearest, OPS_TL_LINKAGE_OFF),
+        (tl_preview_off, "ed_tl_preview_off", 24.0, 24.0, 24, 24, Nearest, OPS_TL_PREVIEW_OFF),
+        (tl_preview_on, "ed_tl_preview_on", 24.0, 24.0, 24, 24, Nearest, OPS_TL_PREVIEW_ON),
+        (tl_zoom_fit, "ed_tl_zoom_fit", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ZOOM_FIT),
+        (tl_zoom_out, "ed_tl_zoom_out", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ZOOM_OUT),
+        (tl_zoom_in, "ed_tl_zoom_in", 24.0, 24.0, 24, 24, Nearest, OPS_TL_ZOOM_IN),
+        (tl_playhead, "ed_tl_playhead", 14.0, 14.0, 14, 14, Nearest, OPS_TL_PLAYHEAD),
+        (tl_playhead_pressed, "ed_tl_playhead_pressed", 14.0, 14.0, 14, 14, Nearest, OPS_TL_PLAYHEAD_PRESSED),
+        (tl_playhead_adsorb, "ed_tl_playhead_adsorb", 14.0, 14.0, 14, 14, Nearest, OPS_TL_PLAYHEAD_ADSORB),
+        (tl_playhead_adsorb_pressed, "ed_tl_playhead_adsorb_pressed", 14.0, 14.0, 14, 14, Nearest, OPS_TL_PLAYHEAD_ADSORB_PRESSED),
+        (player_menu, "ed_player_menu", 28.0, 28.0, 30, 32, Nearest, OPS_PLAYER_MENU),
+        (player_play, "ed_player_play", 28.0, 28.0, 28, 28, Nearest, OPS_PLAYER_PLAY),
+        (player_pause, "ed_player_pause", 28.0, 28.0, 28, 28, Nearest, OPS_PLAYER_PAUSE),
+        (player_safe_off_tiktok, "ed_player_safe_off_tiktok", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_OFF_TIKTOK),
+        (player_safe_on_tiktok, "ed_player_safe_on_tiktok", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_ON_TIKTOK),
+        (player_safe_on_youtube, "ed_player_safe_on_youtube", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_ON_YOUTUBE),
+        (player_safe_on_instagram, "ed_player_safe_on_instagram", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_ON_INSTAGRAM),
+        (player_safe_menu_tiktok, "ed_player_safe_menu_tiktok", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_MENU_TIKTOK),
+        (player_safe_menu_youtube, "ed_player_safe_menu_youtube", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_MENU_YOUTUBE),
+        (player_safe_menu_instagram, "ed_player_safe_menu_instagram", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SAFE_MENU_INSTAGRAM),
+        (player_scale_disable, "ed_player_scale_disable", 24.0, 24.0, 28, 28, Nearest, OPS_PLAYER_SCALE_DISABLE),
+        (player_scale_enable, "ed_player_scale_enable", 24.0, 24.0, 28, 28, Nearest, OPS_PLAYER_SCALE_ENABLE),
+        (player_scale_down, "ed_player_scale_down", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SCALE_DOWN),
+        (player_scale_up, "ed_player_scale_up", 24.0, 24.0, 24, 24, Nearest, OPS_PLAYER_SCALE_UP),
+        (player_scale_slider, "ed_player_scale_slider", 8.0, 12.0, 8, 12, Nearest, OPS_PLAYER_SCALE_SLIDER),
+        (player_fullscreen, "ed_player_fullscreen", 14.0, 14.0, 14, 14, Nearest, OPS_PLAYER_FULLSCREEN),
+        (player_quit_fullscreen, "ed_player_quit_fullscreen", 28.0, 28.0, 28, 28, Nearest, OPS_PLAYER_QUIT_FULLSCREEN),
+        (player_progress_dot, "ed_player_progress_dot", 8.0, 8.0, 16, 16, Nearest, OPS_PLAYER_PROGRESS_DOT),
+        (player_edit_close, "ed_player_edit_close", 16.0, 16.0, 20, 20, Linear, OPS_PLAYER_EDIT_CLOSE),
+        (player_edit_rotate, "ed_player_edit_rotate", 20.0, 20.0, 32, 32, Linear, OPS_PLAYER_EDIT_ROTATE),
+        (player_edit_cursor_scale, "ed_player_edit_cursor_scale", 30.0, 20.0, 30, 20, Linear, OPS_PLAYER_EDIT_CURSOR_SCALE),
+        (checkbox_checked, "ed_checkbox_checked", 12.0, 12.0, 12, 12, Nearest, OPS_CHECKBOX_CHECKED),
+        (checkbox_partial, "ed_checkbox_partial", 12.0, 12.0, 12, 12, Nearest, OPS_CHECKBOX_PARTIAL),
+        (linkage_icon_effect, "ed_linkage_icon_effect", 14.0, 14.0, 14, 14, Nearest, OPS_LINKAGE_ICON_EFFECT),
+        (linkage_icon_filter, "ed_linkage_icon_filter", 14.0, 14.0, 14, 14, Nearest, OPS_LINKAGE_ICON_FILTER),
+        (linkage_icon_adjust, "ed_linkage_icon_adjust", 14.0, 14.0, 14, 14, Nearest, OPS_LINKAGE_ICON_ADJUST),
+        (voiceover_mic_warning, "ed_voiceover_mic_warning", 10.0, 11.0, 10, 11, Nearest, OPS_VOICEOVER_MIC_WARNING),
+        (voiceover_win_close, "ed_voiceover_win_close", 32.0, 32.0, 32, 32, Nearest, OPS_VOICEOVER_WIN_CLOSE),
+        (voiceover_vip_subscribed, "ed_voiceover_vip_subscribed", 12.0, 12.0, 12, 12, Nearest, OPS_VOICEOVER_VIP_SUBSCRIBED),
+        (voiceover_combo_down, "ed_voiceover_combo_down", 14.0, 8.0, 14, 8, Nearest, OPS_VOICEOVER_COMBO_DOWN),
+        (voiceover_combo_up, "ed_voiceover_combo_up", 14.0, 8.0, 14, 8, Nearest, OPS_VOICEOVER_COMBO_UP),
+        (voiceover_spin_up, "ed_voiceover_spin_up", 12.0, 8.0, 12, 8, Nearest, OPS_VOICEOVER_SPIN_UP),
+        (voiceover_spin_down, "ed_voiceover_spin_down", 12.0, 8.0, 12, 8, Nearest, OPS_VOICEOVER_SPIN_DOWN),
+        (quick_edit_entry, "ed_quick_edit_entry", 20.0, 20.0, 20, 20, Nearest, OPS_QUICK_EDIT_ENTRY),
+        (editpilot_logo, "ed_editpilot_logo", 20.0, 20.0, 20, 20, Nearest, OPS_EDITPILOT_LOGO),
+        (tl_placeholder_film, "ed_tl_placeholder_film", 32.0, 32.0, 32, 32, Nearest, OPS_TL_PLACEHOLDER_FILM),
+        (th_video, "ed_th_video", 16.0, 16.0, 16, 16, Nearest, OPS_TH_VIDEO),
+        (th_audio, "ed_th_audio", 16.0, 16.0, 16, 16, Nearest, OPS_TH_AUDIO),
+        (th_text, "ed_th_text", 16.0, 16.0, 16, 16, Nearest, OPS_TH_TEXT),
+        (th_sticker, "ed_th_sticker", 16.0, 16.0, 16, 16, Nearest, OPS_TH_STICKER),
+        (th_lock_off, "ed_th_lock_off", 16.0, 16.0, 16, 16, Nearest, OPS_TH_LOCK_OFF),
+        (th_lock_on, "ed_th_lock_on", 16.0, 16.0, 16, 16, Nearest, OPS_TH_LOCK_ON),
+        (th_hide_off, "ed_th_hide_off", 16.0, 16.0, 16, 16, Nearest, OPS_TH_HIDE_OFF),
+        (th_hide_on, "ed_th_hide_on", 16.0, 16.0, 16, 16, Nearest, OPS_TH_HIDE_ON),
+        (th_mute_off, "ed_th_mute_off", 16.0, 16.0, 16, 16, Nearest, OPS_TH_MUTE_OFF),
+        (th_mute_on, "ed_th_mute_on", 16.0, 16.0, 16, 16, Nearest, OPS_TH_MUTE_ON),
+        (th_more, "ed_th_more", 21.0, 20.0, 16, 16, Nearest, OPS_TH_MORE),
+        (th_cover_edit, "ed_th_cover_edit", 18.0, 18.0, 14, 14, Nearest, OPS_TH_COVER_EDIT),
+        (th_cover_del, "ed_th_cover_del", 12.0, 12.0, 12, 12, Nearest, OPS_TH_COVER_DEL),
+        (insp_reset, "ed_insp_reset", 23.0, 22.0, 18, 18, Nearest, OPS_INSP_RESET),
+        (insp_align_left, "ed_insp_align_left", 26.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_LEFT),
+        (insp_align_hcenter, "ed_insp_align_hcenter", 27.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_HCENTER),
+        (insp_align_right, "ed_insp_align_right", 27.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_RIGHT),
+        (insp_align_top, "ed_insp_align_top", 27.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_TOP),
+        (insp_align_vcenter, "ed_insp_align_vcenter", 27.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_VCENTER),
+        (insp_align_bottom, "ed_insp_align_bottom", 27.0, 23.0, 26, 22, Nearest, OPS_INSP_ALIGN_BOTTOM),
+        (insp_dist_h, "ed_insp_dist_h", 26.0, 23.0, 26, 22, Nearest, OPS_INSP_DIST_H),
+        (insp_dist_v, "ed_insp_dist_v", 26.0, 23.0, 26, 22, Nearest, OPS_INSP_DIST_V),
+        (proj_analyze_star, "ed_proj_analyze_star", 16.0, 16.0, 16, 16, Nearest, OPS_PROJ_ANALYZE_STAR),
+        (proj_vip_diamond, "ed_proj_vip_diamond", 14.0, 14.0, 14, 14, Nearest, OPS_PROJ_VIP_DIAMOND),
+        (proj_auto_adjust, "ed_proj_auto_adjust", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_AUTO_ADJUST),
+        (proj_color_match, "ed_proj_color_match", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_COLOR_MATCH),
+        (proj_loudness, "ed_proj_loudness", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_LOUDNESS),
+        (proj_enhance_voice, "ed_proj_enhance_voice", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_ENHANCE_VOICE),
+        (proj_retouch, "ed_proj_retouch", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_RETOUCH),
+        (proj_enhance_quality, "ed_proj_enhance_quality", 24.0, 24.0, 24, 24, Nearest, OPS_PROJ_ENHANCE_QUALITY),
+        (rec_move_grip, "ed_rec_move_grip", 24.0, 24.0, 24, 24, Nearest, OPS_REC_MOVE_GRIP),
+        (rec_camera_on, "ed_rec_camera_on", 24.0, 24.0, 24, 24, Nearest, OPS_REC_CAMERA_ON),
+        (rec_camera_off, "ed_rec_camera_off", 24.0, 24.0, 24, 24, Nearest, OPS_REC_CAMERA_OFF),
+        (rec_mic_on, "ed_rec_mic_on", 24.0, 24.0, 24, 24, Nearest, OPS_REC_MIC_ON),
+        (rec_mic_off, "ed_rec_mic_off", 24.0, 24.0, 24, 24, Nearest, OPS_REC_MIC_OFF),
+        (rec_start_dot, "ed_rec_start_dot", 24.0, 24.0, 20, 20, Nearest, OPS_REC_START_DOT),
+        (rec_pause_circle, "ed_rec_pause_circle", 36.0, 36.0, 36, 36, Linear, OPS_REC_PAUSE_CIRCLE),
+        (rec_resume_play, "ed_rec_resume_play", 20.0, 20.0, 20, 20, Linear, OPS_REC_RESUME_PLAY),
+        (rec_stop_circle, "ed_rec_stop_circle", 36.0, 36.0, 36, 36, Linear, OPS_REC_STOP_CIRCLE),
+        (rec_range_slider_left, "ed_rec_range_slider_left", 12.0, 28.0, 12, 28, Nearest, OPS_REC_RANGE_SLIDER_LEFT),
+        (rec_range_slider_right, "ed_rec_range_slider_right", 12.0, 28.0, 12, 28, Nearest, OPS_REC_RANGE_SLIDER_RIGHT),
+        (rec_arrow_down, "ed_rec_arrow_down", 8.0, 16.0, 8, 16, Nearest, OPS_REC_ARROW_DOWN),
+        (rec_little_star, "ed_rec_little_star", 14.0, 15.0, 14, 15, Nearest, OPS_REC_LITTLE_STAR),
+        (rec_tts_badge, "ed_rec_tts_badge", 24.0, 24.0, 24, 24, Linear, OPS_REC_TTS_BADGE),
+        (font_fav_false, "ed_font_fav_false", 16.0, 16.0, 16, 16, Nearest, OPS_FONT_FAV_FALSE),
+        (font_fav_true, "ed_font_fav_true", 16.0, 16.0, 16, 16, Nearest, OPS_FONT_FAV_TRUE),
+        (font_download, "ed_font_download", 16.0, 16.0, 16, 16, Nearest, OPS_FONT_DOWNLOAD),
+        (font_scroll_up, "ed_font_scroll_up", 8.0, 8.0, 8, 8, Nearest, OPS_FONT_SCROLL_UP),
+        (font_scroll_down, "ed_font_scroll_down", 8.0, 8.0, 8, 8, Nearest, OPS_FONT_SCROLL_DOWN),
+        (font_pick_check, "ed_font_pick_check", 28.0, 28.0, 28, 28, Nearest, OPS_FONT_PICK_CHECK),
+        (text_spin_up, "ed_text_spin_up", 14.0, 8.0, 14, 8, Nearest, OPS_TEXT_SPIN_UP),
+        (text_spin_down, "ed_text_spin_down", 14.0, 8.0, 14, 8, Nearest, OPS_TEXT_SPIN_DOWN),
+        (text_color_chevron, "ed_text_color_chevron", 14.0, 8.0, 14, 8, Nearest, OPS_TEXT_COLOR_CHEVRON),
+        (text_pat_bold, "ed_text_pat_bold", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_PAT_BOLD),
+        (text_pat_underline, "ed_text_pat_underline", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_PAT_UNDERLINE),
+        (text_pat_italic, "ed_text_pat_italic", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_PAT_ITALIC),
+        (text_case_upper, "ed_text_case_upper", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_CASE_UPPER),
+        (text_case_lower, "ed_text_case_lower", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_CASE_LOWER),
+        (text_case_title, "ed_text_case_title", 26.0, 22.0, 26, 22, Nearest, OPS_TEXT_CASE_TITLE),
+        (text_align_left_sel, "ed_text_align_left_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_LEFT_SEL),
+        (text_align_left_def, "ed_text_align_left_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_LEFT_DEF),
+        (text_align_hcenter_sel, "ed_text_align_hcenter_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_HCENTER_SEL),
+        (text_align_hcenter_def, "ed_text_align_hcenter_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_HCENTER_DEF),
+        (text_align_right_sel, "ed_text_align_right_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_RIGHT_SEL),
+        (text_align_right_def, "ed_text_align_right_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_RIGHT_DEF),
+        (text_align_vtop_sel, "ed_text_align_vtop_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VTOP_SEL),
+        (text_align_vtop_def, "ed_text_align_vtop_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VTOP_DEF),
+        (text_align_vcenter_sel, "ed_text_align_vcenter_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VCENTER_SEL),
+        (text_align_vcenter_def, "ed_text_align_vcenter_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VCENTER_DEF),
+        (text_align_vbottom_sel, "ed_text_align_vbottom_sel", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VBOTTOM_SEL),
+        (text_align_vbottom_def, "ed_text_align_vbottom_def", 14.0, 14.0, 14, 14, Nearest, OPS_TEXT_ALIGN_VBOTTOM_DEF),
+        (preset_style_none, "ed_preset_style_none", 25.0, 25.0, 24, 24, Linear, OPS_PRESET_STYLE_NONE),
+        (preset_style_unfold, "ed_preset_style_unfold", 12.0, 12.0, 12, 12, Linear, OPS_PRESET_STYLE_UNFOLD),
+        (preset_style_fold, "ed_preset_style_fold", 12.0, 12.0, 12, 12, Linear, OPS_PRESET_STYLE_FOLD),
+        (text_bg_square, "ed_text_bg_square", 40.0, 40.0, 40, 40, Linear, OPS_TEXT_BG_SQUARE),
+        (text_bg_wrap, "ed_text_bg_wrap", 40.0, 40.0, 40, 40, Linear, OPS_TEXT_BG_WRAP),
+        (text_curve_icon, "ed_text_curve_icon", 62.0, 62.0, 62, 62, Linear, OPS_TEXT_CURVE_ICON),
+        (filter_funnel_icon, "ed_filter_funnel_icon", 14.0, 10.0, 14, 10, Linear, OPS_FILTER_FUNNEL_ICON),
+        (kf_left_active, "ed_kf_left_active", 6.0, 16.0, 6, 16, Nearest, OPS_KF_LEFT_ACTIVE),
+        (kf_left_inactive, "ed_kf_left_inactive", 6.0, 16.0, 6, 16, Nearest, OPS_KF_LEFT_INACTIVE),
+        (kf_right_active, "ed_kf_right_active", 6.0, 16.0, 6, 16, Nearest, OPS_KF_RIGHT_ACTIVE),
+        (kf_right_inactive, "ed_kf_right_inactive", 6.0, 16.0, 6, 16, Nearest, OPS_KF_RIGHT_INACTIVE),
+        (kf_add_unhovered, "ed_kf_add_unhovered", 12.0, 17.0, 12, 17, Nearest, OPS_KF_ADD_UNHOVERED),
+        (kf_add_hovered, "ed_kf_add_hovered", 12.0, 17.0, 12, 17, Nearest, OPS_KF_ADD_HOVERED),
+        (kf_added_unhovered, "ed_kf_added_unhovered", 12.0, 17.0, 12, 17, Nearest, OPS_KF_ADDED_UNHOVERED),
+        (kf_added_hovered, "ed_kf_added_hovered", 12.0, 17.0, 12, 17, Nearest, OPS_KF_ADDED_HOVERED),
+        (rmbg_smart_brush, "ed_rmbg_smart_brush", 16.0, 16.0, 16, 16, Linear, OPS_RMBG_SMART_BRUSH),
+        (rmbg_smart_eraser, "ed_rmbg_smart_eraser", 16.0, 16.0, 16, 16, Linear, OPS_RMBG_SMART_ERASER),
+        (rmbg_brush, "ed_rmbg_brush", 16.0, 16.0, 16, 16, Linear, OPS_RMBG_BRUSH),
+        (rmbg_eraser, "ed_rmbg_eraser", 16.0, 16.0, 16, 16, Linear, OPS_RMBG_ERASER),
+        (tr_close, "ed_tr_close", 16.0, 16.0, 16, 16, Linear, OPS_TR_CLOSE),
+        (tr_search, "ed_tr_search", 18.0, 18.0, 16, 16, Linear, OPS_TR_SEARCH),
+        (tr_search_close, "ed_tr_search_close", 18.0, 19.0, 18, 18, Linear, OPS_TR_SEARCH_CLOSE),
+        (tr_prev, "ed_tr_prev", 22.0, 23.0, 18, 18, Linear, OPS_TR_PREV),
+        (tr_next, "ed_tr_next", 22.0, 23.0, 18, 18, Linear, OPS_TR_NEXT),
+        (tr_show_cuts, "ed_tr_show_cuts", 24.0, 24.0, 24, 24, Linear, OPS_TR_SHOW_CUTS),
+        (tr_show_cuts_active, "ed_tr_show_cuts_active", 24.0, 24.0, 24, 24, Linear, OPS_TR_SHOW_CUTS_ACTIVE),
+        (tr_edit, "ed_tr_edit", 24.0, 24.0, 24, 24, Linear, OPS_TR_EDIT),
+        (tr_edit_active, "ed_tr_edit_active", 24.0, 24.0, 24, 24, Linear, OPS_TR_EDIT_ACTIVE),
+        (tr_remove_fillers, "ed_tr_remove_fillers", 16.0, 16.0, 16, 16, Linear, OPS_TR_REMOVE_FILLERS),
+        (tr_remove_fillers_active, "ed_tr_remove_fillers_active", 16.0, 16.0, 16, 16, Linear, OPS_TR_REMOVE_FILLERS_ACTIVE),
+        (tr_auto_captions, "ed_tr_auto_captions", 16.0, 16.0, 16, 16, Linear, OPS_TR_AUTO_CAPTIONS),
+        (tr_fold, "ed_tr_fold", 16.0, 16.0, 16, 16, Linear, OPS_TR_FOLD),
+        (tr_expand, "ed_tr_expand", 16.0, 16.0, 16, 16, Linear, OPS_TR_EXPAND),
+        (tr_warning, "ed_tr_warning", 48.0, 48.0, 48, 48, Linear, OPS_TR_WARNING),
+        (tr_warning_yellow, "ed_tr_warning_yellow", 12.0, 12.0, 12, 12, Linear, OPS_TR_WARNING_YELLOW),
+        (tr_cancel_banner, "ed_tr_cancel_banner", 14.0, 14.0, 14, 14, Linear, OPS_TR_CANCEL_BANNER),
+        (tr_loading_done, "ed_tr_loading_done", 14.0, 14.0, 14, 14, Linear, OPS_TR_LOADING_DONE),
+        (tr_tip_delete, "ed_tr_tip_delete", 20.0, 20.0, 16, 16, Linear, OPS_TR_TIP_DELETE),
+        (tr_tip_restore, "ed_tr_tip_restore", 20.0, 20.0, 16, 16, Linear, OPS_TR_TIP_RESTORE),
+        (tr_tip_unmark, "ed_tr_tip_unmark", 20.0, 20.0, 16, 16, Linear, OPS_TR_TIP_UNMARK),
+    ],
+    cursors: [
+        (cursor_fold_close, 24.0, 24.0, 24, 24, 15.0, 12.0, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
+        (cursor_fold_open, 24.0, 24.0, 24, 24, 8.0, 12.0, true, OPS_CURSOR_TRACK_HEADER_OPEN),
+        (cursor_cut_left, 24.0, 24.0, 24, 24, 12.0, 12.0, true, OPS_CURSOR_CUT_LEFT),
+        (cursor_cut_right, 24.0, 24.0, 24, 24, 12.0, 12.0, true, OPS_CURSOR_CUT_RIGHT),
+        // CapCut 10.0 REA (`MainTimeLineSegment.qml:1076-1079`): `multi_cutLeft.svg` / `multi_cutRight.svg`
+        // (`QSize(40, 40)`, vertical trim bar centered at `(14, 12)`).
+        (cursor_multi_cut_left, 42.0, 40.0, 40, 40, 14.0, 12.0, false, OPS_CURSOR_MULTI_CUT_LEFT),
+        (cursor_multi_cut_right, 42.0, 40.0, 40, 40, 14.0, 12.0, false, OPS_CURSOR_MULTI_CUT_RIGHT),
+        // CapCut 9.9 REA `MainTimeLineCursorViewModel::setHoverCursor` (`0x1829c8d61`):
+        // `QIcon(":/TimeLine/resources/Cursor/movable_cursor.svg").pixmap(QSize(21, 21))`,
+        // rasterized via Qt SVG Tiny 1.2 (`QSvgRenderer` ignores `<filter>`, so zero drop shadow).
+        (cursor_movable_horizontal, 25.0, 25.0, 21, 21, 12.0, 12.0, false, OPS_CURSOR_MOVABLE_HORIZONTAL),
+        // CapCut 10.0 / Windows OLE `DROPEFFECT_NONE` (`media_1797901335517_42446ebf.png`):
+        // crisp `14×14` circular red forbidden `⊘` icon on white disk, hotspot centered.
+        (cursor_drag_forbidden, 16.0, 16.0, 16, 16, 8.0, 8.0, false, OPS_CURSOR_DRAG_FORBIDDEN),
+        // CapCut 10.0 REA (`VECreator.dll` `0x182a080f8..0x182a082f1`):
+        // - Split (`Cutting`): `cut.svg`, `QSize(21, 21)`, hotspot `(0, 8)`.
+        // - Select leftward (`ForwardSelect`): `forwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(4, 8)`.
+        // - Select rightward (`BackwardSelect`): `backwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(19, 8)`.
+        (cursor_split_cut, 21.0, 21.0, 21, 21, 0.0, 8.0, false, OPS_CURSOR_SPLIT_CUT),
+        (cursor_select_leftward, 24.0, 24.0, 24, 24, 4.0, 8.0, false, OPS_CURSOR_SELECT_LEFTWARD),
+        (cursor_select_rightward, 24.0, 24.0, 24, 24, 19.0, 8.0, false, OPS_CURSOR_SELECT_RIGHTWARD),
+    ],
 }
 
 /// Builds the exact CapCut 10.0 `horizontalStripes.png` (`MainTimeLineTrack.qml` L71) repeating
@@ -4550,5 +4831,24 @@ mod tests {
         let ps_fold = rasterize_linear_rect(12.0, 12.0, 12, 12, OPS_PRESET_STYLE_FOLD);
         assert!(ps_fold.pixels()[5 * 12 + 6].a() > 220, "fold triangle center must be solid");
         assert_eq!(ps_fold.pixels()[9 * 12 + 6].a(), 0, "below fold triangle must be transparent");
+    }
+
+    #[test]
+    fn parallel_prewarmed_editor_icons_match_all_specs_and_upload_cleanly() {
+        let pre = PrewarmedEditorIcons::rasterize_parallel_for_scale(1.0);
+        assert_eq!(pre.svg_images.len(), EDITOR_SVG_SPECS.len());
+        assert_eq!(pre.svg_cursors.len(), EDITOR_CURSOR_SPECS.len());
+        assert_eq!(pre.warning_badge.resolution(), [128, 128]);
+        assert_eq!(pre.lock_stripes.resolution(), [12, 12]);
+        assert!(!pre.cursor_drag_copy.rgba.is_empty());
+        assert!(!pre.cursor_split_h.rgba.is_empty());
+        for (spec, img) in EDITOR_SVG_SPECS.iter().zip(&pre.svg_images) {
+            assert_eq!(img.resolution(), [spec.lw, spec.lh], "size mismatch for {}", spec.id);
+            let alpha_sum: u64 = img.pixels().iter().map(|p| p.a() as u64).sum();
+            assert!(alpha_sum > 0, "parallel icon {} rasterized empty", spec.id);
+        }
+        let ctx = egui::Context::default();
+        let textures = EditorIconTextures::from_prewarmed(&ctx, pre);
+        assert_eq!(textures.scale_key, scale_key(ctx.pixels_per_point()));
     }
 }
