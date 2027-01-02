@@ -6163,3 +6163,115 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert!(sb.shadow_enabled);
     assert!((sb.opacity_pct - 88.0).abs() < 1e-3);
 }
+
+#[test]
+fn active_and_upcoming_unoccluded_video_clips_cull_covered_tracks_and_prewarm_reveal() {
+    let mut ws = EditorWorkspaceState::new_project("0102", "C:/Drafts");
+    let v_road = ws.add_imported_media(
+        "C:/Media/road.mp4".to_owned(),
+        "road.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.64,
+        720,
+        1280,
+        30.0,
+        "09:00:00".to_owned(),
+    );
+    let v_talk = ws.add_imported_media(
+        "C:/Media/talk.mp4".to_owned(),
+        "talk.mp4".to_owned(),
+        MediaAssetKind::Video,
+        46.72,
+        1080,
+        1920,
+        30.0,
+        "09:00:01".to_owned(),
+    );
+    let v_wide = ws.add_imported_media(
+        "C:/Media/wide.mp4".to_owned(),
+        "wide.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "09:00:02".to_owned(),
+    );
+
+    // Project 0102 exact layout: Track 0 (road 53.64s), Track 1 (road 53.64s), Track 2 (talk 46.72s).
+    let c0 = ws
+        .add_media_to_timeline_on_track(v_road, 0.0, 1.0, 0, 0.0, false, "09:00:03".to_owned())
+        .expect("track 0");
+    let c1 = ws
+        .add_media_to_timeline_on_track(v_road, 0.0, 1.0, 1, 0.0, false, "09:00:03".to_owned())
+        .expect("track 1");
+    let c2 = ws
+        .add_media_to_timeline_on_track(v_talk, 0.0, 1.0, 2, 0.0, false, "09:00:03".to_owned())
+        .expect("track 2");
+
+    // All 3 tracks remain visible in full query, but Track 2 (opaque 9:16) culls Track 1 & Track 0!
+    assert_eq!(ws.active_visible_video_clips_at(25.0).len(), 3);
+    let unocc: Vec<u64> = ws
+        .active_unoccluded_video_clips_at(25.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(unocc, vec![c2]);
+
+    // Audio remains 100% intact across all 3 tracks (culling never mutes lower tracks!).
+    assert_eq!(ws.active_audio_clips_at(25.0).len(), 3);
+
+    // Within 0.8s of Track 2 ending (at 46.72s), upcoming lookahead pre-warms Track 1 (NOT Track 0,
+    // since Track 1 still covers Track 0 once Track 2 ends!).
+    let pre: Vec<u64> = ws
+        .upcoming_unoccluded_video_clips_after(46.1, 0.8)
+        .into_iter()
+        .map(|(_, c, _)| c.id)
+        .collect();
+    assert_eq!(pre, vec![c1]);
+
+    // After Track 2 ends (t = 48.0s), Track 1 culls Track 0.
+    let after: Vec<u64> = ws
+        .active_unoccluded_video_clips_at(48.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(after, vec![c1]);
+
+    // Semi-transparent, blended, rotated, PiP-scaled, or Remove-BG Track 2 reveals Track 1
+    // (while opaque Track 1 still culls Track 0!).
+    ws.timeline_clips.iter_mut().find(|c| c.id == c2).unwrap().blend.opacity = 75.0;
+    let semi: Vec<u64> = ws
+        .active_unoccluded_video_clips_at(25.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(semi, vec![c1, c2]);
+
+    let top = ws.timeline_clips.iter_mut().find(|c| c.id == c2).unwrap();
+    top.blend.opacity = 100.0;
+    top.transform.scale_x = 50.0;
+    top.transform.scale_y = 50.0;
+    let pip: Vec<u64> = ws
+        .active_unoccluded_video_clips_at(25.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(pip, vec![c1, c2]);
+
+    // Restore Track 2 to full opaque, then place a 16:9 clip on Track 3 over 9:16 canvas:
+    // 16:9 only covers center strip so Track 2 (9:16) peeks above/below and must NOT be culled!
+    let top = ws.timeline_clips.iter_mut().find(|c| c.id == c2).unwrap();
+    top.transform.scale_x = 100.0;
+    top.transform.scale_y = 100.0;
+    let c3 = ws
+        .add_media_to_timeline_on_track(v_wide, 0.0, 1.0, 3, 0.0, false, "09:00:04".to_owned())
+        .expect("track 3 wide");
+    let wide_over_tall: Vec<u64> = ws
+        .active_unoccluded_video_clips_at(5.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(wide_over_tall, vec![c2, c3]);
+    let _ = c0;
+}

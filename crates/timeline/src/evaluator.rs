@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
+use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind, VideoBlendMode};
 
 use crate::clip::TimelineClip;
 use crate::track::{
@@ -584,6 +584,228 @@ impl EditorWorkspaceState {
 
         layers.sort_by_key(|(c, _)| (c.track_index, c.id));
         layers
+    }
+
+    /// Computes a clip's normalized axis-aligned canvas coverage rectangle
+    /// `[min_x, min_y, max_x, max_y]` inside `[-0.5..=0.5, -0.5..=0.5]` when the clip is
+    /// mathematically guaranteed to be 100% opaque and unrotated at `time_secs`.
+    /// Returns `None` conservatively whenever transparency, blending, alpha cutout, rotation,
+    /// chroma key, incoming transition, or sticker/shape alpha could reveal pixels beneath it.
+    fn opaque_layer_canvas_rect(
+        &self,
+        clip: &TimelineClip,
+        asset: &ImportedMediaAsset,
+        time_secs: f64,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Option<[f32; 4]> {
+        if asset.kind != MediaAssetKind::Video
+            || asset.path.starts_with("fx://")
+            || clip.is_sticker_clip()
+            || clip.is_shape_clip()
+            || clip.quick_tools.auto_removal
+            || clip.quick_tools.stabilize
+            || clip.meta.basic_fx.custom_removal_enabled
+            || clip.meta.basic_fx.has_active_canvas_bg()
+            || self.chroma_key_enabled
+        {
+            return None;
+        }
+        let eff_blend = clip.effective_blend_at(time_secs);
+        if eff_blend.effective_mode() != VideoBlendMode::Default
+            || eff_blend.effective_opacity() < 0.999
+        {
+            return None;
+        }
+        if let Some(ref tr) = clip.meta.in_transition {
+            if time_secs < clip.start_secs + tr.duration_secs.max(0.0) {
+                return None;
+            }
+        }
+        Self::layer_axis_aligned_rect(clip, asset, time_secs, canvas_w, canvas_h)
+    }
+
+    /// Computes an axis-aligned clip's normalized coverage rect inside `[-0.5..=0.5, -0.5..=0.5]`,
+    /// returning `None` if rotated, sticker/shape, or missing valid dimensions.
+    fn layer_axis_aligned_rect(
+        clip: &TimelineClip,
+        asset: &ImportedMediaAsset,
+        time_secs: f64,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Option<[f32; 4]> {
+        if clip.is_sticker_clip() || clip.is_shape_clip() {
+            return None;
+        }
+        let crop = clip.meta.crop.clamped();
+        if crop.rotate_deg.abs() >= 1e-3 {
+            return None;
+        }
+        let mut tf = clip.effective_transform_at(time_secs);
+        let ai_mv = crate::effective_ai_movement_offset(clip, time_secs);
+        if ai_mv != crate::AiMovementOffset::default() {
+            tf.scale_x = (tf.scale_x * ai_mv.scale_mul).clamp(1.0, 2000.0);
+            tf.scale_y = (tf.scale_y * ai_mv.scale_mul).clamp(1.0, 2000.0);
+            tf.rotate_deg += ai_mv.rotate_deg;
+            tf.pos_x += ai_mv.pos_x;
+            tf.pos_y += ai_mv.pos_y;
+        }
+        if tf.rotate_deg.abs() >= 1e-3 {
+            return None;
+        }
+        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+            (asset.width as f32, asset.height as f32)
+        } else {
+            (canvas_w, canvas_h)
+        };
+        let (eff_src_w, eff_src_h) = crop.cropped_dimensions(src_w, src_h);
+        if eff_src_w <= 0.0 || eff_src_h <= 0.0 {
+            return None;
+        }
+        let media_ar = eff_src_w / eff_src_h;
+        let canvas_ar = canvas_w.max(1.0) / canvas_h.max(1.0);
+        let (fit_w, fit_h) = if media_ar >= canvas_ar {
+            (1.0_f32, (canvas_ar / media_ar).min(1.0))
+        } else {
+            ((media_ar / canvas_ar).min(1.0), 1.0_f32)
+        };
+        let (sx, sy) = tf.effective_scales();
+        let w = fit_w * (sx / 100.0);
+        let h = fit_h * (sy / 100.0);
+        let u = fit_w / eff_src_w;
+        let cx = tf.pos_x * u;
+        let cy = -tf.pos_y * u;
+        Some([cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5])
+    }
+
+    /// Returns active visible visual layers at `time_secs` (bottom-to-top) after culling lower
+    /// layers that are 100% covered by an opaque, unrotated upper video layer (e.g. Track 2 &
+    /// Track 1 sitting wholly behind a full-canvas Track 3 video). Prevents wasting video decoders
+    /// and GPU uploads on completely invisible tracks while preserving all lower-track audio.
+    #[must_use]
+    pub fn active_unoccluded_video_clips_at(
+        &self,
+        time_secs: f64,
+    ) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
+        let layers = self.active_visible_video_clips_at(time_secs);
+        if layers.len() <= 1 {
+            return layers;
+        }
+        let (canvas_w, canvas_h) = self
+            .timeline_canvas_dimensions()
+            .or_else(|| {
+                layers
+                    .first()
+                    .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
+            })
+            .map_or((1920.0_f32, 1080.0_f32), |(w, h)| (w as f32, h as f32));
+
+        let mut occluders: Vec<[f32; 4]> = Vec::new();
+        let mut full_canvas_occluded = false;
+        let mut kept_rev: Vec<(&TimelineClip, &ImportedMediaAsset)> =
+            Vec::with_capacity(layers.len());
+
+        for &(clip, asset) in layers.iter().rev() {
+            if full_canvas_occluded {
+                continue;
+            }
+            let covered_by_upper = if occluders.is_empty() || clip.meta.basic_fx.has_active_canvas_bg() {
+                false
+            } else if let Some(b_raw) =
+                Self::layer_axis_aligned_rect(clip, asset, time_secs, canvas_w, canvas_h)
+            {
+                let b_vis = [
+                    b_raw[0].clamp(-0.5, 0.5),
+                    b_raw[1].clamp(-0.5, 0.5),
+                    b_raw[2].clamp(-0.5, 0.5),
+                    b_raw[3].clamp(-0.5, 0.5),
+                ];
+                occluders.iter().any(|u| {
+                    u[0] <= b_vis[0] + 1e-3
+                        && u[1] <= b_vis[1] + 1e-3
+                        && u[2] >= b_vis[2] - 1e-3
+                        && u[3] >= b_vis[3] - 1e-3
+                })
+            } else {
+                false
+            };
+
+            if covered_by_upper {
+                continue;
+            }
+
+            kept_rev.push((clip, asset));
+
+            if let Some(u_rect) =
+                self.opaque_layer_canvas_rect(clip, asset, time_secs, canvas_w, canvas_h)
+            {
+                if u_rect[0] <= -0.499
+                    && u_rect[1] <= -0.499
+                    && u_rect[2] >= 0.499
+                    && u_rect[3] >= 0.499
+                {
+                    full_canvas_occluded = true;
+                } else {
+                    occluders.push(u_rect);
+                }
+            }
+        }
+
+        kept_rev.reverse();
+        kept_rev
+    }
+
+    /// Collects unoccluded `Video` clips that will become visible within
+    /// `(time_secs, time_secs + lookahead_secs]` — either because a new clip starts OR because an
+    /// occluding upper layer ends and reveals an underlying track — so `TimelinePlaybackEngine`
+    /// pre-warms newly exposed tracks seamlessly with 0ms cut latency.
+    #[must_use]
+    pub fn upcoming_unoccluded_video_clips_after(
+        &self,
+        time_secs: f64,
+        lookahead_secs: f64,
+    ) -> Vec<(f64, &TimelineClip, &ImportedMediaAsset)> {
+        if lookahead_secs <= 0.0 {
+            return Vec::new();
+        }
+        let horizon = time_secs + lookahead_secs;
+        let active_now: HashSet<u64> = self
+            .active_unoccluded_video_clips_at(time_secs)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect();
+
+        let mut boundaries: Vec<f64> = Vec::new();
+        for c in &self.timeline_clips {
+            if c.disabled || self.is_track_hidden(c.track_index) || c.quick_tools.is_extracted_audio {
+                continue;
+            }
+            if c.start_secs > time_secs + 1e-4 && c.start_secs <= horizon {
+                boundaries.push(c.start_secs);
+            }
+            let end = c.end_secs();
+            if end > time_secs + 1e-4 && end <= horizon {
+                boundaries.push(end);
+            }
+        }
+        boundaries.sort_by(f64::total_cmp);
+        boundaries.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+        let mut seen: HashSet<u64> = active_now;
+        let mut upcoming: Vec<(f64, &TimelineClip, &ImportedMediaAsset)> = Vec::new();
+        for t in boundaries {
+            for (c, a) in self.active_unoccluded_video_clips_at(t + 1e-3) {
+                if a.kind == MediaAssetKind::Video && seen.insert(c.id) {
+                    upcoming.push((t, c, a));
+                }
+            }
+        }
+        upcoming.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.track_index.cmp(&b.1.track_index))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        upcoming
     }
 
     /// Resolves the topmost visible visual (`Video` / `Photo`) Timeline clip covering `time_secs`.

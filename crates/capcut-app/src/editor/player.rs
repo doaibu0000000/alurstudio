@@ -1948,10 +1948,10 @@ pub(super) fn show_player_panel(
                 )
             };
 
-            // Re-read ALL visible visual layers (bottom-to-top: Main Track 0 -> Overlay 1 -> 2 -> ...)
-            // after interactive transform / delete updates.
+            // Re-read unoccluded visual layers (bottom-to-top) after interactive transform / delete
+            // updates so completely covered lower tracks never trigger redundant decodes or draws.
             let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = state
-                .active_visible_video_clips_at(display_timeline_sample_secs)
+                .active_unoccluded_video_clips_at(display_timeline_sample_secs)
                 .into_iter()
                 .map(|(c, a)| (c.clone(), a.clone()))
                 .collect();
@@ -9665,7 +9665,7 @@ pub(super) fn show_player_fullscreen_overlay(
         .unwrap_or(state.timeline_playhead_secs);
     let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = if selected_asset.is_none() {
         state
-            .active_visible_video_clips_at(display_timeline_secs)
+            .active_unoccluded_video_clips_at(display_timeline_secs)
             .into_iter()
             .map(|(c, a)| (c.clone(), a.clone()))
             .collect()
