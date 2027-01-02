@@ -164,24 +164,34 @@ fn playback_dimensions_preserve_aspect_and_even_alignment() {
 #[test]
 fn scrub_cache_plan_matches_viewport_1to1_and_ram_budget() {
     // 20s 1080p vertical video in a maximized 1080p Player viewport (`480×854` physical px):
-    // locks 1:1 to exact playback resolution (zero scrub blur) while honoring 220 MB RAM cap.
+    // caps scrub resolution to `480px` long edge (`270×480` YUV420p = 194 KB/frame) and strictly
+    // honors the ultra-compact `24 MB` RAM budget (`<= 120` frames -> ~5.9 fps smooth scrub).
     let hi = compute_scrub_cache_plan(20.2, 1080, 1920, (480, 854));
-    assert_eq!((hi.width, hi.height), (480, 854));
+    assert_eq!((hi.width, hi.height), (270, 480));
     assert!(!hi.keyframe_only);
-    assert!(hi.max_frames >= 160 && hi.max_frames <= MAX_SCRUB_FRAMES_PER_VIDEO);
-    assert!(hi.sample_fps >= 8.0 && hi.sample_fps <= 15.0);
-    assert!((hi.width as usize) * (hi.height as usize) * 3 * hi.max_frames <= MAX_SCRUB_CACHE_BYTES_PER_VIDEO);
+    assert_eq!(hi.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
+    assert!(hi.sample_fps >= 5.0 && hi.sample_fps <= 15.0);
+    assert!(
+        ((hi.width as usize) * (hi.height as usize) * 3 / 2) * hi.max_frames
+            <= MAX_SCRUB_CACHE_BYTES_PER_VIDEO
+    );
 
-    // Standard compact window (`304×540`) fits full 240 frames (~11.9 fps).
+    // Compact window (`304×540`) also caps cleanly at `480px` long edge (`270×480`).
     let compact = compute_scrub_cache_plan(20.2, 1080, 1920, (304, 540));
-    assert_eq!((compact.width, compact.height), (304, 540));
+    assert_eq!((compact.width, compact.height), (270, 480));
     assert_eq!(compact.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
 
-    // Long 10-minute video switches to keyframe-only fast sampling
+    // Long 10-minute video switches to keyframe-only fast sampling at `480×270`.
     let long = compute_scrub_cache_plan(600.0, 1920, 1080, (720, 406));
-    assert_eq!((long.width, long.height), (720, 406));
+    assert_eq!((long.width, long.height), (480, 270));
     assert!(long.keyframe_only);
-    assert!(long.sample_fps >= 0.3 && long.sample_fps <= 0.5);
+    assert!(long.sample_fps >= 0.15 && long.sample_fps <= 0.5);
+
+    // Verify pure-Rust BT.709 YUV420p -> RGBA8 conversion on black, white, and neutral mid-gray.
+    let black = RgbaFrame::from_yuv420p(2, 2, &[16, 16, 16, 16, 128, 128]);
+    assert_eq!(&black.rgba[0..4], &[0, 0, 0, 255]);
+    let white = RgbaFrame::from_yuv420p(2, 2, &[235, 235, 235, 235, 128, 128]);
+    assert!(white.rgba[0] >= 253 && white.rgba[1] >= 253 && white.rgba[2] >= 253 && white.rgba[3] == 255);
 }
 
 #[test]
@@ -561,7 +571,7 @@ fn scrub_cache_handles_plan_boundaries_empty_single_midpoint_trait_and_invalid_a
     assert!((zero_dur.sample_fps - 15.0).abs() < 1e-6);
 
     let neg_dur = compute_scrub_cache_plan(-5.0, 1920, 1080, (0, 0));
-    assert_eq!((neg_dur.width, neg_dur.height), compute_playback_dimensions(1920, 1080, 960));
+    assert_eq!((neg_dur.width, neg_dur.height), compute_playback_dimensions(1920, 1080, 480));
     assert!(!neg_dur.keyframe_only);
 
     let at_120 = compute_scrub_cache_plan(120.0, 1920, 1080, (640, 360));

@@ -52,6 +52,14 @@ impl ScrubCacheManager {
         self.inner.ensure_cached(asset, target_phys, ctx_notifier(ctx));
     }
 
+    pub fn remove(&mut self, asset_id: u64) {
+        self.inner.remove(asset_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
+
     pub fn lookup_nearest_key(
         &mut self,
         asset_id: u64,

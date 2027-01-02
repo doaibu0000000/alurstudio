@@ -4195,11 +4195,6 @@ pub(super) fn show_media_panel(
                     ui_state.timeline_scroll_x = 0.0;
                 }
                 ui_state.reset_player_cache();
-                for &(mid, _, _) in &batch {
-                    if let Some(asset) = state.media_by_id(mid) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
-                    }
-                }
                 media_action = None;
             }
         }
@@ -4381,6 +4376,7 @@ pub(super) fn show_media_panel(
                                 desired_phys.1,
                                 (state.preview_time_secs * 1000.0).round() as i64,
                             ));
+                            ui_state.ensure_asset_scrub_cache(&asset, ui.ctx().clone());
                             let hit = ui_state.apply_cached_scrub_frame(
                                 ui.ctx(),
                                 asset.id,

@@ -1749,12 +1749,6 @@ pub(super) fn show_player_panel(
                 let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
                 ui_state.player_target_phys_size = frame_phys;
 
-                if asset.kind == MediaAssetKind::Video {
-                    ui_state
-                        .scrub_cache
-                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
-                }
-
                 // When paused on a video, live-scrub via `ScrubCacheManager` + `FastScrub` while the
                 // yellow Media preview axis is active (`ResourceInfoView.qml:518`), and decode a crisp
                 // timestamp-keyed Lanczos-3 `Exact` frame whenever settled on `state.preview_time_secs`
@@ -1767,6 +1761,9 @@ pub(super) fn show_player_panel(
                         frame_phys.1,
                     );
                     if media_hover_secs.is_some() {
+                        ui_state
+                            .scrub_cache
+                            .ensure_cached(asset, frame_phys, ui.ctx().clone());
                         ui_state.media_preview_still_key = None;
                         ui_state.player_still_req_key = None;
                         if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, display_media_secs, 0.35) {
@@ -6621,11 +6618,6 @@ fn paint_timeline_composited_layers(
 
         if asset.kind == MediaAssetKind::Video {
             active_video_slots.push(clip.id);
-            if !using_processed {
-                ui_state
-                    .scrub_cache
-                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
-            }
             if !state.is_playing {
                 let target_phys = media_playback::compute_viewport_playback_dimensions(
                     asset.width,
@@ -6634,6 +6626,13 @@ fn paint_timeline_composited_layers(
                     frame_phys.1,
                 );
                 if scrubbing_now {
+                    // Strictly lazy scrub-cache warming: only decode YUV420p scrub thumbnails
+                    // once the user actively scrubs the timeline playhead or preview axis.
+                    if !using_processed {
+                        ui_state
+                            .scrub_cache
+                            .ensure_cached(asset, frame_phys, ui.ctx().clone());
+                    }
                     // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
                     // 0ms synchronous GPU texture swap per layer, falling back to per-slot
                     // coalesced `FastScrub` when a processed FFmpeg effect is active or before cache warms.
@@ -9742,11 +9741,6 @@ pub(super) fn show_player_fullscreen_overlay(
                     compute_player_frame_rect_zoomed(full, src_w, src_h, 1.0, ppp);
                 let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
                 ui_state.player_target_phys_size = frame_phys;
-                if asset.kind == MediaAssetKind::Video {
-                    ui_state
-                        .scrub_cache
-                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
-                }
                 if asset.kind == MediaAssetKind::Video && !state.is_playing {
                     let target_phys = media_playback::compute_viewport_playback_dimensions(
                         asset.width,
@@ -9755,6 +9749,9 @@ pub(super) fn show_player_fullscreen_overlay(
                         frame_phys.1,
                     );
                     if ui_state.player_fullscreen_seeking {
+                        ui_state
+                            .scrub_cache
+                            .ensure_cached(asset, frame_phys, ui.ctx().clone());
                         ui_state.player_still_req_key = None;
                         if !ui_state.apply_cached_scrub_frame(
                             ui.ctx(),
