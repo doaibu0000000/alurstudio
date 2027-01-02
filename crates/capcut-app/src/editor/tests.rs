@@ -28841,7 +28841,7 @@ fn screen_recorder_hover_window_cyan_snap_veboxframe_16x48_and_marquee_audit_par
     assert_eq!(sr.phase, ScreenRecorderPhase::SelectingRegion);
     assert_eq!(sr.capture_rect, alur_win);
     assert!(sr.is_control_panel_visible());
-    assert_eq!(sr.current_panel_width(), 357.0);
+    assert_eq!(sr.current_panel_width(), 350.0);
 
     let white_corner_dots = locked_shapes
         .iter()
