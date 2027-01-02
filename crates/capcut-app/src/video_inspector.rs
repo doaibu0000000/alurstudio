@@ -84,14 +84,14 @@ pub fn show_video_inspector_panel(
         CornerRadius { nw: 0, ne: 0, sw: r, se: r },
         panel_bg,
     );
-    // CapCut `ShapeEditSettingSubView.qml:67` (`marginRec`): clean `1px` inset horizontal divider.
+    // Full-width `1px #1B1B1C` separator directly below `#303030` tab header (measured across CapCut 10.2 screenshots).
     ui.painter().rect_filled(
         Rect::from_min_size(
-            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + header_h - 1.0).round()),
-            Vec2::new((rect.width() - 24.0).max(0.0), 1.0),
+            Pos2::new(rect.min.x, (rect.min.y + header_h - 1.0).round()),
+            Vec2::new(rect.width(), 1.0),
         ),
         CornerRadius::ZERO,
-        Color32::from_rgb(0x2E, 0x2E, 0x33),
+        Color32::from_rgb(0x1B, 0x1B, 0x1C),
     );
 
     // --- Top Inspector Tabs ---
@@ -195,7 +195,7 @@ pub fn show_video_inspector_panel(
                 if is_shape_selection {
                     crate::shape_inspector_ui::render_shape_inspector_basic_tab(
                         ui,
-                        scroll_rect,
+                        body_rect,
                         state,
                         summary,
                         scroll_y,
