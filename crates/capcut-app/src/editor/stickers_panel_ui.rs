@@ -2321,7 +2321,7 @@ fn paint_sticker_entry_grid<'a>(
             if let Some(sr) = star_resp {
                 sr.on_hover_text(if is_fav { "Remove from Favorites" } else { "Add to Favorites" });
             }
-            act_resp.on_hover_text(if downloaded { "Add to track" } else { "Download & add" });
+            act_resp.on_hover_text("Add to track");
             card_resp.on_hover_text(if entry.pro() {
                 format!("{} (Pro)", entry.title())
             } else {

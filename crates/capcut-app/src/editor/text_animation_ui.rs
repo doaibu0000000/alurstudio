@@ -19,7 +19,7 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{
-    paint_diamond_sparkle, paint_download_badge, paint_empty_favorites_state, paint_search_loupe,
+    paint_diamond_sparkle, paint_empty_favorites_state, paint_search_loupe,
     paint_star_glyph,
 };
 use super::EditorIconTextures;
@@ -402,27 +402,15 @@ pub(crate) fn show_sticker_animation_tab(
                     Some(spec_idx) => {
                         let spec = &TEXT_ANIMATION_PRESETS[*spec_idx];
                         let selected = active_id.as_deref() == Some(spec.id);
-                        let downloaded = anim_st.downloaded.contains(spec.id);
                         let favorited = anim_st.favorites.contains(spec.id);
 
                         let bsz = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE;
-                        let dl_r = Rect::from_min_size(
+                        let star_r = Rect::from_min_size(
                             Pos2::new(cr.max.x - (bsz + 3.0), cr.max.y - (bsz + 3.0)),
                             Vec2::splat(bsz),
                         );
-                        let star_x = if downloaded {
-                            cr.max.x - (bsz + 3.0)
-                        } else {
-                            cr.max.x - (bsz * 2.0 + 4.0)
-                        };
-                        let star_r = Rect::from_min_size(
-                            Pos2::new(star_x, cr.max.y - (bsz + 3.0)),
-                            Vec2::splat(bsz),
-                        );
                         let over_sub = ui.input(|i| {
-                            i.pointer.interact_pos().is_some_and(|p| {
-                                star_r.contains(p) || (!downloaded && dl_r.contains(p))
-                            })
+                            i.pointer.interact_pos().is_some_and(|p| star_r.contains(p))
                         });
                         let card_sense = if vis.is_positive() && !over_sub {
                             Sense::click()
@@ -443,18 +431,7 @@ pub(crate) fn show_sticker_animation_tab(
                                 Sense::hover()
                             },
                         );
-                        let dl_resp = if !downloaded && dl_r.intersect(grid_rect).is_positive() {
-                            Some(ui.interact(
-                                dl_r.intersect(grid_rect),
-                                egui::Id::NULL.with(("ed_stk_anim_dl", spec.id, slot_idx)),
-                                Sense::click(),
-                            ))
-                        } else {
-                            None
-                        };
-                        let hovered = card_resp.hovered()
-                            || star_resp.hovered()
-                            || dl_resp.as_ref().is_some_and(|r| r.hovered());
+                        let hovered = card_resp.hovered() || star_resp.hovered();
                         if hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -466,10 +443,8 @@ pub(crate) fn show_sticker_animation_tab(
                             editor_icons,
                             selected,
                             hovered,
-                            downloaded,
                             favorited,
                             star_r,
-                            dl_r,
                         );
                         paint_anim_card_caption(
                             ui,
@@ -486,8 +461,6 @@ pub(crate) fn show_sticker_animation_tab(
                             if !anim_st.favorites.insert(spec.id.to_owned()) {
                                 anim_st.favorites.remove(spec.id);
                             }
-                        } else if dl_resp.as_ref().is_some_and(|r| r.clicked()) {
-                            anim_st.downloaded.insert(spec.id.to_owned());
                         } else if card_resp.clicked() {
                             anim_st.downloaded.insert(spec.id.to_owned());
                             apply_anim_change = Some(Some(spec.id));
@@ -690,10 +663,8 @@ fn paint_sticker_anim_card_chrome(
     editor_icons: &EditorIconTextures,
     selected: bool,
     hovered: bool,
-    downloaded: bool,
     favorited: bool,
     star_r: Rect,
-    dl_r: Rect,
 ) {
     let painter = ui.painter();
     let r = CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS);
@@ -769,10 +740,6 @@ fn paint_sticker_anim_card_chrome(
             if favorited { Color32::from_rgb(0xFF, 0xCC, 0x38) } else { Color32::from_rgb(0xEA, 0xEA, 0xF0) },
             favorited,
         );
-    }
-    if !downloaded && hovered {
-        paint_anim_action_circle(painter, dl_r.center());
-        paint_download_badge(painter, dl_r.center());
     }
     let border = if selected {
         Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
@@ -959,27 +926,15 @@ pub(super) fn show_caption_animation_tab(
                     Some(spec_idx) => {
                         let spec = &TEXT_ANIMATION_PRESETS[*spec_idx];
                         let selected = active_id.as_deref() == Some(spec.id);
-                        let downloaded = anim_st.downloaded.contains(spec.id);
                         let favorited = anim_st.favorites.contains(spec.id);
 
                         let bsz = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE;
-                        let dl_r = Rect::from_min_size(
+                        let star_r = Rect::from_min_size(
                             Pos2::new(cr.max.x - (bsz + 3.0), cr.max.y - (bsz + 3.0)),
                             Vec2::splat(bsz),
                         );
-                        let star_x = if downloaded {
-                            cr.max.x - (bsz + 3.0)
-                        } else {
-                            cr.max.x - (bsz * 2.0 + 4.0)
-                        };
-                        let star_r = Rect::from_min_size(
-                            Pos2::new(star_x, cr.max.y - (bsz + 3.0)),
-                            Vec2::splat(bsz),
-                        );
                         let over_sub = ui.input(|i| {
-                            i.pointer.interact_pos().is_some_and(|p| {
-                                star_r.contains(p) || (!downloaded && dl_r.contains(p))
-                            })
+                            i.pointer.interact_pos().is_some_and(|p| star_r.contains(p))
                         });
                         let card_sense = if vis.is_positive() && !over_sub {
                             Sense::click()
@@ -1000,18 +955,7 @@ pub(super) fn show_caption_animation_tab(
                                 Sense::hover()
                             },
                         );
-                        let dl_resp = if !downloaded && dl_r.intersect(grid_rect).is_positive() {
-                            Some(ui.interact(
-                                dl_r.intersect(grid_rect),
-                                egui::Id::NULL.with(("ed_cap_anim_dl", spec.id, slot_idx)),
-                                Sense::click(),
-                            ))
-                        } else {
-                            None
-                        };
-                        let hovered = card_resp.hovered()
-                            || star_resp.hovered()
-                            || dl_resp.as_ref().is_some_and(|r| r.hovered());
+                        let hovered = card_resp.hovered() || star_resp.hovered();
                         if hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -1023,10 +967,8 @@ pub(super) fn show_caption_animation_tab(
                             editor_icons,
                             selected,
                             hovered,
-                            downloaded,
                             favorited,
                             star_r,
-                            dl_r,
                         );
                         paint_anim_card_caption(
                             ui,
@@ -1043,8 +985,6 @@ pub(super) fn show_caption_animation_tab(
                             if !anim_st.favorites.insert(spec.id.to_owned()) {
                                 anim_st.favorites.remove(spec.id);
                             }
-                        } else if dl_resp.as_ref().is_some_and(|r| r.clicked()) {
-                            anim_st.downloaded.insert(spec.id.to_owned());
                         } else if card_resp.clicked() {
                             anim_st.downloaded.insert(spec.id.to_owned());
                             cur_style.apply_text_animation(anim_st.active_kind, Some(spec.id));
@@ -1563,10 +1503,8 @@ fn paint_anim_card_chrome(
     editor_icons: &EditorIconTextures,
     selected: bool,
     hovered: bool,
-    downloaded: bool,
     favorited: bool,
     star_r: Rect,
-    dl_r: Rect,
 ) {
     let border = if selected {
         Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
@@ -1600,17 +1538,14 @@ fn paint_anim_card_chrome(
             .image(editor_icons.proj_vip_diamond.id(), pro_r, uv, Color32::WHITE);
     }
 
-    paint_anim_action_circle(ui.painter(), star_r.center());
-    let star_col = if favorited {
-        Color32::from_rgb(0xFF, 0xCC, 0x38)
-    } else {
-        Color32::from_rgb(0xEA, 0xEA, 0xF0)
-    };
-    paint_star_glyph(ui.painter(), star_r.center(), 4.3, star_col, favorited);
-
-    if !downloaded {
-        paint_anim_action_circle(ui.painter(), dl_r.center());
-        paint_download_badge(ui.painter(), dl_r.center());
+    if hovered || favorited {
+        paint_anim_action_circle(ui.painter(), star_r.center());
+        let star_col = if favorited {
+            Color32::from_rgb(0xFF, 0xCC, 0x38)
+        } else {
+            Color32::from_rgb(0xEA, 0xEA, 0xF0)
+        };
+        paint_star_glyph(ui.painter(), star_r.center(), 4.3, star_col, favorited);
     }
 }
 

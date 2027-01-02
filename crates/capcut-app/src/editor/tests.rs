@@ -13116,7 +13116,7 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
         Pos2::new((left_x + 2.0 * (card_w + gap)).round(), grid_top),
         Vec2::new(card_w, card_h),
     );
-    let star2 = Pos2::new(card2.max.x - 31.0 + 6.5, card2.max.y - 16.0 + 6.5);
+    let star2 = Pos2::new(card2.max.x - 16.0 + 6.5, card2.max.y - 16.0 + 6.5);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, star2);
     let anim_st = ctx
         .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
@@ -24514,16 +24514,27 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
 
 #[test]
 fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly() {
+    fn count_circles(shape: &egui::epaint::Shape) -> usize {
+        match shape {
+            egui::epaint::Shape::Circle(_) => 1,
+            egui::epaint::Shape::Vec(v) => v.iter().map(count_circles).sum(),
+            _ => 0,
+        }
+    }
+
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
     let mut open = false;
-    let mut raw = egui::RawInput::default();
-    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 180.0)));
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let mut out = ctx.run_ui(raw, |ui| {
-        let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(96.0));
-        let star = Rect::from_min_size(Pos2::new(72.0, 94.0), Vec2::splat(18.0));
-        let act = Rect::from_min_size(Pos2::new(94.0, 94.0), Vec2::splat(18.0));
+    let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(96.0));
+    let star = Rect::from_min_size(Pos2::new(72.0, 94.0), Vec2::splat(18.0));
+    let act = Rect::from_min_size(Pos2::new(94.0, 94.0), Vec2::splat(18.0));
+
+    // 1. Idle unselected card: CapCut `OnlineEffectItemView.qml:366` (`cloudFileLoadingExperienceGroup == 1`)
+    //    must render ZERO download circles/arrows (`0` circles).
+    let mut raw_idle = egui::RawInput::default();
+    raw_idle.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 180.0)));
+    let mut out_idle = ctx.run_ui(raw_idle, |ui| {
         super::text_yours_ui::paint_catalog_card_overlay_controls(
             ui.painter(),
             card,
@@ -24539,6 +24550,16 @@ fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly(
             false,
             false,
         );
+    });
+    let idle_circles: usize = out_idle.shapes.iter().map(|s| count_circles(&s.shape)).sum();
+    assert_eq!(idle_circles, 0, "idle catalog card must not paint any download button circle");
+    out_idle.textures_delta.clear();
+
+    // 2. Hovered card: paints exact `18×18` dark `[☆]` circle + `18×18` cyan `[+]` circle (`2` circles)
+    //    plus borderless Commercial filter button.
+    let mut raw_hover = egui::RawInput::default();
+    raw_hover.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 180.0)));
+    let mut out_hover = ctx.run_ui(raw_hover, |ui| {
         super::text_yours_ui::paint_catalog_card_overlay_controls_styled(
             ui.painter(),
             card,
@@ -24551,7 +24572,7 @@ fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly(
             true,
             false,
             false,
-            false,
+            true,
             false,
             false,
         );
@@ -24564,9 +24585,9 @@ fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly(
             "test_borderless_flt",
         );
     });
-    // Circle bg + stroke + 6 arrow/tray segments + VIP diamond + filter funnel/chevron shapes.
-    assert!(out.shapes.len() >= 10);
-    out.textures_delta.clear();
+    let hover_circles: usize = out_hover.shapes.iter().map(|s| count_circles(&s.shape)).sum();
+    assert_eq!(hover_circles, 2, "hovered catalog card must paint exact [☆] + cyan [+] circles");
+    out_hover.textures_delta.clear();
 }
 
 #[test]

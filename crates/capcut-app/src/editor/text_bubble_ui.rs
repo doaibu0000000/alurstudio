@@ -262,7 +262,7 @@ pub(super) fn show_text_bubble_subtab(
                 GridSlot::Fallback(spec_idx) => {
                     let spec = &TEXT_BUBBLE_PRESETS[*spec_idx];
                     let selected = active_asset_id.is_none() && active_idx == Some(*spec_idx);
-                    paint_bubble_card_preview(ui, cr, spec, selected, resp.hovered(), true);
+                    paint_bubble_card_preview(ui, cr, spec, selected, resp.hovered());
                     if resp.clicked() {
                         b_state.downloaded.insert(*spec_idx);
                         cur_style.apply_bubble_style(Some(*spec_idx));
@@ -517,7 +517,6 @@ fn paint_bubble_card_preview(
     spec: &TextBubbleSpec,
     selected: bool,
     hovered: bool,
-    downloaded: bool,
 ) {
     let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
     ui.painter().rect_filled(cr, CornerRadius::same(8), card_bg);
@@ -552,10 +551,6 @@ fn paint_bubble_card_preview(
         (inner.center().y - gal.size().y * 0.5).round(),
     );
     ui.painter().galley(tpos, gal, Color32::TRANSPARENT);
-
-    if !downloaded {
-        paint_card_download_badge(ui.painter(), cr);
-    }
 
     let border = if selected {
         Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
@@ -881,19 +876,4 @@ pub(super) fn paint_bubble_shape(
             painter.add(egui::Shape::mesh(mesh));
         }
     }
-}
-
-fn paint_card_download_badge(painter: &egui::Painter, cr: Rect) {
-    let c = Pos2::new(cr.max.x - 10.0, cr.max.y - 10.0);
-    painter.circle(
-        c,
-        6.5,
-        Color32::from_rgba_unmultiplied(0x16, 0x16, 0x1A, 220),
-        Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
-    );
-    let st = Stroke::new(1.15, Color32::from_rgb(0xD8, 0xD8, 0xE2));
-    painter.line_segment([Pos2::new(c.x, c.y - 2.6), Pos2::new(c.x, c.y + 1.8)], st);
-    painter.line_segment([Pos2::new(c.x - 2.0, c.y - 0.2), Pos2::new(c.x, c.y + 2.0)], st);
-    painter.line_segment([Pos2::new(c.x + 2.0, c.y - 0.2), Pos2::new(c.x, c.y + 2.0)], st);
-    painter.line_segment([Pos2::new(c.x - 2.6, c.y + 3.0), Pos2::new(c.x + 2.6, c.y + 3.0)], st);
 }

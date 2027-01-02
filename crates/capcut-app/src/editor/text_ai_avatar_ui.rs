@@ -22,7 +22,7 @@ use timeline::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_effects_ui::{paint_download_badge, paint_drawer_chevron, paint_star_glyph};
+use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph};
 use super::EditorUiState;
 
 /// Active step inside CapCut 10.0 `AI avatars` wizard (`ins_001.png`).
@@ -812,7 +812,6 @@ fn paint_ai_avatar_choose_body(
                 let preset_idx = slot - usize::from(show_create_card);
                 let preset = presets[preset_idx];
                 let is_sel = selected_id.as_deref() == Some(preset.id);
-                let is_dl = av_st.downloaded_ids.contains(preset.id) || is_sel;
 
                 super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(
                     ui,
@@ -820,11 +819,6 @@ fn paint_ai_avatar_choose_body(
                     preset,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 );
-                if !is_dl {
-                    let dl_c = Pos2::new(card_r.max.x - 13.0, card_r.max.y - 13.0);
-                    ui.painter().circle_filled(dl_c, 9.0, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
-                    paint_download_badge(ui.painter(), dl_c);
-                }
                 let card_radius = CornerRadius::same(AiAvatarPanelMetrics::CARD_CORNER_RADIUS);
                 if is_sel {
                     ui.painter().rect_stroke(
@@ -1057,11 +1051,6 @@ fn paint_frame_section(
 
         paint_frame_card_preview(ui.painter(), card_r, mode, preview_preset);
 
-        let dl_c = Pos2::new(card_r.max.x - 11.0, card_r.max.y - 11.0);
-        if !av_st.downloaded_ids.contains(&format!("frame_{i}")) && !is_sel {
-            ui.painter().circle_filled(dl_c, 7.5, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
-            paint_download_badge(ui.painter(), dl_c);
-        }
         if is_sel {
             ui.painter().rect_stroke(
                 card_r,
@@ -1694,7 +1683,6 @@ fn paint_background_section(
             paint_bg_image_thumbnail(ui.painter(), ir, spec);
             let active = matches!(&cur_bg, AiAvatarBackground::PresetImage(id) if id == spec.id);
             let is_fav = state.is_ai_bg_favorite(spec.id);
-            let is_dl = av_st.downloaded_ids.contains(spec.id) || active;
 
             ui.painter().circle_filled(
                 star_r.center(),
@@ -1708,11 +1696,6 @@ fn paint_background_section(
                 if is_fav { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE },
                 is_fav,
             );
-            let dl_c = Pos2::new(ir.center().x + 8.5, ir.max.y - 10.5);
-            if !is_dl {
-                ui.painter().circle_filled(dl_c, 6.8, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
-                paint_download_badge(ui.painter(), dl_c);
-            }
             if active {
                 ui.painter().rect_stroke(
                     ir,

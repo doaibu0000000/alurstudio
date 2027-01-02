@@ -3517,7 +3517,9 @@ pub(super) fn paint_catalog_card_pro_badge(
 }
 
 /// Paints top-left `Pro` diamond badge, optional hover/starred `☆/★` favorite toggle,
-/// and bottom-right `[⬇]` / cyan `[+]` overlay buttons shared across Stickers & Effects card grids.
+/// and bottom-right hover/selected cyan `[+]` button matching CapCut `10.2.0.4372`
+/// `OnlineEffectItemView.qml:366,468-535` (`cloudFileLoadingExperienceGroup == 1`, zero `[⬇]`
+/// download buttons on idle cards) and `ImportButton.qml` (`18×18`, `radius: 9`, `#00C1CD`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_catalog_card_overlay_controls(
     painter: &egui::Painter,
@@ -3570,6 +3572,7 @@ pub(super) fn paint_catalog_card_overlay_controls_styled(
     is_selected: bool,
     act_hovered: bool,
 ) {
+    let _ = downloaded;
     if pro {
         paint_catalog_card_pro_badge(painter, card_rect, editor_icons, uv, pro_style);
     }
@@ -3577,23 +3580,23 @@ pub(super) fn paint_catalog_card_overlay_controls_styled(
     if show_star && (hovered || is_fav) {
         painter.circle_filled(
             star_rect.center(),
-            8.5,
+            9.0,
             Color32::from_rgba_unmultiplied(18, 18, 22, 195),
         );
         paint_star_glyph(
             painter,
             star_rect.center(),
-            4.8,
+            5.0,
             if is_fav {
                 Color32::from_rgb(0xFF, 0xC8, 0x3D)
             } else {
-                Color32::from_rgb(0xC0, 0xC0, 0xCC)
+                Color32::from_rgb(0xEA, 0xEA, 0xF0)
             },
             is_fav,
         );
     }
 
-    if downloaded || hovered || is_selected {
+    if hovered || is_selected {
         let bcol = if act_hovered {
             rgb(EditorPalette::BRAND_CYAN_HOVER)
         } else {
@@ -3601,26 +3604,6 @@ pub(super) fn paint_catalog_card_overlay_controls_styled(
         };
         painter.circle_filled(act_rect.center(), 9.0, bcol);
         painter.image(editor_icons.media_card_add.id(), act_rect, uv, Color32::WHITE);
-    } else {
-        painter.circle_filled(
-            act_rect.center(),
-            8.5,
-            Color32::from_rgba_unmultiplied(22, 22, 26, 180),
-        );
-        painter.circle_stroke(
-            act_rect.center(),
-            8.5,
-            Stroke::new(0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-        );
-        let dc = act_rect.center();
-        let dst = Stroke::new(1.25, Color32::from_rgb(0xE8, 0xE8, 0xEE));
-        // Downward arrow stem + chevron head above horizontal tray bar with end ticks (`⤓`).
-        painter.line_segment([Pos2::new(dc.x, dc.y - 3.8), Pos2::new(dc.x, dc.y + 1.3)], dst);
-        painter.line_segment([Pos2::new(dc.x - 2.5, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.5)], dst);
-        painter.line_segment([Pos2::new(dc.x + 2.5, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.5)], dst);
-        painter.line_segment([Pos2::new(dc.x - 3.5, dc.y + 3.4), Pos2::new(dc.x + 3.5, dc.y + 3.4)], dst);
-        painter.line_segment([Pos2::new(dc.x - 3.5, dc.y + 1.9), Pos2::new(dc.x - 3.5, dc.y + 3.4)], dst);
-        painter.line_segment([Pos2::new(dc.x + 3.5, dc.y + 1.9), Pos2::new(dc.x + 3.5, dc.y + 3.4)], dst);
     }
 }
 

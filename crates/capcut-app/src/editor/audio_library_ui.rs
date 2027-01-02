@@ -2336,34 +2336,18 @@ pub(super) fn paint_audio_track_rows(
                 is_fav,
             );
 
-            let downloaded = state.is_audio_downloaded(spec.id);
-            if downloaded || hovered {
-                let bcol = if act_resp.hovered() {
-                    rgb(EditorPalette::BRAND_CYAN_HOVER)
-                } else {
-                    rgb(EditorPalette::BRAND_CYAN)
-                };
-                ui.painter().circle_filled(act_r.center(), 9.5, bcol);
-                ui.painter()
-                    .image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
+            // CapCut `MusicBaseNewItem.qml` ready `addBtn`: dark `#1E1E1E` circle + white `+` at
+            // rest, turning cyan `#00C1CD` on row hover (zero `[⬇]` download button).
+            let bcol = if act_resp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else if hovered {
+                rgb(EditorPalette::BRAND_CYAN)
             } else {
-                // Download tray outline `[⬇]` matching `f_003.png`.
-                let dc = act_r.center();
-                let dst = Stroke::new(1.4, Color32::from_rgb(0xB8, 0xB8, 0xC4));
-                ui.painter().circle_stroke(dc, 9.0, dst);
-                ui.painter().line_segment(
-                    [Pos2::new(dc.x, dc.y - 4.0), Pos2::new(dc.x, dc.y + 3.0)],
-                    dst,
-                );
-                ui.painter().line_segment(
-                    [Pos2::new(dc.x - 3.0, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.5)],
-                    dst,
-                );
-                ui.painter().line_segment(
-                    [Pos2::new(dc.x + 3.0, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.5)],
-                    dst,
-                );
-            }
+                Color32::from_rgb(0x1E, 0x1E, 0x1E)
+            };
+            ui.painter().circle_filled(act_r.center(), 9.5, bcol);
+            ui.painter()
+                .image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
 
             if star_resp.clicked() {
                 toggle_fav = Some(spec);
