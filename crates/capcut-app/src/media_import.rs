@@ -224,23 +224,15 @@ pub fn enable_windows_dark_mode_for_app() {
     win_dialog::enable_windows_dark_mode_for_app();
 }
 
-/// Pre-warms the native Windows `"Select a media resource"` `IFileOpenDialog` invisibly on a
-/// dedicated background STA thread right when entering the Editor, so clicking `Import` reveals
-/// the fully populated Explorer picker in `~10ms` instead of `~430ms`.
-pub fn prewarm_media_file_dialog() {
-    #[cfg(target_os = "windows")]
-    win_dialog::prewarm_media_dialog(current_active_hwnd());
-}
-
-/// Gracefully dismisses any hidden standby `IFileOpenDialog` on application shutdown.
+/// Gracefully wakes/stops the on-demand media dialog STA worker on application shutdown.
 pub fn shutdown_media_file_dialog() {
     #[cfg(target_os = "windows")]
     win_dialog::shutdown_media_dialog();
 }
 
-/// Opens the native Windows `"Select a media resource"` file dialog (instantly revealing the
-/// pre-mounted standby `IFileOpenDialog` when ready) and streams selected files into `tx` in
-/// realtime, deduplicating any paths already listed in `existing_path_keys`.
+/// Opens the native Windows `"Select a media resource"` file dialog strictly on-demand (avoiding
+/// loading 87 Explorer/Shell/OneDrive COM DLLs into RAM until the user clicks `Import`) and
+/// streams selected files into `tx` in realtime, deduplicating any paths in `existing_path_keys`.
 pub fn open_media_file_dialog_async(
     tx: mpsc::Sender<MediaImportEvent>,
     ctx: egui::Context,
@@ -249,7 +241,7 @@ pub fn open_media_file_dialog_async(
     #[cfg(target_os = "windows")]
     {
         let owner_hwnd = current_active_hwnd();
-        win_dialog::reveal_or_open_media_dialog(owner_hwnd, tx, ctx, existing_path_keys);
+        win_dialog::open_media_dialog_on_demand(owner_hwnd, tx, ctx, existing_path_keys);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -887,7 +879,6 @@ mod win_dialog {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
-    use std::time::Duration;
 
     use eframe::egui;
 
@@ -911,34 +902,6 @@ mod win_dialog {
         psz_spec: *const u16,
     }
 
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[repr(C)]
-    struct MonitorInfo {
-        cb_size: u32,
-        rc_monitor: Rect,
-        rc_work: Rect,
-        dw_flags: u32,
-    }
-
-    #[repr(C)]
-    struct WindowPos {
-        hwnd: isize,
-        hwnd_insert_after: isize,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    }
-
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
@@ -959,26 +922,15 @@ mod win_dialog {
     const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
     const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 
-    const GWLP_WNDPROC: i32 = -4;
-    const GWLP_HWNDPARENT: i32 = -8;
     const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
 
     const WS_CHILD: isize = 0x4000_0000;
-    const WS_POPUP: u32 = 0x8000_0000;
-    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
-    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 
     const WH_CBT: i32 = 5;
     const HCBT_CREATEWND: i32 = 3;
-    const HCBT_ACTIVATE: i32 = 5;
 
-    const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
-    const WM_WINDOWPOSCHANGING: u32 = 0x0046;
     const WM_SETICON: u32 = 0x0080;
-    const WM_APP_REVEAL: u32 = 0x8001;
-    const WM_APP_ATTACH_MODAL: u32 = 0x8002;
 
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
@@ -996,19 +948,8 @@ mod win_dialog {
     const UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE: usize = 135;
     const UXTHEME_ORDINAL_FLUSH_MENU_THEMES: usize = 136;
 
-    const SW_SHOW: i32 = 5;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
-
-    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
-    const DWMWA_CLOAK: u32 = 13;
     const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-    const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     const IID_IUNKNOWN: Guid = Guid {
         data1: 0x0000_0000,
@@ -1118,21 +1059,6 @@ mod win_dialog {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn CreateWindowExW(
-            dw_ex_style: u32,
-            lp_class_name: *const u16,
-            lp_window_name: *const u16,
-            dw_style: u32,
-            x: i32,
-            y: i32,
-            n_width: i32,
-            n_height: i32,
-            hwnd_parent: isize,
-            h_menu: isize,
-            h_instance: isize,
-            lp_param: *mut c_void,
-        ) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
         fn SetWindowsHookExW(
             id_hook: i32,
             lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
@@ -1143,27 +1069,7 @@ mod win_dialog {
         fn CallNextHookEx(hhk: isize, n_code: i32, wparam: usize, lparam: isize) -> isize;
         fn GetClassNameW(hwnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
         fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
-        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
-        fn CallWindowProcW(
-            prev: isize,
-            hwnd: isize,
-            msg: u32,
-            wparam: usize,
-            lparam: isize,
-        ) -> isize;
-        fn SetWindowPos(
-            hwnd: isize,
-            hwnd_insert_after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            u_flags: u32,
-        ) -> i32;
-        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
-        fn EnableWindow(hwnd: isize, b_enable: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
-        fn BringWindowToTop(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
         fn LoadImageW(
@@ -1175,9 +1081,6 @@ mod win_dialog {
             fu_load: u32,
         ) -> isize;
         fn GetSystemMetrics(n_index: i32) -> i32;
-        fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
-        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
-        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
     }
 
     struct UxThemeDarkApi {
@@ -1359,6 +1262,13 @@ mod win_dialog {
                 let hwnd = wparam as isize;
                 if is_top_level_dialog_hwnd(hwnd) {
                     apply_dialog_dark_mode_and_icon(hwnd);
+                    if let Some(slot) = ON_DEMAND_DIALOG.get()
+                        && let Ok(mut guard) = slot.state.try_lock()
+                        && guard.visible_active
+                        && guard.active_dlg_hwnd == 0
+                    {
+                        guard.active_dlg_hwnd = hwnd;
+                    }
                 }
             }
             CallNextHookEx(TL_DIRECT_HOOK_HANDLE.get(), code, wparam, lparam)
@@ -2019,7 +1929,7 @@ mod win_dialog {
     }
 
     // -------------------------------------------------------------------------
-    // Pre-mounted Standby `IFileOpenDialog` (dedicated STA worker thread)
+    // Strictly On-Demand `IFileOpenDialog` (dedicated STA worker, zero idle Explorer RAM)
     // -------------------------------------------------------------------------
 
     struct RevealRequest {
@@ -2029,287 +1939,37 @@ mod win_dialog {
         existing_path_keys: Vec<String>,
     }
 
-    struct StandbyDialogState {
+    struct MediaDialogState {
         worker_started: bool,
-        dlg_hwnd: isize,
-        mounted: bool,
+        active_dlg_hwnd: isize,
         visible_active: bool,
-        anchor_pos: (i32, i32),
-        pending_reveal: Option<RevealRequest>,
+        pending_open: Option<RevealRequest>,
         shutting_down: bool,
     }
 
-    struct StandbyMediaDialog {
-        state: Mutex<StandbyDialogState>,
+    struct OnDemandMediaDialog {
+        state: Mutex<MediaDialogState>,
         cv: Condvar,
     }
 
-    static STANDBY_DIALOG: OnceLock<StandbyMediaDialog> = OnceLock::new();
+    static ON_DEMAND_DIALOG: OnceLock<OnDemandMediaDialog> = OnceLock::new();
 
-    fn standby_slot() -> &'static StandbyMediaDialog {
-        STANDBY_DIALOG.get_or_init(|| StandbyMediaDialog {
-            state: Mutex::new(StandbyDialogState {
+    fn dialog_slot() -> &'static OnDemandMediaDialog {
+        ON_DEMAND_DIALOG.get_or_init(|| OnDemandMediaDialog {
+            state: Mutex::new(MediaDialogState {
                 worker_started: false,
-                dlg_hwnd: 0,
-                mounted: false,
+                active_dlg_hwnd: 0,
                 visible_active: false,
-                anchor_pos: (300, 150),
-                pending_reveal: None,
+                pending_open: None,
                 shutting_down: false,
             }),
             cv: Condvar::new(),
         })
     }
 
-    thread_local! {
-        static TL_STANDBY_ACTIVE: Cell<bool> = const { Cell::new(false) };
-        static TL_HOOK_HANDLE: Cell<isize> = const { Cell::new(0) };
-        static TL_DLG_HWND: Cell<isize> = const { Cell::new(0) };
-        static TL_ORIG_WNDPROC: Cell<isize> = const { Cell::new(0) };
-        static TL_REVEALED_OWNER: Cell<isize> = const { Cell::new(0) };
-    }
-
-    /// Re-enables the modal Editor owner window and restores foreground focus before/after dialog
-    /// teardown so Windows never drops AlurStudio behind unrelated windows.
-    fn restore_revealed_owner() {
-        let owner = TL_REVEALED_OWNER.replace(0);
-        if owner != 0 {
-            // SAFETY: Valid Win32 HWND previously passed by the UI thread.
-            unsafe {
-                EnableWindow(owner, 1);
-                SetForegroundWindow(owner);
-            }
-        }
-    }
-
-    /// Computes a clamped on-screen dialog position when the standby dialog is off the owner's
-    /// monitor work area; returns `None` when Windows's persisted position is already visible.
-    unsafe fn clamp_pos_if_off_monitor(dlg_hwnd: isize, owner_hwnd: isize) -> Option<(i32, i32)> {
-        if owner_hwnd == 0 {
-            return None;
-        }
-        unsafe {
-            let mut dr = Rect::default();
-            let mut or = Rect::default();
-            if GetWindowRect(dlg_hwnd, &mut dr) == 0 || GetWindowRect(owner_hwnd, &mut or) == 0 {
-                return None;
-            }
-            let hmon = MonitorFromWindow(owner_hwnd, MONITOR_DEFAULTTONEAREST);
-            if hmon == 0 {
-                return None;
-            }
-            let mut mi = MonitorInfo {
-                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-                rc_monitor: Rect::default(),
-                rc_work: Rect::default(),
-                dw_flags: 0,
-            };
-            if GetMonitorInfoW(hmon, &mut mi) == 0 {
-                return None;
-            }
-            let work = mi.rc_work;
-            let dw = (dr.right - dr.left).max(320);
-            let dh = (dr.bottom - dr.top).max(240);
-            let already_on_work = dr.left >= work.left
-                && dr.top >= work.top
-                && dr.right <= work.right
-                && dr.bottom <= work.bottom;
-            if already_on_work {
-                return None;
-            }
-            let ow = or.right - or.left;
-            let oh = or.bottom - or.top;
-            let cx = or.left + (ow - dw) / 2;
-            let cy = or.top + (oh - dh) / 2;
-            let x = cx.clamp(work.left, (work.right - dw).max(work.left));
-            let y = cy.clamp(work.top, (work.bottom - dh).max(work.top));
-            Some((x, y))
-        }
-    }
-
-    unsafe extern "system" fn standby_subclass_proc(
-        hwnd: isize,
-        msg: u32,
-        wparam: usize,
-        lparam: isize,
-    ) -> isize {
-        unsafe {
-            if msg == WM_WINDOWPOSCHANGING && TL_STANDBY_ACTIVE.get() && lparam != 0 {
-                let pos = &mut *(lparam as *mut WindowPos);
-                pos.flags &= !SWP_SHOWWINDOW;
-                pos.flags |= SWP_NOACTIVATE | SWP_NOZORDER;
-                return 0;
-            }
-            if msg == WM_APP_REVEAL {
-                if !TL_STANDBY_ACTIVE.get() {
-                    return 0;
-                }
-                TL_STANDBY_ACTIVE.set(false);
-                let owner = wparam as isize;
-                TL_REVEALED_OWNER.set(owner);
-
-                // Keep reveal 100% lock-free against the UI thread: strip standby styles,
-                // apply dark mode + embedded app icon, flush the cached non-client title bar
-                // frame via `SWP_FRAMECHANGED` while still cloaked, then uncloak and show.
-                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                SetWindowLongPtrW(
-                    hwnd,
-                    GWL_EXSTYLE,
-                    ex & !(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW),
-                );
-                apply_dialog_dark_mode_and_icon(hwnd);
-                if let Some((x, y)) = clamp_pos_if_off_monitor(hwnd, owner) {
-                    SetWindowPos(
-                        hwnd,
-                        0,
-                        x,
-                        y,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
-                } else {
-                    SetWindowPos(
-                        hwnd,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE
-                            | SWP_NOSIZE
-                            | SWP_NOZORDER
-                            | SWP_NOACTIVATE
-                            | SWP_FRAMECHANGED,
-                    );
-                }
-                let zero: u32 = 0;
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_TRANSITIONS_FORCEDISABLED,
-                    &zero,
-                    std::mem::size_of::<u32>() as u32,
-                );
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_CLOAK,
-                    &zero,
-                    std::mem::size_of::<u32>() as u32,
-                );
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
-                BringWindowToTop(hwnd);
-                if owner != 0 {
-                    PostMessageW(hwnd, WM_APP_ATTACH_MODAL, owner as usize, 0);
-                }
-                return 0;
-            }
-            if msg == WM_APP_ATTACH_MODAL {
-                let owner = wparam as isize;
-                if owner != 0 && TL_REVEALED_OWNER.get() == owner {
-                    SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
-                    EnableWindow(owner, 0);
-                    SetForegroundWindow(hwnd);
-                }
-                return 0;
-            }
-            if msg == WM_DESTROY {
-                restore_revealed_owner();
-                let orig = TL_ORIG_WNDPROC.replace(0);
-                if orig != 0 {
-                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig);
-                    return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
-                }
-                return 0;
-            }
-            let orig = TL_ORIG_WNDPROC.get();
-            if orig != 0 {
-                CallWindowProcW(orig, hwnd, msg, wparam, lparam)
-            } else {
-                0
-            }
-        }
-    }
-
-    unsafe extern "system" fn standby_cbt_proc(code: i32, wparam: usize, lparam: isize) -> isize {
-        unsafe {
-            if code == HCBT_CREATEWND && TL_STANDBY_ACTIVE.get() && TL_DLG_HWND.get() == 0 {
-                let hwnd = wparam as isize;
-                if is_top_level_dialog_hwnd(hwnd) {
-                    TL_DLG_HWND.set(hwnd);
-                    apply_dialog_dark_mode_and_icon(hwnd);
-                    let one: u32 = 1;
-                    DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_CLOAK,
-                        &one,
-                        std::mem::size_of::<u32>() as u32,
-                    );
-                    DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_TRANSITIONS_FORCEDISABLED,
-                        &one,
-                        std::mem::size_of::<u32>() as u32,
-                    );
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(
-                        hwnd,
-                        GWL_EXSTYLE,
-                        ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                    );
-                    let orig = SetWindowLongPtrW(
-                        hwnd,
-                        GWLP_WNDPROC,
-                        standby_subclass_proc as *const () as isize,
-                    );
-                    TL_ORIG_WNDPROC.set(orig);
-
-                    // Publish the mounted HWND and immediately queue reveal if the user
-                    // already clicked Import while pre-warming was in flight.
-                    let mut early_owner: Option<isize> = None;
-                    let mut should_close = false;
-                    if let Ok(mut guard) = standby_slot().state.lock() {
-                        guard.dlg_hwnd = hwnd;
-                        guard.mounted = true;
-                        if guard.shutting_down {
-                            should_close = true;
-                        } else if let Some(ref req) = guard.pending_reveal {
-                            early_owner = Some(req.owner_hwnd);
-                        }
-                    }
-                    if should_close {
-                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                    } else if let Some(owner) = early_owner {
-                        PostMessageW(hwnd, WM_APP_REVEAL, owner as usize, 0);
-                    }
-                }
-            } else if code == HCBT_ACTIVATE && TL_STANDBY_ACTIVE.get() {
-                return 1; // Suppress activation of any standby STA window while hidden.
-            }
-            CallNextHookEx(TL_HOOK_HANDLE.get(), code, wparam, lparam)
-        }
-    }
-
-    fn compute_owner_anchor(owner_hwnd: isize) -> Option<(i32, i32)> {
-        if owner_hwnd == 0 {
-            return None;
-        }
-        let mut r = Rect::default();
-        // SAFETY: Valid pointer to stack-allocated Win32 RECT.
-        let ok = unsafe { GetWindowRect(owner_hwnd, &mut r) };
-        if ok != 0 {
-            Some((r.left + 80, r.top + 60))
-        } else {
-            None
-        }
-    }
-
-    fn ensure_worker_started(owner_hwnd: isize) {
-        let slot = standby_slot();
+    fn ensure_worker_started() {
+        let slot = dialog_slot();
         let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = compute_owner_anchor(owner_hwnd) {
-            guard.anchor_pos = pos;
-        }
         if guard.worker_started || guard.shutting_down {
             return;
         }
@@ -2318,110 +1978,61 @@ mod win_dialog {
 
         let _ = std::thread::Builder::new()
             .name("alur-media-file-dialog-sta".to_owned())
-            .spawn(standby_worker_loop);
+            .spawn(on_demand_worker_loop);
     }
 
-    fn standby_worker_loop() {
+    fn on_demand_worker_loop() {
         enable_windows_dark_mode_for_app();
-        // SAFETY: Dedicated STA thread owning its COM apartment, hidden dummy HWND, and CBT hook.
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoFreeUnusedLibraries();
+        }
+        // SAFETY: Dedicated STA thread owning its COM apartment; `IFileOpenDialog` is created
+        // strictly on demand and released immediately upon close.
         unsafe {
             let co_hr = CoInitializeEx(
                 std::ptr::null_mut(),
                 COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
             );
             let must_uninit = co_hr == 0 || co_hr == 1;
-            let static_cls = to_wide_nul("STATIC");
-            let empty_title = to_wide_nul("");
-            let slot = standby_slot();
+            let slot = dialog_slot();
 
             loop {
-                let (anchor_x, anchor_y, direct_req) = {
+                let req = {
                     let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.shutting_down {
-                        break;
-                    }
-                    // If the user already requested a dialog during cooldown, open directly with
-                    // their real owner HWND without cloaking.
-                    if let Some(req) = guard.pending_reveal.take() {
-                        guard.dlg_hwnd = 0;
-                        guard.mounted = false;
-                        (guard.anchor_pos.0, guard.anchor_pos.1, Some(req))
-                    } else {
-                        guard.dlg_hwnd = 0;
-                        guard.mounted = false;
-                        (guard.anchor_pos.0, guard.anchor_pos.1, None)
+                    loop {
+                        if guard.shutting_down {
+                            break None;
+                        }
+                        if let Some(req) = guard.pending_open.take() {
+                            break Some(req);
+                        }
+                        guard = slot.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                     }
                 };
 
-                if let Some(req) = direct_req {
-                    let paths = show_dialog_once(req.owner_hwnd, false, 0, 0);
-                    {
-                        let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.visible_active = false;
-                        guard.dlg_hwnd = 0;
-                        guard.mounted = false;
-                    }
-                    if !paths.is_empty() {
-                        std::thread::spawn(move || {
-                            ingest_media_paths_staged(
-                                paths,
-                                req.existing_path_keys,
-                                req.tx,
-                                req.ctx,
-                            );
-                        });
-                    }
-                } else {
-                    let dummy = CreateWindowExW(
-                        WS_EX_TOOLWINDOW as u32,
-                        static_cls.as_ptr(),
-                        empty_title.as_ptr(),
-                        WS_POPUP,
-                        anchor_x,
-                        anchor_y,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                    );
-                    apply_dialog_dark_mode_and_icon(dummy);
-                    let paths = show_dialog_once(dummy, true, anchor_x, anchor_y);
-                    restore_revealed_owner();
-                    if dummy != 0 {
-                        DestroyWindow(dummy);
-                    }
-
-                    let completed_req = {
-                        let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.dlg_hwnd = 0;
-                        guard.mounted = false;
-                        guard.visible_active = false;
-                        guard.pending_reveal.take()
-                    };
-                    if let Some(req) = completed_req {
-                        if !paths.is_empty() {
-                            std::thread::spawn(move || {
-                                ingest_media_paths_staged(
-                                    paths,
-                                    req.existing_path_keys,
-                                    req.tx,
-                                    req.ctx,
-                                );
-                            });
-                        }
-                    }
-                }
-
-                // Brief interruptible pause after closing a dialog so Stage 1+2 media import
-                // gets full CPU priority before silently pre-mounting the next standby instance.
-                let guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.shutting_down {
+                let Some(req) = req else {
                     break;
+                };
+
+                let paths = show_dialog_once(req.owner_hwnd);
+                {
+                    let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.visible_active = false;
+                    guard.active_dlg_hwnd = 0;
                 }
-                if guard.pending_reveal.is_none() {
-                    let _ = slot.cv.wait_timeout(guard, Duration::from_millis(150));
+                // Release idle COM in-proc servers promptly after closing Explorer dialog.
+                CoFreeUnusedLibraries();
+
+                if !paths.is_empty() {
+                    std::thread::spawn(move || {
+                        ingest_media_paths_staged(
+                            paths,
+                            req.existing_path_keys,
+                            req.tx,
+                            req.ctx,
+                        );
+                    });
                 }
             }
 
@@ -2431,12 +2042,7 @@ mod win_dialog {
         }
     }
 
-    unsafe fn show_dialog_once(
-        owner_hwnd: isize,
-        standby_mode: bool,
-        _anchor_x: i32,
-        _anchor_y: i32,
-    ) -> Vec<PathBuf> {
+    unsafe fn show_dialog_once(owner_hwnd: isize) -> Vec<PathBuf> {
         unsafe {
             let Some(p_dlg) = create_configured_dialog(
                 MEDIA_DIALOG_TITLE,
@@ -2460,19 +2066,7 @@ mod win_dialog {
             let mut advise_cookie = 0_u32;
             let advised = advise(p_dlg, handler.cast(), &mut advise_cookie) >= 0;
 
-            let mut hook: isize = 0;
-            let mut direct_hook: Option<DirectDialogThemeHook> = None;
-            if standby_mode {
-                TL_STANDBY_ACTIVE.set(true);
-                TL_DLG_HWND.set(0);
-                TL_ORIG_WNDPROC.set(0);
-                TL_REVEALED_OWNER.set(0);
-                hook = SetWindowsHookExW(WH_CBT, standby_cbt_proc, 0, GetCurrentThreadId());
-                TL_HOOK_HANDLE.set(hook);
-            } else {
-                direct_hook = Some(DirectDialogThemeHook::install());
-            }
-
+            let direct_hook = DirectDialogThemeHook::install();
             let hr = show(p_dlg, owner_hwnd);
             drop(direct_hook);
             let paths = if hr >= 0 {
@@ -2489,16 +2083,6 @@ mod win_dialog {
                 Vec::new()
             };
 
-            if standby_mode {
-                restore_revealed_owner();
-                TL_STANDBY_ACTIVE.set(false);
-                TL_DLG_HWND.set(0);
-                TL_ORIG_WNDPROC.set(0);
-                TL_HOOK_HANDLE.set(0);
-                if hook != 0 {
-                    UnhookWindowsHookEx(hook);
-                }
-            }
             if advised && advise_cookie != 0 {
                 let _ = unadvise(p_dlg, advise_cookie);
             }
@@ -2508,39 +2092,31 @@ mod win_dialog {
         }
     }
 
-    pub(super) fn prewarm_media_dialog(owner_hwnd: isize) {
-        ensure_worker_started(owner_hwnd);
-    }
-
-    pub(super) fn reveal_or_open_media_dialog(
+    pub(super) fn open_media_dialog_on_demand(
         owner_hwnd: isize,
         tx: mpsc::Sender<MediaImportEvent>,
         ctx: egui::Context,
         existing_path_keys: Vec<String>,
     ) {
-        ensure_worker_started(owner_hwnd);
-        let slot = standby_slot();
-        let (already_open_hwnd, reveal_hwnd) = {
+        ensure_worker_started();
+        let slot = dialog_slot();
+        let already_open_hwnd = {
             let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutting_down {
                 return;
             }
-            if let Some(pos) = compute_owner_anchor(owner_hwnd) {
-                guard.anchor_pos = pos;
-            }
             if guard.visible_active {
-                (guard.dlg_hwnd, 0)
+                guard.active_dlg_hwnd
             } else {
                 guard.visible_active = true;
-                guard.pending_reveal = Some(RevealRequest {
+                guard.pending_open = Some(RevealRequest {
                     owner_hwnd,
                     tx,
                     ctx,
                     existing_path_keys,
                 });
-                let ready = if guard.mounted { guard.dlg_hwnd } else { 0 };
                 slot.cv.notify_all();
-                (0, ready)
+                0
             }
         };
 
@@ -2549,28 +2125,21 @@ mod win_dialog {
             unsafe {
                 SetForegroundWindow(already_open_hwnd);
             }
-            return;
-        }
-        if reveal_hwnd != 0 {
-            // SAFETY: Posts reveal trigger to our standby `#32770` dialog message loop.
-            unsafe {
-                PostMessageW(reveal_hwnd, WM_APP_REVEAL, owner_hwnd as usize, 0);
-            }
         }
     }
 
     pub(super) fn shutdown_media_dialog() {
-        let Some(slot) = STANDBY_DIALOG.get() else {
+        let Some(slot) = ON_DEMAND_DIALOG.get() else {
             return;
         };
         let close_hwnd = {
             let mut guard = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.shutting_down = true;
             slot.cv.notify_all();
-            if guard.mounted { guard.dlg_hwnd } else { 0 }
+            guard.active_dlg_hwnd
         };
         if close_hwnd != 0 {
-            // SAFETY: Cleanly closes the hidden standby dialog before process teardown.
+            // SAFETY: Cleanly closes any open dialog before process teardown.
             unsafe {
                 PostMessageW(close_hwnd, WM_CLOSE, 0, 0);
             }
