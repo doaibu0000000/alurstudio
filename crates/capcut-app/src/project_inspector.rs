@@ -5886,12 +5886,15 @@ pub fn show_select_source_frame_dialog(
         } else if asset.kind == MediaAssetKind::Photo {
             let prev_key = ui.ctx().data(|d| d.get_temp::<(u64, u64, usize)>(tex_key_id));
             if prev_key != Some((asset.id, 0, 0)) {
-                if let Some(img) = ui_state.media_photo_images.get(&asset.id) {
-                    let handle = ui.ctx().load_texture(
-                        "ed_proj_src_frame_preview",
-                        (**img).clone(),
-                        egui::TextureOptions::LINEAR,
-                    );
+                if let Some(handle) = ui_state.media_textures.get(&asset.id).cloned().or_else(|| {
+                    ui_state.media_photo_images.get(&asset.id).map(|img| {
+                        ui.ctx().load_texture(
+                            "ed_proj_src_frame_preview",
+                            (**img).clone(),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    })
+                }) {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(tex_id, handle);
                         d.insert_temp(tex_key_id, (asset.id, 0, 0));

@@ -42507,3 +42507,77 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
 
     let _ = std::fs::remove_file(&bg_path);
 }
+
+#[test]
+fn clip_needs_cpu_frame_image_skips_clones_by_default_and_activates_for_effects_and_upper_layers() {
+    let mut st = EditorWorkspaceState::new_project("frame_clone_test", "C:/fake/projects");
+    let (m1, _) = st.upsert_imported_media(
+        "C:/fake/v1.mp4".to_owned(),
+        "v1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let c_base = st
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "10:00:00".to_owned())
+        .expect("base clip");
+    let c_top = st
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 1, 0.0, false, "10:00:00".to_owned())
+        .expect("overlay clip");
+
+    // Common case (Default blend, no CPU pixel effects): ZERO CPU frame clones!
+    assert!(!super::clip_needs_cpu_frame_image(&st, c_base));
+    assert!(!super::clip_needs_cpu_frame_image(&st, c_top));
+
+    // Enabling Auto adjust activates CPU copy ONLY on the adjusted clip.
+    st.timeline_clips
+        .iter_mut()
+        .find(|c| c.id == c_base)
+        .unwrap()
+        .quick_tools
+        .auto_adjust = true;
+    st.timeline_clips
+        .iter_mut()
+        .find(|c| c.id == c_base)
+        .unwrap()
+        .quick_tools
+        .auto_adjust_intensity = 50;
+    assert!(super::clip_needs_cpu_frame_image(&st, c_base));
+    assert!(!super::clip_needs_cpu_frame_image(&st, c_top));
+
+    // Turning Auto adjust off returns to zero clones.
+    st.timeline_clips
+        .iter_mut()
+        .find(|c| c.id == c_base)
+        .unwrap()
+        .quick_tools
+        .auto_adjust = false;
+    assert!(!super::clip_needs_cpu_frame_image(&st, c_base));
+
+    // Enabling non-default Blend mode on upper layer activates CPU copy on BOTH upper AND base
+    // layers (so blend compositing has `prev_layer_img`).
+    let top_clip = st.timeline_clips.iter_mut().find(|c| c.id == c_top).unwrap();
+    top_clip.blend.enabled = true;
+    top_clip.blend.mode = capcut_core::editor::VideoBlendMode::Multiply;
+    assert!(super::clip_needs_cpu_frame_image(&st, c_top));
+    assert!(super::clip_needs_cpu_frame_image(&st, c_base));
+
+    // Pruning dead clips drops per-clip GPU/CPU caches immediately even when new clips exist.
+    let mut ui = EditorUiState::default();
+    let sample = egui::ColorImage::filled([4, 4], egui::Color32::WHITE);
+    let ctx = egui::Context::default();
+    ui.upload_timeline_clip_frame(&ctx, c_base, m1, sample.clone(), false, false);
+    assert!(!ui.timeline_clip_images.contains_key(&c_base));
+    assert!(ui.timeline_clip_textures.contains_key(&c_base));
+
+    ui.upload_timeline_clip_frame(&ctx, c_base, m1, sample, false, true);
+    assert!(ui.timeline_clip_images.contains_key(&c_base));
+
+    st.timeline_clips.retain(|c| c.id != c_base);
+    ui.prune_dead_timeline_clip_caches(&st);
+    assert!(!ui.timeline_clip_textures.contains_key(&c_base));
+    assert!(!ui.timeline_clip_images.contains_key(&c_base));
+}

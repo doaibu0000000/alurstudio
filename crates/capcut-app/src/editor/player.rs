@@ -6615,9 +6615,23 @@ fn paint_timeline_composited_layers(
         }
         let effective_path = resolve_clip_effective_video_path(clip, asset, ui_state);
         let using_processed = effective_path != asset.path;
+        let keep_cpu_img = clip_needs_cpu_frame_image(state, clip.id);
 
         if asset.kind == MediaAssetKind::Video {
             active_video_slots.push(clip.id);
+            if !keep_cpu_img {
+                ui_state.timeline_clip_images.remove(&clip.id);
+            } else if !state.is_playing
+                && !scrubbing_now
+                && !ui_state
+                    .timeline_clip_images
+                    .get(&clip.id)
+                    .is_some_and(|(aid, _, _)| *aid == asset.id)
+            {
+                // Clip just enabled a CPU pixel effect while paused: force one exact frame decode
+                // so `timeline_clip_images` hydrates cleanly on the next frame.
+                ui_state.timeline_clip_still_keys.remove(&clip.id);
+            }
             if !state.is_playing {
                 let target_phys = media_playback::compute_viewport_playback_dimensions(
                     asset.width,
@@ -6644,6 +6658,7 @@ fn paint_timeline_composited_layers(
                             src_time,
                             0.35,
                             mirror_primary,
+                            keep_cpu_img,
                         );
                     if !covered {
                         let bucket = (src_time * 30.0).round() as i64;
@@ -6691,6 +6706,7 @@ fn paint_timeline_composited_layers(
                                 src_time,
                                 0.35,
                                 mirror_primary,
+                                keep_cpu_img,
                             );
                         }
                         ui_state.seek_worker.request_for_slot(
@@ -6988,11 +7004,13 @@ fn paint_timeline_composited_layers(
                     ui_state,
                 );
             }
-            // Grab or lazily load high-resolution CPU ColorImage for real per-pixel `Auto adjust`
-            // and Blend compositing, honoring processed Photo layers (`Custom removal`,
-            // `Remove background`, `Enhance quality`) in exact `preview_tex` priority order.
+            // Grab or lazily load high-resolution CPU ColorImage strictly when this clip (or an
+            // overlapping higher layer) needs per-pixel compositing or grading (`Blend != Default`,
+            // `Auto adjust`, `Color match`, `Auto removal`, `Custom removal`).
             let cur_layer_img: Option<(u64, Arc<egui::ColorImage>)> =
-                if asset.kind == MediaAssetKind::Photo {
+                if !keep_cpu_img {
+                    None
+                } else if asset.kind == MediaAssetKind::Photo {
                     custom_rmbg_sig
                         .and_then(|s| {
                             ui_state
@@ -7109,6 +7127,19 @@ fn paint_timeline_composited_layers(
                     && asset.kind == MediaAssetKind::Video
                     && using_processed
                     && (prev_layer_img.is_some() || has_visible_canvas);
+                if auto_adj_int.is_none() {
+                    ui_state.auto_adjust_textures.remove(&clip.id);
+                }
+                if color_match_ref.is_none() {
+                    ui_state.color_match_textures.remove(&clip.id);
+                    ui_state.color_match_luts.remove(&clip.id);
+                }
+                if !needs_rmbg_alpha {
+                    ui_state.auto_removal_alpha_textures.remove(&clip.id);
+                }
+                if !needs_custom_rmbg_alpha {
+                    ui_state.custom_removal_alpha_textures.remove(&clip.id);
+                }
                 let (paint_tex_id, paint_tint) = if eff_mode != capcut_core::editor::VideoBlendMode::Default
                     && let Some((fgen, ref src_ci)) = cur_layer_img
                 {

@@ -17,7 +17,6 @@
 //!   filmstrip/waveform enrichment.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use capcut_core::editor::{EditorPalette, MediaAssetKind, MediaTreeChild, MediaTreeGroup};
 use eframe::egui::{
@@ -923,11 +922,6 @@ pub(super) fn ensure_library_asset_in_workspace(
     );
 
     if let Some(img) = initial_image {
-        if effective_kind == MediaAssetKind::Photo {
-            ui_state
-                .media_photo_images
-                .insert(media_id, Arc::new(img.clone()));
-        }
         let tex = ctx.load_texture(
             format!("ed_media_thumb_{media_id}"),
             img,

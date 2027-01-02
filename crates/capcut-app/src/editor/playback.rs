@@ -148,9 +148,6 @@ pub(super) fn poll_media_imports_and_playback(
                 if is_new {
                     ui_state.media_import_jobs.insert(job_id, id);
                     if let Some(img) = item.preview_image {
-                        if item.kind == MediaAssetKind::Photo {
-                            ui_state.media_photo_images.insert(id, Arc::new(img.clone()));
-                        }
                         let tex = ui.ctx().load_texture(
                             format!("ed_media_thumb_{id}"),
                             img,
@@ -205,14 +202,6 @@ pub(super) fn poll_media_imports_and_playback(
             }
             MediaImportEvent::PreviewFrame { job_id, image } => {
                 if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
-                    if state
-                        .media_by_id(id)
-                        .is_some_and(|a| a.kind == MediaAssetKind::Photo)
-                    {
-                        ui_state
-                            .media_photo_images
-                            .insert(id, Arc::new(image.clone()));
-                    }
                     let tex = ui.ctx().load_texture(
                         format!("ed_media_thumb_{id}"),
                         image,
@@ -402,12 +391,14 @@ pub(super) fn poll_media_imports_and_playback(
                         && ui_state.timeline_clip_still_keys.contains_key(&res.slot_key);
                     if !stale_fast_after_release {
                         let mirror_primary = topmost_video_clip_id == Some(res.slot_key);
+                        let keep_cpu_img = clip_needs_cpu_frame_image(state, res.slot_key);
                         ui_state.upload_timeline_clip_frame(
                             ui.ctx(),
                             res.slot_key,
                             res.asset_id,
                             res.image,
                             mirror_primary,
+                            keep_cpu_img,
                         );
                         if res.mode == SeekMode::Exact {
                             ui_state.timeline_clip_scrub_keys.remove(&res.slot_key);
@@ -547,6 +538,7 @@ pub(super) fn poll_media_imports_and_playback(
             .map(|(cid, _, _, _)| *cid);
         for (cid, aid, src_t, kind) in shuttle_layers {
             if kind == MediaAssetKind::Video {
+                let keep_cpu_img = clip_needs_cpu_frame_image(state, cid);
                 let _ = ui_state.apply_cached_scrub_frame_for_clip(
                     ui.ctx(),
                     cid,
@@ -554,6 +546,7 @@ pub(super) fn poll_media_imports_and_playback(
                     src_t,
                     0.5,
                     topmost_vid == Some(cid),
+                    keep_cpu_img,
                 );
             }
         }
@@ -980,6 +973,7 @@ pub(super) fn drive_timeline_playback(
             .map(|(c, _)| c.id);
         for vf in upd.video_frames {
             let mirror_primary = topmost_vid_id == Some(vf.clip_id);
+            let keep_cpu_img = clip_needs_cpu_frame_image(state, vf.clip_id);
             if let Some(frame_img) = vf.frame {
                 ui_state.upload_timeline_clip_frame(
                     ui.ctx(),
@@ -987,6 +981,7 @@ pub(super) fn drive_timeline_playback(
                     vf.asset_id,
                     frame_img,
                     mirror_primary,
+                    keep_cpu_img,
                 );
                 ui_state.timeline_clip_scrub_keys.remove(&vf.clip_id);
                 if mirror_primary {
@@ -1002,6 +997,7 @@ pub(super) fn drive_timeline_playback(
                         src,
                         0.35,
                         mirror_primary,
+                        keep_cpu_img,
                     );
                 }
             }

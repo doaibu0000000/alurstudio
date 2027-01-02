@@ -403,6 +403,9 @@ pub(super) fn poll_media_context_async(
                     ui_state.media_textures.remove(&media_id);
                     ui_state.media_filmstrips.remove(&media_id);
                     ui_state.media_timeline_atlases.remove(&media_id);
+                    ui_state.media_photo_images.remove(&media_id);
+                    ui_state.media_photo_image_in_flight.remove(&media_id);
+                    ui_state.media_photo_image_failed.remove(&media_id);
                     ui_state.scrub_cache.remove(media_id);
                     ui_state.reset_player_cache();
                     ui_state.show_toast(format!("Linked media: {new_name}"), now);
@@ -463,6 +466,9 @@ pub(super) fn execute_delete_media_now(
         ui_state.media_textures.remove(id);
         ui_state.media_filmstrips.remove(id);
         ui_state.media_timeline_atlases.remove(id);
+        ui_state.media_photo_images.remove(id);
+        ui_state.media_photo_image_in_flight.remove(id);
+        ui_state.media_photo_image_failed.remove(id);
         ui_state.media_trim_ranges.remove(id);
         ui_state.media_waveforms.remove(id);
         ui_state.media_restore_luts.remove(id);

@@ -444,6 +444,34 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     onnx_enhance_voice::release_cached_sessions();
 }
 
+/// Returns `true` only when `clip_id` (or an overlapping higher visual layer above it) requires a
+/// CPU-side `ColorImage` copy in `timeline_clip_images` / `media_photo_images` for per-pixel
+/// compositing or grading (`Blend != Default`, `Auto adjust`, `Color match`, `Auto removal`,
+/// `Custom removal`). Skipping the full-frame clone in the common case eliminates 2-8 MB/track of
+/// RAM and avoids multi-megabyte `memcpy`s on every decoded playback frame.
+pub(super) fn clip_needs_cpu_frame_image(state: &EditorWorkspaceState, clip_id: u64) -> bool {
+    let Some(clip) = state.timeline_clips.iter().find(|c| c.id == clip_id) else {
+        return false;
+    };
+    if clip.blend.effective_mode() != capcut_core::editor::VideoBlendMode::Default
+        || (clip.quick_tools.auto_adjust && clip.quick_tools.auto_adjust_intensity > 0)
+        || (clip.quick_tools.color_match && clip.quick_tools.color_match_intensity > 0)
+        || clip.quick_tools.auto_removal
+        || clip.meta.basic_fx.custom_removal_enabled
+    {
+        return true;
+    }
+    state.timeline_clips.iter().any(|other| {
+        !other.disabled
+            && other.id != clip.id
+            && other.track_index > clip.track_index
+            && other.start_secs < clip.end_secs()
+            && other.end_secs() > clip.start_secs
+            && (other.blend.effective_mode() != capcut_core::editor::VideoBlendMode::Default
+                || other.quick_tools.auto_removal)
+    })
+}
+
 /// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantLoudnessNormalizeViewModel`
 /// progress (`0.0..=100.0`) and failure flag across all active eligible audio-bearing clips.
 pub(crate) fn compute_global_volume_progress(
@@ -2063,6 +2091,8 @@ impl EditorUiState {
     /// Uploads a decoded frame into a specific Timeline clip's live texture slot, reusing its GPU
     /// texture handle in-place. When `mirror_to_primary` is true, clones the cheap `Arc`-backed
     /// handle into `player_live_texture` with zero extra GPU upload for cover/export consumers.
+    /// When `keep_cpu_image` is false (no active Blend / Auto adjust / Color match / Remove BG),
+    /// skips the multi-megabyte CPU `ColorImage` clone and drops any stale CPU copy immediately.
     pub(super) fn upload_timeline_clip_frame(
         &mut self,
         ctx: &egui::Context,
@@ -2070,10 +2100,15 @@ impl EditorUiState {
         asset_id: u64,
         frame_img: egui::ColorImage,
         mirror_to_primary: bool,
+        keep_cpu_image: bool,
     ) {
         self.blend_frame_gen = self.blend_frame_gen.wrapping_add(1);
-        self.timeline_clip_images
-            .insert(clip_id, (asset_id, self.blend_frame_gen, Arc::new(frame_img.clone())));
+        if keep_cpu_image {
+            self.timeline_clip_images
+                .insert(clip_id, (asset_id, self.blend_frame_gen, Arc::new(frame_img.clone())));
+        } else {
+            self.timeline_clip_images.remove(&clip_id);
+        }
         let handle = match self.timeline_clip_textures.get_mut(&clip_id) {
             Some((id, tex)) if *id == asset_id => {
                 tex.set(frame_img, egui::TextureOptions::LINEAR);
@@ -2152,6 +2187,7 @@ impl EditorUiState {
         target_secs: f64,
         max_delta_secs: f64,
         mirror_to_primary: bool,
+        keep_cpu_image: bool,
     ) -> bool {
         let Some((cache_gen, frame_idx)) = self
             .scrub_cache
@@ -2164,7 +2200,12 @@ impl EditorUiState {
             && self
                 .timeline_clip_textures
                 .get(&clip_id)
-                .is_some_and(|(id, _)| *id == asset_id);
+                .is_some_and(|(id, _)| *id == asset_id)
+            && (!keep_cpu_image
+                || self
+                    .timeline_clip_images
+                    .get(&clip_id)
+                    .is_some_and(|(id, _, _)| *id == asset_id));
         if same_frame_loaded {
             if mirror_to_primary {
                 if let Some((id, tex)) = self.timeline_clip_textures.get(&clip_id) {
@@ -2174,7 +2215,14 @@ impl EditorUiState {
             return true;
         }
         if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
-            self.upload_timeline_clip_frame(ctx, clip_id, asset_id, img, mirror_to_primary);
+            self.upload_timeline_clip_frame(
+                ctx,
+                clip_id,
+                asset_id,
+                img,
+                mirror_to_primary,
+                keep_cpu_image,
+            );
             self.timeline_clip_scrub_keys
                 .insert(clip_id, (asset_id, cache_gen, frame_idx));
             if mirror_to_primary {
@@ -2191,23 +2239,71 @@ impl EditorUiState {
         self.timeline_clip_still_keys.clear();
     }
 
-    /// Prunes per-clip GPU texture/key entries for Timeline clips that have been deleted.
+    /// Prunes per-clip GPU texture, CPU image, and LUT entries for Timeline clips that have been
+    /// deleted, regardless of whether new clips were added afterwards.
     pub(super) fn prune_dead_timeline_clip_caches(&mut self, state: &EditorWorkspaceState) {
-        if self.timeline_clip_textures.len() > state.timeline_clips.len() {
-            self.timeline_clip_textures
-                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        let alive = |cid: u64| state.timeline_clips.iter().any(|c| c.id == cid);
+        if !self.timeline_clip_textures.is_empty() {
+            self.timeline_clip_textures.retain(|&cid, _| alive(cid));
         }
-        if self.timeline_clip_still_keys.len() > state.timeline_clips.len() {
-            self.timeline_clip_still_keys
-                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        if !self.timeline_clip_images.is_empty() {
+            self.timeline_clip_images.retain(|&cid, _| alive(cid));
         }
-        if self.timeline_clip_scrub_keys.len() > state.timeline_clips.len() {
-            self.timeline_clip_scrub_keys
-                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        if !self.timeline_clip_still_keys.is_empty() {
+            self.timeline_clip_still_keys.retain(|&cid, _| alive(cid));
         }
-        if self.timeline_clip_fast_scrub_keys.len() > state.timeline_clips.len() {
+        if !self.timeline_clip_scrub_keys.is_empty() {
+            self.timeline_clip_scrub_keys.retain(|&cid, _| alive(cid));
+        }
+        if !self.timeline_clip_fast_scrub_keys.is_empty() {
             self.timeline_clip_fast_scrub_keys
-                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+                .retain(|&cid, _| alive(cid));
+        }
+        if !self.auto_adjust_textures.is_empty() {
+            self.auto_adjust_textures.retain(|&cid, _| alive(cid));
+        }
+        if !self.color_match_textures.is_empty() {
+            self.color_match_textures.retain(|&cid, _| alive(cid));
+        }
+        if !self.color_match_luts.is_empty() {
+            self.color_match_luts.retain(|&cid, _| alive(cid));
+        }
+        if !self.auto_removal_alpha_textures.is_empty() {
+            self.auto_removal_alpha_textures
+                .retain(|&cid, _| alive(cid));
+        }
+        if !self.custom_removal_alpha_textures.is_empty() {
+            self.custom_removal_alpha_textures
+                .retain(|&cid, _| alive(cid));
+        }
+        if !self.auto_removal_photo_textures.is_empty() {
+            self.auto_removal_photo_textures
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if !self.auto_removal_photo_images.is_empty() {
+            self.auto_removal_photo_images
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if !self.custom_removal_photo_textures.is_empty() {
+            self.custom_removal_photo_textures
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if !self.custom_removal_photo_images.is_empty() {
+            self.custom_removal_photo_images
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if !self.video_fx_photo_textures.is_empty() {
+            self.video_fx_photo_textures
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if !self.video_fx_photo_images.is_empty() {
+            self.video_fx_photo_images
+                .retain(|&(cid, _), _| alive(cid));
+        }
+        if let Some(ref anchor) = self.custom_removal_live_anchor {
+            if !alive(anchor.clip_id) {
+                self.custom_removal_live_anchor = None;
+            }
         }
     }
 
@@ -2218,6 +2314,8 @@ impl EditorUiState {
         self.scrub_cache.set_playback_active(false);
         self.player_live_texture = None;
         self.timeline_clip_textures.clear();
+        self.timeline_clip_images.clear();
+        self.blend_composite_cache = None;
         self.timeline_clip_still_keys.clear();
         self.timeline_clip_scrub_keys.clear();
         self.timeline_clip_fast_scrub_keys.clear();
