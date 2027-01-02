@@ -941,6 +941,93 @@ pub(crate) fn rasterize_linear_rect(
     rasterize_icon_rect_impl(vb_w, vb_h, out_w, out_h, ops, true)
 }
 
+struct RasterScratch {
+    /// Contiguous premultiplied RGBA (`[pr, pg, pb, a]`) supersampled grid reused across icons.
+    buf: Vec<[f32; 4]>,
+    xs_f32: Vec<f32>,
+    xs_winding: Vec<(f32, i32)>,
+}
+
+impl RasterScratch {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            xs_f32: Vec::with_capacity(64),
+            xs_winding: Vec::with_capacity(64),
+        }
+    }
+}
+
+std::thread_local! {
+    static RASTER_SCRATCH: std::cell::RefCell<RasterScratch> =
+        std::cell::RefCell::new(RasterScratch::new());
+}
+
+#[derive(Clone, Copy)]
+struct ScanEdge {
+    y_min: f32,
+    y_max: f32,
+    x_at_ymin: f32,
+    dx_dy: f32,
+    dir: i32,
+}
+
+#[inline]
+fn color_to_premul(color: Color32) -> ([f32; 4], bool) {
+    let a = color.a();
+    if a == 255 {
+        (
+            [
+                color.r() as f32 * (1.0 / 255.0),
+                color.g() as f32 * (1.0 / 255.0),
+                color.b() as f32 * (1.0 / 255.0),
+                1.0,
+            ],
+            true,
+        )
+    } else if a == 0 {
+        ([0.0; 4], false)
+    } else {
+        let sa = a as f32 * (1.0 / 255.0);
+        let [sr, sg, sb, _] = color.to_srgba_unmultiplied();
+        (
+            [
+                sr as f32 * (1.0 / 255.0) * sa,
+                sg as f32 * (1.0 / 255.0) * sa,
+                sb as f32 * (1.0 / 255.0) * sa,
+                sa,
+            ],
+            false,
+        )
+    }
+}
+
+#[inline]
+fn blend_premul(dst: &mut [f32; 4], src: [f32; 4], opaque: bool) {
+    if opaque {
+        *dst = src;
+    } else if src[3] > 0.0 {
+        let inv = 1.0 - src[3];
+        dst[0] = src[0] + dst[0] * inv;
+        dst[1] = src[1] + dst[1] * inv;
+        dst[2] = src[2] + dst[2] * inv;
+        dst[3] = src[3] + dst[3] * inv;
+    }
+}
+
+#[inline]
+fn span_bounds(x0: f32, x1: f32, grid_w: usize) -> (usize, usize) {
+    // Subpixel `x` has center `sx = x + 0.5`; covered iff `x0 <= x + 0.5 <= x1`
+    // <=> `ceil(x0 - 0.5) <= x <= floor(x1 - 0.5)`.
+    let start = (x0 - 0.5).ceil().max(0.0) as usize;
+    let end_incl = (x1 - 0.5).floor();
+    if end_incl < 0.0 {
+        return (0, 0);
+    }
+    let end = ((end_incl as usize) + 1).min(grid_w);
+    (start.min(grid_w), end)
+}
+
 fn rasterize_icon_rect_impl(
     vb_w: f32,
     vb_h: f32,
@@ -963,279 +1050,298 @@ fn rasterize_icon_rect_impl(
     };
     let grid_w = out_w * supersample;
     let grid_h = out_h * supersample;
-
-    let mut r_buf = vec![0.0_f32; grid_w * grid_h];
-    let mut g_buf = vec![0.0_f32; grid_w * grid_h];
-    let mut b_buf = vec![0.0_f32; grid_w * grid_h];
-    let mut a_buf = vec![0.0_f32; grid_w * grid_h];
+    let grid_len = grid_w * grid_h;
 
     let scale_x = (grid_w as f32) / vb_w;
     let scale_y = (grid_h as f32) / vb_h;
     let scale = scale_x.min(scale_y);
 
-    for &op in ops {
-        match op {
-            DrawOp::Ellipse { cx, cy, rx, ry, color } => {
-                let scx = cx * scale_x;
-                let scy = cy * scale_y;
-                let srx = (rx * scale_x).max(0.5);
-                let sry = (ry * scale_y).max(0.5);
-                let min_x = (scx - srx).floor().max(0.0) as usize;
-                let max_x = (scx + srx).ceil().min((grid_w - 1) as f32) as usize;
-                let min_y = (scy - sry).floor().max(0.0) as usize;
-                let max_y = (scy + sry).ceil().min((grid_h - 1) as f32) as usize;
-                for y in min_y..=max_y {
-                    let dy = (y as f32 + 0.5 - scy) / sry;
-                    for x in min_x..=max_x {
-                        let dx = (x as f32 + 0.5 - scx) / srx;
-                        if dx * dx + dy * dy <= 1.0 {
-                            blend_pixel(&mut r_buf, &mut g_buf, &mut b_buf, &mut a_buf, y * grid_w + x, color);
-                        }
+    RASTER_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        if scratch.buf.len() < grid_len {
+            scratch.buf.resize(grid_len, [0.0; 4]);
+        }
+        let RasterScratch {
+            buf,
+            xs_f32,
+            xs_winding,
+        } = &mut *scratch;
+        let buf = &mut buf[..grid_len];
+        buf.fill([0.0; 4]);
+
+        for &op in ops {
+            match op {
+                DrawOp::Ellipse {
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    color,
+                } => {
+                    let (src, opaque) = color_to_premul(color);
+                    if src[3] <= 0.0 {
+                        continue;
                     }
-                }
-            }
-            DrawOp::FillEvenOdd { path, color } => {
-                let subpaths = parse_and_flatten(path, scale_x, scale_y);
-                let edges = collect_edges(&subpaths);
-                if edges.is_empty() {
-                    continue;
-                }
-                let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
-                for &(_, ey0, _, ey1) in &edges {
-                    y_lo = y_lo.min(ey0.min(ey1));
-                    y_hi = y_hi.max(ey0.max(ey1));
-                }
-                let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
-                let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
-                let mut xs: Vec<f32> = Vec::with_capacity(32);
-                for y in y_start..y_end {
-                    let sy = y as f32 + 0.5;
-                    xs.clear();
-                    for &(x0, y0, x1, y1) in &edges {
-                        if (y0 <= sy && sy < y1) || (y1 <= sy && sy < y0) {
-                            let t = (sy - y0) / (y1 - y0);
-                            xs.push(x0 + t * (x1 - x0));
+                    let scx = cx * scale_x;
+                    let scy = cy * scale_y;
+                    let srx = (rx * scale_x).max(0.5);
+                    let sry = (ry * scale_y).max(0.5);
+                    let inv_ry = 1.0 / sry;
+                    let min_y = (scy - sry).floor().max(0.0) as usize;
+                    let max_y = (scy + sry).ceil().min((grid_h - 1) as f32) as usize;
+                    for y in min_y..=max_y {
+                        let dy = (y as f32 + 0.5 - scy) * inv_ry;
+                        let rem = 1.0 - dy * dy;
+                        if rem < 0.0 {
+                            continue;
                         }
-                    }
-                    xs.sort_by(|a, b| a.total_cmp(b));
-                    for pair in xs.chunks_exact(2) {
-                        let x_start = pair[0].floor().max(0.0) as usize;
-                        let x_end = pair[1].ceil().min(grid_w as f32) as usize;
-                        for x in x_start..x_end {
-                            let sx = x as f32 + 0.5;
-                            if sx >= pair[0] && sx <= pair[1] {
-                                blend_pixel(
-                                    &mut r_buf,
-                                    &mut g_buf,
-                                    &mut b_buf,
-                                    &mut a_buf,
-                                    y * grid_w + x,
-                                    color,
-                                );
+                        let half_span = srx * rem.sqrt();
+                        let (xs, xe) = span_bounds(scx - half_span, scx + half_span, grid_w);
+                        if xs < xe {
+                            let row = &mut buf[y * grid_w + xs..y * grid_w + xe];
+                            if opaque {
+                                row.fill(src);
+                            } else {
+                                for dst in row {
+                                    blend_premul(dst, src, false);
+                                }
                             }
                         }
                     }
                 }
-            }
-            DrawOp::FillNonZero { path, color } => {
-                let subpaths = parse_and_flatten(path, scale_x, scale_y);
-                let edges = collect_edges(&subpaths);
-                if edges.is_empty() {
-                    continue;
-                }
-                let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
-                for &(_, ey0, _, ey1) in &edges {
-                    y_lo = y_lo.min(ey0.min(ey1));
-                    y_hi = y_hi.max(ey0.max(ey1));
-                }
-                let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
-                let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
-                let mut xs: Vec<(f32, i32)> = Vec::with_capacity(32);
-                for y in y_start..y_end {
-                    let sy = y as f32 + 0.5;
-                    xs.clear();
-                    for &(x0, y0, x1, y1) in &edges {
-                        if (y0 <= sy && sy < y1) || (y1 <= sy && sy < y0) {
-                            let t = (sy - y0) / (y1 - y0);
-                            let dir = if y1 > y0 { 1 } else { -1 };
-                            xs.push((x0 + t * (x1 - x0), dir));
+                DrawOp::FillEvenOdd { path, color } => {
+                    let (src, opaque) = color_to_premul(color);
+                    if src[3] <= 0.0 {
+                        continue;
+                    }
+                    let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                    let (edges, y_lo, y_hi) = collect_edges(&subpaths);
+                    if edges.is_empty() {
+                        continue;
+                    }
+                    let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
+                    let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
+                    for y in y_start..y_end {
+                        let sy = y as f32 + 0.5;
+                        xs_f32.clear();
+                        for e in &edges {
+                            if sy >= e.y_min && sy < e.y_max {
+                                xs_f32.push(e.x_at_ymin + (sy - e.y_min) * e.dx_dy);
+                            }
+                        }
+                        if xs_f32.len() < 2 {
+                            continue;
+                        }
+                        xs_f32.sort_unstable_by(|a, b| a.total_cmp(b));
+                        let row_off = y * grid_w;
+                        for pair in xs_f32.chunks_exact(2) {
+                            let (xs, xe) = span_bounds(pair[0], pair[1], grid_w);
+                            if xs < xe {
+                                let row = &mut buf[row_off + xs..row_off + xe];
+                                if opaque {
+                                    row.fill(src);
+                                } else {
+                                    for dst in row {
+                                        blend_premul(dst, src, false);
+                                    }
+                                }
+                            }
                         }
                     }
-                    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let mut winding = 0_i32;
-                    for i in 0..xs.len().saturating_sub(1) {
-                        winding += xs[i].1;
-                        if winding != 0 {
-                            let x0 = xs[i].0;
-                            let x1 = xs[i + 1].0;
-                            let x_start = x0.floor().max(0.0) as usize;
-                            let x_end = x1.ceil().min(grid_w as f32) as usize;
-                            for x in x_start..x_end {
+                }
+                DrawOp::FillNonZero { path, color } => {
+                    let (src, opaque) = color_to_premul(color);
+                    if src[3] <= 0.0 {
+                        continue;
+                    }
+                    let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                    let (edges, y_lo, y_hi) = collect_edges(&subpaths);
+                    if edges.is_empty() {
+                        continue;
+                    }
+                    let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
+                    let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
+                    for y in y_start..y_end {
+                        let sy = y as f32 + 0.5;
+                        xs_winding.clear();
+                        for e in &edges {
+                            if sy >= e.y_min && sy < e.y_max {
+                                xs_winding.push((e.x_at_ymin + (sy - e.y_min) * e.dx_dy, e.dir));
+                            }
+                        }
+                        if xs_winding.len() < 2 {
+                            continue;
+                        }
+                        xs_winding.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                        let row_off = y * grid_w;
+                        let mut winding = 0_i32;
+                        for i in 0..xs_winding.len() - 1 {
+                            winding += xs_winding[i].1;
+                            if winding != 0 {
+                                let (xs, xe) =
+                                    span_bounds(xs_winding[i].0, xs_winding[i + 1].0, grid_w);
+                                if xs < xe {
+                                    let row = &mut buf[row_off + xs..row_off + xe];
+                                    if opaque {
+                                        row.fill(src);
+                                    } else {
+                                        for dst in row {
+                                            blend_premul(dst, src, false);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DrawOp::FillMultiLinearGradient {
+                    path,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    stops,
+                } => {
+                    let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                    let (edges, y_lo, y_hi) = collect_edges(&subpaths);
+                    if edges.is_empty() {
+                        continue;
+                    }
+                    let gx0 = x0 * scale_x;
+                    let gy0 = y0 * scale_y;
+                    let gdx = (x1 - x0) * scale_x;
+                    let gdy = (y1 - y0) * scale_y;
+                    let inv_glen_sq = 1.0 / (gdx * gdx + gdy * gdy).max(1e-6);
+                    let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
+                    let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
+                    for y in y_start..y_end {
+                        let sy = y as f32 + 0.5;
+                        xs_f32.clear();
+                        for e in &edges {
+                            if sy >= e.y_min && sy < e.y_max {
+                                xs_f32.push(e.x_at_ymin + (sy - e.y_min) * e.dx_dy);
+                            }
+                        }
+                        if xs_f32.len() < 2 {
+                            continue;
+                        }
+                        xs_f32.sort_unstable_by(|a, b| a.total_cmp(b));
+                        let row_off = y * grid_w;
+                        let y_proj = (sy - gy0) * gdy;
+                        for pair in xs_f32.chunks_exact(2) {
+                            let (xs, xe) = span_bounds(pair[0], pair[1], grid_w);
+                            for x in xs..xe {
                                 let sx = x as f32 + 0.5;
-                                if sx >= x0 && sx <= x1 {
-                                    blend_pixel(
-                                        &mut r_buf,
-                                        &mut g_buf,
-                                        &mut b_buf,
-                                        &mut a_buf,
-                                        y * grid_w + x,
-                                        color,
-                                    );
+                                let gt = (((sx - gx0) * gdx + y_proj) * inv_glen_sq).clamp(0.0, 1.0);
+                                let (src, opaque) = color_to_premul(sample_gradient_stops(stops, gt));
+                                blend_premul(&mut buf[row_off + x], src, opaque);
+                            }
+                        }
+                    }
+                }
+                DrawOp::Stroke { path, width, color } => {
+                    let (src, opaque) = color_to_premul(color);
+                    if src[3] <= 0.0 {
+                        continue;
+                    }
+                    let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                    let is_closed = path.trim_end().ends_with(['Z', 'z']);
+                    let half_w = width * scale * 0.5;
+                    let half_w_sq = half_w * half_w;
+                    let mut segs: Vec<(f32, f32, f32, f32)> = Vec::new();
+                    for sp in &subpaths {
+                        for w in sp.windows(2) {
+                            segs.push((w[0].0, w[0].1, w[1].0, w[1].1));
+                        }
+                        if is_closed && sp.len() >= 2 {
+                            let l = *sp.last().unwrap();
+                            let f = sp[0];
+                            segs.push((l.0, l.1, f.0, f.1));
+                        }
+                    }
+                    for &(x0, y0, x1, y1) in &segs {
+                        let min_x = (x0.min(x1) - half_w).floor().max(0.0) as usize;
+                        let max_x = (x0.max(x1) + half_w).ceil().min((grid_w - 1) as f32) as usize;
+                        let min_y = (y0.min(y1) - half_w).floor().max(0.0) as usize;
+                        let max_y = (y0.max(y1) + half_w).ceil().min((grid_h - 1) as f32) as usize;
+                        let dx = x1 - x0;
+                        let dy = y1 - y0;
+                        let len_sq = dx * dx + dy * dy;
+                        let inv_len_sq = if len_sq > 1e-6 { 1.0 / len_sq } else { 0.0 };
+                        for y in min_y..=max_y {
+                            let py_rel = y as f32 + 0.5 - y0;
+                            let py_dy = py_rel * dy;
+                            let row = &mut buf[y * grid_w..y * grid_w + grid_w];
+                            for (x, dst) in row[min_x..=max_x].iter_mut().enumerate() {
+                                let px_rel = (min_x + x) as f32 + 0.5 - x0;
+                                let t = if inv_len_sq > 0.0 {
+                                    ((px_rel * dx + py_dy) * inv_len_sq).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let ex = px_rel - t * dx;
+                                let ey = py_rel - t * dy;
+                                if ex * ex + ey * ey <= half_w_sq {
+                                    blend_premul(dst, src, opaque);
                                 }
                             }
                         }
                     }
                 }
             }
-            DrawOp::FillMultiLinearGradient { path, x0, y0, x1, y1, stops } => {
-                let subpaths = parse_and_flatten(path, scale_x, scale_y);
-                let edges = collect_edges(&subpaths);
-                let gx0 = x0 * scale_x;
-                let gy0 = y0 * scale_y;
-                let gdx = (x1 - x0) * scale_x;
-                let gdy = (y1 - y0) * scale_y;
-                let glen_sq = (gdx * gdx + gdy * gdy).max(1e-6);
-                let mut xs: Vec<f32> = Vec::with_capacity(32);
-                for y in 0..grid_h {
-                    let sy = y as f32 + 0.5;
-                    xs.clear();
-                    for &(ex0, ey0, ex1, ey1) in &edges {
-                        if (ey0 <= sy && sy < ey1) || (ey1 <= sy && sy < ey0) {
-                            let t = (sy - ey0) / (ey1 - ey0);
-                            xs.push(ex0 + t * (ex1 - ex0));
-                        }
-                    }
-                    xs.sort_by(|a, b| a.total_cmp(b));
-                    for pair in xs.chunks_exact(2) {
-                        let x_start = pair[0].floor().max(0.0) as usize;
-                        let x_end = pair[1].ceil().min(grid_w as f32) as usize;
-                        for x in x_start..x_end {
-                            let sx = x as f32 + 0.5;
-                            if sx >= pair[0] && sx <= pair[1] {
-                                let gt = (((sx - gx0) * gdx + (sy - gy0) * gdy) / glen_sq)
-                                    .clamp(0.0, 1.0);
-                                let col = sample_gradient_stops(stops, gt);
-                                blend_pixel(
-                                    &mut r_buf,
-                                    &mut g_buf,
-                                    &mut b_buf,
-                                    &mut a_buf,
-                                    y * grid_w + x,
-                                    col,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            DrawOp::Stroke { path, width, color } => {
-                let subpaths = parse_and_flatten(path, scale_x, scale_y);
-                let is_closed = path.trim_end().ends_with(['Z', 'z']);
-                let half_w = width * scale * 0.5;
-                let half_w_sq = half_w * half_w;
-                let mut segs: Vec<(f32, f32, f32, f32)> = Vec::new();
-                for sp in &subpaths {
-                    for w in sp.windows(2) {
-                        segs.push((w[0].0, w[0].1, w[1].0, w[1].1));
-                    }
-                    if is_closed && sp.len() >= 2 {
-                        let l = *sp.last().unwrap();
-                        let f = sp[0];
-                        segs.push((l.0, l.1, f.0, f.1));
-                    }
-                }
-                for &(x0, y0, x1, y1) in &segs {
-                    let min_x = (x0.min(x1) - half_w).floor().max(0.0) as usize;
-                    let max_x = (x0.max(x1) + half_w).ceil().min((grid_w - 1) as f32) as usize;
-                    let min_y = (y0.min(y1) - half_w).floor().max(0.0) as usize;
-                    let max_y = (y0.max(y1) + half_w).ceil().min((grid_h - 1) as f32) as usize;
-                    let dx = x1 - x0;
-                    let dy = y1 - y0;
-                    let len_sq = dx * dx + dy * dy;
-                    for y in min_y..=max_y {
-                        let py = y as f32 + 0.5;
-                        for x in min_x..=max_x {
-                            let px = x as f32 + 0.5;
-                            let t = if len_sq > 1e-6 {
-                                (((px - x0) * dx + (py - y0) * dy) / len_sq).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            let cx = x0 + t * dx;
-                            let cy = y0 + t * dy;
-                            let dsq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-                            if dsq <= half_w_sq {
-                                blend_pixel(
-                                    &mut r_buf,
-                                    &mut g_buf,
-                                    &mut b_buf,
-                                    &mut a_buf,
-                                    y * grid_w + x,
-                                    color,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
         }
-    }
 
-    // Box-filter down from supersampled subpixel grid to exact physical pixels,
-    // applying dark-mode white-on-black coverage lift (`2*c - c²`, matching `epaint` text AA
-    // and CapCut's crisp 1.32px stroke luminance `~199/226`).
-    let dark_mode_lift = |c: f32| -> f32 {
-        let c = c.clamp(0.0, 1.0);
-        2.0 * c - c * c
-    };
-    let mut rgba = Vec::with_capacity(out_w * out_h * 4);
-    let inv_samples = 1.0 / ((supersample * supersample) as f32);
-    let keep_linear = linear_color
-        || ops
-            .iter()
-            .any(|op| matches!(op, DrawOp::FillMultiLinearGradient { .. }));
-    for oy in 0..out_h {
-        for ox in 0..out_w {
-            let mut pr = 0.0_f32;
-            let mut pg = 0.0_f32;
-            let mut pb = 0.0_f32;
-            let mut pa = 0.0_f32;
-            for sy in 0..supersample {
-                let row = (oy * supersample + sy) * grid_w;
-                for sx in 0..supersample {
-                    let idx = row + ox * supersample + sx;
-                    let a = a_buf[idx];
-                    pr += r_buf[idx] * a;
-                    pg += g_buf[idx] * a;
-                    pb += b_buf[idx] * a;
-                    pa += a;
+        // Box-filter down from supersampled premultiplied `[pr, pg, pb, a]` grid to exact
+        // physical pixels, applying dark-mode white-on-black coverage lift (`2*c - c²`).
+        let dark_mode_lift = |c: f32| -> f32 {
+            let c = c.clamp(0.0, 1.0);
+            2.0 * c - c * c
+        };
+        let mut rgba = vec![0u8; out_w * out_h * 4];
+        let inv_samples = 1.0 / ((supersample * supersample) as f32);
+        let keep_linear = linear_color
+            || ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::FillMultiLinearGradient { .. }));
+        for oy in 0..out_h {
+            let oy_base = oy * supersample;
+            let dst_row = oy * out_w * 4;
+            for ox in 0..out_w {
+                let ox_base = ox * supersample;
+                let mut pr = 0.0_f32;
+                let mut pg = 0.0_f32;
+                let mut pb = 0.0_f32;
+                let mut pa = 0.0_f32;
+                for sy in 0..supersample {
+                    let row = &buf[(oy_base + sy) * grid_w + ox_base
+                        ..(oy_base + sy) * grid_w + ox_base + supersample];
+                    for p in row {
+                        pr += p[0];
+                        pg += p[1];
+                        pb += p[2];
+                        pa += p[3];
+                    }
+                }
+                let avg_a = (pa * inv_samples).clamp(0.0, 1.0);
+                if avg_a > 1e-4 {
+                    let inv_pa = 1.0 / pa;
+                    let off = dst_row + ox * 4;
+                    if keep_linear {
+                        rgba[off] = ((pr * inv_pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 1] = ((pg * inv_pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 2] = ((pb * inv_pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 3] = (avg_a * 255.0).round() as u8;
+                    } else {
+                        rgba[off] = (dark_mode_lift(pr * inv_pa) * 255.0).round() as u8;
+                        rgba[off + 1] = (dark_mode_lift(pg * inv_pa) * 255.0).round() as u8;
+                        rgba[off + 2] = (dark_mode_lift(pb * inv_pa) * 255.0).round() as u8;
+                        rgba[off + 3] = (dark_mode_lift(avg_a) * 255.0).round() as u8;
+                    }
                 }
             }
-            let avg_a = (pa * inv_samples).clamp(0.0, 1.0);
-            if avg_a <= 1e-4 {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
-            } else {
-                let (ur, ug, ub, ua) = if keep_linear {
-                    // Preserve exact RGB/alpha for gradients and multi-color vector illustrations.
-                    (
-                        ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
-                        ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
-                        ((pb / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
-                        (avg_a * 255.0).round() as u8,
-                    )
-                } else {
-                    (
-                        (dark_mode_lift(pr / pa) * 255.0).round() as u8,
-                        (dark_mode_lift(pg / pa) * 255.0).round() as u8,
-                        (dark_mode_lift(pb / pa) * 255.0).round() as u8,
-                        (dark_mode_lift(avg_a) * 255.0).round() as u8,
-                    )
-                };
-                rgba.extend_from_slice(&[ur, ug, ub, ua]);
-            }
         }
-    }
-    ColorImage::from_rgba_unmultiplied([out_w, out_h], &rgba)
+        ColorImage::from_rgba_unmultiplied([out_w, out_h], &rgba)
+    })
 }
 
 fn sample_gradient_stops(stops: &[(f32, [u8; 4])], t: f32) -> Color32 {
@@ -1268,57 +1374,42 @@ fn sample_gradient_stops(stops: &[(f32, [u8; 4])], t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 
-fn collect_edges(subpaths: &[Vec<(f32, f32)>]) -> Vec<(f32, f32, f32, f32)> {
+fn collect_edges(subpaths: &[Vec<(f32, f32)>]) -> (Vec<ScanEdge>, f32, f32) {
     let mut edges = Vec::new();
+    let mut y_lo = f32::INFINITY;
+    let mut y_hi = f32::NEG_INFINITY;
+    let mut push_edge = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let dy = y1 - y0;
+        if dy.abs() <= 1e-6 {
+            return;
+        }
+        let (y_min, y_max, x_at_ymin, dir) = if y1 > y0 {
+            (y0, y1, x0, 1)
+        } else {
+            (y1, y0, x1, -1)
+        };
+        y_lo = y_lo.min(y_min);
+        y_hi = y_hi.max(y_max);
+        edges.push(ScanEdge {
+            y_min,
+            y_max,
+            x_at_ymin,
+            dx_dy: (x1 - x0) / dy,
+            dir,
+        });
+    };
     for sp in subpaths {
         if sp.len() < 2 {
             continue;
         }
         for w in sp.windows(2) {
-            let (x0, y0) = w[0];
-            let (x1, y1) = w[1];
-            if (y1 - y0).abs() > 1e-6 {
-                edges.push((x0, y0, x1, y1));
-            }
+            push_edge(w[0].0, w[0].1, w[1].0, w[1].1);
         }
         let (lx, ly) = *sp.last().unwrap();
         let (fx, fy) = sp[0];
-        if (fy - ly).abs() > 1e-6 {
-            edges.push((lx, ly, fx, fy));
-        }
+        push_edge(lx, ly, fx, fy);
     }
-    edges
-}
-
-#[inline]
-fn blend_pixel(
-    r_buf: &mut [f32],
-    g_buf: &mut [f32],
-    b_buf: &mut [f32],
-    a_buf: &mut [f32],
-    idx: usize,
-    color: Color32,
-) {
-    let sa = color.a() as f32 / 255.0;
-    if sa >= 0.999 {
-        r_buf[idx] = color.r() as f32 / 255.0;
-        g_buf[idx] = color.g() as f32 / 255.0;
-        b_buf[idx] = color.b() as f32 / 255.0;
-        a_buf[idx] = 1.0;
-    } else if sa > 0.0 {
-        let [sr, sg, sb, _] = color.to_srgba_unmultiplied();
-        let da = a_buf[idx];
-        let out_a = sa + da * (1.0 - sa);
-        if out_a > 1e-6 {
-            let srf = sr as f32 / 255.0;
-            let sgf = sg as f32 / 255.0;
-            let sbf = sb as f32 / 255.0;
-            r_buf[idx] = (srf * sa + r_buf[idx] * da * (1.0 - sa)) / out_a;
-            g_buf[idx] = (sgf * sa + g_buf[idx] * da * (1.0 - sa)) / out_a;
-            b_buf[idx] = (sbf * sa + b_buf[idx] * da * (1.0 - sa)) / out_a;
-            a_buf[idx] = out_a;
-        }
-    }
+    (edges, y_lo, y_hi)
 }
 
 /// Parses an SVG path containing `M/L/H/V/C/S/Z` commands and flattens cubics to polylines.
