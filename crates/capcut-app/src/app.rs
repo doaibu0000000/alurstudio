@@ -143,7 +143,6 @@ pub struct AlurStudioApp {
     home_frames_painted: u8,
     editor_prewarm: Option<std::thread::JoinHandle<EditorBackgroundPrewarm>>,
     pending_memory_trim_at: Option<f64>,
-    pending_memory_trim_scheduled: bool,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
     /// Lazily uploaded on first Editor launch from background-prewarmed / SSD-cached Editor SVGs.
@@ -242,7 +241,6 @@ impl AlurStudioApp {
             home_frames_painted: 0,
             editor_prewarm: None,
             pending_memory_trim_at: None,
-            pending_memory_trim_scheduled: false,
             suite_textures,
             sidebar_icons,
             editor_icons: None,
@@ -324,7 +322,6 @@ impl AlurStudioApp {
             Some(existing) => existing.max(target),
             None => target,
         });
-        self.pending_memory_trim_scheduled = false;
     }
 
     fn take_preserved_shortcuts(&mut self) -> crate::shortcuts_dialog::ShortcutsState {
@@ -1288,15 +1285,15 @@ impl eframe::App for AlurStudioApp {
             let playing = self.screen == AppScreen::Editor && self.editor_state.is_playing;
             if playing {
                 self.pending_memory_trim_at = None;
-                self.pending_memory_trim_scheduled = false;
             } else {
                 let now = ui.input(|i| i.time);
                 if now >= trim_at {
                     self.pending_memory_trim_at = None;
-                    self.pending_memory_trim_scheduled = false;
                     trim_process_memory();
-                } else if !self.pending_memory_trim_scheduled {
-                    self.pending_memory_trim_scheduled = true;
+                } else {
+                    // `egui::Context::request_repaint_after` is per-frame; re-arming with the
+                    // remaining duration preserves the exact wake deadline across intermediate
+                    // async cover/hydration repaints and disarms permanently once `now >= trim_at`.
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
                         (trim_at - now).max(0.05),
                     ));
