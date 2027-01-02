@@ -273,20 +273,25 @@ pub fn sanitize_folder_name(raw: &str) -> String {
 }
 
 /// Allocates a CapCut-style unique draft display name (`1229`, `1229(1)`, `1229(2)`, ... —
-/// note NO space before `(` matching CapCut `10.1.0.4336`) that does not collide with any
-/// active or trashed project name or folder on disk.
+/// note NO space before `(` matching CapCut `10.1.0.4336`) using already-loaded active & trashed
+/// project summaries so callers avoid redundant full-tree disk scans.
 #[must_use]
-pub fn allocate_unique_draft_name(projects_root: &str, base_name: &str) -> String {
+pub fn allocate_unique_draft_name_from_lists(
+    projects_root: &str,
+    base_name: &str,
+    saved: &[SavedProjectSummary],
+    trashed: &[SavedProjectSummary],
+) -> String {
     let base = {
         let t = base_name.trim();
         if t.is_empty() { "0101" } else { t }
     };
-    let mut used: HashSet<String> = HashSet::new();
-    for p in list_saved_projects(projects_root) {
+    let mut used: HashSet<String> = HashSet::with_capacity((saved.len() + trashed.len()) * 2 + 16);
+    for p in saved {
         used.insert(p.draft_name.to_ascii_lowercase());
         used.insert(p.folder_name.to_ascii_lowercase());
     }
-    for p in list_trashed_projects(projects_root) {
+    for p in trashed {
         used.insert(p.draft_name.to_ascii_lowercase());
         used.insert(p.folder_name.to_ascii_lowercase());
     }
@@ -307,6 +312,16 @@ pub fn allocate_unique_draft_name(projects_root: &str, base_name: &str) -> Strin
         }
     }
     format!("{base}({})", now_unix_us() % 100_000)
+}
+
+/// Allocates a CapCut-style unique draft display name (`1229`, `1229(1)`, `1229(2)`, ... —
+/// note NO space before `(` matching CapCut `10.1.0.4336`) that does not collide with any
+/// active or trashed project name or folder on disk.
+#[must_use]
+pub fn allocate_unique_draft_name(projects_root: &str, base_name: &str) -> String {
+    let saved = list_saved_projects(projects_root);
+    let trashed = list_trashed_projects(projects_root);
+    allocate_unique_draft_name_from_lists(projects_root, base_name, &saved, &trashed)
 }
 
 fn allocate_unique_folder_name(root: &Path, desired_name: &str, skip_folder: Option<&str>) -> String {
@@ -1402,6 +1417,26 @@ pub fn empty_trash(projects_root: &str) -> Result<(), String> {
         }
     }
     write_root_index(&bin, &[])
+}
+
+/// Purges Trash entries older than 30 days (`TRASH_RETENTION_US`) and returns the remaining
+/// trashed projects in a single directory pass (eliminating redundant startup rescans).
+#[must_use]
+pub fn purge_and_list_trashed_projects(
+    projects_root: &str,
+    now_us: u64,
+) -> Vec<SavedProjectSummary> {
+    let mut surviving = Vec::new();
+    for item in list_trashed_projects(projects_root) {
+        if item.trash_days_remaining(now_us) == 0 {
+            if permanently_delete_trashed_project(projects_root, &item.draft_id).is_err() {
+                surviving.push(item);
+            }
+        } else {
+            surviving.push(item);
+        }
+    }
+    surviving
 }
 
 /// Purges Trash entries older than 30 days (`TRASH_RETENTION_US`). Returns count purged.
@@ -5416,6 +5451,31 @@ mod tests {
         assert!(sum.is_mix);
         assert!(sum.is_modified);
         assert_eq!(loaded.persistence_fingerprint(), fp1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn allocate_unique_draft_name_from_lists_and_single_pass_trash_purge_work() {
+        let root = temp_projects_root("phase3_single_pass");
+        let root_str = root.to_string_lossy().replace('\\', "/");
+        let mut ws1 = EditorWorkspaceState::new_project("0102", &root_str);
+        save_project_atomic(&mut ws1).expect("save ws1");
+        let mut ws2 = EditorWorkspaceState::new_project("0102(1)", &root_str);
+        save_project_atomic(&mut ws2).expect("save ws2");
+        move_project_to_trash(&root_str, &ws2.draft_id).expect("trash ws2");
+
+        let saved = list_saved_projects(&root_str);
+        let trashed = list_trashed_projects(&root_str);
+        let next = allocate_unique_draft_name_from_lists(&root_str, "0102", &saved, &trashed);
+        assert_eq!(next, "0102(2)");
+
+        // Active trash entry stays when `now_us` is recent, and is purged in one pass when expired.
+        let kept = purge_and_list_trashed_projects(&root_str, now_unix_us());
+        assert_eq!(kept.len(), 1);
+        let after_31_days = now_unix_us().saturating_add(31 * 86_400 * 1_000_000);
+        let remaining = purge_and_list_trashed_projects(&root_str, after_31_days);
+        assert!(remaining.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

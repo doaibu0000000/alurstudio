@@ -718,60 +718,204 @@ impl CreateBannerTextureCache {
     }
 }
 
-/// Cached rounded-corner GPU textures for saved & trashed project cover thumbnails (`draft_cover.png`).
+struct DecodedCoverResult {
+    draft_id: String,
+    modified_at_us: u64,
+    image: Option<ColorImage>,
+}
+
+/// Decodes `path` (`draft_cover.png`) and applies smooth 2× anti-aliased rounded corners
+/// matching CapCut `EMRoundedImage { radius: 6 }`. Safe to run on any background thread.
+fn decode_rounded_cover_image(path: &str) -> Option<ColorImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let icon = eframe::icon_data::from_png_bytes(&bytes).ok()?;
+    let w = icon.width as usize;
+    let h = icon.height as usize;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut rgba = icon.rgba;
+    let r = ((w.min(h) as f32) * (6.0 / 124.0)).clamp(2.0, 24.0);
+    apply_rounded_corner_alpha_mask(&mut rgba, w, h, r);
+    Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+}
+
+/// Cached rounded-corner GPU textures for saved & trashed project cover thumbnails (`draft_cover.png`),
+/// decoded asynchronously across parallel worker threads so Frame 1 of Home and Trash never block.
 #[derive(Default)]
 pub struct ProjectCoverTextureCache {
     entries: std::collections::HashMap<String, (u64, TextureHandle)>,
+    in_flight: std::collections::HashSet<(String, u64)>,
+    failed: std::collections::HashSet<(String, u64)>,
+    pending_jobs: Vec<(String, u64, String)>,
+    tx: Option<std::sync::mpsc::Sender<DecodedCoverResult>>,
+    rx: Option<std::sync::mpsc::Receiver<DecodedCoverResult>>,
 }
 
 impl std::fmt::Debug for ProjectCoverTextureCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProjectCoverTextureCache")
             .field("count", &self.entries.len())
+            .field("in_flight", &self.in_flight.len())
             .finish()
     }
 }
 
 impl ProjectCoverTextureCache {
-    /// Lazily decodes `cover_path` (`draft_cover.png`), applies smooth 2× anti-aliased rounded
-    /// corners matching CapCut `EMRoundedImage { radius: 6 }`, and caches the GPU texture keyed
-    /// by `(draft_id, modified_at_us)`.
-    fn get_or_load(
+    const MAX_UPLOADS_PER_FRAME: usize = 8;
+
+    /// Schedules up to `limit` project covers for background parallel decoding right away so
+    /// thumbnails arrive on Frame 1–2 with zero UI-thread stall.
+    pub fn prewarm_covers(
         &mut self,
         ctx: &egui::Context,
+        projects: &[timeline::SavedProjectSummary],
+        limit: usize,
+    ) {
+        for proj in projects.iter().take(limit) {
+            if let Some(path) = proj.cover_path.as_deref().filter(|s| !s.is_empty()) {
+                self.enqueue_missing(&proj.draft_id, proj.modified_at_us, path);
+            }
+        }
+        self.dispatch_pending(ctx);
+    }
+
+    fn enqueue_missing(&mut self, draft_id: &str, modified_at_us: u64, path: &str) {
+        if let Some((ver, _)) = self.entries.get(draft_id)
+            && *ver == modified_at_us
+        {
+            return;
+        }
+        let key = (draft_id.to_owned(), modified_at_us);
+        if self.in_flight.contains(&key) || self.failed.contains(&key) {
+            return;
+        }
+        self.in_flight.insert(key);
+        self.pending_jobs
+            .push((draft_id.to_owned(), modified_at_us, path.to_owned()));
+    }
+
+    /// Returns the cached GPU texture if already uploaded, or queues non-blocking background
+    /// decoding so `draft_cover.png` never stalls the UI thread.
+    fn get_or_load(
+        &mut self,
+        _ctx: &egui::Context,
         draft_id: &str,
         modified_at_us: u64,
         cover_path: Option<&str>,
     ) -> Option<egui::TextureId> {
         let path = cover_path.filter(|s| !s.is_empty())?;
-        if let Some((ver, handle)) = self.entries.get(draft_id) {
-            if *ver == modified_at_us {
-                return Some(handle.id());
+        if let Some((ver, handle)) = self.entries.get(draft_id)
+            && *ver == modified_at_us
+        {
+            return Some(handle.id());
+        }
+        self.enqueue_missing(draft_id, modified_at_us, path);
+        None
+    }
+
+    /// Uploads a bounded batch of decoded cover images per frame and dispatches any newly queued
+    /// cover files onto a parallel multi-core worker batch.
+    pub fn poll_and_dispatch(&mut self, ctx: &egui::Context) {
+        let mut uploaded = 0usize;
+        let mut more_ready = false;
+        if let Some(ref rx) = self.rx {
+            while uploaded < Self::MAX_UPLOADS_PER_FRAME {
+                match rx.try_recv() {
+                    Ok(res) => {
+                        self.in_flight
+                            .remove(&(res.draft_id.clone(), res.modified_at_us));
+                        if let Some(img) = res.image {
+                            let handle = ctx.load_texture(
+                                format!(
+                                    "home_proj_cover_{}_{}",
+                                    res.draft_id, res.modified_at_us
+                                ),
+                                img,
+                                TextureOptions::LINEAR,
+                            );
+                            self.entries
+                                .insert(res.draft_id, (res.modified_at_us, handle));
+                            uploaded += 1;
+                        } else {
+                            self.failed.insert((res.draft_id, res.modified_at_us));
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.rx = None;
+                        self.tx = None;
+                        self.in_flight.clear();
+                        break;
+                    }
+                }
+            }
+            if uploaded >= Self::MAX_UPLOADS_PER_FRAME {
+                more_ready = true;
             }
         }
-        let bytes = std::fs::read(path).ok()?;
-        let icon = eframe::icon_data::from_png_bytes(&bytes).ok()?;
-        let w = icon.width as usize;
-        let h = icon.height as usize;
-        if w == 0 || h == 0 {
-            return None;
+        if more_ready {
+            ctx.request_repaint();
         }
-        let mut rgba = icon.rgba;
-        let r = ((w.min(h) as f32) * (6.0 / 124.0)).clamp(2.0, 24.0);
-        apply_rounded_corner_alpha_mask(&mut rgba, w, h, r);
-        let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-        let handle = ctx.load_texture(
-            format!("home_proj_cover_{draft_id}_{modified_at_us}"),
-            img,
-            TextureOptions::LINEAR,
-        );
-        let id = handle.id();
-        self.entries.insert(draft_id.to_owned(), (modified_at_us, handle));
-        Some(id)
+        self.dispatch_pending(ctx);
+    }
+
+    fn dispatch_pending(&mut self, ctx: &egui::Context) {
+        if self.pending_jobs.is_empty() {
+            return;
+        }
+        if self.tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.tx = Some(tx);
+            self.rx = Some(rx);
+        }
+        let Some(tx) = self.tx.clone() else {
+            return;
+        };
+        let jobs = std::mem::take(&mut self.pending_jobs);
+        let ctx_bg = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("alur-cover-decode".to_owned())
+            .spawn(move || {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(1, 6))
+                    .unwrap_or(4)
+                    .min(jobs.len());
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                std::thread::scope(|s| {
+                    for _ in 0..workers {
+                        let jobs_ref = &jobs;
+                        let next_ref = &next_idx;
+                        let tx_w = tx.clone();
+                        let ctx_w = ctx_bg.clone();
+                        s.spawn(move || loop {
+                            let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= jobs_ref.len() {
+                                break;
+                            }
+                            let (ref draft_id, modified_at_us, ref path) = jobs_ref[idx];
+                            let image = decode_rounded_cover_image(path);
+                            if tx_w
+                                .send(DecodedCoverResult {
+                                    draft_id: draft_id.clone(),
+                                    modified_at_us,
+                                    image,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            ctx_w.request_repaint();
+                        });
+                    }
+                });
+            });
     }
 
     fn retain_ids(&mut self, valid_ids: &std::collections::HashSet<&str>) {
         self.entries.retain(|k, _| valid_ids.contains(k.as_str()));
+        self.failed
+            .retain(|(k, _)| valid_ids.contains(k.as_str()));
     }
 }
 
@@ -890,6 +1034,8 @@ pub struct HomeWorkspaceState {
     pub projects_root: String,
     pub saved_projects: Vec<timeline::SavedProjectSummary>,
     pub trashed_projects: Vec<timeline::SavedProjectSummary>,
+    pub trash_synced: bool,
+    trash_sync_rx: Option<std::sync::mpsc::Receiver<Vec<timeline::SavedProjectSummary>>>,
     pub project_cover_textures: ProjectCoverTextureCache,
     pub project_ctx_menu: Option<HomeProjectContextMenu>,
     pub multi_ctx_menu: Option<Pos2>,
@@ -918,11 +1064,71 @@ pub struct HomeWorkspaceState {
 }
 
 impl HomeWorkspaceState {
+    /// Seeds pre-loaded saved projects from `StartupPrewarm` without touching disk on Frame 1.
+    pub fn seed_saved_projects(
+        &mut self,
+        projects_root: String,
+        saved_projects: Vec<timeline::SavedProjectSummary>,
+    ) {
+        self.projects_root = projects_root;
+        self.saved_projects = saved_projects;
+        self.trash_synced = false;
+    }
+
+    /// Launches a single background thread to purge expired Trash items (> 30 days) and load
+    /// remaining trashed projects without blocking Home cold startup.
+    pub fn spawn_async_trash_sync(&mut self, ctx: &egui::Context) {
+        let root = self.projects_root.clone();
+        if root.is_empty() {
+            self.trash_synced = true;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.trash_sync_rx = Some(rx);
+        let ctx_bg = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("alur-home-trash-sync".to_owned())
+            .spawn(move || {
+                let trashed =
+                    timeline::purge_and_list_trashed_projects(&root, timeline::now_unix_us());
+                let _ = tx.send(trashed);
+                ctx_bg.request_repaint();
+            });
+    }
+
+    /// Polls any pending background Trash sync result and async cover thumbnail uploads.
+    pub fn poll_background_sync(&mut self, ctx: &egui::Context) {
+        if let Some(ref rx) = self.trash_sync_rx {
+            match rx.try_recv() {
+                Ok(trashed) => {
+                    self.trashed_projects = trashed;
+                    self.trash_synced = true;
+                    self.trash_sync_rx = None;
+                    let valid: std::collections::HashSet<&str> = self
+                        .saved_projects
+                        .iter()
+                        .chain(self.trashed_projects.iter())
+                        .map(|p| p.draft_id.as_str())
+                        .collect();
+                    self.project_cover_textures.retain_ids(&valid);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.trash_synced = true;
+                    self.trash_sync_rx = None;
+                }
+            }
+        }
+        self.project_cover_textures.poll_and_dispatch(ctx);
+    }
+
     /// Reloads active & trashed projects from `projects_root` and prunes stale cover textures.
     pub fn refresh_projects(&mut self, projects_root: &str) {
         self.projects_root = projects_root.to_owned();
         self.saved_projects = timeline::list_saved_projects(projects_root);
         self.trashed_projects = timeline::list_trashed_projects(projects_root);
+        self.trash_synced = true;
+        self.trash_sync_rx = None;
         let valid: std::collections::HashSet<&str> = self
             .saved_projects
             .iter()
@@ -954,7 +1160,21 @@ impl HomeWorkspaceState {
         self.home_toast = Some((msg.into(), now));
     }
 
-    /// Returns filtered & sorted references to `saved_projects` respecting the live search box
+    /// Zero-allocation count of projects matching the current search query.
+    #[must_use]
+    pub fn visible_project_count(&self) -> usize {
+        let q = self.project_search_query.trim();
+        if q.is_empty() {
+            return self.saved_projects.len();
+        }
+        let q_lower = q.to_ascii_lowercase();
+        self.saved_projects
+            .iter()
+            .filter(|p| p.draft_name.to_ascii_lowercase().contains(&q_lower))
+            .count()
+    }
+
+    /// Returns filtered & sorted copies of `saved_projects` respecting the live search box
     /// and `Last edited↓` / `Last edited↑` sort toggle.
     #[must_use]
     pub fn visible_projects(&self) -> Vec<timeline::SavedProjectSummary> {
@@ -982,11 +1202,72 @@ impl HomeWorkspaceState {
     }
 }
 
-/// Embedded thumbnail textures for the bottom-left sidebar promotional banner carousel.
+/// Embedded thumbnail textures for the bottom-left sidebar promotional banner carousel and
+/// Invite modal hero artwork (slide 2 & Invite hero decode lazily on first view).
 #[derive(Default)]
 pub struct SuiteTextures {
     pub promo_banners: [Option<egui::TextureHandle>; 2],
     pub invite_pro_hero: Option<egui::TextureHandle>,
+    lazy_embedded_enabled: bool,
+    promo_2_attempted: bool,
+    invite_hero_attempted: bool,
+}
+
+impl SuiteTextures {
+    /// Seeds visible slide 1 from `StartupPrewarm` and enables lazy on-demand decoding of
+    /// hidden slide 2 (`promo-banner-2.png`) and modal hero artwork (`invite-pro-hero.png`).
+    pub fn from_startup_prewarm(promo_banner_1: Option<egui::TextureHandle>) -> Self {
+        Self {
+            promo_banners: [promo_banner_1, None],
+            invite_pro_hero: None,
+            lazy_embedded_enabled: true,
+            promo_2_attempted: false,
+            invite_hero_attempted: false,
+        }
+    }
+
+    fn promo_banner(&mut self, ctx: &egui::Context, slide_idx: usize) -> Option<&egui::TextureHandle> {
+        if slide_idx == 1 && self.lazy_embedded_enabled && !self.promo_2_attempted {
+            self.promo_2_attempted = true;
+            if self.promo_banners[1].is_none()
+                && let Ok(icon) =
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/promo-banner-2.png"))
+            {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                self.promo_banners[1] = Some(ctx.load_texture(
+                    "alurstudio_promo_banner_2",
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+        self.promo_banners.get(slide_idx).and_then(|t| t.as_ref())
+    }
+
+    fn invite_pro_hero_tex(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        if self.lazy_embedded_enabled && !self.invite_hero_attempted {
+            self.invite_hero_attempted = true;
+            if self.invite_pro_hero.is_none()
+                && let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../assets/invite-pro-hero.png"
+                ))
+            {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                self.invite_pro_hero = Some(ctx.load_texture(
+                    "alurstudio_invite_pro_hero",
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+        self.invite_pro_hero.as_ref()
+    }
 }
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -1002,11 +1283,12 @@ pub fn show_workspace(
     more_tools_expanded: &mut bool,
     promo_slide: &mut usize,
     home_state: &mut HomeWorkspaceState,
-    suite_textures: &SuiteTextures,
+    suite_textures: &mut SuiteTextures,
     sidebar_icons: &mut SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     avatar: Option<&egui::TextureHandle>,
 ) -> HomeAction {
+    home_state.poll_background_sync(ui.ctx());
     let area = ui.available_rect_before_wrap();
     sidebar_icons.ensure_scale(ui.ctx());
     let card_rect =
@@ -1046,6 +1328,8 @@ pub fn show_workspace(
         show_move_to_trash_confirm_modal(ui, home_state, cleartype_text);
     }
     show_home_toast_pill(ui, area, home_state, cleartype_text);
+    // Dispatch any covers queued during Home/Trash painting onto parallel background workers.
+    home_state.project_cover_textures.poll_and_dispatch(ui.ctx());
     action
 }
 
@@ -1454,7 +1738,7 @@ fn show_sidebar_footer(
     promo_slide: &mut usize,
     promo_carousel: &mut PromoCarouselState,
     invite_modal_open: &mut bool,
-    suite_textures: &SuiteTextures,
+    suite_textures: &mut SuiteTextures,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> f32 {
@@ -1550,10 +1834,16 @@ fn show_sidebar_footer(
         let w = banner_rect.width();
         let out_rect = banner_rect.translate(Vec2::new(-dir * anim_eased * w, 0.0));
         let in_rect = banner_rect.translate(Vec2::new(dir * (1.0 - anim_eased) * w, 0.0));
-        paint_promo_banner_slide(&clipped, out_rect, promo_carousel.prev_slide, suite_textures);
-        paint_promo_banner_slide(&clipped, in_rect, cur_slide, suite_textures);
+        paint_promo_banner_slide(
+            ui.ctx(),
+            &clipped,
+            out_rect,
+            promo_carousel.prev_slide,
+            suite_textures,
+        );
+        paint_promo_banner_slide(ui.ctx(), &clipped, in_rect, cur_slide, suite_textures);
     } else {
-        paint_promo_banner_slide(&clipped, banner_rect, cur_slide, suite_textures);
+        paint_promo_banner_slide(ui.ctx(), &clipped, banner_rect, cur_slide, suite_textures);
     }
     // Crisp `r = 8` corner cutouts in sidebar background `#090909` so sliding seams stay rounded.
     paint_rounded_corner_cutouts(
@@ -1667,13 +1957,14 @@ fn show_sidebar_footer(
 }
 
 fn paint_promo_banner_slide(
+    ctx: &egui::Context,
     painter: &egui::Painter,
     rect: Rect,
     slide_idx: usize,
-    suite_textures: &SuiteTextures,
+    suite_textures: &mut SuiteTextures,
 ) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    if let Some(tex) = suite_textures.promo_banners.get(slide_idx).and_then(|t| t.as_ref()) {
+    if let Some(tex) = suite_textures.promo_banner(ctx, slide_idx) {
         painter.image(tex.id(), rect, uv, Color32::WHITE);
     } else if slide_idx == 0 {
         paint_rounded_gradient_card(
@@ -2373,7 +2664,7 @@ fn show_main_home_content(
     // Clean Home vertical layout: `+ Create project` hero banner (`144px`) followed directly by `Projects`.
     let banner_h = 144.0;
     let projects_top = 180.0;
-    let visible_count = state.visible_projects().len();
+    let visible_count = state.visible_project_count();
     let required_projects_h = if visible_count == 0 {
         if state.project_list_mode { 266.0 } else { 216.0 }
     } else if state.project_list_mode {
@@ -2876,9 +3167,9 @@ fn show_projects_section(
 
         // Exact CapCut `HomePageOpenProjectNewUI.qml` `totalCheckBox` (`12×12` at left of List
         // header when multi-select mode is active, shifting `"All"` 16px to the right).
-        let visible_for_bar = state.visible_projects();
         let multi_active_hdr = !state.selected_project_ids.is_empty();
         let all_x = if multi_active_hdr {
+            let visible_for_bar = state.visible_projects();
             let cb_rect = Rect::from_min_size(
                 Pos2::new(bar_rect.min.x, (col_cy - 6.0).round()),
                 Vec2::splat(12.0),
@@ -5530,7 +5821,7 @@ fn show_trash_window(
 fn show_invite_pro_modal(
     ui: &mut egui::Ui,
     home_state: &mut HomeWorkspaceState,
-    suite_textures: &SuiteTextures,
+    suite_textures: &mut SuiteTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let ctx = ui.ctx().clone();
@@ -5732,7 +6023,7 @@ fn show_invite_pro_modal(
             }
 
             // Right 3D illustration (440x266 aspect ratio).
-            if let Some(hero_tex) = &suite_textures.invite_pro_hero {
+            if let Some(hero_tex) = suite_textures.invite_pro_hero_tex(ui.ctx()) {
                 let hero_w = 264.0;
                 let hero_h = 160.0;
                 let hero_rect = Rect::from_min_size(
@@ -6136,7 +6427,7 @@ mod tests {
         let mut promo_slide = 0usize;
         let mut home_state = HomeWorkspaceState::default();
         // Projects toolbar sits directly below the `+ Create project` banner at y = 44 + 180 = 224..248.
-        let suite_textures = SuiteTextures::default();
+        let mut suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
@@ -6180,7 +6471,7 @@ mod tests {
                             &mut more_tools_expanded,
                             &mut promo_slide,
                             &mut home_state,
-                            &suite_textures,
+                            &mut suite_textures,
                             &mut sidebar_icons,
                             &mut cleartype_text,
                             None,
@@ -6320,7 +6611,7 @@ mod tests {
         assert_eq!(home_state.saved_projects.len(), 1);
         assert!(home_state.trashed_projects.is_empty());
 
-        let suite_textures = SuiteTextures::default();
+        let mut suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
@@ -6345,7 +6636,7 @@ mod tests {
                             &mut more_tools_expanded,
                             &mut promo_slide,
                             hs,
-                            &suite_textures,
+                            &mut suite_textures,
                             &mut sidebar_icons,
                             &mut cleartype_text,
                             None,
@@ -6451,7 +6742,7 @@ mod tests {
         home_state.refresh_projects(&root);
         assert_eq!(home_state.saved_projects.len(), 2);
 
-        let suite_textures = SuiteTextures::default();
+        let mut suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
@@ -6476,7 +6767,7 @@ mod tests {
                             &mut more_tools_expanded,
                             &mut promo_slide,
                             hs,
-                            &suite_textures,
+                            &mut suite_textures,
                             &mut sidebar_icons,
                             &mut cleartype_text,
                             None,
@@ -6601,7 +6892,7 @@ mod tests {
         home_state.selected_project_ids.insert("draft_a".to_owned());
         home_state.selected_project_ids.insert("draft_b".to_owned());
 
-        let suite_textures = SuiteTextures::default();
+        let mut suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
@@ -6626,7 +6917,7 @@ mod tests {
                             &mut more_tools_expanded,
                             &mut promo_slide,
                             hs,
-                            &suite_textures,
+                            &mut suite_textures,
                             &mut sidebar_icons,
                             &mut cleartype_text,
                             None,
@@ -6744,5 +7035,47 @@ mod tests {
             home_state.trash_window_open,
             "Trash button must sit flush right after Project sync removal"
         );
+    }
+
+    #[test]
+    fn async_project_cover_cache_decodes_on_worker_and_caches_missing_paths() {
+        let ctx = egui::Context::default();
+        let mut cache = ProjectCoverTextureCache::default();
+        let dir = std::env::temp_dir().join(format!(
+            "alurstudio_async_cover_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cover_path = dir.join("draft_cover.png");
+        std::fs::write(&cover_path, include_bytes!("../assets/brand-mark.png"))
+            .expect("write png");
+        let cover_str = cover_path.to_string_lossy().to_string();
+        let missing_str = dir.join("does_not_exist.png").to_string_lossy().to_string();
+
+        // First call is strictly non-blocking (returns None and enqueues background work).
+        assert!(cache.get_or_load(&ctx, "d1", 10, Some(&cover_str)).is_none());
+        assert!(cache.get_or_load(&ctx, "d2", 20, Some(&missing_str)).is_none());
+        cache.poll_and_dispatch(&ctx);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            cache.poll_and_dispatch(&ctx);
+            if cache.entries.contains_key("d1") && cache.failed.contains(&("d2".to_owned(), 20)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            cache.get_or_load(&ctx, "d1", 10, Some(&cover_str)).is_some(),
+            "decoded cover must become available via cache"
+        );
+        assert!(
+            cache.failed.contains(&("d2".to_owned(), 20)),
+            "missing cover must be marked failed to avoid re-queuing every frame"
+        );
+        assert!(cache.pending_jobs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

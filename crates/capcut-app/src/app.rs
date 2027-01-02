@@ -40,50 +40,63 @@ pub struct StartupPrewarm {
     brand_mark: Option<egui::ColorImage>,
     profile_avatar: Option<egui::ColorImage>,
     promo_banner_1: Option<egui::ColorImage>,
-    promo_banner_2: Option<egui::ColorImage>,
-    invite_pro_hero: Option<egui::ColorImage>,
     hero_banner: (usize, usize, egui::ColorImage),
     sidebar_icons: svg_icons::PrewarmedSidebarIcons,
+    projects_root: String,
+    saved_projects: Vec<timeline::SavedProjectSummary>,
 }
 
 impl StartupPrewarm {
-    /// Launches parallel CPU pre-warming of DirectWrite, Home fonts, Home PNGs, hero banner SDF,
-    /// and all 48 Home SVG icons immediately at the start of `main()`.
+    /// Launches parallel CPU pre-warming of DirectWrite, Home fonts, visible Home PNGs, hero
+    /// banner SDF, saved project index, and all 53 Home SVG icons immediately at `main()`.
+    /// Hidden promo slide 2 and Invite modal PNGs decode lazily on demand.
     pub fn spawn(win_w: f32, dpi_scale: f32) -> std::thread::JoinHandle<Self> {
         std::thread::spawn(move || {
-            std::thread::scope(|s| {
-                let dw_h = s.spawn(cleartype_text::prewarm_directwrite);
-                let fonts_h = s.spawn(home_startup_font_definitions);
-                let hero_h = s.spawn(|| home::prewarm_hero_banner_image(win_w, dpi_scale));
-                let pngs_h = s.spawn(|| {
+            let projects_root = default_projects_root();
+            let projects_root_ref = projects_root.as_str();
+            let (fonts, brand_mark, profile_avatar, promo_banner_1, hero_banner, sidebar_icons, saved_projects) =
+                std::thread::scope(|s| {
+                    let dw_h = s.spawn(cleartype_text::prewarm_directwrite);
+                    let fonts_h = s.spawn(home_startup_font_definitions);
+                    let hero_h = s.spawn(|| home::prewarm_hero_banner_image(win_w, dpi_scale));
+                    let projects_h = s.spawn(|| timeline::list_saved_projects(projects_root_ref));
+                    let pngs_h = s.spawn(|| {
+                        (
+                            decode_png_color_image(include_bytes!("../assets/brand-mark.png")),
+                            decode_png_color_image(include_bytes!("../assets/profile-avatar.png")),
+                            decode_png_color_image(include_bytes!("../assets/promo-banner-1.png")),
+                        )
+                    });
+                    let sidebar_icons =
+                        svg_icons::PrewarmedSidebarIcons::rasterize_parallel_for_scale(dpi_scale);
+                    let _ = dw_h.join();
+                    let fonts = fonts_h.join().unwrap_or_else(|_| home_startup_font_definitions());
+                    let hero_banner = hero_h
+                        .join()
+                        .unwrap_or_else(|_| home::prewarm_hero_banner_image(win_w, dpi_scale));
+                    let saved_projects = projects_h.join().unwrap_or_default();
+                    let (brand_mark, profile_avatar, promo_banner_1) =
+                        pngs_h.join().unwrap_or((None, None, None));
                     (
-                        decode_png_color_image(include_bytes!("../assets/brand-mark.png")),
-                        decode_png_color_image(include_bytes!("../assets/profile-avatar.png")),
-                        decode_png_color_image(include_bytes!("../assets/promo-banner-1.png")),
-                        decode_png_color_image(include_bytes!("../assets/promo-banner-2.png")),
-                        decode_png_color_image(include_bytes!("../assets/invite-pro-hero.png")),
+                        fonts,
+                        brand_mark,
+                        profile_avatar,
+                        promo_banner_1,
+                        hero_banner,
+                        sidebar_icons,
+                        saved_projects,
                     )
                 });
-                let sidebar_icons =
-                    svg_icons::PrewarmedSidebarIcons::rasterize_parallel_for_scale(dpi_scale);
-                let _ = dw_h.join();
-                let fonts = fonts_h.join().unwrap_or_else(|_| home_startup_font_definitions());
-                let hero_banner = hero_h
-                    .join()
-                    .unwrap_or_else(|_| home::prewarm_hero_banner_image(win_w, dpi_scale));
-                let (brand_mark, profile_avatar, promo_banner_1, promo_banner_2, invite_pro_hero) =
-                    pngs_h.join().unwrap_or((None, None, None, None, None));
-                Self {
-                    fonts,
-                    brand_mark,
-                    profile_avatar,
-                    promo_banner_1,
-                    promo_banner_2,
-                    invite_pro_hero,
-                    hero_banner,
-                    sidebar_icons,
-                }
-            })
+            Self {
+                fonts,
+                brand_mark,
+                profile_avatar,
+                promo_banner_1,
+                hero_banner,
+                sidebar_icons,
+                projects_root,
+                saved_projects,
+            }
         })
     }
 }
@@ -169,19 +182,18 @@ impl AlurStudioApp {
         };
         let brand_mark = upload_opt("alurstudio_brand_mark", pre.brand_mark);
         let profile_avatar = upload_opt("alurstudio_profile_avatar", pre.profile_avatar);
-        let suite_textures = home::SuiteTextures {
-            promo_banners: [
-                upload_opt("alurstudio_promo_banner_1", pre.promo_banner_1),
-                upload_opt("alurstudio_promo_banner_2", pre.promo_banner_2),
-            ],
-            invite_pro_hero: upload_opt("alurstudio_invite_pro_hero", pre.invite_pro_hero),
-        };
+        let suite_textures = home::SuiteTextures::from_startup_prewarm(upload_opt(
+            "alurstudio_promo_banner_1",
+            pre.promo_banner_1,
+        ));
 
-        let projects_root = default_projects_root();
-        let _ = timeline::purge_expired_trash(&projects_root, timeline::now_unix_us());
-
+        let projects_root = pre.projects_root;
         let mut home_state = home::HomeWorkspaceState::default();
-        home_state.refresh_projects(&projects_root);
+        home_state.seed_saved_projects(projects_root.clone(), pre.saved_projects);
+        home_state
+            .project_cover_textures
+            .prewarm_covers(&cc.egui_ctx, &home_state.saved_projects, 16);
+        home_state.spawn_async_trash_sync(&cc.egui_ctx);
         let (hb_w, hb_h, hb_img) = pre.hero_banner;
         home_state
             .create_banner_textures
@@ -189,8 +201,10 @@ impl AlurStudioApp {
 
         let sidebar_icons =
             svg_icons::SidebarIconTextures::from_prewarmed(&cc.egui_ctx, pre.sidebar_icons);
-        let initial_name = timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
-        let editor_state = EditorWorkspaceState::new_project(initial_name, projects_root.clone());
+        // Placeholder workspace while on Home (zero extra disk scans; `open_new_editor_project`
+        // allocates the final unique name when the user enters the Editor).
+        let editor_state =
+            EditorWorkspaceState::new_project(default_draft_name(), projects_root.clone());
         editor::set_active_project_cache_scope(&editor_state.draft_id);
         let editor_ui = editor::EditorUiState::default();
         let mut project_autosave = project_persistence::ProjectAutoSaveManager::default();
@@ -318,8 +332,16 @@ impl AlurStudioApp {
         }
         editor::cancel_all_project_workers(&mut self.editor_ui);
         let projects_root = default_projects_root();
-        let unique_name =
-            timeline::allocate_unique_draft_name(&projects_root, &default_draft_name());
+        let unique_name = if self.home_state.trash_synced {
+            timeline::allocate_unique_draft_name_from_lists(
+                &projects_root,
+                &default_draft_name(),
+                &self.home_state.saved_projects,
+                &self.home_state.trashed_projects,
+            )
+        } else {
+            timeline::allocate_unique_draft_name(&projects_root, &default_draft_name())
+        };
         self.editor_state = EditorWorkspaceState::new_project(unique_name, projects_root);
         editor::set_active_project_cache_scope(&self.editor_state.draft_id);
         let preserved_shortcuts = self.take_preserved_shortcuts();
@@ -1132,7 +1154,7 @@ impl eframe::App for AlurStudioApp {
                                     &mut self.more_tools_expanded,
                                     &mut self.promo_slide,
                                     &mut self.home_state,
-                                    &self.suite_textures,
+                                    &mut self.suite_textures,
                                     &mut self.sidebar_icons,
                                     &mut self.cleartype_text,
                                     self.profile_avatar.as_ref(),
