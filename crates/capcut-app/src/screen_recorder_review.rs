@@ -303,12 +303,14 @@ pub(crate) fn show_review_modal_viewport(
         .with_position([pos_x, pos_y])
         .with_inner_size([modal_w, modal_h])
         .with_min_inner_size([modal_w, modal_h])
+        .with_visible(review.viewport_revealed)
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(false);
 
     let mut frame_action = ReviewUiFrameAction::default();
     let mut configured_hwnd = review.dwm_hwnd;
+    let mut modal_revealed = review.viewport_revealed;
 
     ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
         configured_hwnd = crate::app::configure_modal_windows_surface(
@@ -345,9 +347,14 @@ pub(crate) fn show_review_modal_viewport(
                 &mut frame_action,
             );
         });
+        if !modal_revealed {
+            vui.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+            modal_revealed = true;
+        }
     });
 
     review.dwm_hwnd = configured_hwnd;
+    review.viewport_revealed = modal_revealed;
 
     if let Some(msg) = frame_action.toast {
         outcome.toast = Some(msg);

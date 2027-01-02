@@ -39,9 +39,10 @@ use crate::media_playback::VideoPlaybackEngine;
 use crate::screen_recorder_engine::{
     CompletedRecording, DshowDeviceInventory, MicLevelMonitor, ScreenCaptureOptions,
     ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, WindowRegionShape,
-    apply_window_region_by_title, capture_primary_desktop_rgba, current_cursor_pos_logical,
-    enumerate_dshow_devices, enumerate_visible_desktop_windows, primary_screen_size_logical,
-    set_window_capture_exclusion, set_window_owner_above,
+    apply_window_region_by_title, capture_primary_desktop_rgba,
+    configure_overlay_window_no_transitions, current_cursor_pos_logical, enumerate_dshow_devices,
+    enumerate_visible_desktop_windows, primary_screen_size_logical, set_window_capture_exclusion,
+    set_window_owner_above,
 };
 
 pub(crate) const RECORD_AREA_VIEWPORT_TITLE: &str = "AlurStudio Record Area";
@@ -163,6 +164,7 @@ pub(crate) struct ReviewModalState {
     pub edit_more_rx: Option<Receiver<ReviewEditMoreResult>>,
     pub busy_label: Option<String>,
     pub dwm_hwnd: isize,
+    pub viewport_revealed: bool,
     pub playback: Option<VideoPlaybackEngine>,
 }
 
@@ -183,6 +185,7 @@ impl ReviewModalState {
             edit_more_rx: None,
             busy_label: None,
             dwm_hwnd: 0,
+            viewport_revealed: false,
             playback: None,
         }
     }
@@ -237,6 +240,12 @@ pub(crate) struct ScreenRecorderState {
     head_frame_affinity_state: (isize, bool),
     panel_owner_bound: (isize, isize),
     head_frame_owner_bound: (isize, isize),
+    area_transitions_hwnd: isize,
+    panel_transitions_hwnd: isize,
+    head_frame_transitions_hwnd: isize,
+    pub(crate) area_viewport_revealed: bool,
+    pub(crate) panel_viewport_revealed: bool,
+    pub(crate) head_frame_viewport_revealed: bool,
     last_passthrough: bool,
     /// CapCut 10.2 `RecordArea.qml:85-92` `staticImage` desktop snapshot captured right before
     /// `RecordArea` opens (and refreshed before `Countdown`) so an opaque OpenGL swapchain shows
@@ -302,6 +311,12 @@ impl Default for ScreenRecorderState {
             head_frame_affinity_state: (0, false),
             panel_owner_bound: (0, 0),
             head_frame_owner_bound: (0, 0),
+            area_transitions_hwnd: 0,
+            panel_transitions_hwnd: 0,
+            head_frame_transitions_hwnd: 0,
+            area_viewport_revealed: false,
+            panel_viewport_revealed: false,
+            head_frame_viewport_revealed: false,
             last_passthrough: false,
             static_desktop_frame: None,
             static_desktop_texture: None,
@@ -367,9 +382,16 @@ impl ScreenRecorderState {
         if self.phase != ScreenRecorderPhase::Idle {
             return;
         }
-        // Capture full-desktop `staticImage` (`RecordArea.qml:85-92`) BEFORE opening `RecordArea`.
-        self.static_desktop_frame = capture_primary_desktop_rgba();
-        self.static_desktop_texture = None;
+        // Capture full-desktop `staticImage` (`RecordArea.qml:85-92`) BEFORE opening `RecordArea`
+        // and pre-register its texture immediately so Frame 0 swaps instantaneously while hidden.
+        self.static_desktop_frame = None;
+        self.static_desktop_texture = capture_primary_desktop_rgba().map(|frame| {
+            let img = ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            ctx.load_texture("screen_rec_static_desktop", img, TextureOptions::LINEAR)
+        });
         self.area_rgn_cache = None;
         self.panel_rgn_cache = None;
         self.head_frame_rgn_cache = None;
@@ -426,6 +448,12 @@ impl ScreenRecorderState {
         self.head_frame_affinity_state = (0, false);
         self.panel_owner_bound = (0, 0);
         self.head_frame_owner_bound = (0, 0);
+        self.area_transitions_hwnd = 0;
+        self.panel_transitions_hwnd = 0;
+        self.head_frame_transitions_hwnd = 0;
+        self.area_viewport_revealed = false;
+        self.panel_viewport_revealed = false;
+        self.head_frame_viewport_revealed = false;
         self.last_passthrough = false;
         self.mic_level = 0.0;
         self.webcam_sink.reset();
@@ -741,6 +769,12 @@ impl ScreenRecorderState {
         self.area_rgn_cache = None;
         self.panel_rgn_cache = None;
         self.head_frame_rgn_cache = None;
+        self.area_transitions_hwnd = 0;
+        self.panel_transitions_hwnd = 0;
+        self.head_frame_transitions_hwnd = 0;
+        self.area_viewport_revealed = false;
+        self.panel_viewport_revealed = false;
+        self.head_frame_viewport_revealed = false;
         self.desired_area_rgn = WindowRegionShape::FullRect;
         let Some(session) = self.capture_session.take() else {
             self.phase = ScreenRecorderPhase::Idle;
@@ -779,6 +813,12 @@ impl ScreenRecorderState {
         self.head_frame_affinity_state = (0, false);
         self.panel_owner_bound = (0, 0);
         self.head_frame_owner_bound = (0, 0);
+        self.area_transitions_hwnd = 0;
+        self.panel_transitions_hwnd = 0;
+        self.head_frame_transitions_hwnd = 0;
+        self.area_viewport_revealed = false;
+        self.panel_viewport_revealed = false;
+        self.head_frame_viewport_revealed = false;
         self.last_passthrough = false;
         self.static_desktop_frame = None;
         self.static_desktop_texture = None;
@@ -905,10 +945,15 @@ impl ScreenRecorderState {
         }
 
         let viewport_id = ViewportId::from_hash_of("alurstudio_screen_record_area");
+        // Extend height by 1px past the monitor bottom (clipped back to exact `sw×sh` via
+        // `SetWindowRgn`) so NVIDIA/AMD OpenGL ICDs never promote `(0,0,sw,sh)` to Exclusive
+        // Fullscreen DirectFlip (`DXGI_ERROR_ACCESS_LOST 0x887A0026`), and start hidden on Frame 0
+        // until `DWMWA_TRANSITIONS_FORCEDISABLED` is applied and Frame 0 finishes `swap_buffers()`.
         let builder = ViewportBuilder::default()
             .with_title(RECORD_AREA_VIEWPORT_TITLE)
             .with_position([0.0, 0.0])
-            .with_inner_size([sw, sh])
+            .with_inner_size([sw, sh + 1.0])
+            .with_visible(self.area_viewport_revealed)
             .with_decorations(false)
             .with_has_shadow(false)
             .with_transparent(true)
@@ -919,11 +964,17 @@ impl ScreenRecorderState {
 
         let exclude_from_capture = !interactive;
         let mut affinity_state = self.area_affinity_state;
+        let mut transitions_hwnd = self.area_transitions_hwnd;
+        let mut area_revealed = self.area_viewport_revealed;
         let mut area_rgn_cache = self.area_rgn_cache.take();
         let need_passthrough_cmd = self.last_passthrough != passthrough;
         let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
+            transitions_hwnd = configure_overlay_window_no_transitions(
+                RECORD_AREA_VIEWPORT_TITLE,
+                transitions_hwnd,
+            );
             affinity_state = set_window_capture_exclusion(
                 RECORD_AREA_VIEWPORT_TITLE,
                 exclude_from_capture,
@@ -955,12 +1006,20 @@ impl ScreenRecorderState {
                 &self.desired_area_rgn,
                 &mut area_rgn_cache,
             );
-            if affinity_state.0 == 0 || rgn_hwnd == 0 {
+            // Reveal ONLY after Frame 0 has disabled DWM transitions, clipped `SetWindowRgn`,
+            // painted the desktop snapshot + masks, and completed `gl_surface.swap_buffers()`.
+            if !area_revealed {
+                vui.send_viewport_cmd(ViewportCommand::Visible(true));
+                area_revealed = true;
+            }
+            if affinity_state.0 == 0 || rgn_hwnd == 0 || transitions_hwnd == 0 {
                 vui.request_repaint();
             }
         });
 
         self.area_affinity_state = affinity_state;
+        self.area_transitions_hwnd = transitions_hwnd;
+        self.area_viewport_revealed = area_revealed;
         self.area_rgn_cache = area_rgn_cache;
         self.last_passthrough = passthrough;
         if cancel_requested {
@@ -1248,6 +1307,16 @@ impl ScreenRecorderState {
         }
 
         let painter = ui.painter();
+        // Map `static_desktop_texture` & masks to exact monitor bounds `[sw, sh]` even when the
+        // live HWND carries a `+1px` anti-DirectFlip height pad (clipped off by `SetWindowRgn`).
+        let screen_full = Rect::from_min_size(full.min, Vec2::new(sw, sh));
+        let full_screen_rgn = if (full.height() - sh).abs() > 0.25 || (full.width() - sw).abs() > 0.25
+        {
+            let (sx, sy, sw_px, sh_px) = rect_to_phys(screen_full, ppp);
+            WindowRegionShape::RoundedRects(vec![(sx, sy, sw_px, sh_px, 0)])
+        } else {
+            WindowRegionShape::FullRect
+        };
 
         // 0. CapCut 10.2 `RecordArea.qml:85-92` `staticImage` backing:
         //    - During `HoverWindow`/`SelectingRegion`, fills the full screen beneath the 4 dark masks
@@ -1257,42 +1326,42 @@ impl ScreenRecorderState {
         if show_masks || is_countdown {
             if let Some(tex) = &self.static_desktop_texture {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                painter.image(tex.id(), full, uv, Color32::WHITE);
+                painter.image(tex.id(), screen_full, uv, Color32::WHITE);
             }
         }
 
         // 1. 4-side dimmed mask (`opacity: 0.6` = alpha 153, `RecordArea.qml:247-299`).
         if show_masks {
             let mask = Color32::from_rgba_unmultiplied(0, 0, 0, 153);
-            if sel.min.y > full.min.y {
+            if sel.min.y > screen_full.min.y {
                 painter.rect_filled(
-                    Rect::from_min_max(full.min, Pos2::new(full.max.x, sel.min.y)),
+                    Rect::from_min_max(screen_full.min, Pos2::new(screen_full.max.x, sel.min.y)),
                     CornerRadius::ZERO,
                     mask,
                 );
             }
-            if sel.max.y < full.max.y {
+            if sel.max.y < screen_full.max.y {
                 painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(full.min.x, sel.max.y), full.max),
+                    Rect::from_min_max(Pos2::new(screen_full.min.x, sel.max.y), screen_full.max),
                     CornerRadius::ZERO,
                     mask,
                 );
             }
-            if sel.min.x > full.min.x {
+            if sel.min.x > screen_full.min.x {
                 painter.rect_filled(
                     Rect::from_min_max(
-                        Pos2::new(full.min.x, sel.min.y),
+                        Pos2::new(screen_full.min.x, sel.min.y),
                         Pos2::new(sel.min.x, sel.max.y),
                     ),
                     CornerRadius::ZERO,
                     mask,
                 );
             }
-            if sel.max.x < full.max.x {
+            if sel.max.x < screen_full.max.x {
                 painter.rect_filled(
                     Rect::from_min_max(
                         Pos2::new(sel.max.x, sel.min.y),
-                        Pos2::new(full.max.x, sel.max.y),
+                        Pos2::new(screen_full.max.x, sel.max.y),
                     ),
                     CornerRadius::ZERO,
                     mask,
@@ -1309,12 +1378,12 @@ impl ScreenRecorderState {
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 102)),
                 StrokeKind::Inside,
             );
-            self.desired_area_rgn = WindowRegionShape::FullRect;
+            self.desired_area_rgn = full_screen_rgn;
             return cancel_requested;
         }
 
         // 2. Crisp `1px` solid pure-white `operationBox` border (`RecordArea.qml:424`).
-        let border_strips = compute_record_border_strips_logical(sel, full, 1.0);
+        let border_strips = compute_record_border_strips_logical(sel, screen_full, 1.0);
         if is_recording_or_countdown {
             for strip in border_strips {
                 painter.rect_filled(strip, CornerRadius::ZERO, Color32::WHITE);
@@ -1448,7 +1517,7 @@ impl ScreenRecorderState {
                 countdown_circle: countdown_circle_phys,
             };
         } else {
-            self.desired_area_rgn = WindowRegionShape::FullRect;
+            self.desired_area_rgn = full_screen_rgn;
         }
 
         cancel_requested
@@ -2240,6 +2309,7 @@ impl ScreenRecorderState {
             .with_title(RECORD_PANEL_VIEWPORT_TITLE)
             .with_position([vp_pos.x, vp_pos.y])
             .with_inner_size([panel_w, total_h])
+            .with_visible(self.panel_viewport_revealed)
             .with_decorations(false)
             .with_has_shadow(false)
             .with_transparent(true)
@@ -2252,10 +2322,16 @@ impl ScreenRecorderState {
         let mut actions = RecordPanelFrameActions::default();
         let mut affinity_state = self.panel_affinity_state;
         let mut owner_bound = self.panel_owner_bound;
+        let mut transitions_hwnd = self.panel_transitions_hwnd;
+        let mut panel_revealed = self.panel_viewport_revealed;
         let mut panel_rgn_cache = self.panel_rgn_cache.take();
         let mut updated_outer_pos: Option<Pos2> = None;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
+            transitions_hwnd = configure_overlay_window_no_transitions(
+                RECORD_PANEL_VIEWPORT_TITLE,
+                transitions_hwnd,
+            );
             affinity_state = set_window_capture_exclusion(
                 RECORD_PANEL_VIEWPORT_TITLE,
                 exclude_from_capture,
@@ -2303,13 +2379,23 @@ impl ScreenRecorderState {
                 &self.desired_panel_rgn,
                 &mut panel_rgn_cache,
             );
-            if affinity_state.0 == 0 || rgn_hwnd == 0 || (area_owner_hwnd != 0 && owner_bound.0 == 0) {
+            if !panel_revealed {
+                vui.send_viewport_cmd(ViewportCommand::Visible(true));
+                panel_revealed = true;
+            }
+            if affinity_state.0 == 0
+                || rgn_hwnd == 0
+                || transitions_hwnd == 0
+                || (area_owner_hwnd != 0 && owner_bound.0 == 0)
+            {
                 vui.request_repaint();
             }
         });
 
         self.panel_affinity_state = affinity_state;
         self.panel_owner_bound = owner_bound;
+        self.panel_transitions_hwnd = transitions_hwnd;
+        self.panel_viewport_revealed = panel_revealed;
         self.panel_rgn_cache = panel_rgn_cache;
         if actions.dragged {
             self.panel_drag_moved = true;
@@ -2738,6 +2824,7 @@ impl ScreenRecorderState {
             .with_title(RECORD_HEAD_FRAME_VIEWPORT_TITLE)
             .with_position([vp_pos.x, vp_pos.y])
             .with_inner_size([vp_size.x, vp_size.y])
+            .with_visible(self.head_frame_viewport_revealed)
             .with_decorations(false)
             .with_has_shadow(false)
             .with_transparent(true)
@@ -2752,10 +2839,16 @@ impl ScreenRecorderState {
         let area_owner_hwnd = self.area_affinity_state.0;
         let mut affinity_state = self.head_frame_affinity_state;
         let mut owner_bound = self.head_frame_owner_bound;
+        let mut transitions_hwnd = self.head_frame_transitions_hwnd;
+        let mut head_frame_revealed = self.head_frame_viewport_revealed;
         let mut head_frame_rgn_cache = self.head_frame_rgn_cache.take();
         let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
+            transitions_hwnd = configure_overlay_window_no_transitions(
+                RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+                transitions_hwnd,
+            );
             affinity_state = set_window_capture_exclusion(
                 RECORD_HEAD_FRAME_VIEWPORT_TITLE,
                 exclude_from_capture,
@@ -2782,13 +2875,23 @@ impl ScreenRecorderState {
                 &self.desired_head_frame_rgn,
                 &mut head_frame_rgn_cache,
             );
-            if affinity_state.0 == 0 || rgn_hwnd == 0 || (area_owner_hwnd != 0 && owner_bound.0 == 0) {
+            if !head_frame_revealed {
+                vui.send_viewport_cmd(ViewportCommand::Visible(true));
+                head_frame_revealed = true;
+            }
+            if affinity_state.0 == 0
+                || rgn_hwnd == 0
+                || transitions_hwnd == 0
+                || (area_owner_hwnd != 0 && owner_bound.0 == 0)
+            {
                 vui.request_repaint();
             }
         });
 
         self.head_frame_affinity_state = affinity_state;
         self.head_frame_owner_bound = owner_bound;
+        self.head_frame_transitions_hwnd = transitions_hwnd;
+        self.head_frame_viewport_revealed = head_frame_revealed;
         self.head_frame_rgn_cache = head_frame_rgn_cache;
         if cancel_requested {
             self.cancel_all();
@@ -2812,6 +2915,8 @@ impl ScreenRecorderState {
             self.show_record_area_overlay(ctx, now, cleartype_text);
         } else {
             self.area_affinity_state = (0, false);
+            self.area_transitions_hwnd = 0;
+            self.area_viewport_revealed = false;
             self.area_rgn_cache = None;
         }
         if self.is_head_frame_visible() {
@@ -2819,6 +2924,8 @@ impl ScreenRecorderState {
         } else {
             self.head_frame_affinity_state = (0, false);
             self.head_frame_owner_bound = (0, 0);
+            self.head_frame_transitions_hwnd = 0;
+            self.head_frame_viewport_revealed = false;
             self.head_frame_rgn_cache = None;
         }
         if self.is_control_panel_visible() {
@@ -2826,6 +2933,8 @@ impl ScreenRecorderState {
         } else {
             self.panel_affinity_state = (0, false);
             self.panel_owner_bound = (0, 0);
+            self.panel_transitions_hwnd = 0;
+            self.panel_viewport_revealed = false;
             self.panel_rgn_cache = None;
         }
         if self.phase == ScreenRecorderPhase::ReviewModal {
@@ -3387,18 +3496,89 @@ mod tests {
             },
         );
         out_hf2.textures_delta.clear();
-        match &st.desired_head_frame_rgn {
-            WindowRegionShape::HeadFrame {
-                hover_border_strips,
-                hover_corner_dots,
-                hover_pill,
-                ..
-            } => {
-                assert!(hover_border_strips.is_some());
-                assert!(hover_corner_dots.is_some());
-                assert!(hover_pill.is_some());
-            }
-            other => panic!("expected HeadFrame shape with hover regions, got {other:?}"),
-        }
+        assert!(
+            matches!(
+                st.desired_head_frame_rgn,
+                WindowRegionShape::HeadFrame {
+                    hover_border_strips: Some(_),
+                    hover_corner_dots: Some(_),
+                    hover_pill: Some(_),
+                    ..
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn zero_blink_reveal_flags_preupload_and_anti_directflip_clip_region() {
+        let ctx = egui::Context::default();
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = ScreenRecorderState::default();
+
+        // Opening region selector keeps all overlay viewports hidden on Frame 0 until post-swap
+        // reveal and pre-registers `static_desktop_texture` before `RecordArea` spawns.
+        st.open_region_selector(&ctx);
+        assert_eq!(st.phase, ScreenRecorderPhase::HoverWindow);
+        assert!(!st.area_viewport_revealed);
+        assert!(!st.panel_viewport_revealed);
+        assert!(!st.head_frame_viewport_revealed);
+        #[cfg(target_os = "windows")]
+        assert!(
+            st.static_desktop_texture.is_some(),
+            "open_region_selector must pre-upload static desktop snapshot before viewport creation"
+        );
+
+        // Live `+1px` anti-DirectFlip viewport (`1920×1081`) must clip `desired_area_rgn` back to
+        // exact monitor bounds `(0, 0, 1920, 1080, 0)` in both `HoverWindow` and `SelectingRegion`.
+        st.screen_size_logical = (1920.0, 1080.0);
+        st.hovered_window_rect = ScreenRecordRect::new(260, 180, 1268, 650);
+        st.capture_rect = st.hovered_window_rect;
+        let padded = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1081.0));
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(padded),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_area_canvas(ui, padded, 1.0, &mut ct);
+            },
+        );
+        out1.textures_delta.clear();
+        assert_eq!(
+            st.desired_area_rgn,
+            WindowRegionShape::RoundedRects(vec![(0, 0, 1920, 1080, 0)])
+        );
+
+        st.phase = ScreenRecorderPhase::SelectingRegion;
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(padded),
+                time: Some(1.2),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_area_canvas(ui, padded, 1.2, &mut ct);
+            },
+        );
+        out2.textures_delta.clear();
+        assert_eq!(
+            st.desired_area_rgn,
+            WindowRegionShape::RoundedRects(vec![(0, 0, 1920, 1080, 0)])
+        );
+
+        // Simulate revealed viewports, then confirm `cancel_all()` resets every reveal gate cleanly.
+        st.area_viewport_revealed = true;
+        st.panel_viewport_revealed = true;
+        st.head_frame_viewport_revealed = true;
+        st.cancel_all();
+        assert_eq!(st.phase, ScreenRecorderPhase::Idle);
+        assert!(!st.area_viewport_revealed);
+        assert!(!st.panel_viewport_revealed);
+        assert!(!st.head_frame_viewport_revealed);
+        assert_eq!(
+            configure_overlay_window_no_transitions("__alurstudio_nonexistent_overlay__", 0),
+            0
+        );
     }
 }
