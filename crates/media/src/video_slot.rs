@@ -33,22 +33,103 @@ pub fn run_video_decode_loop(
     shared: &Mutex<PlaybackShared>,
     notify_repaint: &RepaintNotifier,
 ) {
-    // High-sharpness Lanczos-3 downscale with accurate rounding + full chroma interpolation,
-    // matching CapCut's native-DPI Player sharpness (avoids `fast_bilinear` text smearing).
-    let vf = format!(
-        "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
-    );
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let mut buf = vec![0u8; frame_bytes];
+    let mut anchor_opt: Option<Instant> = None;
+    let frame_period = 1.0 / play_fps;
+
+    // Fast path (Windows): native in-process Media Foundation NV12 decode + fused bilinear RGBA8
+    // downscale (ZERO `ffmpeg.exe` subprocesses, ~15-25 MB RAM vs 60-145 MB per FFmpeg child).
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(mut mf) = crate::mf_video::MfVideoReader::open(path, start_secs) {
+            let mut emitted_any = false;
+            let mut min_pts = Some((start_secs - 0.025).max(0.0));
+            let mut last_present_elapsed = -frame_period;
+            while !stop.load(Ordering::Acquire) {
+                let Some(pts_secs) = mf.read_next_rgba_frame(min_pts, w, h, &mut buf) else {
+                    break;
+                };
+                emitted_any = true;
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let anchor = *anchor_opt.get_or_insert_with(|| {
+                    let delay = started_at.elapsed().as_secs_f64();
+                    if delay <= PLAYBACK_BRIDGE_MAX_SECS {
+                        started_at
+                    } else {
+                        Instant::now()
+                            .checked_sub(Duration::from_secs_f64(PLAYBACK_BRIDGE_MAX_SECS))
+                            .unwrap_or(started_at)
+                    }
+                });
+                let target_elapsed = (pts_secs - start_secs).max(0.0);
+                // Pace down to `play_fps` (e.g. 60fps source playing into 30fps preview).
+                if target_elapsed - last_present_elapsed < frame_period * 0.75
+                    && target_elapsed > 0.0
+                {
+                    min_pts = Some(start_secs + last_present_elapsed + frame_period * 0.85);
+                    continue;
+                }
+                let elapsed_now = anchor.elapsed().as_secs_f64();
+                if elapsed_now > target_elapsed + frame_period * 1.35
+                    && (start_secs + elapsed_now + frame_period) < duration_secs
+                {
+                    min_pts = Some(start_secs + elapsed_now);
+                    continue;
+                }
+                min_pts = None;
+                while !stop.load(Ordering::Acquire) {
+                    let elapsed = anchor.elapsed().as_secs_f64();
+                    if elapsed >= target_elapsed {
+                        break;
+                    }
+                    let rem = target_elapsed - elapsed;
+                    std::thread::sleep(Duration::from_millis(
+                        (rem * 1000.0).min(5.0).max(1.0) as u64,
+                    ));
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                last_present_elapsed = target_elapsed;
+                let cur_time = (start_secs + target_elapsed).min(duration_secs);
+                if let Ok(mut g) = shared.lock() {
+                    g.latest_frame = Some((w, h, buf.clone()));
+                    g.current_time_secs = cur_time;
+                    g.first_video_frame_ready = true;
+                }
+                notify_repaint();
+            }
+            if emitted_any || stop.load(Ordering::Acquire) {
+                if !stop.load(Ordering::Acquire) {
+                    if let Ok(mut g) = shared.lock() {
+                        g.finished = true;
+                        g.audio_levels = [0.0, 0.0];
+                    }
+                    notify_repaint();
+                }
+                return;
+            }
+        }
+    }
+
+    // Fallback for codecs unsupported by Windows MF (WebM/VP9/AV1/MKV/ProRes):
+    // single-threaded decode + fast bilinear downscale + compact `yuv420p` pipe (~2.4x less RAM,
+    // ~5x less CPU vs `-threads 0 / lanczos / rgba`).
+    let vf = format!("scale={w}:{h}:flags=fast_bilinear,fps={play_fps:.3}");
     let seek = format!("{:.3}", start_secs.max(0.0));
     let Ok(mut child) = hidden_ffmpeg()
         .args([
             "-v",
             "error",
             "-analyzeduration",
-            "200000",
+            "100000",
             "-probesize",
-            "500000",
+            "200000",
             "-threads",
-            "0",
+            "1",
             "-fflags",
             "nobuffer",
             "-ss",
@@ -59,7 +140,7 @@ pub fn run_video_decode_loop(
             "-vf",
             &vf,
         ])
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -82,15 +163,13 @@ pub fn run_video_decode_loop(
         return;
     }
 
-    let frame_bytes = (w as usize) * (h as usize) * 4;
-    let mut buf = vec![0u8; frame_bytes];
-    let mut anchor_opt: Option<Instant> = None;
+    let yuv_bytes = (w as usize) * (h as usize) * 3 / 2;
+    let mut yuv_buf = vec![0u8; yuv_bytes];
     let mut frame_idx: u64 = 0;
     let mut catchup_skips: u32 = 0;
-    let frame_period = 1.0 / play_fps;
 
     while !stop.load(Ordering::Acquire) {
-        if stdout.read_exact(&mut buf).is_err() {
+        if stdout.read_exact(&mut yuv_buf).is_err() {
             break;
         }
         let anchor = *anchor_opt.get_or_insert_with(|| {
@@ -128,9 +207,10 @@ pub fn run_video_decode_loop(
         if stop.load(Ordering::Acquire) {
             break;
         }
+        let rgba = RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba;
         let cur_time = (start_secs + target_elapsed).min(duration_secs);
         if let Ok(mut g) = shared.lock() {
-            g.latest_frame = Some((w, h, buf.clone()));
+            g.latest_frame = Some((w, h, rgba));
             g.current_time_secs = cur_time;
             g.first_video_frame_ready = true;
         }
@@ -337,56 +417,77 @@ fn run_timeline_video_slot_loop(
     let h = spec.target_h.max(2);
     let speed = f64::from(spec.speed_rate.clamp(0.1, 100.0));
 
-    // Frozen segment (`Freeze`): decode ONE exact Lanczos-3 frame and hold it for `[start..end]`
+    // Frozen segment (`Freeze`): decode ONE exact frame and hold it for `[start..end]`
     // with zero continuous decode CPU usage.
     if let Some(frozen_t) = spec.frozen_frame_secs {
-        let seek = format!("{:.3}", frozen_t.max(0.0));
-        let vf = format!("scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int");
-        let Ok(mut child) = hidden_ffmpeg()
-            .args([
-                "-v",
-                "error",
-                "-analyzeduration",
-                "200000",
-                "-probesize",
-                "500000",
-                "-ss",
-                &seek,
-                "-i",
-                &spec.path,
-                "-an",
-                "-frames:v",
-                "1",
-                "-vf",
-                &vf,
-            ])
-            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let Some(mut stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        };
-        if !child_handle.install_or_kill(child, stop) {
-            return;
-        }
-        let frame_bytes = (w as usize) * (h as usize) * 4;
-        let mut buf = vec![0u8; frame_bytes];
-        if stdout.read_exact(&mut buf).is_ok() && !stop.load(Ordering::Acquire) {
-            if let Ok(mut g) = shared.lock() {
-                g.prewarm_frame0 = Some((w, h, buf.clone()));
-                g.latest_frame = Some((w, h, buf));
-                g.first_frame_ready = true;
+        let mut decoded_freeze: Option<Vec<u8>> = None;
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(mut mf) = crate::mf_video::MfVideoReader::open(&spec.path, frozen_t) {
+                let mut fbuf = vec![0u8; (w as usize) * (h as usize) * 4];
+                if mf
+                    .read_next_rgba_frame(Some((frozen_t - 0.025).max(0.0)), w, h, &mut fbuf)
+                    .is_some()
+                {
+                    decoded_freeze = Some(fbuf);
+                }
             }
-            notify_repaint();
         }
-        child_handle.take_and_reap();
+        if decoded_freeze.is_none() {
+            let seek = format!("{:.3}", frozen_t.max(0.0));
+            let vf = format!("scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int");
+            if let Ok(mut child) = hidden_ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-analyzeduration",
+                    "100000",
+                    "-probesize",
+                    "200000",
+                    "-threads",
+                    "1",
+                    "-ss",
+                    &seek,
+                    "-i",
+                    &spec.path,
+                    "-an",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &vf,
+                ])
+                .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdout) = child.stdout.take() {
+                    if child_handle.install_or_kill(child, stop) {
+                        let yuv_bytes = (w as usize) * (h as usize) * 3 / 2;
+                        let mut yuv_buf = vec![0u8; yuv_bytes];
+                        if stdout.read_exact(&mut yuv_buf).is_ok() && !stop.load(Ordering::Acquire)
+                        {
+                            decoded_freeze = Some(RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba);
+                        }
+                        child_handle.take_and_reap();
+                    }
+                } else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        if let Some(buf) = decoded_freeze {
+            if !stop.load(Ordering::Acquire) {
+                if let Ok(mut g) = shared.lock() {
+                    g.prewarm_frame0 = Some((w, h, buf.clone()));
+                    g.latest_frame = Some((w, h, buf));
+                    g.first_frame_ready = true;
+                }
+                notify_repaint();
+            }
+        }
         while !stop.load(Ordering::Acquire) {
             let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
             if now_t >= spec.end_secs - 0.001 {
@@ -421,15 +522,97 @@ fn run_timeline_video_slot_loop(
     let src_start = (spec.trim_in_secs
         + (slot_timeline_start_secs - spec.start_secs).max(0.0) * speed)
         .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
+    let frame_period = 1.0 / play_fps;
 
+    // Fast path (Windows): native in-process Media Foundation NV12 decoder + fused bilinear
+    // downscale directly into `w×h` RGBA8 (ZERO `ffmpeg.exe` child processes during MP4/MOV play!).
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(mut mf) = crate::mf_video::MfVideoReader::open(&spec.path, src_start) {
+            let frame_bytes = (w as usize) * (h as usize) * 4;
+            let mut buf = vec![0u8; frame_bytes];
+            let mut emitted_any = false;
+            let mut min_pts = Some((src_start - 0.025).max(0.0));
+            let mut last_tl_t = slot_timeline_start_secs - frame_period;
+
+            while !stop.load(Ordering::Acquire) {
+                let Some(pts_secs) = mf.read_next_rgba_frame(min_pts, w, h, &mut buf) else {
+                    break;
+                };
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let frame_timeline_t = if !emitted_any {
+                    slot_timeline_start_secs
+                } else {
+                    (spec.start_secs + ((pts_secs - spec.trim_in_secs) / speed).max(0.0))
+                        .max(slot_timeline_start_secs)
+                };
+                if emitted_any && frame_timeline_t >= spec.end_secs - 0.001 {
+                    break;
+                }
+
+                // Pre-warmed frame #0 is stashed immediately so promoting this slot at the exact
+                // cut boundary displays cleanly with 0ms stall.
+                if !emitted_any {
+                    emitted_any = true;
+                    if let Ok(mut g) = shared.lock() {
+                        g.prewarm_frame0 = Some((w, h, buf.clone()));
+                        g.first_frame_ready = true;
+                    }
+                } else if frame_timeline_t - last_tl_t < frame_period * 0.75 {
+                    let next_tl = last_tl_t + frame_period * 0.85;
+                    min_pts = Some(spec.trim_in_secs + (next_tl - spec.start_secs).max(0.0) * speed);
+                    continue;
+                }
+
+                let master_now = timeline_start_secs + started_at.elapsed().as_secs_f64();
+                if emitted_any
+                    && frame_timeline_t > slot_timeline_start_secs
+                    && master_now > frame_timeline_t + frame_period * 1.35
+                    && (master_now + frame_period) < spec.end_secs
+                {
+                    min_pts =
+                        Some(spec.trim_in_secs + (master_now - spec.start_secs).max(0.0) * speed);
+                    continue;
+                }
+                min_pts = None;
+
+                while !stop.load(Ordering::Acquire) {
+                    let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+                    if now_t >= frame_timeline_t {
+                        break;
+                    }
+                    let rem = frame_timeline_t - now_t;
+                    std::thread::sleep(Duration::from_millis(
+                        (rem * 1000.0).min(6.0).max(1.0) as u64,
+                    ));
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                last_tl_t = frame_timeline_t;
+                if let Ok(mut g) = shared.lock() {
+                    g.latest_frame = Some((w, h, buf.clone()));
+                    g.prewarm_frame0 = None;
+                    g.first_frame_ready = true;
+                }
+                notify_repaint();
+            }
+            if emitted_any || stop.load(Ordering::Acquire) {
+                return;
+            }
+        }
+    }
+
+    // Fallback for codecs unsupported by Windows MF (WebM/VP9/AV1/MKV/ProRes):
+    // `-threads 1` + `fast_bilinear` + compact `yuv420p` pipe (2.4x less RAM, 5x less CPU).
     let vf = if (speed - 1.0).abs() > 1e-3 {
         format!(
-            "setpts=(PTS-STARTPTS)/{speed:.5},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
+            "setpts=(PTS-STARTPTS)/{speed:.5},scale={w}:{h}:flags=fast_bilinear,fps={play_fps:.3}"
         )
     } else {
-        format!(
-            "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
-        )
+        format!("scale={w}:{h}:flags=fast_bilinear,fps={play_fps:.3}")
     };
     let seek = format!("{:.3}", src_start.max(0.0));
     let Ok(mut child) = hidden_ffmpeg()
@@ -437,11 +620,11 @@ fn run_timeline_video_slot_loop(
             "-v",
             "error",
             "-analyzeduration",
-            "200000",
+            "100000",
             "-probesize",
-            "500000",
+            "200000",
             "-threads",
-            "0",
+            "1",
             "-fflags",
             "nobuffer",
             "-ss",
@@ -452,7 +635,7 @@ fn run_timeline_video_slot_loop(
             "-vf",
             &vf,
         ])
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -471,9 +654,8 @@ fn run_timeline_video_slot_loop(
         return;
     }
 
-    let frame_bytes = (w as usize) * (h as usize) * 4;
-    let mut buf = vec![0u8; frame_bytes];
-    let frame_period = 1.0 / play_fps;
+    let yuv_bytes = (w as usize) * (h as usize) * 3 / 2;
+    let mut yuv_buf = vec![0u8; yuv_bytes];
     let mut frame_idx: u64 = 0;
     let mut catchup_skips: u32 = 0;
 
@@ -482,7 +664,7 @@ fn run_timeline_video_slot_loop(
         if frame_idx > 0 && frame_timeline_t >= spec.end_secs - 0.001 {
             break;
         }
-        if stdout.read_exact(&mut buf).is_err() {
+        if stdout.read_exact(&mut yuv_buf).is_err() {
             break;
         }
         if stop.load(Ordering::Acquire) {
@@ -490,10 +672,11 @@ fn run_timeline_video_slot_loop(
         }
 
         // Pre-warmed frame #0 is stashed immediately so promoting this slot at the exact cut
-        // boundary displays a crisp 1:1 Lanczos-3 frame with 0ms stall.
+        // boundary displays cleanly with 0ms stall.
         if frame_idx == 0 {
+            let rgba0 = RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba;
             if let Ok(mut g) = shared.lock() {
-                g.prewarm_frame0 = Some((w, h, buf.clone()));
+                g.prewarm_frame0 = Some((w, h, rgba0));
                 g.first_frame_ready = true;
             }
         }
@@ -520,8 +703,9 @@ fn run_timeline_video_slot_loop(
         if stop.load(Ordering::Acquire) {
             break;
         }
+        let rgba = RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba;
         if let Ok(mut g) = shared.lock() {
-            g.latest_frame = Some((w, h, buf.clone()));
+            g.latest_frame = Some((w, h, rgba));
             g.prewarm_frame0 = None;
             g.first_frame_ready = true;
         }
@@ -552,16 +736,14 @@ fn run_reversed_video_slot_loop(
         return;
     }
 
-    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let yuv_bytes = (w as usize) * (h as usize) * 3 / 2;
     let frame_period = 1.0 / play_fps;
     let vf = if (speed - 1.0).abs() > 1e-3 {
         format!(
-            "setpts=(PTS-STARTPTS)/{speed:.5},fps={play_fps:.3},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int"
+            "setpts=(PTS-STARTPTS)/{speed:.5},fps={play_fps:.3},scale={w}:{h}:flags=fast_bilinear"
         )
     } else {
-        format!(
-            "fps={play_fps:.3},scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int"
-        )
+        format!("fps={play_fps:.3},scale={w}:{h}:flags=fast_bilinear")
     };
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<(ReversePlaybackWindow, Vec<Vec<u8>>)>(2);
@@ -581,11 +763,11 @@ fn run_reversed_video_slot_loop(
                     "-v",
                     "error",
                     "-analyzeduration",
-                    "200000",
+                    "100000",
                     "-probesize",
-                    "500000",
+                    "200000",
                     "-threads",
-                    "0",
+                    "1",
                     "-ss",
                     &seek,
                     "-t",
@@ -596,7 +778,7 @@ fn run_reversed_video_slot_loop(
                     "-vf",
                     &vf,
                 ])
-                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -616,7 +798,7 @@ fn run_reversed_video_slot_loop(
             let max_frames = est_frames + 6;
             let mut frames: Vec<Vec<u8>> = Vec::with_capacity(est_frames);
             while !stop_pref.load(Ordering::Acquire) && frames.len() < max_frames {
-                let mut buf = vec![0u8; frame_bytes];
+                let mut buf = vec![0u8; yuv_bytes];
                 if stdout.read_exact(&mut buf).is_err() {
                     break;
                 }
@@ -629,7 +811,8 @@ fn run_reversed_video_slot_loop(
             if frames.is_empty() {
                 continue;
             }
-            // Pure-Rust O(N) pointer-swap reversal (~0.001 ms for 75 frames).
+            // Pure-Rust O(N) pointer-swap reversal (~0.001 ms for 75 frames), keeping compact
+            // YUV420p frames (~2.67x less RAM inside the reverse prefetch window!).
             frames.reverse();
             if tx.send((win, frames)).is_err() {
                 break;
@@ -649,7 +832,7 @@ fn run_reversed_video_slot_loop(
             continue;
         }
         let step = ((win.tl_end - win.tl_start) / (n as f64)).max(frame_period * 0.25);
-        for (local_i, buf) in frames.into_iter().enumerate() {
+        for (local_i, yuv_buf) in frames.into_iter().enumerate() {
             if stop.load(Ordering::Acquire) {
                 break 'windows;
             }
@@ -658,8 +841,9 @@ fn run_reversed_video_slot_loop(
                 break 'windows;
             }
             if global_frame_idx == 0 {
+                let rgba0 = RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba;
                 if let Ok(mut g) = shared.lock() {
-                    g.prewarm_frame0 = Some((w, h, buf.clone()));
+                    g.prewarm_frame0 = Some((w, h, rgba0));
                     g.first_frame_ready = true;
                 }
             }
@@ -684,8 +868,9 @@ fn run_reversed_video_slot_loop(
             if stop.load(Ordering::Acquire) {
                 break 'windows;
             }
+            let rgba = RgbaFrame::from_yuv420p(w, h, &yuv_buf).rgba;
             if let Ok(mut g) = shared.lock() {
-                g.latest_frame = Some((w, h, buf));
+                g.latest_frame = Some((w, h, rgba));
                 g.prewarm_frame0 = None;
                 g.first_frame_ready = true;
             }

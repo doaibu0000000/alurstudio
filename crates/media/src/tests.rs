@@ -725,5 +725,99 @@ fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_
     handle.take_and_reap();
 }
 
+#[test]
+fn nv12_downscale_to_rgba_preserves_bt709_colors_crop_and_rotations() {
+    use crate::mf_video::nv12_downscale_to_rgba;
+
+    // 8x8 synthetic NV12 frame with left half white (Y=235, U=128, V=128) and right half red-ish
+    // (Y=63, U=102, V=240 in BT.709 studio range -> R~255, G~0, B~0).
+    let stride = 8;
+    let h = 8;
+    let mut y = vec![0u8; stride * h];
+    let mut uv = vec![128u8; stride * (h / 2)];
+    for row in 0..h {
+        for col in 0..stride {
+            y[row * stride + col] = if col < 4 { 235 } else { 63 };
+        }
+    }
+    for row in 0..(h / 2) {
+        for cx in 0..(stride / 2) {
+            let (u, v) = if cx < 2 { (128, 128) } else { (102, 240) };
+            uv[row * stride + cx * 2] = u;
+            uv[row * stride + cx * 2 + 1] = v;
+        }
+    }
+
+    // 0° downscale to 4x4: left pixel white, right pixel red.
+    let mut dst = vec![0u8; 4 * 4 * 4];
+    assert!(nv12_downscale_to_rgba(
+        &y, &uv, stride, 0, 0, 8, 8, 0, false, false, 4, 4, &mut dst
+    ));
+    let left_px = &dst[0..4];
+    let right_px = &dst[3 * 4..4 * 4];
+    assert!(left_px[0] > 245 && left_px[1] > 245 && left_px[2] > 245 && left_px[3] == 255);
+    assert!(right_px[0] > 235 && right_px[1] < 25 && right_px[2] < 25 && right_px[3] == 255);
+
+    // 90° clockwise rotation moves the right (red) half to the bottom half!
+    let mut rot90 = vec![0u8; 4 * 4 * 4];
+    assert!(nv12_downscale_to_rgba(
+        &y, &uv, stride, 0, 0, 8, 8, 90, false, false, 4, 4, &mut rot90
+    ));
+    let top_px = &rot90[0..4];
+    let bot_px = &rot90[(3 * 4) * 4..(3 * 4 + 1) * 4];
+    assert!(top_px[0] > 245 && top_px[1] > 245 && top_px[2] > 245);
+    assert!(bot_px[0] > 235 && bot_px[1] < 25 && bot_px[2] < 25);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn mf_video_reader_decodes_real_h264_mp4_in_process_with_accurate_seek() {
+    use crate::mf_video::MfVideoReader;
+
+    assert!(MfVideoReader::open("C:/does/not/exist/missing.mp4", 0.0).is_none());
+
+    for path in [
+        "C:/Users/agung/Pictures/SahamSummary_video_no_watermark.mp4",
+        "C:/Users/agung/Pictures/ClipDown.App_CA48C252F9E6E622BD38F09C8C848BAF_video_dashinit.mp4",
+    ] {
+        if !std::path::Path::new(path).is_file() {
+            continue;
+        }
+        let mut reader = MfVideoReader::open(path, 25.0).expect("MF should open H.264 MP4");
+        let (w, h) = (360_u32, 640_u32);
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        let pts0 = reader
+            .read_next_rgba_frame(Some(24.97), w, h, &mut rgba)
+            .expect("frame 0 at 25.0s");
+        assert!(
+            (pts0 - 25.0).abs() <= 0.15,
+            "seek to 25.0s should land near 25.0s, got {pts0:.3}s on {path}"
+        );
+        // Verify real non-blank, non-uniform video pixels (no green stride corruption!).
+        let mut min_luma = 255u8;
+        let mut max_luma = 0u8;
+        for px in rgba.chunks_exact(4).step_by(17) {
+            assert_eq!(px[3], 255);
+            let l = ((u16::from(px[0]) + u16::from(px[1]) * 2 + u16::from(px[2])) / 4) as u8;
+            min_luma = min_luma.min(l);
+            max_luma = max_luma.max(l);
+        }
+        assert!(
+            max_luma.saturating_sub(min_luma) >= 30,
+            "expected varied real video frame on {path}, min={min_luma} max={max_luma}"
+        );
+        // Decode 10 more consecutive frames and verify monotonic PTS.
+        let mut prev_pts = pts0;
+        for _ in 0..10 {
+            let pts = reader
+                .read_next_rgba_frame(None, w, h, &mut rgba)
+                .expect("consecutive frame");
+            assert!(pts > prev_pts, "PTS must advance monotonically: {prev_pts} -> {pts}");
+            prev_pts = pts;
+        }
+        drop(reader);
+    }
+}
+
 
 
