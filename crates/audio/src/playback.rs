@@ -105,43 +105,115 @@ pub fn run_audio_playback_loop(
     const CHUNK_BYTES: usize = 7056;
     const RING_SLOTS: usize = 4;
 
-    let seek = format!("{:.3}", start_secs.max(0.0));
-    let Ok(mut child) = hidden_ffmpeg()
-        .args([
-            "-v",
-            "error",
-            "-analyzeduration",
-            "200000",
-            "-probesize",
-            "500000",
-            "-threads",
-            "0",
-            "-fflags",
-            "nobuffer",
-            "-ss",
-            &seek,
-            "-i",
-            path,
-            "-vn",
-        ])
-        .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return;
-    };
-
-    if !child_handle.install_or_kill(child, stop) {
-        return;
+    enum AudioByteSource {
+        Mf {
+            reader: crate::mf_audio::MfAudioReader,
+            frames: Vec<(i16, i16)>,
+            pending: Vec<u8>,
+            pending_pos: usize,
+        },
+        Ffmpeg {
+            stdout: std::process::ChildStdout,
+        },
     }
+
+    impl AudioByteSource {
+        fn read_chunk(&mut self, dst: &mut [u8], stop: &AtomicBool) -> usize {
+            match self {
+                Self::Mf {
+                    reader,
+                    frames,
+                    pending,
+                    pending_pos,
+                } => {
+                    let mut filled = 0_usize;
+                    while filled < dst.len() && !stop.load(Ordering::Acquire) {
+                        if *pending_pos < pending.len() {
+                            let take = (dst.len() - filled).min(pending.len() - *pending_pos);
+                            dst[filled..filled + take]
+                                .copy_from_slice(&pending[*pending_pos..*pending_pos + take]);
+                            *pending_pos += take;
+                            filled += take;
+                            continue;
+                        }
+                        pending.clear();
+                        *pending_pos = 0;
+                        if !reader.read_next_stereo_frames(frames) {
+                            break;
+                        }
+                        pending.reserve(frames.len() * 4);
+                        for &(l, r) in frames.iter() {
+                            pending.extend_from_slice(&l.to_le_bytes());
+                            pending.extend_from_slice(&r.to_le_bytes());
+                        }
+                    }
+                    filled
+                }
+                Self::Ffmpeg { stdout } => {
+                    let mut filled = 0_usize;
+                    while filled < dst.len() && !stop.load(Ordering::Acquire) {
+                        match stdout.read(&mut dst[filled..]) {
+                            Ok(0) => break,
+                            Ok(n) => filled += n,
+                            Err(_) => {
+                                filled = 0;
+                                break;
+                            }
+                        }
+                    }
+                    filled
+                }
+            }
+        }
+    }
+
+    let mut source = if let Some(reader) = crate::mf_audio::MfAudioReader::open(path, start_secs) {
+        AudioByteSource::Mf {
+            reader,
+            frames: Vec::with_capacity(2048),
+            pending: Vec::with_capacity(8192),
+            pending_pos: 0,
+        }
+    } else {
+        let seek = format!("{:.3}", start_secs.max(0.0));
+        let Ok(mut child) = hidden_ffmpeg()
+            .args([
+                "-v",
+                "error",
+                "-analyzeduration",
+                "100000",
+                "-probesize",
+                "200000",
+                "-threads",
+                "1",
+                "-fflags",
+                "nobuffer",
+                "-ss",
+                &seek,
+                "-i",
+                path,
+                "-vn",
+            ])
+            .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        };
+
+        if !child_handle.install_or_kill(child, stop) {
+            return;
+        }
+        AudioByteSource::Ffmpeg { stdout }
+    };
 
     let fmt = WaveFormatEx {
         w_format_tag: WAVE_FORMAT_PCM,
@@ -188,17 +260,7 @@ pub fn run_audio_playback_loop(
     let mut limiter = AudioMasterLimiter::new(SAMPLE_RATE, initial_gain);
 
     while !stop.load(Ordering::Acquire) {
-        let mut filled = 0_usize;
-        while filled < CHUNK_BYTES && !stop.load(Ordering::Acquire) {
-            match stdout.read(&mut read_tmp[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(_) => {
-                    filled = 0;
-                    break;
-                }
-            }
-        }
+        let mut filled = source.read_chunk(&mut read_tmp, stop);
         if filled < 4 || stop.load(Ordering::Acquire) {
             break;
         }
@@ -213,13 +275,12 @@ pub fn run_audio_playback_loop(
                 skip_rem -= filled;
                 while skip_rem > 0 && !stop.load(Ordering::Acquire) {
                     let want = skip_rem.min(discard_buf.len());
-                    match stdout.read(&mut discard_buf[..want]) {
-                        Ok(0) | Err(_) => {
-                            filled = 0;
-                            break;
-                        }
-                        Ok(n) => skip_rem -= n,
+                    let n = source.read_chunk(&mut discard_buf[..want], stop);
+                    if n == 0 {
+                        filled = 0;
+                        break;
                     }
+                    skip_rem -= n;
                 }
                 if filled == 0 || stop.load(Ordering::Acquire) {
                     break;
@@ -558,17 +619,57 @@ fn run_clip_audio_reader(
     queue: &(Mutex<ActiveAudioClipQueue>, Condvar),
 ) {
     let (lock, cv) = queue;
+    let af_opt = build_clip_reader_audio_filter(
+        vocal_isolation,
+        voice_filter_af,
+        speed_rate,
+        change_audio_pitch,
+    );
+
+    // Fast path: native in-process Windows Media Foundation (`mfplat.dll` + `mfreadwrite.dll`)
+    // decodes AAC / MP4 / MOV / MP3 / M4A / WAV / FLAC directly to 44.1 kHz stereo PCM with
+    // ZERO `ffmpeg.exe` subprocesses when no custom FFmpeg `-af` filter chain is active.
+    if af_opt.is_none() {
+        if let Some(mut mf) = crate::mf_audio::MfAudioReader::open(path, src_seek_secs) {
+            let mut frames_batch: Vec<(i16, i16)> = Vec::with_capacity(2048);
+            while !stop.load(Ordering::Acquire) {
+                if !mf.read_next_stereo_frames(&mut frames_batch) {
+                    break;
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while g.frames.len() >= ActiveAudioClipStream::MAX_QUEUED_FRAMES
+                    && !stop.load(Ordering::Acquire)
+                {
+                    g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                g.frames.extend(frames_batch.iter().copied());
+                g.started = true;
+                cv.notify_all();
+            }
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            g.eof = true;
+            cv.notify_all();
+            return;
+        }
+    }
+
     let seek = format!("{:.3}", src_seek_secs.max(0.0));
     let mut cmd = hidden_ffmpeg();
     cmd.args([
         "-v",
         "error",
         "-analyzeduration",
-        "200000",
+        "100000",
         "-probesize",
-        "500000",
+        "200000",
         "-threads",
-        "0",
+        "1",
         "-fflags",
         "nobuffer",
         "-ss",
@@ -577,10 +678,8 @@ fn run_clip_audio_reader(
         path,
         "-vn",
     ]);
-    if let Some(af) =
-        build_clip_reader_audio_filter(vocal_isolation, voice_filter_af, speed_rate, change_audio_pitch)
-    {
-        cmd.args(["-af", &af]);
+    if let Some(ref af) = af_opt {
+        cmd.args(["-af", af]);
     }
     let Ok(mut child) = cmd
         .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
@@ -614,6 +713,7 @@ fn run_clip_audio_reader(
     let mut raw = [0u8; 4096];
     let mut carry_len = 0_usize;
     let mut carry = [0u8; 4];
+    let mut frames_batch: Vec<(i16, i16)> = Vec::with_capacity(1024);
 
     while !stop.load(Ordering::Acquire) {
         let n = match stdout.read(&mut raw) {
@@ -623,7 +723,7 @@ fn run_clip_audio_reader(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        let mut frames_batch: Vec<(i16, i16)> = Vec::with_capacity((n + carry_len) / 4);
+        frames_batch.clear();
         let mut pos = 0_usize;
         if carry_len > 0 {
             let need = 4 - carry_len;
@@ -665,7 +765,7 @@ fn run_clip_audio_reader(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        g.frames.extend(frames_batch);
+        g.frames.extend(frames_batch.iter().copied());
         g.started = true;
         cv.notify_all();
     }
@@ -1094,35 +1194,55 @@ fn run_audio_scrub_worker(shared: Arc<(Mutex<(Option<AudioScrubReq>, bool)>, Con
         let Some(req) = req else {
             continue;
         };
-        let out = hidden_ffmpeg()
-            .args([
-                "-v",
-                "error",
-                "-ss",
-                &format!("{:.3}", req.src_secs),
-                "-i",
-                &req.path,
-                "-t",
-                "0.060",
-                "-vn",
-                "-sn",
-                "-dn",
-                "-f",
-                "s16le",
-                "-ac",
-                "2",
-                "-ar",
-                "44100",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output();
-        let Ok(out) = out else {
-            continue;
+        const GRAIN_FRAMES: usize = (SAMPLE_RATE as usize * 60) / 1000;
+        let mut pcm: Vec<u8> = if let Some(mut mf) =
+            crate::mf_audio::MfAudioReader::open(&req.path, req.src_secs)
+        {
+            let mut out_bytes = Vec::with_capacity(GRAIN_FRAMES * 4);
+            let mut tmp_frames = Vec::with_capacity(2048);
+            while out_bytes.len() < GRAIN_FRAMES * 4 && mf.read_next_stereo_frames(&mut tmp_frames) {
+                for &(l, r) in &tmp_frames {
+                    out_bytes.extend_from_slice(&l.to_le_bytes());
+                    out_bytes.extend_from_slice(&r.to_le_bytes());
+                    if out_bytes.len() >= GRAIN_FRAMES * 4 {
+                        break;
+                    }
+                }
+            }
+            out_bytes
+        } else {
+            let Ok(out) = hidden_ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-ss",
+                    &format!("{:.3}", req.src_secs),
+                    "-i",
+                    &req.path,
+                    "-t",
+                    "0.060",
+                    "-vn",
+                    "-sn",
+                    "-dn",
+                    "-f",
+                    "s16le",
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "44100",
+                    "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+            else {
+                continue;
+            };
+            out.stdout
         };
-        let mut pcm = out.stdout;
         let usable = (pcm.len() / 4) * 4;
         if usable < 256 {
             continue;
