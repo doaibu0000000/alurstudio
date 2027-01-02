@@ -340,6 +340,24 @@ impl ScreenRecorderState {
         self.phase != ScreenRecorderPhase::Idle
     }
 
+    /// Returns true ONLY while the Screen Recorder owns modal input over the Editor
+    /// (`HoverWindow`, `SelectingRegion`, `Finalizing`, or CapCut's `Qt.ApplicationModal`
+    /// `RecordPlaybackWindow.qml`).
+    ///
+    /// Matches CapCut 10.2 `RecordArea.qml:24-31` & `VideoRecordSystemWindow.qml:206`:
+    /// once `recordStatus !== VideoRecordViewModel.Init` (`Countdown`, `Recording`, `Paused`),
+    /// `RecordArea` sets `Qt.WindowTransparentForInput` so the Editor stays 100% interactive
+    /// (Media drag-to-timeline, hover `+`, preview scrub, Timeline clip drag/trim, and shortcuts).
+    pub(crate) fn blocks_editor_interaction(&self) -> bool {
+        matches!(
+            self.phase,
+            ScreenRecorderPhase::HoverWindow
+                | ScreenRecorderPhase::SelectingRegion
+                | ScreenRecorderPhase::Finalizing
+                | ScreenRecorderPhase::ReviewModal
+        )
+    }
+
     /// Opens CapCut 10.0's `RecordArea.qml` in `HoverWindow` mode: enumerates visible desktop
     /// windows in Z-order and highlights whichever window sits under the mouse cursor with a
     /// crisp `1px` cyan `#00CAE0` border (keeping `VideoRecordPanel` hidden until clicked/dragged).
@@ -3011,6 +3029,28 @@ mod tests {
         assert!(st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::ReviewModal;
         assert!(!st.is_control_panel_visible());
+    }
+
+    #[test]
+    fn blocks_editor_interaction_matches_capcut_transparent_input_phases() {
+        let mut st = ScreenRecorderState::default();
+        for (phase, expected_blocked) in [
+            (ScreenRecorderPhase::Idle, false),
+            (ScreenRecorderPhase::HoverWindow, true),
+            (ScreenRecorderPhase::SelectingRegion, true),
+            (ScreenRecorderPhase::Countdown, false),
+            (ScreenRecorderPhase::Recording, false),
+            (ScreenRecorderPhase::Paused, false),
+            (ScreenRecorderPhase::Finalizing, true),
+            (ScreenRecorderPhase::ReviewModal, true),
+        ] {
+            st.phase = phase;
+            assert_eq!(
+                st.blocks_editor_interaction(),
+                expected_blocked,
+                "phase {phase:?} must have blocks_editor_interaction == {expected_blocked}"
+            );
+        }
     }
 
     #[test]

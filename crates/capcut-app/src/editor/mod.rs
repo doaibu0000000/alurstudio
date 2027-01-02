@@ -2656,7 +2656,7 @@ pub fn show_editor_workspace(
         || ui_state.split_scenes_job.is_some()
         || ui_state.reverse_clip_job.is_some()
         || ui_state.editing_caption_clip.is_some()
-        || ui_state.screen_recorder.is_active()
+        || ui_state.screen_recorder.blocks_editor_interaction()
         || ui_state.font_picker.open
         || ui_state.font_picker.scrollbar_dragging
         || pointer_over_voiceover;
