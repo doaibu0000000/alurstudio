@@ -35867,6 +35867,7 @@ fn capcut_10_1_more_actions_popup_and_freeze_reverse_mirror_rotate_end_to_end() 
         0.0,
         0.0,
         std::time::Instant::now(),
+        None,
         media::noop_notifier(),
     );
     let slot_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -42832,4 +42833,36 @@ fn clip_needs_cpu_frame_image_skips_clones_by_default_and_activates_for_effects_
     ui.prune_dead_timeline_clip_caches(&st);
     assert!(!ui.timeline_clip_textures.contains_key(&c_base));
     assert!(!ui.timeline_clip_images.contains_key(&c_base));
+}
+
+#[test]
+fn two_tier_scrub_cache_keeps_closer_live_frame_and_swaps_instantly_on_jump() {
+    let ctx = egui::Context::default();
+    let mut ui = EditorUiState::default();
+    let clip_id = 10_u64;
+    let asset_id = 20_u64;
+
+    // Seed a live decoded exact frame at `t = 26.17s`.
+    let live_img = egui::ColorImage::filled([4, 4], egui::Color32::RED);
+    ui.upload_timeline_clip_frame(&ctx, clip_id, asset_id, live_img, true, false);
+    ui.timeline_clip_live_frame_secs
+        .insert(clip_id, (asset_id, 26.17));
+
+    // Without scrub cache frames, `if_closer` reports the live frame delta accurately.
+    let delta_near = ui.apply_cached_scrub_frame_for_clip_if_closer(
+        &ctx, clip_id, asset_id, 26.20, 0.60, true, false,
+    );
+    assert!(delta_near.is_some_and(|d| (d - 0.03).abs() < 1e-4));
+
+    // Jumping far away (e.g. `10.0s`) reports the large live delta (`> 0.045s`) so Tier-2
+    // `SeekFrameWorker` immediately refines while `ScrubCacheManager` warms up.
+    let delta_far = ui.apply_cached_scrub_frame_for_clip_if_closer(
+        &ctx, clip_id, asset_id, 10.0, 0.60, true, false,
+    );
+    assert!(delta_far.is_some_and(|d| (d - 16.17).abs() < 1e-4));
+
+    // Resetting player cache clears live frame timestamps cleanly.
+    ui.reset_player_cache();
+    assert!(ui.timeline_clip_live_frame_secs.is_empty());
+    assert!(ui.player_live_frame_secs.is_none());
 }

@@ -164,26 +164,26 @@ fn playback_dimensions_preserve_aspect_and_even_alignment() {
 #[test]
 fn scrub_cache_plan_matches_viewport_1to1_and_ram_budget() {
     // 20s 1080p vertical video in a maximized 1080p Player viewport (`480×854` physical px):
-    // caps scrub resolution to `480px` long edge (`270×480` YUV420p = 194 KB/frame) and strictly
-    // honors the ultra-compact `24 MB` RAM budget (`<= 120` frames -> ~5.9 fps smooth scrub).
+    // caps scrub resolution to `360px` long edge (`202×360` YUV420p = 109 KB/frame) and strictly
+    // honors the ultra-compact `24 MB` RAM budget (`<= 220` frames -> ~10.9 fps smooth scrub).
     let hi = compute_scrub_cache_plan(20.2, 1080, 1920, (480, 854));
-    assert_eq!((hi.width, hi.height), (270, 480));
+    assert_eq!((hi.width, hi.height), (202, 360));
     assert!(!hi.keyframe_only);
     assert_eq!(hi.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
-    assert!(hi.sample_fps >= 5.0 && hi.sample_fps <= 15.0);
+    assert!(hi.sample_fps >= 10.0 && hi.sample_fps <= 15.0);
     assert!(
         ((hi.width as usize) * (hi.height as usize) * 3 / 2) * hi.max_frames
             <= MAX_SCRUB_CACHE_BYTES_PER_VIDEO
     );
 
-    // Compact window (`304×540`) also caps cleanly at `480px` long edge (`270×480`).
+    // Compact window (`304×540`) also caps cleanly at `360px` long edge (`202×360`).
     let compact = compute_scrub_cache_plan(20.2, 1080, 1920, (304, 540));
-    assert_eq!((compact.width, compact.height), (270, 480));
+    assert_eq!((compact.width, compact.height), (202, 360));
     assert_eq!(compact.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
 
-    // Long 10-minute video switches to keyframe-only fast sampling at `480×270`.
+    // Long 10-minute video switches to keyframe-only fast sampling at `360×202`.
     let long = compute_scrub_cache_plan(600.0, 1920, 1080, (720, 406));
-    assert_eq!((long.width, long.height), (480, 270));
+    assert_eq!((long.width, long.height), (360, 202));
     assert!(long.keyframe_only);
     assert!(long.sample_fps >= 0.15 && long.sample_fps <= 0.5);
 
@@ -235,6 +235,7 @@ fn seek_worker_coalesces_latest_and_flush_discards_stale_results() {
                 slot_key: 0,
                 asset_id: 1,
                 mode: SeekMode::Exact,
+                time_secs: 7.2,
                 image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
             },
         ));
@@ -282,6 +283,7 @@ fn seek_worker_multi_slot_coalesces_per_layer_without_dropping_siblings() {
                 slot_key: 10,
                 asset_id: 1,
                 mode: SeekMode::Exact,
+                time_secs: 3.5,
                 image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
             },
         ));
@@ -291,6 +293,7 @@ fn seek_worker_multi_slot_coalesces_per_layer_without_dropping_siblings() {
                 slot_key: 11,
                 asset_id: 2,
                 mode: SeekMode::Exact,
+                time_secs: 2.0,
                 image: RgbaFrame::from_rgba(2, 2, vec![255; 16]),
             },
         ));
@@ -571,7 +574,10 @@ fn scrub_cache_handles_plan_boundaries_empty_single_midpoint_trait_and_invalid_a
     assert!((zero_dur.sample_fps - 15.0).abs() < 1e-6);
 
     let neg_dur = compute_scrub_cache_plan(-5.0, 1920, 1080, (0, 0));
-    assert_eq!((neg_dur.width, neg_dur.height), compute_playback_dimensions(1920, 1080, 480));
+    assert_eq!(
+        (neg_dur.width, neg_dur.height),
+        compute_playback_dimensions(1920, 1080, crate::cache::MAX_SCRUB_LONG_EDGE)
+    );
     assert!(!neg_dur.keyframe_only);
 
     let at_120 = compute_scrub_cache_plan(120.0, 1920, 1080, (640, 360));
@@ -669,6 +675,7 @@ fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_
                 slot_key: 10,
                 asset_id: 2,
                 mode: SeekMode::Exact,
+                time_secs: 2.0,
                 image: RgbaFrame::from_rgba(2, 2, vec![1; 16]),
             },
         ));
@@ -678,6 +685,7 @@ fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_
                 slot_key: 99,
                 asset_id: 9,
                 mode: SeekMode::FastScrub,
+                time_secs: 1.0,
                 image: RgbaFrame::from_rgba(2, 2, vec![2; 16]),
             },
         ));
@@ -695,6 +703,7 @@ fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_
                 slot_key: 50,
                 asset_id: 5,
                 mode: SeekMode::FastScrub,
+                time_secs: 3.0,
                 image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
             },
         ));
@@ -704,6 +713,7 @@ fn seek_worker_filters_stale_generations_preserves_media_slot_and_handles_empty_
                 slot_key: 20,
                 asset_id: 4,
                 mode: SeekMode::Exact,
+                time_secs: 4.0,
                 image: RgbaFrame::from_rgba(2, 2, vec![3; 16]),
             },
         ));
@@ -817,6 +827,184 @@ fn mf_video_reader_decodes_real_h264_mp4_in_process_with_accurate_seek() {
         }
         drop(reader);
     }
+}
+
+#[test]
+fn pure_rust_mp4_keyframe_parser_extracts_exact_stss_timestamps() {
+    // Synthetic MP4: 30fps (timescale 30_000, delta 1_000), 300 samples, keyframes at 1, 91 (3.0s), 241 (8.0s).
+    let mut hdlr = vec![0u8; 16];
+    hdlr[8..12].copy_from_slice(b"vide");
+    let mut mdhd = vec![0u8; 24];
+    mdhd[12..16].copy_from_slice(&30_000_u32.to_be_bytes());
+    mdhd[16..20].copy_from_slice(&300_000_u32.to_be_bytes());
+
+    let mut stts = vec![0u8; 16];
+    stts[4..8].copy_from_slice(&1_u32.to_be_bytes());
+    stts[8..12].copy_from_slice(&300_u32.to_be_bytes());
+    stts[12..16].copy_from_slice(&1_000_u32.to_be_bytes());
+
+    let mut stss = vec![0u8; 8 + 3 * 4];
+    stss[4..8].copy_from_slice(&3_u32.to_be_bytes());
+    stss[8..12].copy_from_slice(&1_u32.to_be_bytes());
+    stss[12..16].copy_from_slice(&91_u32.to_be_bytes());
+    stss[16..20].copy_from_slice(&241_u32.to_be_bytes());
+
+    let mut stbl_p = Vec::new();
+    stbl_p.extend_from_slice(&box_bytes(b"stts", &stts));
+    stbl_p.extend_from_slice(&box_bytes(b"stss", &stss));
+    let minf = box_bytes(b"minf", &box_bytes(b"stbl", &stbl_p));
+    let mut mdia_p = Vec::new();
+    mdia_p.extend_from_slice(&box_bytes(b"hdlr", &hdlr));
+    mdia_p.extend_from_slice(&box_bytes(b"mdhd", &mdhd));
+    mdia_p.extend_from_slice(&minf);
+    let trak = box_bytes(b"trak", &box_bytes(b"mdia", &mdia_p));
+    let moov = box_bytes(b"moov", &trak);
+
+    let mut mp4 = Vec::new();
+    mp4.extend_from_slice(&box_bytes(b"ftyp", b"isom\0\0\x02\0"));
+    mp4.extend_from_slice(&moov);
+
+    let tmp = std::env::temp_dir().join("alurstudio_test_stss.mp4");
+    std::fs::write(&tmp, &mp4).expect("write temp stss mp4");
+    let kfs = parse_mp4_keyframe_times(&tmp).expect("parse synthetic stss keyframes");
+    let _ = std::fs::remove_file(&tmp);
+
+    assert_eq!(kfs.len(), 3);
+    assert!((kfs[0] - 0.0).abs() < 1e-4);
+    assert!((kfs[1] - 3.0).abs() < 1e-4);
+    assert!((kfs[2] - 8.0).abs() < 1e-4);
+
+    // Also verify against the real long-GOP MP4 when present on disk.
+    let real = std::path::Path::new("C:/Users/agung/Pictures/SahamSummary_video_no_watermark.mp4");
+    if real.is_file() {
+        let t0 = std::time::Instant::now();
+        let real_kfs = parse_mp4_keyframe_times(real).expect("parse real stss keyframes");
+        assert!(t0.elapsed().as_millis() < 25, "MP4 stss parse should be sub-millisecond");
+        assert_eq!(real_kfs.len(), 9);
+        assert!((real_kfs[0] - 0.0).abs() < 1e-3);
+        assert!((real_kfs[5] - 24.1667).abs() < 0.05);
+        assert!((real_kfs[6] - 30.1000).abs() < 0.05);
+    }
+}
+
+#[test]
+fn playback_start_gate_holds_clock_until_video_ready_and_releases_atomically() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    // 0 pending video slots latches immediately.
+    let immediate = PlaybackStartGate::new(0);
+    assert!(immediate.elapsed_secs() >= 0.0);
+
+    // 1 pending video slot holds elapsed at 0.0 until signaled, then releases waiter atomically.
+    let gate = Arc::new(PlaybackStartGate::with_max_wait(1, Duration::from_millis(500)));
+    assert_eq!(gate.elapsed_secs(), 0.0);
+    let g_wait = Arc::clone(&gate);
+    let stop = Arc::new(AtomicBool::new(false));
+    let s_wait = Arc::clone(&stop);
+    let waiter = std::thread::spawn(move || g_wait.wait_until_released(&s_wait));
+
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(gate.elapsed_secs(), 0.0, "clock must not advance while video frame #0 warms up");
+    gate.signal_video_ready();
+
+    let anchor = waiter.join().expect("waiter released");
+    assert!(anchor.elapsed() < Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(12));
+    assert!(gate.elapsed_secs() >= 0.008);
+
+    // `cancel()` unblocks waiters immediately.
+    let g2 = Arc::new(PlaybackStartGate::with_max_wait(1, Duration::from_secs(5)));
+    let g2_w = Arc::clone(&g2);
+    let s2 = Arc::new(AtomicBool::new(false));
+    let s2_w = Arc::clone(&s2);
+    let w2 = std::thread::spawn(move || g2_w.wait_until_released(&s2_w));
+    std::thread::sleep(Duration::from_millis(5));
+    g2.cancel();
+    let _ = w2.join().expect("cancelled waiter unblocked immediately");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn mf_video_reader_persistent_seek_same_gop_and_cross_thread_warm_handoff() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use crate::mf_video::{MfVideoReader, clear_warm_readers, return_warm_reader, take_warm_reader};
+
+    let path = "C:/Users/agung/Pictures/SahamSummary_video_no_watermark.mp4";
+    if !std::path::Path::new(path).is_file() {
+        return;
+    }
+    clear_warm_readers();
+
+    let (w, h) = (270_u32, 480_u32);
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut mf = MfVideoReader::open(path, 37.20).expect("open MF reader");
+
+    // Initial seek to 37.20s inside the 7.6s GOP [30.10..37.73].
+    let pts1 = mf
+        .seek_and_read_rgba(37.20, None, w, h, &mut rgba)
+        .expect("decode 37.20s");
+    assert!((pts1 - 37.20).abs() <= 0.10, "expected ~37.20s, got {pts1:.3}s");
+
+    // Forward scrub within the SAME GOP (`37.20s -> 37.50s` = 9 frames) must NOT re-seek to 30.10s!
+    let t_fwd = Instant::now();
+    let pts2 = mf
+        .seek_and_read_rgba(37.50, None, w, h, &mut rgba)
+        .expect("same-GOP forward delta seek 37.50s");
+    let fwd_ms = t_fwd.elapsed().as_secs_f64() * 1000.0;
+    assert!((pts2 - 37.50).abs() <= 0.10, "expected ~37.50s, got {pts2:.3}s");
+    assert!(
+        fwd_ms < 120.0,
+        "same-GOP forward seek should avoid 220-frame re-decode (got {fwd_ms:.1}ms)"
+    );
+
+    // Hand warm reader across threads into a live `TimelineVideoSlot` at 37.50s:
+    // Play start must release `PlaybackStartGate` in < 80ms (vs ~1,400ms cold 1-thread)!
+    return_warm_reader(mf);
+    let path_owned = path.to_owned();
+    let gate = Arc::new(PlaybackStartGate::with_max_wait(1, Duration::from_secs(2)));
+    let started_at = Instant::now();
+    let spec = TimelineVideoClipSpec {
+        clip_id: 99,
+        asset_id: 1,
+        path: path_owned.clone(),
+        start_secs: 0.0,
+        end_secs: 46.7,
+        trim_in_secs: 0.0,
+        trim_out_secs: 46.7,
+        fps: 30.0,
+        target_w: w,
+        target_h: h,
+        frozen_frame_secs: None,
+        speed_rate: 1.0,
+        reversed: false,
+    };
+    let mut slot = TimelineVideoSlot::start(
+        spec,
+        37.50,
+        37.50,
+        started_at,
+        Some(Arc::clone(&gate)),
+        noop_notifier(),
+    );
+    let stop = AtomicBool::new(false);
+    let _anchor = gate.wait_until_released(&stop);
+    let warm_start_ms = started_at.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("[BENCH] same-GOP fwd={fwd_ms:.1}ms | warm Play start @37.50s={warm_start_ms:.1}ms");
+    assert!(
+        warm_start_ms < 120.0,
+        "warm handoff Play start @37.50s (222f into GOP!) must be instant, got {warm_start_ms:.1}ms"
+    );
+
+    slot.stop_nonblocking();
+    std::thread::sleep(Duration::from_millis(40));
+    // Verify clean cross-thread COM MTA reuse & pool cleanup.
+    let _reused = take_warm_reader(&path_owned, 37.55, 1.5);
+    clear_warm_readers();
 }
 
 

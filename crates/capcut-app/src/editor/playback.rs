@@ -373,6 +373,7 @@ pub(super) fn poll_media_imports_and_playback(
                         && ui_state.media_preview_still_key.is_some();
                     if !stale_fast_after_release {
                         ui_state.upload_player_frame(ui.ctx(), res.asset_id, res.image);
+                        ui_state.player_live_frame_secs = Some((res.asset_id, res.time_secs));
                         if res.mode == SeekMode::Exact {
                             ui_state.last_scrub_frame_key = None;
                         }
@@ -400,6 +401,12 @@ pub(super) fn poll_media_imports_and_playback(
                             mirror_primary,
                             keep_cpu_img,
                         );
+                        ui_state
+                            .timeline_clip_live_frame_secs
+                            .insert(res.slot_key, (res.asset_id, res.time_secs));
+                        if mirror_primary {
+                            ui_state.player_live_frame_secs = Some((res.asset_id, res.time_secs));
+                        }
                         if res.mode == SeekMode::Exact {
                             ui_state.timeline_clip_scrub_keys.remove(&res.slot_key);
                             if mirror_primary {
@@ -983,6 +990,15 @@ pub(super) fn drive_timeline_playback(
                     mirror_primary,
                     keep_cpu_img,
                 );
+                if let Some((clip, _)) = active_layers.iter().find(|(c, _)| c.id == vf.clip_id) {
+                    let src = timeline_clip_effective_source_secs(clip, state.timeline_playhead_secs);
+                    ui_state
+                        .timeline_clip_live_frame_secs
+                        .insert(vf.clip_id, (vf.asset_id, src));
+                    if mirror_primary {
+                        ui_state.player_live_frame_secs = Some((vf.asset_id, src));
+                    }
+                }
                 ui_state.timeline_clip_scrub_keys.remove(&vf.clip_id);
                 if mirror_primary {
                     ui_state.last_scrub_frame_key = None;

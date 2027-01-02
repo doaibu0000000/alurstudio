@@ -102,14 +102,11 @@ mod win_mf {
     }
 
     type FnMfStartup = unsafe extern "system" fn(u32, u32) -> i32;
-    type FnMfShutdown = unsafe extern "system" fn() -> i32;
     type FnMfCreateMediaType = unsafe extern "system" fn(*mut *mut c_void) -> i32;
     type FnMfCreateSourceReaderFromUrl =
         unsafe extern "system" fn(*const u16, *mut c_void, *mut *mut c_void) -> i32;
 
     struct MfApi {
-        mf_startup: FnMfStartup,
-        mf_shutdown: FnMfShutdown,
         mf_create_media_type: FnMfCreateMediaType,
         mf_create_source_reader_from_url: FnMfCreateSourceReaderFromUrl,
     }
@@ -130,9 +127,32 @@ mod win_mf {
         fn CoUninitialize();
     }
 
+    struct ComMtaGuard(bool);
+
+    impl Drop for ComMtaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    thread_local! {
+        static THREAD_COM_MTA: ComMtaGuard = {
+            let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+            ComMtaGuard(hr >= 0)
+        };
+    }
+
+    #[inline]
+    fn ensure_thread_com_mta() {
+        THREAD_COM_MTA.with(|_| {});
+    }
+
     fn load_mf_api() -> Option<&'static MfApi> {
         static API: OnceLock<Option<MfApi>> = OnceLock::new();
         API.get_or_init(|| {
+            ensure_thread_com_mta();
             let mfplat_w: Vec<u16> = "mfplat.dll\0".encode_utf16().collect();
             let mfread_w: Vec<u16> = "mfreadwrite.dll\0".encode_utf16().collect();
             // SAFETY: Standard Win32 dynamic loading of built-in Media Foundation system DLLs.
@@ -143,15 +163,16 @@ mod win_mf {
                     return None;
                 }
                 let p_start = GetProcAddress(h_plat, b"MFStartup\0".as_ptr());
-                let p_shut = GetProcAddress(h_plat, b"MFShutdown\0".as_ptr());
                 let p_mt = GetProcAddress(h_plat, b"MFCreateMediaType\0".as_ptr());
                 let p_sr = GetProcAddress(h_read, b"MFCreateSourceReaderFromURL\0".as_ptr());
-                if p_start.is_null() || p_shut.is_null() || p_mt.is_null() || p_sr.is_null() {
+                if p_start.is_null() || p_mt.is_null() || p_sr.is_null() {
+                    return None;
+                }
+                let mf_startup = std::mem::transmute::<*const c_void, FnMfStartup>(p_start);
+                if mf_startup(MF_VERSION, MFSTARTUP_LITE) < 0 {
                     return None;
                 }
                 Some(MfApi {
-                    mf_startup: std::mem::transmute::<*const c_void, FnMfStartup>(p_start),
-                    mf_shutdown: std::mem::transmute::<*const c_void, FnMfShutdown>(p_shut),
                     mf_create_media_type: std::mem::transmute::<*const c_void, FnMfCreateMediaType>(p_mt),
                     mf_create_source_reader_from_url: std::mem::transmute::<
                         *const c_void,
@@ -215,8 +236,6 @@ mod win_mf {
     pub struct MfAudioReader {
         api: &'static MfApi,
         reader: *mut c_void,
-        com_inited: bool,
-        mf_started: bool,
         channels: u32,
         target_start_hns: i64,
         passed_start: bool,
@@ -228,6 +247,7 @@ mod win_mf {
         /// stereo (or mono upmixed to stereo) PCM. Returns `None` if Windows MF does not support
         /// the file so the caller falls back to `ffmpeg`.
         pub fn open(path: &str, start_secs: f64) -> Option<Self> {
+            ensure_thread_com_mta();
             let api = load_mf_api()?;
             let normalized = path.replace('/', "\\");
             if !Path::new(&normalized).is_file() {
@@ -238,18 +258,6 @@ mod win_mf {
                 .chain(std::iter::once(0))
                 .collect();
 
-            // SAFETY: Thread-local COM + MF initialization paired symmetrically in `Drop`.
-            let hr_com = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
-            let com_inited = hr_com >= 0; // S_OK (0) or S_FALSE (1); RPC_E_CHANGED_MODE (<0) means already initialized.
-
-            let hr_mf = unsafe { (api.mf_startup)(MF_VERSION, MFSTARTUP_LITE) };
-            if hr_mf < 0 {
-                if com_inited {
-                    unsafe { CoUninitialize() };
-                }
-                return None;
-            }
-
             let mut reader: *mut c_void = std::ptr::null_mut();
             let hr = unsafe {
                 (api.mf_create_source_reader_from_url)(
@@ -259,20 +267,12 @@ mod win_mf {
                 )
             };
             if hr < 0 || reader.is_null() {
-                unsafe {
-                    let _ = (api.mf_shutdown)();
-                    if com_inited {
-                        CoUninitialize();
-                    }
-                }
                 return None;
             }
 
             let mut inst = Self {
                 api,
                 reader,
-                com_inited,
-                mf_started: true,
                 channels: 2,
                 target_start_hns: (start_secs.max(0.0) * 10_000_000.0).round() as i64,
                 passed_start: start_secs <= 1e-4,
@@ -527,17 +527,10 @@ mod win_mf {
 
     impl Drop for MfAudioReader {
         fn drop(&mut self) {
+            ensure_thread_com_mta();
             unsafe {
                 com_release(self.reader);
                 self.reader = std::ptr::null_mut();
-                if self.mf_started {
-                    let _ = (self.api.mf_shutdown)();
-                    self.mf_started = false;
-                }
-                if self.com_inited {
-                    CoUninitialize();
-                    self.com_inited = false;
-                }
             }
         }
     }

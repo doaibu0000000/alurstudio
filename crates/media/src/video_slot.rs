@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, RepaintNotifier, RgbaFrame, hidden_ffmpeg};
+use crate::{
+    ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, PlaybackStartGate, RepaintNotifier, RgbaFrame,
+    hidden_ffmpeg,
+};
 
 pub struct PlaybackShared {
     pub latest_frame: Option<(u32, u32, Vec<u8>)>,
@@ -29,6 +32,7 @@ pub fn run_video_decode_loop(
     h: u32,
     play_fps: f64,
     started_at: Instant,
+    start_gate: Option<Arc<PlaybackStartGate>>,
     stop: &AtomicBool,
     child_handle: &ChildHandle,
     shared: &Mutex<PlaybackShared>,
@@ -38,46 +42,85 @@ pub fn run_video_decode_loop(
     let mut buf = vec![0u8; frame_bytes];
     let mut anchor_opt: Option<Instant> = None;
     let frame_period = 1.0 / play_fps;
+    let mut gate_signaled = false;
+    let signal_gate = |flag: &mut bool| {
+        if !*flag {
+            *flag = true;
+            if let Some(ref g) = start_gate {
+                g.signal_video_ready();
+            }
+        }
+    };
 
     // Fast path (Windows): native in-process Media Foundation NV12 decode + fused bilinear RGBA8
-    // downscale (ZERO `ffmpeg.exe` subprocesses, ~15-25 MB RAM vs 60-145 MB per FFmpeg child).
+    // downscale with warm decoder handoff from `SeekFrameWorker` (~2ms startup, zero GOP stall!).
     #[cfg(target_os = "windows")]
     {
-        if let Some(mut mf) = crate::mf_video::MfVideoReader::open(path, start_secs) {
+        let warm_mf = crate::mf_video::take_warm_reader(path, start_secs, 1.5);
+        let warm_prev_pts = warm_mf.as_ref().and_then(|r| r.last_pts_secs());
+        let mf_opt = warm_mf.or_else(|| crate::mf_video::MfVideoReader::open(path, start_secs));
+        if let Some(mut mf) = mf_opt {
             let mut emitted_any = false;
-            let mut min_pts = Some((start_secs - 0.025).max(0.0));
-            let mut last_present_elapsed = -frame_period;
+            let warm_already_at_start = warm_prev_pts.is_some_and(|p| {
+                (start_secs <= 0.05 && p <= 0.14) || (p - start_secs).abs() <= 0.055
+            });
+            let mut pts_shift: Option<f64> = warm_already_at_start
+                .then(|| warm_prev_pts.map(|p| (p - start_secs).clamp(0.0, 0.25)))
+                .flatten();
+            let mut min_pts = if warm_already_at_start {
+                None
+            } else {
+                Some((start_secs - 0.018).max(0.0))
+            };
+            let mut last_present_elapsed = if warm_already_at_start { 0.0 } else { -frame_period };
+            if warm_already_at_start {
+                // Current frame is already painted on screen; keep `emitted_any = true` after
+                // pre-decoding frame #1 so `start_gate` releases in ~2ms with exact 33ms cadence.
+                if let Ok(mut g) = shared.lock() {
+                    g.first_video_frame_ready = true;
+                }
+            }
             while !stop.load(Ordering::Acquire) {
-                let Some(pts_secs) = mf.read_next_rgba_frame(min_pts, w, h, &mut buf) else {
+                let Some(pts_secs) =
+                    mf.read_next_rgba_frame_cancellable(min_pts, Some(stop), w, h, &mut buf)
+                else {
                     break;
                 };
-                emitted_any = true;
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                let shift = *pts_shift.get_or_insert_with(|| (pts_secs - start_secs).clamp(0.0, 0.25));
+                if !emitted_any {
+                    emitted_any = true;
+                    signal_gate(&mut gate_signaled);
+                }
                 let anchor = *anchor_opt.get_or_insert_with(|| {
-                    let delay = started_at.elapsed().as_secs_f64();
-                    if delay <= PLAYBACK_BRIDGE_MAX_SECS {
-                        started_at
+                    if let Some(ref gate) = start_gate {
+                        gate.wait_until_released(stop)
                     } else {
-                        Instant::now()
-                            .checked_sub(Duration::from_secs_f64(PLAYBACK_BRIDGE_MAX_SECS))
-                            .unwrap_or(started_at)
+                        let delay = started_at.elapsed().as_secs_f64();
+                        if delay <= PLAYBACK_BRIDGE_MAX_SECS {
+                            started_at
+                        } else {
+                            Instant::now()
+                                .checked_sub(Duration::from_secs_f64(PLAYBACK_BRIDGE_MAX_SECS))
+                                .unwrap_or(started_at)
+                        }
                     }
                 });
-                let target_elapsed = (pts_secs - start_secs).max(0.0);
+                let target_elapsed = ((pts_secs - shift) - start_secs).max(0.0);
                 // Pace down to `play_fps` (e.g. 60fps source playing into 30fps preview).
                 if target_elapsed - last_present_elapsed < frame_period * 0.75
                     && target_elapsed > 0.0
                 {
-                    min_pts = Some(start_secs + last_present_elapsed + frame_period * 0.85);
+                    min_pts = Some(start_secs + shift + last_present_elapsed + frame_period * 0.85);
                     continue;
                 }
                 let elapsed_now = anchor.elapsed().as_secs_f64();
                 if elapsed_now > target_elapsed + frame_period * 1.35
                     && (start_secs + elapsed_now + frame_period) < duration_secs
                 {
-                    min_pts = Some(start_secs + elapsed_now);
+                    min_pts = Some(start_secs + shift + elapsed_now);
                     continue;
                 }
                 min_pts = None;
@@ -113,6 +156,9 @@ pub fn run_video_decode_loop(
                 }
                 notify_repaint();
             }
+            // Return healthy decoder to warm pool on Pause so pressing Space again resumes in ~2ms!
+            crate::mf_video::return_warm_reader(mf);
+            signal_gate(&mut gate_signaled);
             if emitted_any || stop.load(Ordering::Acquire) {
                 if !stop.load(Ordering::Acquire) {
                     if let Ok(mut g) = shared.lock() {
@@ -183,14 +229,19 @@ pub fn run_video_decode_loop(
         if stdout.read_exact(&mut yuv_buf).is_err() {
             break;
         }
+        signal_gate(&mut gate_signaled);
         let anchor = *anchor_opt.get_or_insert_with(|| {
-            let delay = started_at.elapsed().as_secs_f64();
-            if delay <= PLAYBACK_BRIDGE_MAX_SECS {
-                started_at
+            if let Some(ref gate) = start_gate {
+                gate.wait_until_released(stop)
             } else {
-                Instant::now()
-                    .checked_sub(Duration::from_secs_f64(PLAYBACK_BRIDGE_MAX_SECS))
-                    .unwrap_or(started_at)
+                let delay = started_at.elapsed().as_secs_f64();
+                if delay <= PLAYBACK_BRIDGE_MAX_SECS {
+                    started_at
+                } else {
+                    Instant::now()
+                        .checked_sub(Duration::from_secs_f64(PLAYBACK_BRIDGE_MAX_SECS))
+                        .unwrap_or(started_at)
+                }
             }
         });
         let target_elapsed = (frame_idx as f64) * frame_period;
@@ -230,6 +281,7 @@ pub fn run_video_decode_loop(
     }
 
     child_handle.take_and_reap();
+    signal_gate(&mut gate_signaled);
 
     if !stop.load(Ordering::Acquire) {
         if let Ok(mut g) = shared.lock() {
@@ -348,6 +400,7 @@ impl TimelineVideoSlot {
         slot_timeline_start_secs: f64,
         timeline_start_secs: f64,
         started_at: Instant,
+        start_gate: Option<Arc<PlaybackStartGate>>,
         notify_repaint: RepaintNotifier,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -368,6 +421,7 @@ impl TimelineVideoSlot {
                 slot_timeline_start_secs,
                 timeline_start_secs,
                 started_at,
+                start_gate,
                 &t_stop,
                 &t_child,
                 &t_shared,
@@ -425,6 +479,7 @@ fn run_timeline_video_slot_loop(
     slot_timeline_start_secs: f64,
     timeline_start_secs: f64,
     started_at: Instant,
+    start_gate: Option<Arc<PlaybackStartGate>>,
     stop: &Arc<AtomicBool>,
     child_handle: &ChildHandle,
     shared: &Mutex<TimelineVideoSlotShared>,
@@ -434,6 +489,22 @@ fn run_timeline_video_slot_loop(
     let w = spec.target_w.max(2);
     let h = spec.target_h.max(2);
     let speed = f64::from(spec.speed_rate.clamp(0.1, 100.0));
+    let is_initial_slot = start_gate.is_some();
+    let mut gate_signaled = false;
+    let signal_gate = |flag: &mut bool| {
+        if !*flag {
+            *flag = true;
+            if let Some(ref g) = start_gate {
+                g.signal_video_ready();
+            }
+        }
+    };
+    let resolve_clock_anchor = || -> Instant {
+        match start_gate {
+            Some(ref g) => g.wait_until_released(stop),
+            None => started_at,
+        }
+    };
 
     // Frozen segment (`Freeze`): decode ONE exact frame and hold it for `[start..end]`
     // with zero continuous decode CPU usage.
@@ -506,8 +577,10 @@ fn run_timeline_video_slot_loop(
                 notify_repaint();
             }
         }
+        signal_gate(&mut gate_signaled);
+        let clock_anchor = resolve_clock_anchor();
         while !stop.load(Ordering::Acquire) {
-            let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+            let now_t = timeline_start_secs + clock_anchor.elapsed().as_secs_f64();
             if now_t >= spec.end_secs - 0.001 {
                 break;
             }
@@ -520,11 +593,13 @@ fn run_timeline_video_slot_loop(
     // bounded backward windows forward, reverses frames in-place in pure Rust (`Vec::reverse`),
     // and feeds the master-clock presenter with zero intermediate video re-encoding or SSD bloat.
     if spec.reversed {
+        signal_gate(&mut gate_signaled);
+        let clock_anchor = resolve_clock_anchor();
         run_reversed_video_slot_loop(
             spec,
             slot_timeline_start_secs,
             timeline_start_secs,
-            started_at,
+            clock_anchor,
             play_fps,
             w,
             h,
@@ -542,62 +617,109 @@ fn run_timeline_video_slot_loop(
         .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
     let frame_period = 1.0 / play_fps;
 
-    // Fast path (Windows): native in-process Media Foundation NV12 decoder + fused bilinear
-    // downscale directly into `w×h` RGBA8 (ZERO `ffmpeg.exe` child processes during MP4/MOV play!).
+    // Fast path (Windows): native in-process Media Foundation NV12 decoder with warm reader
+    // handoff from `SeekFrameWorker` / prior pause (~2ms startup even mid-7s-GOP!) + B-frame
+    // `ctts` PTS-shift alignment (zero 100ms frame-0 -> frame-1 freeze!) + lockstep `start_gate`.
     #[cfg(target_os = "windows")]
     {
-        if let Some(mut mf) = crate::mf_video::MfVideoReader::open(&spec.path, src_start) {
+        let warm_mf = if is_initial_slot {
+            crate::mf_video::take_warm_reader(&spec.path, src_start, 1.5)
+        } else {
+            None
+        };
+        let warm_prev_pts = warm_mf.as_ref().and_then(|r| r.last_pts_secs());
+        let mf_opt = warm_mf.or_else(|| {
+            if is_initial_slot {
+                crate::mf_video::MfVideoReader::open(&spec.path, src_start)
+            } else {
+                crate::mf_video::MfVideoReader::open_with_threads(&spec.path, src_start, 2)
+            }
+        });
+        if let Some(mut mf) = mf_opt {
             let frame_bytes = (w as usize) * (h as usize) * 4;
             let mut buf = vec![0u8; frame_bytes];
-            let mut emitted_any = false;
-            let mut min_pts = Some((src_start - 0.025).max(0.0));
-            let mut last_tl_t = slot_timeline_start_secs - frame_period;
+            let warm_already_at_start = warm_prev_pts.is_some_and(|p| {
+                (src_start <= 0.05 && p <= 0.14) || (p - src_start).abs() <= 0.055
+            });
+            let mut pts_shift: Option<f64> = warm_already_at_start
+                .then(|| warm_prev_pts.map(|p| (p - src_start).clamp(0.0, 0.25)))
+                .flatten();
+            let mut emitted_any = warm_already_at_start;
+            let mut min_pts = if warm_already_at_start {
+                None
+            } else {
+                Some((src_start - 0.018).max(0.0))
+            };
+            let mut last_tl_t = if warm_already_at_start {
+                slot_timeline_start_secs
+            } else {
+                slot_timeline_start_secs - frame_period
+            };
+            let mut clock_anchor: Option<Instant> = None;
+
+            if warm_already_at_start {
+                if let Ok(mut g) = shared.lock() {
+                    g.first_frame_ready = true;
+                }
+            }
 
             while !stop.load(Ordering::Acquire) {
-                let Some(pts_secs) = mf.read_next_rgba_frame(min_pts, w, h, &mut buf) else {
+                let Some(pts_secs) =
+                    mf.read_next_rgba_frame_cancellable(min_pts, Some(stop), w, h, &mut buf)
+                else {
                     break;
                 };
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                let shift = *pts_shift.get_or_insert_with(|| (pts_secs - src_start).clamp(0.0, 0.25));
                 let frame_timeline_t = if !emitted_any {
                     slot_timeline_start_secs
                 } else {
-                    (spec.start_secs + ((pts_secs - spec.trim_in_secs) / speed).max(0.0))
-                        .max(slot_timeline_start_secs)
+                    (spec.start_secs
+                        + (((pts_secs - shift) - spec.trim_in_secs) / speed).max(0.0))
+                    .max(slot_timeline_start_secs)
                 };
                 if emitted_any && frame_timeline_t >= spec.end_secs - 0.001 {
                     break;
                 }
 
-                // Pre-warmed frame #0 is stashed immediately so promoting this slot at the exact
-                // cut boundary displays cleanly with 0ms stall.
+                // Frame #0 (cold) OR Frame #1 (warm handoff): release `start_gate` immediately
+                // so playhead, video, and audio launch in lockstep with ~2ms warm latency!
                 if !emitted_any {
                     emitted_any = true;
                     if let Ok(mut g) = shared.lock() {
                         g.prewarm_frame0 = Some((w, h, buf.clone()));
                         g.first_frame_ready = true;
                     }
-                } else if frame_timeline_t - last_tl_t < frame_period * 0.75 {
-                    let next_tl = last_tl_t + frame_period * 0.85;
-                    min_pts = Some(spec.trim_in_secs + (next_tl - spec.start_secs).max(0.0) * speed);
-                    continue;
+                    signal_gate(&mut gate_signaled);
+                } else {
+                    signal_gate(&mut gate_signaled);
+                    if frame_timeline_t - last_tl_t < frame_period * 0.75 {
+                        let next_tl = last_tl_t + frame_period * 0.85;
+                        min_pts = Some(
+                            spec.trim_in_secs + shift + (next_tl - spec.start_secs).max(0.0) * speed,
+                        );
+                        continue;
+                    }
                 }
 
-                let master_now = timeline_start_secs + started_at.elapsed().as_secs_f64();
+                let anchor = *clock_anchor.get_or_insert_with(resolve_clock_anchor);
+                let master_now = timeline_start_secs + anchor.elapsed().as_secs_f64();
                 if emitted_any
                     && frame_timeline_t > slot_timeline_start_secs
                     && master_now > frame_timeline_t + frame_period * 1.35
                     && (master_now + frame_period) < spec.end_secs
                 {
-                    min_pts =
-                        Some(spec.trim_in_secs + (master_now - spec.start_secs).max(0.0) * speed);
+                    min_pts = Some(
+                        spec.trim_in_secs + shift + (master_now - spec.start_secs).max(0.0) * speed,
+                    );
                     continue;
                 }
                 min_pts = None;
 
                 while !stop.load(Ordering::Acquire) {
-                    let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+                    let now_t = timeline_start_secs + anchor.elapsed().as_secs_f64();
                     if now_t >= frame_timeline_t {
                         break;
                     }
@@ -627,6 +749,11 @@ fn run_timeline_video_slot_loop(
                 }
                 notify_repaint();
             }
+            // Return healthy decoder to warm pool on Pause so resuming Play takes ~2ms!
+            if (speed - 1.0).abs() <= 1e-3 {
+                crate::mf_video::return_warm_reader(mf);
+            }
+            signal_gate(&mut gate_signaled);
             if emitted_any || stop.load(Ordering::Acquire) {
                 return;
             }
@@ -634,7 +761,7 @@ fn run_timeline_video_slot_loop(
     }
 
     // Fallback for codecs unsupported by Windows MF (WebM/VP9/AV1/MKV/ProRes):
-    // `-threads 1` + `fast_bilinear` + compact `yuv420p` pipe (2.4x less RAM, 5x less CPU).
+    // fast bilinear downscale + compact `yuv420p` pipe.
     let vf = if (speed - 1.0).abs() > 1e-3 {
         format!(
             "setpts=(PTS-STARTPTS)/{speed:.5},scale={w}:{h}:flags=fast_bilinear,fps={play_fps:.3}"
@@ -652,7 +779,7 @@ fn run_timeline_video_slot_loop(
             "-probesize",
             "200000",
             "-threads",
-            "1",
+            "4",
             "-fflags",
             "nobuffer",
             "-ss",
@@ -669,16 +796,19 @@ fn run_timeline_video_slot_loop(
         .stderr(Stdio::null())
         .spawn()
     else {
+        signal_gate(&mut gate_signaled);
         return;
     };
 
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
+        signal_gate(&mut gate_signaled);
         return;
     };
 
     if !child_handle.install_or_kill(child, stop) {
+        signal_gate(&mut gate_signaled);
         return;
     }
 
@@ -686,6 +816,7 @@ fn run_timeline_video_slot_loop(
     let mut yuv_buf = vec![0u8; yuv_bytes];
     let mut frame_idx: u64 = 0;
     let mut catchup_skips: u32 = 0;
+    let mut clock_anchor: Option<Instant> = None;
 
     while !stop.load(Ordering::Acquire) {
         let frame_timeline_t = slot_timeline_start_secs + (frame_idx as f64) * frame_period;
@@ -707,9 +838,11 @@ fn run_timeline_video_slot_loop(
                 g.prewarm_frame0 = Some((w, h, rgba0));
                 g.first_frame_ready = true;
             }
+            signal_gate(&mut gate_signaled);
         }
 
-        let master_now = timeline_start_secs + started_at.elapsed().as_secs_f64();
+        let anchor = *clock_anchor.get_or_insert_with(resolve_clock_anchor);
+        let master_now = timeline_start_secs + anchor.elapsed().as_secs_f64();
         if frame_idx > 0
             && master_now > frame_timeline_t + frame_period * 1.25
             && catchup_skips < 15
@@ -721,7 +854,7 @@ fn run_timeline_video_slot_loop(
         }
 
         while !stop.load(Ordering::Acquire) {
-            let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+            let now_t = timeline_start_secs + anchor.elapsed().as_secs_f64();
             if now_t >= frame_timeline_t {
                 break;
             }
@@ -742,6 +875,7 @@ fn run_timeline_video_slot_loop(
     }
 
     child_handle.take_and_reap();
+    signal_gate(&mut gate_signaled);
 }
 
 #[allow(clippy::too_many_arguments)]

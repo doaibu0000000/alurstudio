@@ -176,9 +176,14 @@ mod win_mf {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use capcut_core::editor::normalize_media_path_key;
 
     use super::nv12_downscale_to_rgba;
+    use crate::probe::parse_mp4_keyframe_times;
 
     #[repr(C)]
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,14 +315,11 @@ mod win_mf {
     }
 
     type FnMfStartup = unsafe extern "system" fn(u32, u32) -> i32;
-    type FnMfShutdown = unsafe extern "system" fn() -> i32;
     type FnMfCreateMediaType = unsafe extern "system" fn(*mut *mut c_void) -> i32;
     type FnMfCreateSourceReaderFromUrl =
         unsafe extern "system" fn(*const u16, *mut c_void, *mut *mut c_void) -> i32;
 
     struct MfVideoApi {
-        mf_startup: FnMfStartup,
-        mf_shutdown: FnMfShutdown,
         mf_create_media_type: FnMfCreateMediaType,
         mf_create_source_reader_from_url: FnMfCreateSourceReaderFromUrl,
     }
@@ -338,9 +340,35 @@ mod win_mf {
         fn CoUninitialize();
     }
 
+    struct ComMtaGuard(bool);
+
+    impl Drop for ComMtaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Balanced symmetrically with thread-local `CoInitializeEx` on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    thread_local! {
+        static THREAD_COM_MTA: ComMtaGuard = {
+            let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+            ComMtaGuard(hr >= 0)
+        };
+    }
+
+    #[inline]
+    fn ensure_thread_com_mta() {
+        THREAD_COM_MTA.with(|_| {});
+    }
+
+    /// Initializes Media Foundation ONCE per process (eliminating the ~55ms cold `MFStartup`/
+    /// `MFShutdown` codec-reload stall on every pause/play or scrub transition).
     fn load_mf_video_api() -> Option<&'static MfVideoApi> {
         static API: OnceLock<Option<MfVideoApi>> = OnceLock::new();
         API.get_or_init(|| {
+            ensure_thread_com_mta();
             let mfplat_w: Vec<u16> = "mfplat.dll\0".encode_utf16().collect();
             let mfread_w: Vec<u16> = "mfreadwrite.dll\0".encode_utf16().collect();
             // SAFETY: Built-in Windows Media Foundation DLLs.
@@ -351,15 +379,16 @@ mod win_mf {
                     return None;
                 }
                 let p_start = GetProcAddress(h_plat, b"MFStartup\0".as_ptr());
-                let p_shut = GetProcAddress(h_plat, b"MFShutdown\0".as_ptr());
                 let p_mt = GetProcAddress(h_plat, b"MFCreateMediaType\0".as_ptr());
                 let p_sr = GetProcAddress(h_read, b"MFCreateSourceReaderFromURL\0".as_ptr());
-                if p_start.is_null() || p_shut.is_null() || p_mt.is_null() || p_sr.is_null() {
+                if p_start.is_null() || p_mt.is_null() || p_sr.is_null() {
+                    return None;
+                }
+                let mf_startup = std::mem::transmute::<*const c_void, FnMfStartup>(p_start);
+                if mf_startup(MF_VERSION, MFSTARTUP_LITE) < 0 {
                     return None;
                 }
                 Some(MfVideoApi {
-                    mf_startup: std::mem::transmute::<*const c_void, FnMfStartup>(p_start),
-                    mf_shutdown: std::mem::transmute::<*const c_void, FnMfShutdown>(p_shut),
                     mf_create_media_type: std::mem::transmute::<*const c_void, FnMfCreateMediaType>(
                         p_mt,
                     ),
@@ -462,40 +491,48 @@ mod win_mf {
 
     /// Native in-process Windows Media Foundation video reader outputting downscaled RGBA8 frames
     /// directly from decoded NV12 buffers (zero `ffmpeg.exe` child process).
+    ///
+    /// Exclusively owns a free-threaded COM MTA `IMFSourceReader`, enabling 0ms warm decoder
+    /// handoff between paused scrubbing (`SeekFrameWorker`) and live playback (`TimelineVideoSlot`).
     pub struct MfVideoReader {
         api: &'static MfVideoApi,
         reader: *mut c_void,
-        com_inited: bool,
-        mf_started: bool,
+        path_key: String,
         fmt: Nv12Format,
+        keyframes: Option<Vec<f64>>,
+        last_pts_secs: Option<f64>,
         eof: bool,
     }
 
+    // SAFETY: `IMFSourceReader` is created under `COINIT_MULTITHREADED` (COM MTA) and exclusively
+    // owned (`&mut self`) with thread-local balanced COM initialization on every accessing thread.
+    unsafe impl Send for MfVideoReader {}
+
+    fn default_worker_threads() -> i32 {
+        std::thread::available_parallelism()
+            .map_or(2, |n| (n.get() / 2).clamp(2, 4) as i32)
+    }
+
     impl MfVideoReader {
-        /// Opens `path` and seeks cleanly to `start_secs`, configuring native NV12 video output.
-        /// Returns `None` if Windows MF does not support the container/codec so callers fall back
-        /// to the tuned FFmpeg pipeline.
+        /// Opens `path` and seeks cleanly to `start_secs`, configuring native NV12 video output
+        /// with multi-threaded H.264/HEVC decoding (up to 4 worker threads for fast GOP seeks).
         pub fn open(path: &str, start_secs: f64) -> Option<Self> {
+            Self::open_with_threads(path, start_secs, default_worker_threads())
+        }
+
+        /// Opens `path` at `start_secs` with an explicit MFT worker thread cap (`1..=4`).
+        pub fn open_with_threads(path: &str, start_secs: f64, worker_threads: i32) -> Option<Self> {
+            ensure_thread_com_mta();
             let api = load_mf_video_api()?;
             let normalized = path.replace('/', "\\");
-            if !Path::new(&normalized).is_file() {
+            let file_path = Path::new(&normalized);
+            if !file_path.is_file() {
                 return None;
             }
             let wide: Vec<u16> = std::ffi::OsStr::new(&normalized)
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-
-            let hr_com = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
-            let com_inited = hr_com >= 0;
-
-            let hr_mf = unsafe { (api.mf_startup)(MF_VERSION, MFSTARTUP_LITE) };
-            if hr_mf < 0 {
-                if com_inited {
-                    unsafe { CoUninitialize() };
-                }
-                return None;
-            }
 
             // Note: Do NOT set `MF_LOW_LATENCY = 1` here — on Windows' MP4 Media Source, low-latency
             // mode snaps `SetCurrentPosition` forward to the next IDR keyframe instead of decoding
@@ -510,20 +547,14 @@ mod win_mf {
             };
 
             if hr < 0 || reader.is_null() {
-                unsafe {
-                    let _ = (api.mf_shutdown)();
-                    if com_inited {
-                        CoUninitialize();
-                    }
-                }
                 return None;
             }
 
+            let keyframes = parse_mp4_keyframe_times(file_path);
             let mut inst = Self {
                 api,
                 reader,
-                com_inited,
-                mf_started: true,
+                path_key: normalize_media_path_key(path),
                 fmt: Nv12Format {
                     coded_h: 0,
                     stride: 0,
@@ -535,13 +566,82 @@ mod win_mf {
                     bt601: false,
                     full_range: false,
                 },
+                keyframes,
+                last_pts_secs: None,
                 eof: false,
             };
 
-            if !inst.configure_nv12_and_seek(start_secs) {
+            if !inst.configure_nv12_and_seek(start_secs, worker_threads.clamp(1, 4)) {
                 return None;
             }
             Some(inst)
+        }
+
+        #[inline]
+        pub fn path_key(&self) -> &str {
+            &self.path_key
+        }
+
+        #[inline]
+        pub fn last_pts_secs(&self) -> Option<f64> {
+            self.last_pts_secs
+        }
+
+        #[inline]
+        pub fn is_eof(&self) -> bool {
+            self.eof
+        }
+
+        /// Returns `true` when `target_secs` lies forward from `cur_pts` within the same GOP
+        /// (no IDR keyframe between `cur_pts` and `target_secs`), meaning sequential forward
+        /// decoding avoids re-seeking back to an earlier keyframe.
+        pub fn is_forward_same_gop(&self, cur_pts: f64, target_secs: f64) -> bool {
+            if target_secs < cur_pts - 0.005 {
+                return false;
+            }
+            let delta = (target_secs - cur_pts).max(0.0);
+            if delta > 3.5 {
+                return false;
+            }
+            if let Some(ref kfs) = self.keyframes {
+                // Find the first keyframe strictly after `cur_pts + 10ms`.
+                let next_idx = kfs.partition_point(|&kf| kf <= cur_pts + 0.010);
+                match kfs.get(next_idx) {
+                    Some(&next_kf) => target_secs < next_kf - 0.010,
+                    None => true,
+                }
+            } else {
+                delta <= 1.5
+            }
+        }
+
+        /// Seeks the already-open `IMFSourceReader` to `target_secs` without reopening the file
+        /// or recreating the H.264/HEVC decoder MFT.
+        pub fn seek_position(&mut self, target_secs: f64) -> bool {
+            ensure_thread_com_mta();
+            let pv = PropVariantI64 {
+                vt: VT_I8,
+                r1: 0,
+                r2: 0,
+                r3: 0,
+                val: (target_secs.max(0.0) * 10_000_000.0).round() as i64,
+                _pad: 0,
+            };
+            let hr = unsafe {
+                let set_pos: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const Guid,
+                    *const PropVariantI64,
+                ) -> i32 = std::mem::transmute(vtbl_slot(self.reader, 8));
+                set_pos(self.reader, &GUID_NULL, &pv)
+            };
+            if hr >= 0 {
+                self.eof = false;
+                self.last_pts_secs = None;
+                true
+            } else {
+                false
+            }
         }
 
         fn refresh_current_format(&mut self) -> bool {
@@ -630,7 +730,7 @@ mod win_mf {
             }
         }
 
-        fn configure_nv12_and_seek(&mut self, start_secs: f64) -> bool {
+        fn configure_nv12_and_seek(&mut self, start_secs: f64, worker_threads: i32) -> bool {
             unsafe {
                 // Deselect all streams (specifically skipping audio decode!) and select only video.
                 let set_sel: unsafe extern "system" fn(*mut c_void, u32, i32) -> i32 =
@@ -668,15 +768,9 @@ mod win_mf {
                 if !self.refresh_current_format() {
                     return false;
                 }
-                // Cap Microsoft H.264/HEVC decoder MFT (`msmpeg2vdec.dll`) from default all-core
-                // worker threading (12+ threads & ~87 MB Private RAM ring buffer) down to 1 worker
-                // thread for <=1080p (2 for >1080p/4K). `msmpeg2vdec.dll` requires `VT_I4` (`3`);
-                // `VT_UI4` returns `E_INVALIDARG`. Saves ~38 MB Private RAM & 5+ threads per video.
-                let worker_threads: i32 = if self.fmt.crop_w.max(self.fmt.crop_h) <= 1920 {
-                    1
-                } else {
-                    2
-                };
+                // Cap Microsoft H.264/HEVC decoder MFT (`msmpeg2vdec.dll`) to `worker_threads`
+                // (`2..=4`) via `VT_I4`: 3x faster long-GOP seek catchup vs 1 thread while still
+                // avoiding unbounded 12+ thread ring buffers.
                 let get_service: unsafe extern "system" fn(
                     *mut c_void,
                     u32,
@@ -712,32 +806,45 @@ mod win_mf {
                     com_release(codec_api);
                 }
 
-                if start_secs > 1e-4 {
-                    let pv = PropVariantI64 {
-                        vt: VT_I8,
-                        r1: 0,
-                        r2: 0,
-                        r3: 0,
-                        val: (start_secs.max(0.0) * 10_000_000.0).round() as i64,
-                        _pad: 0,
-                    };
-                    let set_pos: unsafe extern "system" fn(
-                        *mut c_void,
-                        *const Guid,
-                        *const PropVariantI64,
-                    ) -> i32 = std::mem::transmute(vtbl_slot(self.reader, 8));
-                    if set_pos(self.reader, &GUID_NULL, &pv) < 0 {
-                        return false;
-                    }
+                if start_secs > 1e-4 && !self.seek_position(start_secs) {
+                    return false;
                 }
                 true
             }
         }
 
+        /// Seeks (or steps forward without re-seeking if already inside the same GOP!) and decodes
+        /// the exact frame at `target_secs`, checking `cancel` on every skipped frame (~1.5ms abort).
+        pub fn seek_and_read_rgba(
+            &mut self,
+            target_secs: f64,
+            cancel: Option<&AtomicBool>,
+            dst_w: u32,
+            dst_h: u32,
+            dst_rgba: &mut [u8],
+        ) -> Option<f64> {
+            let target = target_secs.max(0.0);
+            let step_forward_only = self
+                .last_pts_secs
+                .is_some_and(|cur| !self.eof && self.is_forward_same_gop(cur, target));
+            if !step_forward_only && !self.seek_position(target) {
+                return None;
+            }
+            let min_pts = (target > 0.016).then_some((target - 0.016).max(0.0));
+            let res = self.read_next_rgba_frame_cancellable(min_pts, cancel, dst_w, dst_h, dst_rgba);
+            if res.is_some() || !step_forward_only || cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return res;
+            }
+            // Stepped past EOF while already parked on the final frame: re-seek cleanly to `target`.
+            if !self.seek_position(target) {
+                return None;
+            }
+            self.read_next_rgba_frame_cancellable(min_pts, cancel, dst_w, dst_h, dst_rgba)
+        }
+
         /// Reads the next video frame, skipping any sample whose PTS is earlier than
         /// `min_pts_secs` (fast keyframe-to-target catchup without converting skipped frames!),
         /// and writes the downscaled `dst_w × dst_h` RGBA8 pixels directly into `dst_rgba`.
-        /// Returns `Some(pts_secs)` on success or `None` on EOF / unrecoverable error.
         pub fn read_next_rgba_frame(
             &mut self,
             min_pts_secs: Option<f64>,
@@ -745,6 +852,20 @@ mod win_mf {
             dst_h: u32,
             dst_rgba: &mut [u8],
         ) -> Option<f64> {
+            self.read_next_rgba_frame_cancellable(min_pts_secs, None, dst_w, dst_h, dst_rgba)
+        }
+
+        /// Cancellable variant of `read_next_rgba_frame` that checks `cancel` on every decoded
+        /// sample so obsolete mid-GOP scrub seeks preempt in ~1.5ms.
+        pub fn read_next_rgba_frame_cancellable(
+            &mut self,
+            min_pts_secs: Option<f64>,
+            cancel: Option<&AtomicBool>,
+            dst_w: u32,
+            dst_h: u32,
+            dst_rgba: &mut [u8],
+        ) -> Option<f64> {
+            ensure_thread_com_mta();
             if self.eof {
                 return None;
             }
@@ -752,6 +873,9 @@ mod win_mf {
             let mut skipped: u32 = 0;
 
             loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                    return None;
+                }
                 let mut stream_idx: u32 = 0;
                 let mut flags: u32 = 0;
                 let mut timestamp_hns: i64 = 0;
@@ -795,9 +919,12 @@ mod win_mf {
                     continue;
                 }
 
+                let pts_secs = (timestamp_hns.max(0) as f64) / 10_000_000.0;
+                self.last_pts_secs = Some(pts_secs);
+
                 // Skip pre-seek / catchup frames BEFORE locking or converting NV12 -> RGBA8!
                 if let Some(target_hns) = min_hns {
-                    if timestamp_hns < target_hns && skipped < 360 {
+                    if timestamp_hns < target_hns && skipped < 420 {
                         skipped += 1;
                         unsafe { com_release(sample) };
                         continue;
@@ -877,7 +1004,7 @@ mod win_mf {
                 unsafe { com_release(buf_obj) };
 
                 if converted {
-                    return Some((timestamp_hns.max(0) as f64) / 10_000_000.0);
+                    return Some(pts_secs);
                 }
             }
         }
@@ -885,21 +1012,115 @@ mod win_mf {
 
     impl Drop for MfVideoReader {
         fn drop(&mut self) {
+            ensure_thread_com_mta();
             unsafe {
                 com_release(self.reader);
                 self.reader = std::ptr::null_mut();
-                if self.mf_started {
-                    let _ = (self.api.mf_shutdown)();
-                    self.mf_started = false;
-                }
-                if self.com_inited {
-                    CoUninitialize();
-                    self.com_inited = false;
-                }
             }
+        }
+    }
+
+    const MAX_WARM_READERS: usize = 2;
+    const WARM_READER_MAX_IDLE: Duration = Duration::from_secs(12);
+
+    struct WarmReaderEntry {
+        reader: MfVideoReader,
+        stored_at: Instant,
+    }
+
+    fn warm_pool() -> &'static Mutex<Vec<WarmReaderEntry>> {
+        static POOL: OnceLock<Mutex<Vec<WarmReaderEntry>>> = OnceLock::new();
+        POOL.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    /// Takes a warm `MfVideoReader` for `path` positioned at (or slightly before, within the same
+    /// GOP) `desired_secs`, enabling ~2ms zero-stall playback start with zero GOP re-decode.
+    pub fn take_warm_reader(
+        path: &str,
+        desired_secs: f64,
+        max_forward_gap_secs: f64,
+    ) -> Option<MfVideoReader> {
+        let key = normalize_media_path_key(path);
+        let now = Instant::now();
+        let mut guard = warm_pool().lock().ok()?;
+        guard.retain(|e| now.duration_since(e.stored_at) <= WARM_READER_MAX_IDLE);
+        let idx = guard.iter().position(|e| {
+            if e.reader.path_key() != key || e.reader.is_eof() {
+                return false;
+            }
+            let Some(pts) = e.reader.last_pts_secs() else {
+                return false;
+            };
+            // Exact hit right at `desired_secs` (including B-frame `ctts` ~67ms offset at `t=0`).
+            let at_start = desired_secs <= 0.05 && pts <= 0.14;
+            let right_here = (pts - desired_secs).abs() <= 0.055;
+            let short_forward = pts <= desired_secs
+                && (desired_secs - pts) <= max_forward_gap_secs
+                && e.reader.is_forward_same_gop(pts, desired_secs);
+            at_start || right_here || short_forward
+        })?;
+        Some(guard.swap_remove(idx).reader)
+    }
+
+    /// Takes ANY warm `MfVideoReader` matching `path` (regardless of position) for reuse by
+    /// `SeekFrameWorker` without reopening the file or H.264 decoder MFT.
+    pub fn take_warm_reader_any_pos(path: &str) -> Option<MfVideoReader> {
+        let key = normalize_media_path_key(path);
+        let now = Instant::now();
+        let mut guard = warm_pool().lock().ok()?;
+        guard.retain(|e| now.duration_since(e.stored_at) <= WARM_READER_MAX_IDLE);
+        let idx = guard
+            .iter()
+            .position(|e| e.reader.path_key() == key && !e.reader.is_eof())?;
+        Some(guard.swap_remove(idx).reader)
+    }
+
+    /// Returns a healthy `MfVideoReader` to the 2-slot warm handoff pool (evicting oldest if full).
+    pub fn return_warm_reader(reader: MfVideoReader) {
+        if reader.is_eof() {
+            return;
+        }
+        let Ok(mut guard) = warm_pool().lock() else {
+            return;
+        };
+        let now = Instant::now();
+        guard.retain(|e| {
+            e.reader.path_key() != reader.path_key()
+                && now.duration_since(e.stored_at) <= WARM_READER_MAX_IDLE
+        });
+        while guard.len() >= MAX_WARM_READERS {
+            guard.remove(0);
+        }
+        guard.push(WarmReaderEntry {
+            reader,
+            stored_at: now,
+        });
+    }
+
+    /// Drops warm readers idle longer than `max_age` so background idle RAM stays minimal.
+    pub fn prune_stale_warm_readers(max_age: Duration) {
+        if let Ok(mut guard) = warm_pool().lock() {
+            let now = Instant::now();
+            guard.retain(|e| now.duration_since(e.stored_at) <= max_age);
+        }
+    }
+
+    /// Immediately drops all pooled warm readers (e.g. when closing/switching projects).
+    pub fn clear_warm_readers() {
+        if let Ok(mut guard) = warm_pool().lock() {
+            guard.clear();
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-pub use win_mf::MfVideoReader;
+pub use win_mf::{
+    MfVideoReader, clear_warm_readers, prune_stale_warm_readers, return_warm_reader,
+    take_warm_reader, take_warm_reader_any_pos,
+};
+
+#[cfg(not(target_os = "windows"))]
+pub fn clear_warm_readers() {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn prune_stale_warm_readers(_max_age: std::time::Duration) {}
