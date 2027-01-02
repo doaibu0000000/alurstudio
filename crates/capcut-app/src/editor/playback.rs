@@ -326,7 +326,7 @@ pub(super) fn poll_media_imports_and_playback(
         && !ui_state.cover_editor.is_modal_open()
         && !crate::project_inspector::is_project_inspector_modal_open(ui.ctx())
         && !ui_state.voiceover_dialog.open
-        && !ui_state.screen_recorder.is_active()
+        && !ui_state.screen_recorder.blocks_editor_interaction()
         && !ui.ctx().egui_wants_keyboard_input()
     {
         dispatch_editor_shortcuts(ui, state, ui_state);

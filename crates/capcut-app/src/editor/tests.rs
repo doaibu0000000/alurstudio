@@ -28943,6 +28943,200 @@ fn screen_recorder_hover_window_cyan_snap_veboxframe_16x48_and_marquee_audit_par
 }
 
 #[test]
+fn screen_recorder_recording_allows_media_drag_timeline_drop_clip_drag_and_shortcuts() {
+    use crate::screen_recorder_ui::ScreenRecorderPhase;
+
+    // Exact reproduction of user video `screen_1798869401711.mp4`:
+    // Screen Recorder is actively `Recording` (`RecordArea.qml` `Qt.WindowTransparentForInput`),
+    // Timeline has `Default text` on Text track and empty Main track, and Media bin has a
+    // selected video card. Hovering, dragging Media -> Timeline, dropping, Timeline interactions,
+    // and keyboard shortcuts MUST all work identically to CapCut 10.2!
+    let mut st = EditorWorkspaceState::new_project("RecDragParity", "C:/Drafts");
+    assert!(
+        st.add_default_text_clip(0.0, ::timeline::DEFAULT_TEXT_DURATION_SECS)
+            .is_some(),
+        "Default text must insert cleanly"
+    );
+    let vid_id = st.add_imported_media(
+        "C:/Videos/SahamSummary_video_no_watermark.mp4".to_owned(),
+        "SahamSummary_video_no_watermark.mp4".to_owned(),
+        MediaAssetKind::Video,
+        46.7,
+        1080,
+        1920,
+        30.0,
+        "12:55:53".to_owned(),
+    );
+    st.select_single_media(vid_id);
+    assert_eq!(st.selected_media_id, Some(vid_id));
+    assert!(st.timeline_clips.is_empty());
+
+    let ctx = egui::Context::default();
+    let sidebar_icons = SidebarIconTextures::load(&ctx);
+    let mut icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    ui_st.screen_recorder.phase = ScreenRecorderPhase::Recording;
+    let dummy_img = egui::ColorImage::filled([32, 18], Color32::from_rgb(0x40, 0x80, 0xB0));
+    ui_st.media_textures.insert(
+        vid_id,
+        ctx.load_texture("rec_drag_v_tex", dummy_img, egui::TextureOptions::LINEAR),
+    );
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1214.0, 650.0));
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let workspace_grid = Rect::from_min_max(
+        Pos2::new(full.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+        Pos2::new(full.max.x - m, full.max.y - m),
+    );
+    let rects = compute_panel_rects(workspace_grid, &st);
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((rects.media.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + tree_w,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let clipper_min_y = content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT;
+    let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_min_y);
+    let card_center = Pos2::new(
+        (content_rect.min.x + 12.0 + 60.0).round(),
+        (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN + 34.0).round(),
+    );
+    let tl_drop_pos = Pos2::new(
+        (rects.timeline.min.x + 260.0).round(),
+        (rects.timeline.center().y + 20.0).round(),
+    );
+
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.03;
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let _ = show_editor_workspace(
+                        ui,
+                        st,
+                        ui_st,
+                        None,
+                        &sidebar_icons,
+                        &mut icons,
+                        &mut ct,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. During `Recording`, `media_click_over_popup` must remain false so the selected card
+    //    records `media_drag_candidate` on press and promotes to `dragging_media_id` on drag!
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(card_center)]);
+    assert!(
+        !ui_st.media_click_over_popup,
+        "Recording phase must NOT set media_click_over_popup"
+    );
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(card_center),
+            egui::Event::PointerButton {
+                pos: card_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        ui_st.media_drag_candidate.is_some(),
+        "Pressing selected Media card while Recording must arm media_drag_candidate"
+    );
+
+    // 2. Drag down into Timeline -> promotes to `dragging_media_id` and targets Track 0.
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(tl_drop_pos)]);
+    assert_eq!(
+        ui_st.dragging_media_id,
+        Some(vid_id),
+        "Dragging Media card while Recording must promote dragging_media_id"
+    );
+    assert!(
+        ui_st.pending_timeline_drop.is_some(),
+        "Dragging Media card over Timeline while Recording must compute drop slot"
+    );
+
+    // 3. Release over Timeline -> commits clip onto Main Track (`track_index == 0`).
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pos),
+            egui::Event::PointerButton {
+                pos: tl_drop_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(
+        st.timeline_clips.len(),
+        1,
+        "Dropping Media card onto Timeline while Recording must insert the clip on Main Track"
+    );
+    assert_eq!(st.timeline_clips[0].media_id, vid_id);
+    assert_eq!(st.timeline_clips[0].track_index, 0);
+
+    // 4. `Paused` and `Countdown` also keep Editor unblocked, while `SelectingRegion` and
+    //    `ReviewModal` still properly gate `media_click_over_popup` (CapCut `Qt.ApplicationModal`).
+    for (phase, expected_blocked) in [
+        (ScreenRecorderPhase::Paused, false),
+        (ScreenRecorderPhase::Countdown, false),
+        (ScreenRecorderPhase::SelectingRegion, true),
+        (ScreenRecorderPhase::ReviewModal, true),
+    ] {
+        ui_st.screen_recorder.phase = phase;
+        step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(card_center)]);
+        assert_eq!(
+            ui_st.media_click_over_popup, expected_blocked,
+            "phase {phase:?} must produce media_click_over_popup == {expected_blocked}"
+        );
+    }
+
+    // 5. While `Recording`, Editor keyboard shortcuts (`S` Preview axis toggle) stay responsive.
+    ui_st.screen_recorder.phase = ScreenRecorderPhase::Recording;
+    let prev_axis = st.timeline.preview_axis;
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_ne!(
+        st.timeline.preview_axis, prev_axis,
+        "Editor keyboard shortcuts must keep working while Screen Recorder is Recording"
+    );
+}
+
+#[test]
 fn capcut_10_auto_removal_inspector_conditional_stroke_taskcenter_cancel_and_undo_parity() {
     use crate::video_transform_ui::VideoBasicAction;
     use capcut_core::editor::{VideoBasicSubTab, VideoInspectorTab};
