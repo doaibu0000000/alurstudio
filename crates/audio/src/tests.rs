@@ -754,3 +754,98 @@ fn extract_stereo_f32_waveform_peaks_matches_wav_fast_path_and_handles_edges() {
     );
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn mf_audio_reader_decodes_wav_and_mp4_aac_in_process_with_accurate_seek() {
+    use crate::mf_audio::MfAudioReader;
+
+    assert!(MfAudioReader::open("C:/does/not/exist/missing.mp4", 0.0).is_none());
+
+    let dir = std::env::temp_dir().join(format!(
+        "alur_mf_audio_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let wav_path = dir.join("tone_1s.wav");
+
+    let sr = 44_100_u32;
+    let total_frames = sr as usize;
+    let data_bytes = (total_frames * 4) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..total_frames {
+        let t = i as f32 / sr as f32;
+        let sl = ((t * 440.0 * std::f32::consts::TAU).sin() * 16000.0) as i16;
+        let sr_s = ((t * 880.0 * std::f32::consts::TAU).sin() * 12000.0) as i16;
+        wav.extend_from_slice(&sl.to_le_bytes());
+        wav.extend_from_slice(&sr_s.to_le_bytes());
+    }
+    std::fs::write(&wav_path, &wav).expect("write test wav");
+    let wav_str = wav_path.to_string_lossy().into_owned();
+
+    // 1. Full decode from t=0.0s
+    let mut mf = MfAudioReader::open(&wav_str, 0.0).expect("MF should open 44.1kHz WAV");
+    let mut buf = Vec::new();
+    let mut total_decoded = 0_usize;
+    let mut peak: i32 = 0;
+    while mf.read_next_stereo_frames(&mut buf) {
+        total_decoded += buf.len();
+        for &(l, r) in &buf {
+            peak = peak.max(i32::from(l).abs()).max(i32::from(r).abs());
+        }
+    }
+    drop(mf);
+    assert!(
+        (total_decoded as isize - total_frames as isize).abs() <= 2048,
+        "expected ~{total_frames} frames, got {total_decoded}"
+    );
+    assert!(peak > 10_000, "decoded PCM should preserve tone amplitude, peak={peak}");
+
+    // 2. Mid-file seek to t=0.50s -> ~half frames remaining
+    let mut mf_seek = MfAudioReader::open(&wav_str, 0.50).expect("MF should seek WAV to 0.5s");
+    let mut seek_decoded = 0_usize;
+    while mf_seek.read_next_stereo_frames(&mut buf) {
+        seek_decoded += buf.len();
+    }
+    drop(mf_seek);
+    assert!(
+        (seek_decoded as isize - (total_frames / 2) as isize).abs() <= 4096,
+        "seek to 0.5s expected ~22050 frames, got {seek_decoded}"
+    );
+
+    // 3. Rapid 10x open/read/drop stress test (verifies clean COM/MF refcounting)
+    for _ in 0..10 {
+        let mut r = MfAudioReader::open(&wav_str, 0.25).expect("stress open");
+        assert!(r.read_next_stereo_frames(&mut buf) && !buf.is_empty());
+    }
+
+    // 4. Real MP4/AAC decode check when Project 0102 fixture is present on disk
+    let mp4_path = "C:/Users/agung/Pictures/SahamSummary_video_no_watermark.mp4";
+    if std::path::Path::new(mp4_path).is_file() {
+        let mut mp4_mf = MfAudioReader::open(mp4_path, 25.0).expect("MF should decode MP4/AAC");
+        let mut mp4_frames = 0_usize;
+        let mut mp4_peak: i32 = 0;
+        while mp4_frames < 44_100 && mp4_mf.read_next_stereo_frames(&mut buf) {
+            mp4_frames += buf.len();
+            for &(l, r) in &buf {
+                mp4_peak = mp4_peak.max(i32::from(l).abs()).max(i32::from(r).abs());
+            }
+        }
+        assert!(mp4_frames >= 44_100, "expected >= 1s AAC audio, got {mp4_frames}");
+        assert!(mp4_peak > 200, "expected non-silent MP4/AAC audio, peak={mp4_peak}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

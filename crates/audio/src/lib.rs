@@ -2,6 +2,8 @@
 //! and real-time stereo playback/scrub audio output (`crates/audio/README.md`).
 
 pub mod dsp;
+#[cfg(target_os = "windows")]
+pub mod mf_audio;
 pub mod mixer;
 pub mod playback;
 pub mod waveform;
