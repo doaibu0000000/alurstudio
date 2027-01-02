@@ -1,8 +1,7 @@
 //! Native Windows file picker ("Select a media resource") + CapCut 10.1 realtime 2-stage
 //! media import:
-//! - Pre-mounted standby `IFileOpenDialog` on a dedicated STA thread (all 87 Explorer/Shell COM
-//!   DLLs + DirectUI + `IShellView` pre-initialized invisibly on Editor entry -> `~10ms` instant
-//!   reveal when clicking `Import` or pressing `Ctrl+I`, zero focus steal, zero flash).
+//! - Strictly on-demand `IFileOpenDialog` on an STA thread (zero Explorer/Shell COM DLL overhead
+//!   until the user clicks `Import` or presses `Ctrl+I`, followed by `CoFreeUnusedLibraries`).
 //! - Exact CapCut 10.1 (`VECreator.dll` `ImportDialog::open` / `ImportDialogEventHandler` +
 //!   `videoeditor.dll` `lvve::supported{Video,Audio,Image}Suffix`) dialog configuration:
 //!   single `"Media files (*.mpg;*.f4v;*.mov;...)"` filter, custom `"Import folder"` button
@@ -10,12 +9,14 @@
 //!   and recursive folder traversal matching `VECreator.dll` `0x186db3490`.
 //! - `<5ms` Stage 1 pure-Rust header parsing (MP4/MOV, WAV, PNG/JPEG/BMP/WebP) + Win32 Shell
 //!   cached thumbnail (parallelized across cores on multi-file batches).
-//! - Fully parallel Stage 2 enrichment: in-process Win32 WIC photo decode (zero `ffmpeg` spawn),
-//!   plus concurrent keyframe 0, 12-tile filmstrip, and 2,100 Hz PCM waveform extraction.
+//! - Bounded Stage 2 enrichment (at most `MAX_CONCURRENT_IMPORT_FFMPEG = 2` concurrent worker
+//!   threads & `ffmpeg`/`ffprobe` subprocesses, prioritized Preview -> Filmstrip/Waveform ->
+//!   64-tile TimelineAtlas with instant cancellation if the project closes).
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 
 use audio::extract_audio_waveform_peaks;
 use capcut_core::editor::MediaAssetKind;
@@ -430,7 +431,8 @@ pub fn hydrate_existing_media_async(
     }
     std::thread::spawn(move || {
         // Stage 1 fast preview: immediate Windows Shell cached thumbnail (`~1-5ms`) before Stage 2 upgrade.
-        for &(job_id, ref path, kind, _, _, _, _) in &jobs {
+        for job in &mut jobs {
+            let (job_id, ref path, kind, _, _, _, ref mut thumb_needs_upgrade) = *job;
             let quick = match kind {
                 MediaAssetKind::Video => extract_shell_thumbnail(path, true).map(rgba_to_color_image),
                 MediaAssetKind::Photo => extract_shell_thumbnail(path, true)
@@ -439,7 +441,17 @@ pub fn hydrate_existing_media_async(
                 MediaAssetKind::Audio => None,
             };
             if let Some(img) = quick {
-                let _ = tx.send(MediaImportEvent::PreviewFrame { job_id, image: img });
+                let [tw, th] = img.resolution();
+                let min_hi = if kind == MediaAssetKind::Photo { 720 } else { 480 };
+                if tw.max(th) >= min_hi {
+                    *thumb_needs_upgrade = false;
+                }
+                if tx
+                    .send(MediaImportEvent::PreviewFrame { job_id, image: img })
+                    .is_err()
+                {
+                    return;
+                }
                 ctx.request_repaint();
             }
         }
@@ -648,11 +660,118 @@ fn ingest_media_paths_staged(
     run_stage2_enrichment(jobs, tx, ctx);
 }
 
+/// Maximum concurrent Stage-2 background `ffmpeg` / `ffprobe` enrichment subprocesses across all
+/// active media-import & project-hydration batches. Bounding concurrency to 2 prevents multi-video
+/// project opens from spawning 5-20 simultaneous FFmpeg processes and spiking CPU/RAM.
+const MAX_CONCURRENT_IMPORT_FFMPEG: usize = 2;
+
+struct FfmpegImportGate {
+    active: Mutex<usize>,
+    cv: Condvar,
+    limit: usize,
+}
+
+struct ImportFfmpegPermit<'a> {
+    gate: &'a FfmpegImportGate,
+}
+
+impl Drop for ImportFfmpegPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.gate.cv.notify_one();
+    }
+}
+
+impl FfmpegImportGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    fn global() -> &'static Self {
+        static GATE: OnceLock<FfmpegImportGate> = OnceLock::new();
+        GATE.get_or_init(|| FfmpegImportGate::new(MAX_CONCURRENT_IMPORT_FFMPEG))
+    }
+
+    fn acquire(&self) -> ImportFfmpegPermit<'_> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= self.limit {
+            active = self.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        ImportFfmpegPermit { gate: self }
+    }
+}
+
+enum Stage2Task {
+    PreviewVideo {
+        job_id: u64,
+        path: PathBuf,
+        w: u32,
+        h: u32,
+    },
+    PreviewPhoto {
+        job_id: u64,
+        path: PathBuf,
+        init_w: u32,
+        init_h: u32,
+    },
+    ProbeAndEnrich {
+        job_id: u64,
+        path: PathBuf,
+        kind: MediaAssetKind,
+        init_dur: f64,
+        init_w: u32,
+        init_h: u32,
+        thumb_needs_upgrade: bool,
+    },
+    Filmstrip {
+        job_id: u64,
+        path: PathBuf,
+        dur: f64,
+    },
+    Waveform {
+        job_id: u64,
+        path: PathBuf,
+    },
+    TimelineAtlas {
+        job_id: u64,
+        path: PathBuf,
+        dur: f64,
+    },
+}
+
+#[inline]
+fn send_or_cancel(
+    tx: &mpsc::Sender<MediaImportEvent>,
+    ctx: &egui::Context,
+    cancelled: &AtomicBool,
+    event: MediaImportEvent,
+) -> bool {
+    if tx.send(event).is_ok() {
+        ctx.request_repaint();
+        true
+    } else {
+        cancelled.store(true, Ordering::Relaxed);
+        false
+    }
+}
+
 fn run_stage2_enrichment(
     jobs: Vec<Stage2Job>,
     tx: mpsc::Sender<MediaImportEvent>,
     ctx: egui::Context,
 ) {
+    // Prioritize visual readiness: Tier 1 (thumbnails + metadata probe) runs before Tier 2
+    // (12-tile filmstrip + waveform), which runs before Tier 3 (64-tile split atlas).
+    let mut tier1 = Vec::new();
+    let mut tier2 = Vec::new();
+    let mut tier3 = Vec::new();
+
     for (job_id, path, kind, init_dur, init_w, init_h, thumb_needs_upgrade) in jobs {
         let needs_probe = match kind {
             MediaAssetKind::Video => init_dur <= 0.0 || init_w == 0 || init_h == 0,
@@ -661,149 +780,285 @@ fn run_stage2_enrichment(
         };
 
         if !needs_probe && kind == MediaAssetKind::Video {
-            // Fast path (MP4/MOV/M4V already parsed in Stage 1): decode preview frame 0 and
-            // 12-tile filmstrip in parallel on separate threads.
+            let film_dur = if init_dur > 0.0 { init_dur } else { 5.0 };
             if thumb_needs_upgrade {
-                let tx_p = tx.clone();
-                let ctx_p = ctx.clone();
-                let path_p = path.clone();
-                std::thread::spawn(move || {
-                    if let Some(img) =
-                        decode_video_frame_fast(&path_p, init_w, init_h).map(rgba_to_color_image)
-                    {
-                        let _ = tx_p.send(MediaImportEvent::PreviewFrame { job_id, image: img });
-                        ctx_p.request_repaint();
-                    }
+                tier1.push(Stage2Task::PreviewVideo {
+                    job_id,
+                    path: path.clone(),
+                    w: init_w,
+                    h: init_h,
                 });
             }
-            {
-                let tx_f = tx.clone();
-                let ctx_f = ctx.clone();
-                let path_f = path.clone();
-                std::thread::spawn(move || {
-                    let film_dur = if init_dur > 0.0 { init_dur } else { 5.0 };
-                    if let Some(strip) =
-                        decode_video_filmstrip(&path_f, film_dur).map(rgba_to_color_image)
-                    {
-                        let _ = tx_f.send(MediaImportEvent::Filmstrip {
-                            job_id,
-                            image: strip,
-                        });
-                        ctx_f.request_repaint();
-                    }
-                    if let Some(atlas) =
-                        decode_video_timeline_atlas(&path_f, film_dur).map(rgba_to_color_image)
-                    {
-                        let _ = tx_f.send(MediaImportEvent::TimelineAtlas {
-                            job_id,
-                            image: atlas,
-                        });
-                        ctx_f.request_repaint();
-                    }
-                });
-            }
+            tier2.push(Stage2Task::Filmstrip {
+                job_id,
+                path: path.clone(),
+                dur: film_dur,
+            });
+            tier2.push(Stage2Task::Waveform {
+                job_id,
+                path: path.clone(),
+            });
+            tier3.push(Stage2Task::TimelineAtlas {
+                job_id,
+                path,
+                dur: film_dur,
+            });
         } else if kind == MediaAssetKind::Photo {
             if thumb_needs_upgrade {
-                let tx_p = tx.clone();
-                let ctx_p = ctx.clone();
-                let path_p = path.clone();
-                std::thread::spawn(move || {
-                    if let Some(img) = decode_photo_image(&path_p) {
-                        if init_w == 0 || init_h == 0 {
-                            let [iw, ih] = img.resolution();
-                            let _ = tx_p.send(MediaImportEvent::Metadata {
-                                job_id,
-                                duration_secs: 5.0,
-                                width: iw as u32,
-                                height: ih as u32,
-                                fps: 30.0,
-                            });
-                        }
-                        let _ = tx_p.send(MediaImportEvent::PreviewFrame { job_id, image: img });
-                        ctx_p.request_repaint();
-                    }
+                tier1.push(Stage2Task::PreviewPhoto {
+                    job_id,
+                    path,
+                    init_w,
+                    init_h,
                 });
             }
         } else if needs_probe {
-            // Non-MP4 video/audio: probe exact metadata first, then fan out frame 0 + filmstrip in parallel.
-            let tx_a = tx.clone();
-            let ctx_a = ctx.clone();
-            let path_a = path.clone();
-            std::thread::spawn(move || {
-                let (pd, pw, ph, pfps) = probe_with_ffprobe(&path_a);
-                let dur = if pd > 0.0 { pd } else { init_dur };
-                let w = if pw > 0 && ph > 0 { pw } else { init_w };
-                let h = if pw > 0 && ph > 0 { ph } else { init_h };
-                let final_dur = if kind == MediaAssetKind::Video && dur <= 0.0 {
-                    5.0
-                } else {
-                    dur
-                };
-                let final_fps = if pfps.is_finite() && pfps >= 1.0 {
-                    pfps
-                } else {
-                    30.0
-                };
-                let _ = tx_a.send(MediaImportEvent::Metadata {
+            if matches!(kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
+                tier2.push(Stage2Task::Waveform {
                     job_id,
-                    duration_secs: final_dur,
-                    width: w,
-                    height: h,
-                    fps: final_fps,
+                    path: path.clone(),
                 });
-                ctx_a.request_repaint();
+            }
+            tier1.push(Stage2Task::ProbeAndEnrich {
+                job_id,
+                path,
+                kind,
+                init_dur,
+                init_w,
+                init_h,
+                thumb_needs_upgrade,
+            });
+        } else if kind == MediaAssetKind::Audio {
+            tier2.push(Stage2Task::Waveform { job_id, path });
+        }
+    }
 
-                if kind == MediaAssetKind::Video {
-                    if thumb_needs_upgrade {
-                        let tx_p = tx_a.clone();
-                        let ctx_p = ctx_a.clone();
-                        let path_p = path_a.clone();
-                        std::thread::spawn(move || {
-                            if let Some(img) =
-                                decode_video_frame_fast(&path_p, w, h).map(rgba_to_color_image)
-                            {
-                                let _ = tx_p
-                                    .send(MediaImportEvent::PreviewFrame { job_id, image: img });
-                                ctx_p.request_repaint();
+    let total_tasks = tier1.len() + tier2.len() + tier3.len();
+    if total_tasks == 0 {
+        return;
+    }
+
+    let mut ordered = VecDeque::with_capacity(total_tasks);
+    ordered.extend(tier1);
+    ordered.extend(tier2);
+    ordered.extend(tier3);
+
+    let queue = Arc::new(Mutex::new(ordered));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_count = total_tasks.min(MAX_CONCURRENT_IMPORT_FFMPEG);
+
+    for _ in 0..worker_count {
+        let q = Arc::clone(&queue);
+        let cancel = Arc::clone(&cancelled);
+        let tx_w = tx.clone();
+        let ctx_w = ctx.clone();
+        std::thread::spawn(move || {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let task = {
+                    let mut guard = q.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.pop_front()
+                };
+                let Some(task) = task else {
+                    break;
+                };
+                match task {
+                    Stage2Task::PreviewVideo { job_id, path, w, h } => {
+                        let img = {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
                             }
-                        });
+                            decode_video_frame_fast(&path, w, h).map(rgba_to_color_image)
+                        };
+                        if let Some(img) = img {
+                            if !send_or_cancel(
+                                &tx_w,
+                                &ctx_w,
+                                &cancel,
+                                MediaImportEvent::PreviewFrame { job_id, image: img },
+                            ) {
+                                break;
+                            }
+                        }
                     }
-                    let film_dur = if final_dur > 0.0 { final_dur } else { 5.0 };
-                    if let Some(strip) =
-                        decode_video_filmstrip(&path_a, film_dur).map(rgba_to_color_image)
-                    {
-                        let _ = tx_a.send(MediaImportEvent::Filmstrip {
-                            job_id,
-                            image: strip,
+                    Stage2Task::PreviewPhoto {
+                        job_id,
+                        path,
+                        init_w,
+                        init_h,
+                    } => {
+                        // Prefer fast in-process WIC decode (no FFmpeg permit needed); only gate
+                        // if falling back to the FFmpeg decoder.
+                        let img = decode_photo_fast_inproc(&path).or_else(|| {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                return None;
+                            }
+                            decode_photo_image(&path)
                         });
-                        ctx_a.request_repaint();
+                        if let Some(img) = img {
+                            if init_w == 0 || init_h == 0 {
+                                let [iw, ih] = img.resolution();
+                                if !send_or_cancel(
+                                    &tx_w,
+                                    &ctx_w,
+                                    &cancel,
+                                    MediaImportEvent::Metadata {
+                                        job_id,
+                                        duration_secs: 5.0,
+                                        width: iw as u32,
+                                        height: ih as u32,
+                                        fps: 30.0,
+                                    },
+                                ) {
+                                    break;
+                                }
+                            }
+                            if !send_or_cancel(
+                                &tx_w,
+                                &ctx_w,
+                                &cancel,
+                                MediaImportEvent::PreviewFrame { job_id, image: img },
+                            ) {
+                                break;
+                            }
+                        }
                     }
-                    if let Some(atlas) =
-                        decode_video_timeline_atlas(&path_a, film_dur).map(rgba_to_color_image)
-                    {
-                        let _ = tx_a.send(MediaImportEvent::TimelineAtlas {
-                            job_id,
-                            image: atlas,
-                        });
-                        ctx_a.request_repaint();
+                    Stage2Task::ProbeAndEnrich {
+                        job_id,
+                        path,
+                        kind,
+                        init_dur,
+                        init_w,
+                        init_h,
+                        thumb_needs_upgrade,
+                    } => {
+                        let (pd, pw, ph, pfps) = {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            probe_with_ffprobe(&path)
+                        };
+                        let dur = if pd > 0.0 { pd } else { init_dur };
+                        let w = if pw > 0 && ph > 0 { pw } else { init_w };
+                        let h = if pw > 0 && ph > 0 { ph } else { init_h };
+                        let final_dur = if kind == MediaAssetKind::Video && dur <= 0.0 {
+                            5.0
+                        } else {
+                            dur
+                        };
+                        let final_fps = if pfps.is_finite() && pfps >= 1.0 {
+                            pfps
+                        } else {
+                            30.0
+                        };
+                        if !send_or_cancel(
+                            &tx_w,
+                            &ctx_w,
+                            &cancel,
+                            MediaImportEvent::Metadata {
+                                job_id,
+                                duration_secs: final_dur,
+                                width: w,
+                                height: h,
+                                fps: final_fps,
+                            },
+                        ) {
+                            break;
+                        }
+                        if kind == MediaAssetKind::Video {
+                            let film_dur = if final_dur > 0.0 { final_dur } else { 5.0 };
+                            let mut guard = q.lock().unwrap_or_else(|e| e.into_inner());
+                            if thumb_needs_upgrade {
+                                guard.push_front(Stage2Task::PreviewVideo {
+                                    job_id,
+                                    path: path.clone(),
+                                    w,
+                                    h,
+                                });
+                            }
+                            guard.push_back(Stage2Task::Filmstrip {
+                                job_id,
+                                path: path.clone(),
+                                dur: film_dur,
+                            });
+                            guard.push_back(Stage2Task::TimelineAtlas {
+                                job_id,
+                                path,
+                                dur: film_dur,
+                            });
+                        }
+                    }
+                    Stage2Task::Filmstrip { job_id, path, dur } => {
+                        let strip = {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            decode_video_filmstrip(&path, dur).map(rgba_to_color_image)
+                        };
+                        if let Some(strip) = strip {
+                            if !send_or_cancel(
+                                &tx_w,
+                                &ctx_w,
+                                &cancel,
+                                MediaImportEvent::Filmstrip {
+                                    job_id,
+                                    image: strip,
+                                },
+                            ) {
+                                break;
+                            }
+                        }
+                    }
+                    Stage2Task::Waveform { job_id, path } => {
+                        let peaks = {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            extract_audio_waveform_peaks(&path)
+                        };
+                        if !peaks.is_empty() {
+                            if !send_or_cancel(
+                                &tx_w,
+                                &ctx_w,
+                                &cancel,
+                                MediaImportEvent::Waveform { job_id, peaks },
+                            ) {
+                                break;
+                            }
+                        }
+                    }
+                    Stage2Task::TimelineAtlas { job_id, path, dur } => {
+                        let atlas = {
+                            let _permit = FfmpegImportGate::global().acquire();
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            decode_video_timeline_atlas(&path, dur).map(rgba_to_color_image)
+                        };
+                        if let Some(atlas) = atlas {
+                            if !send_or_cancel(
+                                &tx_w,
+                                &ctx_w,
+                                &cancel,
+                                MediaImportEvent::TimelineAtlas {
+                                    job_id,
+                                    image: atlas,
+                                },
+                            ) {
+                                break;
+                            }
+                        }
                     }
                 }
-            });
-        }
-
-        // Parallel audio waveform extraction for Timeline clips.
-        if matches!(kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
-            let tx_b = tx.clone();
-            let ctx_b = ctx.clone();
-            let path_b = path;
-            std::thread::spawn(move || {
-                let peaks = extract_audio_waveform_peaks(&path_b);
-                if !peaks.is_empty() {
-                    let _ = tx_b.send(MediaImportEvent::Waveform { job_id, peaks });
-                    ctx_b.request_repaint();
-                }
-            });
-        }
+            }
+        });
     }
 }
 
@@ -2565,5 +2820,47 @@ mod tests {
         let scaled = win_wic::decode_photo_wic(&logo, 64).expect("WIC scaler should downscale");
         let [sw, sh] = scaled.resolution();
         assert!(sw.max(sh) <= 64 && sw > 0 && sh > 0);
+    }
+
+    #[test]
+    fn ffmpeg_import_gate_strictly_bounds_concurrency_to_limit() {
+        use std::sync::atomic::AtomicUsize;
+
+        let gate = Arc::new(FfmpegImportGate::new(MAX_CONCURRENT_IMPORT_FFMPEG));
+        let current = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let g = Arc::clone(&gate);
+            let cur = Arc::clone(&current);
+            let pk = Arc::clone(&peak);
+            let done = Arc::clone(&completed);
+            handles.push(std::thread::spawn(move || {
+                let _permit = g.acquire();
+                let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                pk.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                cur.fetch_sub(1, Ordering::SeqCst);
+                done.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.join().expect("gate worker thread");
+        }
+        assert_eq!(completed.load(Ordering::SeqCst), 8);
+        assert_eq!(current.load(Ordering::SeqCst), 0);
+        assert!(
+            peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_IMPORT_FFMPEG,
+            "peak concurrency {} exceeded limit {}",
+            peak.load(Ordering::SeqCst),
+            MAX_CONCURRENT_IMPORT_FFMPEG
+        );
+        assert_eq!(
+            *gate.active.lock().unwrap(),
+            0,
+            "all permits must be released on drop"
+        );
     }
 }
