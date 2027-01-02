@@ -348,7 +348,7 @@ pub(super) fn poll_media_imports_and_playback(
             .or(ui_state.preview_axis_hover_secs)
             .unwrap_or(state.timeline_playhead_secs);
         let active_tl_layers: Vec<(u64, u64, MediaAssetKind)> = state
-            .active_visible_video_clips_at(active_tl_secs)
+            .active_unoccluded_video_clips_at(active_tl_secs)
             .into_iter()
             .map(|(c, a)| (c.id, a.id, a.kind))
             .collect();
@@ -524,7 +524,7 @@ pub(super) fn poll_media_imports_and_playback(
         }
         ui_state.timeline_seek_dirty = true;
         let shuttle_layers: Vec<(u64, u64, f64, MediaAssetKind)> = state
-            .active_visible_video_clips_at(state.timeline_playhead_secs)
+            .active_unoccluded_video_clips_at(state.timeline_playhead_secs)
             .into_iter()
             .map(|(clip, asset)| {
                 let src_t = timeline_clip_effective_source_secs(clip, state.timeline_playhead_secs);
@@ -818,7 +818,7 @@ pub(super) fn start_timeline_playback_engine(
             spec.gain = 0.0;
         }
     }
-    let active_layers = state.active_visible_video_clips_at(start_secs);
+    let active_layers = state.active_unoccluded_video_clips_at(start_secs);
     let initial_videos: Vec<TimelineVideoClipSpec> = active_layers
         .iter()
         .filter_map(|(c, a)| {
@@ -826,7 +826,7 @@ pub(super) fn start_timeline_playback_engine(
         })
         .collect();
     let upcoming_videos: Vec<(f64, TimelineVideoClipSpec)> = state
-        .upcoming_visible_video_clips_after(start_secs, media_playback::TIMELINE_PREWARM_SECS)
+        .upcoming_unoccluded_video_clips_after(start_secs, media_playback::TIMELINE_PREWARM_SECS)
         .into_iter()
         .filter_map(|(t, c, a)| {
             build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
@@ -930,7 +930,7 @@ pub(super) fn drive_timeline_playback(
         .map_or(state.timeline_playhead_secs, TimelinePlaybackEngine::current_time_secs);
 
     let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = state
-        .active_visible_video_clips_at(clock_secs)
+        .active_unoccluded_video_clips_at(clock_secs)
         .into_iter()
         .map(|(c, a)| (c.clone(), a.clone()))
         .collect();
@@ -941,7 +941,7 @@ pub(super) fn drive_timeline_playback(
         })
         .collect();
     let upcoming_video_specs: Vec<(f64, TimelineVideoClipSpec)> = state
-        .upcoming_visible_video_clips_after(clock_secs, media_playback::TIMELINE_PREWARM_SECS)
+        .upcoming_unoccluded_video_clips_after(clock_secs, media_playback::TIMELINE_PREWARM_SECS)
         .into_iter()
         .filter_map(|(t, c, a)| {
             build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
