@@ -2213,7 +2213,7 @@ fn paint_sticker_entry_grid<'a>(
                     (cr.min.y + 1.5)..=(cr.max.y - 1.5),
                     Stroke::new(1.5, Color32::from_rgb(0xF2, 0xC9, 0x21)),
                 );
-                if !cfg!(test) {
+                if !cfg!(test) && ui.input(|i| i.focused) {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(33));
                 }

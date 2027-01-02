@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -31,7 +32,8 @@ pub use decode::{
 pub use probe::{
     DefaultMediaProbe, compute_playback_dimensions, compute_viewport_playback_dimensions,
     dedup_import_batch_paths, fit_even_dimensions, local_time_hms, mp4_has_audio_track,
-    parse_image_dimensions, parse_mp4_header, parse_wav_header, probe_with_ffprobe,
+    parse_image_dimensions, parse_mp4_header, parse_mp4_keyframe_times, parse_wav_header,
+    probe_with_ffprobe,
 };
 pub use seek::{SeekFrameWorker, SeekMode, SeekResult};
 pub use video_slot::{
@@ -41,8 +43,125 @@ pub use video_slot::{
 
 /// Maximum smooth bridge duration while `ffmpeg` Lanczos-3 warms up frame #0 (`~0..95ms`).
 pub const PLAYBACK_BRIDGE_MAX_SECS: f64 = 0.45;
+/// Maximum time `PlaybackStartGate` holds the shared playback clock while initial video frame #0
+/// decodes (prevents any playhead jump/freeze on cold starts without ever stalling WebM/4K fallback).
+pub const PLAYBACK_START_GATE_MAX_WAIT_SECS: f64 = 0.25;
 /// Lookahead window (seconds) for pre-warming upcoming audio & video clips before a Timeline seam.
 pub const TIMELINE_PREWARM_SECS: f64 = 0.65;
+
+struct StartGateInner {
+    pending_video_slots: usize,
+    anchored_start: Option<Instant>,
+    cancelled: bool,
+}
+
+/// Lockstep playback start barrier shared by video slots, the audio mixer, and the UI playhead.
+///
+/// Holds `elapsed_secs()` at `0.0` for the brief (~2ms warm, ~20–120ms cold) interval until the
+/// initial active video slot(s) decode frame #0, then latches a single shared `Instant::now()` so
+/// video, audio, and the playhead launch simultaneously with zero opening freeze or dropped frames.
+pub struct PlaybackStartGate {
+    created_at: Instant,
+    max_wait: Duration,
+    inner: Mutex<StartGateInner>,
+    cv: Condvar,
+}
+
+impl PlaybackStartGate {
+    #[must_use]
+    pub fn new(pending_video_slots: usize) -> Self {
+        Self::with_max_wait(
+            pending_video_slots,
+            Duration::from_secs_f64(PLAYBACK_START_GATE_MAX_WAIT_SECS),
+        )
+    }
+
+    #[must_use]
+    pub fn with_max_wait(pending_video_slots: usize, max_wait: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            created_at: now,
+            max_wait,
+            inner: Mutex::new(StartGateInner {
+                pending_video_slots,
+                anchored_start: (pending_video_slots == 0).then_some(now),
+                cancelled: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Called once by each initial video slot as soon as frame #0 (or warm handoff) is ready.
+    pub fn signal_video_ready(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.pending_video_slots > 0 {
+            g.pending_video_slots -= 1;
+        }
+        if g.pending_video_slots == 0 && g.anchored_start.is_none() {
+            g.anchored_start = Some(Instant::now());
+            self.cv.notify_all();
+        }
+    }
+
+    /// Unblocks all waiters immediately when playback stops.
+    pub fn cancel(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancelled = true;
+        if g.anchored_start.is_none() {
+            g.anchored_start = Some(Instant::now());
+        }
+        self.cv.notify_all();
+    }
+
+    /// Blocks a background video/audio worker until the gate latches or `stop` / `max_wait` fires.
+    pub fn wait_until_released(&self, stop: &AtomicBool) -> Instant {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(t0) = g.anchored_start {
+                return t0;
+            }
+            if g.cancelled || stop.load(Ordering::Acquire) {
+                let now = Instant::now();
+                g.anchored_start = Some(now);
+                return now;
+            }
+            let elapsed = self.created_at.elapsed();
+            if elapsed >= self.max_wait {
+                let now = Instant::now();
+                g.anchored_start = Some(now);
+                self.cv.notify_all();
+                return now;
+            }
+            let rem = (self.max_wait - elapsed).min(Duration::from_millis(8));
+            let res = self.cv.wait_timeout(g, rem);
+            g = match res {
+                Ok((guard, _)) => guard,
+                Err(p) => p.into_inner().0,
+            };
+        }
+    }
+
+    /// Non-blocking elapsed playback time for the UI playhead (`0.0` while frame #0 warms up).
+    pub fn elapsed_secs(&self) -> f64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t0) = g.anchored_start {
+            return t0.elapsed().as_secs_f64();
+        }
+        if g.cancelled || self.created_at.elapsed() >= self.max_wait {
+            let now = Instant::now();
+            g.anchored_start = Some(now);
+            self.cv.notify_all();
+            return 0.0;
+        }
+        0.0
+    }
+
+    /// Returns the latched anchor instant once released, or `created_at` fallback.
+    pub fn anchor_instant_or_created(&self) -> Instant {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.anchored_start.unwrap_or(self.created_at)
+    }
+}
 
 /// Unmultiplied RGBA8 frame buffer decoupled from any UI framework (`egui::ColorImage`).
 #[derive(Clone, Debug)]

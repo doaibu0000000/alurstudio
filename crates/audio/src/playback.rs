@@ -81,6 +81,7 @@ pub fn run_audio_playback_loop(
     path: &str,
     start_secs: f64,
     started_at: Instant,
+    start_gate: Option<Arc<media::PlaybackStartGate>>,
     mark_eof: bool,
     stop: &AtomicBool,
     audio_gain_bits: &AtomicU32,
@@ -267,7 +268,14 @@ pub fn run_audio_playback_loop(
         }
         if !synced_initial {
             synced_initial = true;
-            let delay = started_at.elapsed().as_secs_f64().min(PLAYBACK_BRIDGE_MAX_SECS);
+            let anchor = match start_gate {
+                Some(ref gate) => gate.wait_until_released(stop),
+                None => started_at,
+            };
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let delay = anchor.elapsed().as_secs_f64().min(PLAYBACK_BRIDGE_MAX_SECS);
             let mut skip_rem = (((delay * SAMPLE_RATE as f64).round() as usize)
                 * (BLOCK_ALIGN as usize))
                 & !3;
@@ -398,6 +406,7 @@ pub fn run_audio_playback_loop(
     _path: &str,
     _start_secs: f64,
     _started_at: Instant,
+    _start_gate: Option<Arc<media::PlaybackStartGate>>,
     _mark_eof: bool,
     _stop: &AtomicBool,
     _audio_gain_bits: &AtomicU32,
@@ -789,6 +798,7 @@ pub fn run_timeline_audio_mixer_loop(
     start_secs: f64,
     total_duration_secs: f64,
     started_at: Instant,
+    start_gate: Option<Arc<media::PlaybackStartGate>>,
     stop: &AtomicBool,
     live_gains: &Mutex<HashMap<u64, f32>>,
     global_children: &Arc<Mutex<Vec<ChildHandle>>>,
@@ -814,42 +824,6 @@ pub fn run_timeline_audio_mixer_loop(
     const RING_SLOTS: usize = 4;
     let prewarm_samples: i64 = (TIMELINE_PREWARM_SECS * f64::from(SAMPLE_RATE)).round() as i64;
     let gain_slew_alpha = 1.0 - (-1.0_f32 / (0.010 * SAMPLE_RATE as f32)).exp();
-
-    let fmt = WaveFormatEx {
-        w_format_tag: WAVE_FORMAT_PCM,
-        n_channels: CHANNELS,
-        n_samples_per_sec: SAMPLE_RATE,
-        n_avg_bytes_per_sec: SAMPLE_RATE * u32::from(BLOCK_ALIGN),
-        n_block_align: BLOCK_ALIGN,
-        w_bits_per_sample: BITS,
-        cb_size: 0,
-    };
-
-    let mut hwo: isize = 0;
-    // SAFETY: `fmt` and `hwo` are valid stack-allocated structs for `waveOutOpen`.
-    let open_res = unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, 0) };
-    if open_res != 0 || hwo == 0 {
-        return;
-    }
-
-    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
-    let mut buffers: Vec<Box<[u8]>> = (0..RING_SLOTS)
-        .map(|_| vec![0u8; CHUNK_BYTES].into_boxed_slice())
-        .collect();
-    let mut headers: Vec<Box<WaveHdr>> = (0..RING_SLOTS)
-        .map(|i| {
-            Box::new(WaveHdr {
-                lp_data: buffers[i].as_mut_ptr(),
-                dw_buffer_length: 0,
-                dw_bytes_recorded: 0,
-                dw_user: 0,
-                dw_flags: WHDR_DONE,
-                dw_loops: 0,
-                lp_next: std::ptr::null_mut(),
-                reserved: 0,
-            })
-        })
-        .collect();
 
     let total_end_sample: i64 = (total_duration_secs * f64::from(SAMPLE_RATE)).round() as i64;
     let mut bus_sample_pos: i64 = (start_secs.max(0.0) * f64::from(SAMPLE_RATE)).round() as i64;
@@ -894,17 +868,62 @@ pub fn run_timeline_audio_mixer_loop(
         }
     };
 
-    // Spawn initial & near-upcoming streams immediately, then wait briefly for initially active
-    // streams to emit their first PCM bytes and align to `started_at` for exact A/V lip-sync.
+    // Spawn audio reader thread(s) FIRST so Media Foundation audio init overlaps with `waveOutOpen`!
     spawn_upcoming(bus_sample_pos, &mut streams, &mut spawned_ids);
+
+    let fmt = WaveFormatEx {
+        w_format_tag: WAVE_FORMAT_PCM,
+        n_channels: CHANNELS,
+        n_samples_per_sec: SAMPLE_RATE,
+        n_avg_bytes_per_sec: SAMPLE_RATE * u32::from(BLOCK_ALIGN),
+        n_block_align: BLOCK_ALIGN,
+        w_bits_per_sample: BITS,
+        cb_size: 0,
+    };
+
+    let mut hwo: isize = 0;
+    // SAFETY: `fmt` and `hwo` are valid stack-allocated structs for `waveOutOpen`.
+    let open_res = unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, 0) };
+    if open_res != 0 || hwo == 0 {
+        for mut s in streams.into_values() {
+            s.stop_nonblocking();
+        }
+        return;
+    }
+
+    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+    let mut buffers: Vec<Box<[u8]>> = (0..RING_SLOTS)
+        .map(|_| vec![0u8; CHUNK_BYTES].into_boxed_slice())
+        .collect();
+    let mut headers: Vec<Box<WaveHdr>> = (0..RING_SLOTS)
+        .map(|i| {
+            Box::new(WaveHdr {
+                lp_data: buffers[i].as_mut_ptr(),
+                dw_buffer_length: 0,
+                dw_bytes_recorded: 0,
+                dw_user: 0,
+                dw_flags: WHDR_DONE,
+                dw_loops: 0,
+                lp_next: std::ptr::null_mut(),
+                reserved: 0,
+            })
+        })
+        .collect();
+
+    // Wait for initial video frame #0 (`start_gate`) AND initial audio PCM packet #0 so audio,
+    // video, and playhead launch in exact lockstep with zero opening audio lead or video freeze!
     let initial_active_ids: Vec<u64> = streams
         .values()
         .filter(|s| s.clip_start_sample <= bus_sample_pos && s.clip_end_sample > bus_sample_pos)
         .map(|s| s.clip_id)
         .collect();
-    if !initial_active_ids.is_empty() {
+    let clock_anchor = match start_gate {
+        Some(ref gate) => gate.wait_until_released(stop),
+        None => started_at,
+    };
+    if !initial_active_ids.is_empty() && !stop.load(Ordering::Acquire) {
         while !stop.load(Ordering::Acquire)
-            && started_at.elapsed().as_secs_f64() < PLAYBACK_BRIDGE_MAX_SECS
+            && clock_anchor.elapsed().as_secs_f64() < PLAYBACK_BRIDGE_MAX_SECS
         {
             if initial_active_ids
                 .iter()
@@ -912,9 +931,9 @@ pub fn run_timeline_audio_mixer_loop(
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(2));
         }
-        let delay = started_at.elapsed().as_secs_f64().min(PLAYBACK_BRIDGE_MAX_SECS);
+        let delay = clock_anchor.elapsed().as_secs_f64().min(PLAYBACK_BRIDGE_MAX_SECS);
         let skip_frames = (delay * f64::from(SAMPLE_RATE)).round() as usize;
         if skip_frames > 0 {
             bus_sample_pos += skip_frames as i64;
@@ -1076,6 +1095,7 @@ pub fn run_timeline_audio_mixer_loop(
     _start_secs: f64,
     _total_duration_secs: f64,
     _started_at: Instant,
+    _start_gate: Option<Arc<media::PlaybackStartGate>>,
     _stop: &AtomicBool,
     _live_gains: &Mutex<HashMap<u64, f32>>,
     _global_children: &Arc<Mutex<Vec<ChildHandle>>>,

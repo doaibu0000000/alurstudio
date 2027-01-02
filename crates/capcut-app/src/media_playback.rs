@@ -13,11 +13,12 @@ use audio::{
 use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
 use eframe::egui;
 use media::{
-    ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, PlaybackShared, RepaintNotifier, RgbaFrame,
-    TimelineVideoSlot, run_video_decode_loop,
+    ChildHandle, PlaybackShared, PlaybackStartGate, RepaintNotifier, RgbaFrame, TimelineVideoSlot,
+    run_video_decode_loop,
 };
 
 pub use audio::{AudioScrubWorker, TimelineAudioClipSpec};
+pub use media::mf_video::clear_warm_readers;
 pub use media::{
     SeekMode, TIMELINE_PREWARM_SECS, TimelineVideoClipSpec, compute_viewport_playback_dimensions,
 };
@@ -69,6 +70,16 @@ impl ScrubCacheManager {
         self.inner.lookup_nearest_key(asset_id, time_secs, max_diff_secs)
     }
 
+    pub fn lookup_nearest_key_with_delta(
+        &mut self,
+        asset_id: u64,
+        time_secs: f64,
+        max_diff_secs: f64,
+    ) -> Option<(u64, usize, f64, f64)> {
+        self.inner
+            .lookup_nearest_key_with_delta(asset_id, time_secs, max_diff_secs)
+    }
+
     pub fn frame_image(
         &self,
         asset_id: u64,
@@ -98,6 +109,7 @@ pub struct SeekResult {
     pub slot_key: u64,
     pub asset_id: u64,
     pub mode: SeekMode,
+    pub time_secs: f64,
     pub image: egui::ColorImage,
 }
 
@@ -157,6 +169,7 @@ impl SeekFrameWorker {
             slot_key: r.slot_key,
             asset_id: r.asset_id,
             mode: r.mode,
+            time_secs: r.time_secs,
             image: rgba_to_color_image(r.image),
         })
     }
@@ -169,6 +182,7 @@ impl SeekFrameWorker {
                 slot_key: r.slot_key,
                 asset_id: r.asset_id,
                 mode: r.mode,
+                time_secs: r.time_secs,
                 image: rgba_to_color_image(r.image),
             })
             .collect()
@@ -190,6 +204,7 @@ pub struct VideoPlaybackEngine {
     pub target_w: u32,
     pub target_h: u32,
     stop_flag: Arc<AtomicBool>,
+    start_gate: Arc<PlaybackStartGate>,
     audio_gain_bits: Arc<AtomicU32>,
     video_child: ChildHandle,
     audio_child: ChildHandle,
@@ -212,6 +227,7 @@ impl VideoPlaybackEngine {
         let started_at = Instant::now();
         let duration_secs = asset.duration_secs.max(0.1);
         let has_video = asset.kind == MediaAssetKind::Video;
+        let start_gate = Arc::new(PlaybackStartGate::new(usize::from(has_video)));
         let shared = Arc::new(Mutex::new(PlaybackShared {
             latest_frame: None,
             recycled_frame: None,
@@ -237,6 +253,7 @@ impl VideoPlaybackEngine {
 
         let video_thread = if has_video {
             let v_stop = Arc::clone(&stop_flag);
+            let v_gate = Arc::clone(&start_gate);
             let v_child = video_child.clone();
             let v_shared = Arc::clone(&shared);
             let v_path = path.clone();
@@ -250,6 +267,7 @@ impl VideoPlaybackEngine {
                     play_h,
                     play_fps,
                     started_at,
+                    Some(v_gate),
                     &v_stop,
                     &v_child,
                     &v_shared,
@@ -263,6 +281,7 @@ impl VideoPlaybackEngine {
         let audio_thread =
             if asset.kind == MediaAssetKind::Video || asset.kind == MediaAssetKind::Audio {
                 let a_stop = Arc::clone(&stop_flag);
+                let a_gate = has_video.then(|| Arc::clone(&start_gate));
                 let a_gain = Arc::clone(&audio_gain_bits);
                 let a_child = audio_child.clone();
                 let a_shared = Arc::clone(&shared);
@@ -274,6 +293,7 @@ impl VideoPlaybackEngine {
                         &a_path,
                         start_secs,
                         started_at,
+                        a_gate,
                         mark_eof,
                         &a_stop,
                         &a_gain,
@@ -291,6 +311,7 @@ impl VideoPlaybackEngine {
             target_w: play_w,
             target_h: play_h,
             stop_flag,
+            start_gate,
             audio_gain_bits,
             video_child,
             audio_child,
@@ -310,12 +331,12 @@ impl VideoPlaybackEngine {
         let raw_frame = guard.latest_frame.take();
         let (current_time_secs, using_bridge) =
             if guard.has_video && !guard.first_video_frame_ready && !guard.finished {
-                let bridge = guard
-                    .started_at
-                    .elapsed()
-                    .as_secs_f64()
-                    .min(PLAYBACK_BRIDGE_MAX_SECS);
+                let bridge = self.start_gate.elapsed_secs();
                 ((guard.start_secs + bridge).min(guard.duration_secs), true)
+            } else if guard.has_video && !guard.finished {
+                let live = (guard.start_secs + self.start_gate.elapsed_secs())
+                    .min(guard.duration_secs);
+                (live.max(guard.current_time_secs), false)
             } else {
                 (guard.current_time_secs, false)
             };
@@ -341,6 +362,7 @@ impl VideoPlaybackEngine {
 
     pub fn stop_nonblocking(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
+        self.start_gate.cancel();
         self.video_child.kill_now();
         self.audio_child.kill_now();
         let vt = self.video_thread.take();
@@ -386,7 +408,7 @@ pub struct TimelinePlaybackUpdate {
 pub struct TimelinePlaybackEngine {
     timeline_start_secs: f64,
     total_duration_secs: f64,
-    started_at: Instant,
+    start_gate: Arc<PlaybackStartGate>,
     stop_flag: Arc<AtomicBool>,
     live_gains: Arc<Mutex<HashMap<u64, f32>>>,
     audio_children: Arc<Mutex<Vec<ChildHandle>>>,
@@ -407,6 +429,7 @@ impl TimelinePlaybackEngine {
     ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let started_at = Instant::now();
+        let start_gate = Arc::new(PlaybackStartGate::new(initial_videos.len()));
         let mut initial_gains = HashMap::with_capacity(audio_clips.len());
         for c in &audio_clips {
             initial_gains.insert(c.clip_id, c.gain);
@@ -419,7 +442,14 @@ impl TimelinePlaybackEngine {
         let active_videos: Vec<TimelineVideoSlot> = initial_videos
             .into_iter()
             .map(|spec| {
-                TimelineVideoSlot::start(spec, start_secs, start_secs, started_at, Arc::clone(&notify))
+                TimelineVideoSlot::start(
+                    spec,
+                    start_secs,
+                    start_secs,
+                    started_at,
+                    Some(Arc::clone(&start_gate)),
+                    Arc::clone(&notify),
+                )
             })
             .collect();
         let prewarm_videos: Vec<TimelineVideoSlot> = upcoming_videos
@@ -427,12 +457,20 @@ impl TimelinePlaybackEngine {
             .take(2)
             .filter(|(_, spec)| !active_videos.iter().any(|s| s.spec.matches_slot(spec)))
             .map(|(next_t, spec)| {
-                TimelineVideoSlot::start(spec, next_t, start_secs, started_at, Arc::clone(&notify))
+                TimelineVideoSlot::start(
+                    spec,
+                    next_t,
+                    start_secs,
+                    started_at,
+                    None,
+                    Arc::clone(&notify),
+                )
             })
             .collect();
 
         let audio_thread = if !audio_clips.is_empty() {
             let a_stop = Arc::clone(&stop_flag);
+            let a_gate = Arc::clone(&start_gate);
             let a_gains = Arc::clone(&live_gains);
             let a_children = Arc::clone(&audio_children);
             let a_shared = Arc::clone(&audio_shared);
@@ -443,6 +481,7 @@ impl TimelinePlaybackEngine {
                     start_secs,
                     total_duration_secs,
                     started_at,
+                    Some(a_gate),
                     &a_stop,
                     &a_gains,
                     &a_children,
@@ -457,7 +496,7 @@ impl TimelinePlaybackEngine {
         Self {
             timeline_start_secs: start_secs,
             total_duration_secs: total_duration_secs.max(0.05),
-            started_at,
+            start_gate,
             stop_flag,
             live_gains,
             audio_children,
@@ -469,8 +508,7 @@ impl TimelinePlaybackEngine {
     }
 
     pub fn current_time_secs(&self) -> f64 {
-        (self.timeline_start_secs + self.started_at.elapsed().as_secs_f64())
-            .min(self.total_duration_secs)
+        (self.timeline_start_secs + self.start_gate.elapsed_secs()).min(self.total_duration_secs)
     }
 
     pub fn set_clip_gain(&self, clip_id: u64, gain: f32) {
@@ -495,6 +533,7 @@ impl TimelinePlaybackEngine {
         }
 
         let now_secs = self.current_time_secs();
+        let clock_anchor = self.start_gate.anchor_instant_or_created();
         let notify = ctx_notifier(ctx.clone());
 
         // Reconcile active video slots (preserving running decoders, promoting prewarmed slots,
@@ -515,7 +554,8 @@ impl TimelinePlaybackEngine {
                     spec,
                     now_secs,
                     self.timeline_start_secs,
-                    self.started_at,
+                    clock_anchor,
+                    None,
                     Arc::clone(&notify),
                 ));
             }
@@ -544,7 +584,8 @@ impl TimelinePlaybackEngine {
                     spec,
                     next_t,
                     self.timeline_start_secs,
-                    self.started_at,
+                    clock_anchor,
+                    None,
                     Arc::clone(&notify),
                 ));
             }
@@ -591,6 +632,7 @@ impl TimelinePlaybackEngine {
 
     pub fn stop_nonblocking(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
+        self.start_gate.cancel();
         for mut slot in self.active_videos.drain(..) {
             slot.stop_nonblocking();
         }

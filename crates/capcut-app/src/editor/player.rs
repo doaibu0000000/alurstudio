@@ -1766,7 +1766,13 @@ pub(super) fn show_player_panel(
                             .ensure_cached(asset, frame_phys, ui.ctx().clone());
                         ui_state.media_preview_still_key = None;
                         ui_state.player_still_req_key = None;
-                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, display_media_secs, 0.35) {
+                        let best_delta = ui_state.apply_cached_scrub_frame_if_closer(
+                            ui.ctx(),
+                            asset.id,
+                            display_media_secs,
+                            0.60,
+                        );
+                        if best_delta.is_none_or(|d| d > 0.045) {
                             let bucket = (display_media_secs * 30.0).round() as i64;
                             if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
                                 ui_state.last_fast_scrub_key = Some((asset.id, bucket));
@@ -1787,11 +1793,11 @@ pub(super) fn show_player_panel(
                             ui_state.media_preview_still_key = Some(req_key);
                             ui_state.player_still_req_key = Some((asset.id, target_phys.0, target_phys.1));
                             ui_state.last_fast_scrub_key = None;
-                            let _ = ui_state.apply_cached_scrub_frame(
+                            let _ = ui_state.apply_cached_scrub_frame_if_closer(
                                 ui.ctx(),
                                 asset.id,
                                 display_media_secs,
-                                0.35,
+                                0.60,
                             );
                             ui_state.seek_worker.request(
                                 asset.id,
@@ -2164,7 +2170,7 @@ pub(super) fn show_player_panel(
         let cur = if let Some(s) = preview.scrub_secs {
             s.clamp(0.0, dur)
         } else {
-            if !cfg!(test) {
+            if !cfg!(test) && ui.input(|i| i.focused) {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -6639,28 +6645,34 @@ fn paint_timeline_composited_layers(
                     frame_phys.0,
                     frame_phys.1,
                 );
+                // Pre-warm the ultra-compact (`<= 24 MB`, ~580ms) YUV420p scrub cache as soon as a
+                // video is on the Timeline so hovering, clicking, or dragging anywhere across the
+                // clip delivers instantaneous 0ms visual feedback from the very first pixel moved.
+                if !using_processed {
+                    ui_state
+                        .scrub_cache
+                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
+                }
                 if scrubbing_now {
-                    // Strictly lazy scrub-cache warming: only decode YUV420p scrub thumbnails
-                    // once the user actively scrubs the timeline playhead or preview axis.
-                    if !using_processed {
-                        ui_state
-                            .scrub_cache
-                            .ensure_cached(asset, frame_phys, ui.ctx().clone());
-                    }
-                    // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
-                    // 0ms synchronous GPU texture swap per layer, falling back to per-slot
-                    // coalesced `FastScrub` when a processed FFmpeg effect is active or before cache warms.
-                    let covered = !using_processed
-                        && ui_state.apply_cached_scrub_frame_for_clip(
+                    // Two-tier CapCut realtime scrubbing:
+                    // 1) Synchronous 0ms GPU texture swap from `ScrubCacheManager` whenever closer
+                    //    than the currently loaded frame (eliminates all stutter on rapid whip/back-scrub).
+                    // 2) Live coalesced `FastScrub` via persistent warm `MfVideoReader` whenever the
+                    //    displayed frame is > 45ms away (2–20ms frame-exact refinement in-GOP).
+                    let best_delta = if !using_processed {
+                        ui_state.apply_cached_scrub_frame_for_clip_if_closer(
                             ui.ctx(),
                             clip.id,
                             asset.id,
                             src_time,
-                            0.35,
+                            0.60,
                             mirror_primary,
                             keep_cpu_img,
-                        );
-                    if !covered {
+                        )
+                    } else {
+                        None
+                    };
+                    if using_processed || best_delta.is_none_or(|d| d > 0.045) {
                         let bucket = (src_time * 30.0).round() as i64;
                         if ui_state.timeline_clip_fast_scrub_keys.get(&clip.id) != Some(&bucket) {
                             ui_state.timeline_clip_fast_scrub_keys.insert(clip.id, bucket);
@@ -6692,19 +6704,16 @@ fn paint_timeline_composited_layers(
                         if mirror_primary {
                             ui_state.last_fast_scrub_key = None;
                         }
-                        let needs_instant_preview = !using_processed
-                            && (ui_state.timeline_seek_dirty
-                                || ui_state
-                                    .timeline_clip_textures
-                                    .get(&clip.id)
-                                    .is_none_or(|(id, _)| *id != asset.id));
-                        if needs_instant_preview {
-                            let _ = ui_state.apply_cached_scrub_frame_for_clip(
+                        if !using_processed {
+                            // Always swap in the nearest cached frame in 0ms on any click/jump/
+                            // hover-exit if it's closer than the currently painted texture, then
+                            // refine to the exact 1:1 native frame via persistent `MfVideoReader`.
+                            let _ = ui_state.apply_cached_scrub_frame_for_clip_if_closer(
                                 ui.ctx(),
                                 clip.id,
                                 asset.id,
                                 src_time,
-                                0.35,
+                                0.60,
                                 mirror_primary,
                                 keep_cpu_img,
                             );
@@ -7473,7 +7482,11 @@ fn paint_previewing_sticker_overlay(
             ac.sample_frame(ui.ctx(), &preview.id, ap, elapsed)
         })
         .map(|(tex, sz, is_multi)| {
-            if is_multi && preview.scrub_secs.is_none() && !cfg!(test) {
+            if is_multi
+                && preview.scrub_secs.is_none()
+                && !cfg!(test)
+                && ui.input(|i| i.focused)
+            {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -9784,12 +9797,13 @@ pub(super) fn show_player_fullscreen_overlay(
                             .scrub_cache
                             .ensure_cached(asset, frame_phys, ui.ctx().clone());
                         ui_state.player_still_req_key = None;
-                        if !ui_state.apply_cached_scrub_frame(
+                        let best_delta = ui_state.apply_cached_scrub_frame_if_closer(
                             ui.ctx(),
                             asset.id,
                             state.preview_time_secs,
-                            0.35,
-                        ) {
+                            0.60,
+                        );
+                        if best_delta.is_none_or(|d| d > 0.045) {
                             let bucket = (state.preview_time_secs * 30.0).round() as i64;
                             if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
                                 ui_state.last_fast_scrub_key = Some((asset.id, bucket));

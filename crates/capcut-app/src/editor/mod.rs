@@ -441,6 +441,7 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.reduce_noise_failed.clear();
     ui_state.enhance_voice_failed.clear();
     ui_state.scrub_cache.clear();
+    media_playback::clear_warm_readers();
     onnx_shot_detect::release_transnetv2_pool();
     onnx_enhance_voice::release_cached_sessions();
 }
@@ -1232,6 +1233,12 @@ pub struct EditorUiState {
     pub timeline_clip_scrub_keys: HashMap<u64, (u64, u64, usize)>,
     /// Per-Timeline-clip last submitted `FastScrub` bucket (`clip_id -> frame_bucket`).
     pub timeline_clip_fast_scrub_keys: HashMap<u64, i64>,
+    /// Per-Timeline-clip source timestamp currently loaded in `timeline_clip_textures`
+    /// (`clip_id -> (asset_id, decoded_secs)`), preventing scrub-cache swaps from downgrading
+    /// a closer already-decoded 1:1 frame.
+    pub timeline_clip_live_frame_secs: HashMap<u64, (u64, f64)>,
+    /// Primary Media-bin preview source timestamp currently loaded in `player_live_texture`.
+    pub player_live_frame_secs: Option<(u64, f64)>,
     pub player_target_phys_size: (u32, u32),
     /// Physical pixel bounds of the Player canvas (`canvas_rect * ppp`), updated every frame even when empty.
     pub player_canvas_phys_size: (u32, u32),
@@ -2155,9 +2162,9 @@ impl EditorUiState {
         target_secs: f64,
         max_delta_secs: f64,
     ) -> bool {
-        let Some((cache_gen, frame_idx)) = self
+        let Some((cache_gen, frame_idx, cache_t, _)) = self
             .scrub_cache
-            .lookup_nearest_key(asset_id, target_secs, max_delta_secs)
+            .lookup_nearest_key_with_delta(asset_id, target_secs, max_delta_secs)
         else {
             return false;
         };
@@ -2172,9 +2179,57 @@ impl EditorUiState {
         if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
             self.upload_player_frame(ctx, asset_id, img);
             self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+            self.player_live_frame_secs = Some((asset_id, cache_t));
             return true;
         }
         false
+    }
+
+    /// Two-tier scrub preview helper for single-asset Media bin / Fullscreen preview: swaps in
+    /// the cached scrub frame ONLY if closer to `target_secs` than the currently loaded texture,
+    /// returning the best displayed `abs_delta_secs` so callers can refine live when `> 0.045s`.
+    pub(super) fn apply_cached_scrub_frame_if_closer(
+        &mut self,
+        ctx: &egui::Context,
+        asset_id: u64,
+        target_secs: f64,
+        max_delta_secs: f64,
+    ) -> Option<f64> {
+        let has_live_tex = self
+            .player_live_texture
+            .as_ref()
+            .is_some_and(|(id, _)| *id == asset_id);
+        let cur_delta = has_live_tex
+            .then(|| {
+                self.player_live_frame_secs
+                    .filter(|(aid, _)| *aid == asset_id)
+                    .map(|(_, t)| (t - target_secs).abs())
+            })
+            .flatten();
+
+        if let Some((cache_gen, frame_idx, cache_t, cache_delta)) = self
+            .scrub_cache
+            .lookup_nearest_key_with_delta(asset_id, target_secs, max_delta_secs)
+        {
+            if let Some(cd) = cur_delta
+                && cd <= cache_delta + 0.015
+            {
+                return Some(cd);
+            }
+            let same_frame_loaded =
+                self.last_scrub_frame_key == Some((asset_id, cache_gen, frame_idx)) && has_live_tex;
+            if same_frame_loaded {
+                self.player_live_frame_secs = Some((asset_id, cache_t));
+                return Some(cache_delta);
+            }
+            if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
+                self.upload_player_frame(ctx, asset_id, img);
+                self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+                self.player_live_frame_secs = Some((asset_id, cache_t));
+                return Some(cache_delta);
+            }
+        }
+        cur_delta
     }
 
     /// Synchronously swaps in the nearest cached scrub frame for one Timeline clip layer
@@ -2190,9 +2245,9 @@ impl EditorUiState {
         mirror_to_primary: bool,
         keep_cpu_image: bool,
     ) -> bool {
-        let Some((cache_gen, frame_idx)) = self
+        let Some((cache_gen, frame_idx, cache_t, _)) = self
             .scrub_cache
-            .lookup_nearest_key(asset_id, target_secs, max_delta_secs)
+            .lookup_nearest_key_with_delta(asset_id, target_secs, max_delta_secs)
         else {
             return false;
         };
@@ -2226,12 +2281,99 @@ impl EditorUiState {
             );
             self.timeline_clip_scrub_keys
                 .insert(clip_id, (asset_id, cache_gen, frame_idx));
+            self.timeline_clip_live_frame_secs
+                .insert(clip_id, (asset_id, cache_t));
             if mirror_to_primary {
                 self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+                self.player_live_frame_secs = Some((asset_id, cache_t));
             }
             return true;
         }
         false
+    }
+
+    /// Two-tier scrub preview helper for one Timeline video layer: swaps in the cached scrub
+    /// frame in `0ms` ONLY if closer to `target_secs` than the currently loaded texture, returning
+    /// the closest `abs_delta_secs` now displayed so callers can refine exact frames live.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_cached_scrub_frame_for_clip_if_closer(
+        &mut self,
+        ctx: &egui::Context,
+        clip_id: u64,
+        asset_id: u64,
+        target_secs: f64,
+        max_delta_secs: f64,
+        mirror_to_primary: bool,
+        keep_cpu_image: bool,
+    ) -> Option<f64> {
+        let has_live_tex = self
+            .timeline_clip_textures
+            .get(&clip_id)
+            .is_some_and(|(id, _)| *id == asset_id)
+            && (!keep_cpu_image
+                || self
+                    .timeline_clip_images
+                    .get(&clip_id)
+                    .is_some_and(|(id, _, _)| *id == asset_id));
+        let cur_delta = has_live_tex
+            .then(|| {
+                self.timeline_clip_live_frame_secs
+                    .get(&clip_id)
+                    .copied()
+                    .filter(|(aid, _)| *aid == asset_id)
+                    .map(|(_, t)| (t - target_secs).abs())
+            })
+            .flatten();
+
+        if let Some((cache_gen, frame_idx, cache_t, cache_delta)) = self
+            .scrub_cache
+            .lookup_nearest_key_with_delta(asset_id, target_secs, max_delta_secs)
+        {
+            if let Some(cd) = cur_delta
+                && cd <= cache_delta + 0.015
+            {
+                if mirror_to_primary {
+                    if let Some((id, tex)) = self.timeline_clip_textures.get(&clip_id) {
+                        self.player_live_texture = Some((*id, tex.clone()));
+                    }
+                }
+                return Some(cd);
+            }
+            let same_frame_loaded = self.timeline_clip_scrub_keys.get(&clip_id)
+                == Some(&(asset_id, cache_gen, frame_idx))
+                && has_live_tex;
+            if same_frame_loaded {
+                self.timeline_clip_live_frame_secs
+                    .insert(clip_id, (asset_id, cache_t));
+                if mirror_to_primary {
+                    if let Some((id, tex)) = self.timeline_clip_textures.get(&clip_id) {
+                        self.player_live_texture = Some((*id, tex.clone()));
+                    }
+                    self.player_live_frame_secs = Some((asset_id, cache_t));
+                }
+                return Some(cache_delta);
+            }
+            if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
+                self.upload_timeline_clip_frame(
+                    ctx,
+                    clip_id,
+                    asset_id,
+                    img,
+                    mirror_to_primary,
+                    keep_cpu_image,
+                );
+                self.timeline_clip_scrub_keys
+                    .insert(clip_id, (asset_id, cache_gen, frame_idx));
+                self.timeline_clip_live_frame_secs
+                    .insert(clip_id, (asset_id, cache_t));
+                if mirror_to_primary {
+                    self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+                    self.player_live_frame_secs = Some((asset_id, cache_t));
+                }
+                return Some(cache_delta);
+            }
+        }
+        cur_delta
     }
 
     /// Invalidates all paused Timeline still-frame decode keys across all visual layers.
@@ -2258,6 +2400,10 @@ impl EditorUiState {
         }
         if !self.timeline_clip_fast_scrub_keys.is_empty() {
             self.timeline_clip_fast_scrub_keys
+                .retain(|&cid, _| alive(cid));
+        }
+        if !self.timeline_clip_live_frame_secs.is_empty() {
+            self.timeline_clip_live_frame_secs
                 .retain(|&cid, _| alive(cid));
         }
         if !self.auto_adjust_textures.is_empty() {
@@ -2320,6 +2466,9 @@ impl EditorUiState {
         self.timeline_clip_still_keys.clear();
         self.timeline_clip_scrub_keys.clear();
         self.timeline_clip_fast_scrub_keys.clear();
+        self.timeline_clip_live_frame_secs.clear();
+        self.player_live_frame_secs = None;
+        media_playback::clear_warm_readers();
         self.player_still_req_key = None;
         self.media_preview_axis_hover = None;
         self.media_preview_ended_by_hover = false;
