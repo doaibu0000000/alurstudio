@@ -3927,7 +3927,6 @@ fn show_font_picker_popup(
             let mut toggle_favorites = false;
             let mut toggle_recent = false;
             let mut toggle_presets = false;
-            let mut download_font: Option<String> = None;
             let mut toggle_star_font: Option<String> = None;
             let mut first_vis_row_idx: Option<usize> = None;
             let mut last_vis_row_idx: Option<usize> = None;
@@ -3947,7 +3946,6 @@ fn show_font_picker_popup(
                 let catalog = &ui_state.font_picker.catalog;
                 let preview_textures = &mut ui_state.font_picker.preview_textures;
                 let favorites = &ui_state.font_picker.favorites;
-                let downloaded_presets = &ui_state.font_picker.downloaded_presets;
                 let kb_focus_name = ui_state.font_picker.keyboard_focus_name.as_deref();
 
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
@@ -4048,9 +4046,6 @@ fn show_font_picker_popup(
                                 section,
                             } => {
                                 let entry = &catalog[*catalog_idx];
-                                let downloaded =
-                                    entry.has_local_font_file() || downloaded_presets.contains(&entry.name);
-                                let show_dl = *section == FontPickerSection::Presets && entry.is_preset && !downloaded;
                                 let is_fav = favorites.contains(&entry.name);
 
                                 // Exact CapCut `VEFontSpinComboBoxItemView.qml` `16×16` star icon
@@ -4061,11 +4056,7 @@ fn show_font_picker_popup(
                                     Pos2::new(star_center_x, rr.center().y.round()),
                                     Vec2::splat(16.0),
                                 );
-                                let dl_r = Rect::from_center_size(
-                                    Pos2::new((star_r.min.x - 11.0).round(), rr.center().y.round()),
-                                    Vec2::splat(16.0),
-                                );
-                                let action_left_x = if show_dl { dl_r.min.x } else { star_r.min.x };
+                                let action_left_x = star_r.min.x;
                                 let click_rr = Rect::from_min_max(
                                     rr.min,
                                     Pos2::new(action_left_x.max(rr.min.x + 20.0), rr.max.y),
@@ -4089,20 +4080,12 @@ fn show_font_picker_popup(
                                         Sense::click(),
                                     )
                                 });
-                                let dl_resp = (show_dl && dl_r.intersect(list_rect).is_positive()).then(|| {
-                                    ui.interact(
-                                        dl_r.intersect(list_rect),
-                                        egui::Id::NULL.with(("ed_cap_fam_dl", idx)),
-                                        Sense::click(),
-                                    )
-                                });
 
                                 let kb_focused = kb_focus_name
                                     .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name));
                                 let any_hovered = !sb_dragging_now
                                     && (row_resp.hovered()
-                                        || star_resp.as_ref().is_some_and(egui::Response::hovered)
-                                        || dl_resp.as_ref().is_some_and(egui::Response::hovered));
+                                        || star_resp.as_ref().is_some_and(egui::Response::hovered));
                                 if any_hovered {
                                     frame_hovered_font = Some(entry.name.clone());
                                     super::font_catalog::ensure_caption_font_loaded(
@@ -4174,17 +4157,6 @@ fn show_font_picker_popup(
                                     }
                                 }
 
-                                if let Some(ref dr) = dl_resp {
-                                    ui.painter().image(
-                                        editor_icons.font_download.id(),
-                                        dl_r,
-                                        uv,
-                                        Color32::WHITE,
-                                    );
-                                    if !sb_dragging_now && dr.clicked() {
-                                        download_font = Some(entry.name.clone());
-                                    }
-                                }
                                 if let Some(ref sr) = star_resp {
                                     let star_tex = if is_fav {
                                         &editor_icons.font_fav_true
@@ -4235,9 +4207,6 @@ fn show_font_picker_popup(
             }
             if toggle_presets {
                 ui_state.font_picker.presets_expanded = !ui_state.font_picker.presets_expanded;
-            }
-            if let Some(dl_name) = download_font {
-                ui_state.font_picker.downloaded_presets.insert(dl_name);
             }
             if let Some(star_name) = toggle_star_font {
                 ui_state.font_picker.toggle_favorite(&star_name);

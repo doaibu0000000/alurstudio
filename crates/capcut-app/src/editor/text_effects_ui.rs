@@ -1508,26 +1508,6 @@ pub(super) fn paint_pro_diamond(painter: &egui::Painter, c: Pos2) {
     ));
 }
 
-pub(super) fn paint_download_badge(painter: &egui::Painter, c: Pos2) {
-    let stroke = Stroke::new(1.2, Color32::from_rgba_unmultiplied(232, 232, 238, 220));
-    painter.line_segment(
-        [Pos2::new(c.x, c.y - 3.4), Pos2::new(c.x, c.y + 1.4)],
-        stroke,
-    );
-    painter.line_segment(
-        [Pos2::new(c.x - 2.5, c.y - 0.8), Pos2::new(c.x, c.y + 1.7)],
-        stroke,
-    );
-    painter.line_segment(
-        [Pos2::new(c.x + 2.5, c.y - 0.8), Pos2::new(c.x, c.y + 1.7)],
-        stroke,
-    );
-    painter.line_segment(
-        [Pos2::new(c.x - 3.2, c.y + 3.4), Pos2::new(c.x + 3.2, c.y + 3.4)],
-        stroke,
-    );
-}
-
 pub(super) fn paint_search_loupe(
     painter: &egui::Painter,
     center: Pos2,

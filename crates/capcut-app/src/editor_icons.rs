@@ -302,6 +302,7 @@ pub struct EditorIconTextures {
     pub rec_tool_change_voice: TextureHandle,
     pub font_fav_false: TextureHandle,
     pub font_fav_true: TextureHandle,
+    #[allow(dead_code)]
     pub font_download: TextureHandle,
     pub font_scroll_up: TextureHandle,
     pub font_scroll_down: TextureHandle,
