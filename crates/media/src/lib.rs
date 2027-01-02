@@ -14,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub mod cache;
 pub mod decode;
+pub mod mf_video;
 pub mod probe;
 pub mod seek;
 pub mod video_slot;
