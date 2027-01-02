@@ -1242,7 +1242,7 @@ impl ScreenRecorderState {
             badge_rect,
             CornerRadius::same(4),
             Color32::WHITE,
-            Stroke::new(1.0, Color32::from_rgb(0xCC, 0xCC, 0xCC)),
+            Stroke::new(1.0, Color32::from_rgb(0xE5, 0xE5, 0xE5)), // `LVColor.Grey6`
             StrokeKind::Inside,
         );
         cleartype_text.paint_center_w(
@@ -1275,7 +1275,10 @@ impl ScreenRecorderState {
                     sel.center(),
                     Align2::CENTER_CENTER,
                     cd.number.to_string(),
-                    FontId::proportional((diameter * 0.5).round()),
+                    FontId::new(
+                        (diameter * 0.5).round(),
+                        egui::FontFamily::Name(crate::app::BOLD_FONT_FAMILY.into()),
+                    ),
                     Color32::WHITE,
                 );
             }
@@ -1655,12 +1658,12 @@ impl ScreenRecorderState {
             }
         }
 
-        // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `#16161A`)
+        // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `LVColor.Black0B_BG_Level1` `#131313`)
         let bar_rect = Rect::from_min_size(
             Pos2::new(full.min.x, full.max.y - bar_h),
             Vec2::new(full.width(), bar_h),
         );
-        let panel_bg = Color32::from_rgb(0x16, 0x16, 0x1A);
+        let panel_bg = Color32::from_rgb(0x13, 0x13, 0x13);
         let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
         ui.painter()
             .rect_filled(bar_rect, CornerRadius::same(12), panel_bg);
@@ -1891,17 +1894,17 @@ impl ScreenRecorderState {
                 Color32::WHITE,
                 start_bg,
             );
-            let content_w = 18.0 + 8.0 + text_w;
+            let content_w = 24.0 + 8.0 + text_w;
             let content_x = (start_rect.center().x - content_w * 0.5).round();
             ui.painter().image(
                 editor_icons.rec_start_dot.id(),
-                Rect::from_min_size(Pos2::new(content_x, cy - 9.0), Vec2::splat(18.0)),
+                Rect::from_min_size(Pos2::new(content_x, cy - 12.0), Vec2::splat(24.0)),
                 uv,
                 Color32::WHITE,
             );
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(content_x + 26.0, cy),
+                Pos2::new(content_x + 32.0, cy),
                 SCREEN_RECORD_START_BTN,
                 12.0,
                 CtWeight::Regular,

@@ -1196,6 +1196,8 @@ pub(crate) fn export_trimmed_recording(
 }
 
 /// Decodes `count` evenly spaced thumbnails (`96×54`) for `RecordPlaybackWindow`'s filmstrip bar.
+/// Uses a single in-process Windows Media Foundation (`MfVideoReader`, zero `ffmpeg.exe` spawn)
+/// sequential pass first (~40 ms), falling back to `decode_video_frame_at` only when unavailable.
 pub(crate) fn extract_filmstrip_thumbnails(
     path: &Path,
     duration_secs: f64,
@@ -1204,6 +1206,37 @@ pub(crate) fn extract_filmstrip_thumbnails(
     let n = count.clamp(1, 16);
     let dur = duration_secs.max(0.1);
     let mut frames = Vec::with_capacity(n);
+
+    #[cfg(target_os = "windows")]
+    if let Some(path_str) = path.to_str() {
+        if let Some(mut reader) = media::mf_video::MfVideoReader::open(path_str, 0.0) {
+            let mut buf = vec![0u8; 96 * 54 * 4];
+            for i in 0..n {
+                let frac = if n == 1 {
+                    0.0
+                } else {
+                    (i as f64 + 0.5) / n as f64
+                };
+                let ts = (frac * dur).min((dur - 0.04).max(0.0));
+                if reader
+                    .read_next_rgba_frame(Some((ts - 0.025).max(0.0)), 96, 54, &mut buf)
+                    .is_some()
+                {
+                    frames.push(RgbaFrame {
+                        width: 96,
+                        height: 54,
+                        rgba: buf.clone(),
+                    });
+                } else if let Some(last) = frames.last().cloned() {
+                    frames.push(last);
+                }
+            }
+            if !frames.is_empty() {
+                return frames;
+            }
+        }
+    }
+
     for i in 0..n {
         let frac = if n == 1 {
             0.0
@@ -1331,6 +1364,20 @@ pub(crate) fn default_download_dir() -> String {
 /// Generates a fresh CapCut-style recording filename (`screen_<unix_ms>.mp4`).
 pub(crate) fn next_recording_filename() -> String {
     format!("screen_{}.mp4", unix_millis())
+}
+
+/// Computes CapCut 10.2's `Download` subfolder name (`<unix_ms>` extracted from `screen_<ts>.mp4`,
+/// e.g. `Downloads\1798863803046\screen_1798863803046.mp4` matching `RecordPlaybackViewModel::saveBtn`).
+pub(crate) fn download_subfolder_name(src_path: &Path) -> String {
+    if let Some(stem) = src_path.file_stem().and_then(|s| s.to_str()) {
+        if let Some(rest) = stem.strip_prefix("screen_") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                return digits;
+            }
+        }
+    }
+    unix_millis().to_string()
 }
 
 fn unix_millis() -> u128 {
@@ -1710,5 +1757,11 @@ mod tests {
             1
         );
         assert_eq!(resolve_winmm_device_id(None, &winmm), 0xFFFF_FFFF);
+
+        assert_eq!(
+            download_subfolder_name(Path::new("C:/Recordings/screen_1798863803046.mp4")),
+            "1798863803046"
+        );
+        assert!(!download_subfolder_name(Path::new("C:/Recordings/custom.mp4")).is_empty());
     }
 }
