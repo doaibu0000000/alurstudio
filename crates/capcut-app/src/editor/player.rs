@@ -6823,7 +6823,7 @@ fn paint_timeline_composited_layers(
                 // Live parametric CapCut `10.2.0.4372` Fundamental Shape GPU texture (updates at 60 FPS
                 // as user edits Size, Fill, Gradient, Stroke, Caps, Corner Radius, Shadow, or Opacity).
                 let (tex, _, dims) =
-                    super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
+                    super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape, canvas_w);
                 shape_canvas_draw_dims = Some(dims);
                 Some(tex)
             }
@@ -7581,7 +7581,7 @@ fn paint_previewing_sticker_overlay(
             }
             let spec = ::timeline::ClipShapeSpec::default_for(shape_kind);
             let (tex, [tw, th], _) =
-                super::shape_render::resolve_shape_texture(ui.ctx(), u64::MAX - 7, &spec);
+                super::shape_render::resolve_shape_texture(ui.ctx(), u64::MAX - 7, &spec, 1920.0);
             let aspect = (tw.max(1) as f32) / (th.max(1) as f32);
             let (w, h) = if aspect >= 1.0 {
                 (max_side, (max_side / aspect).max(1.0))

@@ -2574,8 +2574,15 @@ pub fn build_timeline_export_snapshot_for_clips(
         if let Some(shape) = clip.shape_spec() {
             shape_content_hash = Some(shape.content_hash());
             shape_size_px = Some(shape.effective_dimensions());
+            let shape_canvas_w = state
+                .timeline_canvas_dimensions()
+                .map_or(1920.0, |(w, _)| w.max(1) as f32);
             if let Some((shape_png, sw, sh, draw_dims)) =
-                crate::editor::shape_render::ensure_shape_export_png(shape, 1024)
+                crate::editor::shape_render::ensure_shape_export_png_for_canvas(
+                    shape,
+                    1024,
+                    shape_canvas_w,
+                )
             {
                 resolved_path = shape_png;
                 export_src_w = sw.max(2);

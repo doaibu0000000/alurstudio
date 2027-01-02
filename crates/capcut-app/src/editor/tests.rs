@@ -42956,7 +42956,7 @@ fn capcut_10_2_custom_vector_shape_pen_bezier_drawing_inspector_and_export_e2e()
         assert_eq!(sh.timeline_tag_label(), "Shape to draw");
         assert!(!sh.fill_enabled);
         assert!(sh.stroke_enabled);
-        assert_eq!(sh.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
+        assert_eq!(sh.stroke_color_rgb, [0xCC, 0xCC, 0xCC]);
     }
 
     // 2. Render all 3 Inspector tabs (`Vector image`, `Animation`, `Tracking`) while awaiting draw
@@ -43253,6 +43253,31 @@ fn capcut_10_2_custom_vector_shape_pen_bezier_drawing_inspector_and_export_e2e()
         assert!(sh.is_custom_open_path());
         assert_eq!(sh.custom_nodes.len(), 2, "Double-click finish must not duplicate last vertex");
         assert!(!sh.custom_drawing_active, "Double-click must finish open Custom shape");
+
+        // 6. CapCut `10.2.0.4372` `REF_W = 720.0` resolution-independence stroke parity (`736×736`
+        //    square photo vs `1920×1080` video): `border_width = 4.0` MUST render the exact same
+        //    sleek `~4/720 * canvas_w` visual thickness on BOTH canvases (never 2.6× bloated on 736px!).
+        let mut vert = ::timeline::ClipShapeSpec::default_for(StickerShapeKind::AnchorBox);
+        let _ = vert.set_custom_nodes_from_canvas(
+            &[
+                ::timeline::CustomBezierNode::sharp(200.0, 200.0),
+                ::timeline::CustomBezierNode::sharp(200.0, 400.0),
+            ],
+            736.0,
+            736.0,
+        );
+        let (w736, h736, dims736, rgba736) =
+            super::shape_render::rasterize_parametric_shape_with_dims_for_canvas(&vert, 512, 736.0);
+        let mid_y = (h736 / 2) as usize;
+        let row_cov: f32 = (0..w736 as usize)
+            .map(|x| f32::from(rgba736[(mid_y * (w736 as usize) + x) * 4 + 3]) / 255.0)
+            .sum();
+        let canvas_stroke_px = row_cov * (dims736[0] / (w736 as f32));
+        let expected_736 = 4.0_f32 * (736.0 / 720.0);
+        assert!(
+            (canvas_stroke_px - expected_736).abs() < 0.75,
+            "On 736x736 canvas, stroke must match CapCut 720p formula ({expected_736:.2}px), got {canvas_stroke_px:.2}px"
+        );
     }
 
     let _ = std::fs::remove_file(&bg_path);

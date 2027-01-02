@@ -1480,7 +1480,7 @@ impl ClipShapeSpec {
                 ShapeEndpointCap::None
             },
             stroke_color_rgb: if is_custom {
-                [0xFF, 0xFF, 0xFF]
+                [0xCC, 0xCC, 0xCC]
             } else if is_line {
                 [0x94, 0x94, 0x94]
             } else {
