@@ -1450,6 +1450,391 @@ pub(crate) fn set_window_exclude_from_capture(_window_title: &str, last_hwnd: is
     last_hwnd
 }
 
+/// Captures the primary display (`SM_CXSCREEN` × `SM_CYSCREEN`, physical pixels) as a top-down
+/// `RgbaFrame` via pure Win32 GDI `BitBlt(SRCCOPY)` + `GetDIBits` (~8 ms, zero subprocesses).
+/// Matches CapCut 10.2 `RecordArea.qml:85-92` (`staticImage` / `VECreator.dll` `screenStaticImage`)
+/// so the region selector shows the real bright/dimmed desktop even when the root OpenGL context
+/// keeps `.with_transparent(false)` for native Win11 DWM shadow and performance.
+pub(crate) fn capture_primary_desktop_rgba() -> Option<RgbaFrame> {
+    #[cfg(target_os = "windows")]
+    {
+        use core::ffi::c_void;
+
+        const SRCCOPY: u32 = 0x00CC_0020;
+        const BI_RGB: u32 = 0;
+        const DIB_RGB_COLORS: u32 = 0;
+
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+
+        #[repr(C)]
+        struct BitmapInfo {
+            bmi_header: BitmapInfoHeader,
+            bmi_colors: [u32; 1],
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn CreateCompatibleDC(hdc: isize) -> isize;
+            fn DeleteDC(hdc: isize) -> i32;
+            fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+            fn SelectObject(hdc: isize, h: isize) -> isize;
+            fn DeleteObject(ho: isize) -> i32;
+            fn BitBlt(
+                hdc: isize,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                hdc_src: isize,
+                x1: i32,
+                y1: i32,
+                rop: u32,
+            ) -> i32;
+            fn GetDIBits(
+                hdc: isize,
+                hbm: isize,
+                start: u32,
+                c_lines: u32,
+                lpv_bits: *mut c_void,
+                lpbmi: *mut c_void,
+                usage: u32,
+            ) -> i32;
+        }
+
+        let (pw, ph) = primary_screen_size_physical();
+        if pw < 64 || ph < 64 {
+            return None;
+        }
+
+        // SAFETY: All GDI handles (`screen_dc`, `mem_dc`, `hbmp`, `old_obj`) are checked for 0
+        // and explicitly restored/released on every exit path.
+        unsafe {
+            let screen_dc = GetDC(0);
+            if screen_dc == 0 {
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc == 0 {
+                let _ = ReleaseDC(0, screen_dc);
+                return None;
+            }
+            let hbmp = CreateCompatibleBitmap(screen_dc, pw as i32, ph as i32);
+            if hbmp == 0 {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(0, screen_dc);
+                return None;
+            }
+            let old_obj = SelectObject(mem_dc, hbmp);
+            let blt_ok = BitBlt(
+                mem_dc,
+                0,
+                0,
+                pw as i32,
+                ph as i32,
+                screen_dc,
+                0,
+                0,
+                SRCCOPY,
+            ) != 0;
+
+            let mut rgba = vec![0u8; (pw as usize) * (ph as usize) * 4];
+            let mut bi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: pw as i32,
+                    bi_height: -(ph as i32), // Top-down DIB
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: BI_RGB,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+
+            let scanlines = if blt_ok {
+                GetDIBits(
+                    mem_dc,
+                    hbmp,
+                    0,
+                    ph,
+                    rgba.as_mut_ptr().cast::<c_void>(),
+                    (&mut bi as *mut BitmapInfo).cast::<c_void>(),
+                    DIB_RGB_COLORS,
+                )
+            } else {
+                0
+            };
+
+            let _ = SelectObject(mem_dc, old_obj);
+            let _ = DeleteObject(hbmp);
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(0, screen_dc);
+
+            if !blt_ok || scanlines == 0 {
+                return None;
+            }
+
+            // Convert Windows BGRA DIB pixels to opaque RGBA in-place.
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+
+            Some(RgbaFrame {
+                width: pw,
+                height: ph,
+                rgba,
+            })
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Hardware Win32 DWM clipping region shape (`SetWindowRgn`) matching CapCut 10.2 `FusionUI.dll`
+/// (`setWindowRgn` / `CreateEllipticRgn` / `SetWindowRgn`). Physically excludes unused transparent
+/// areas of floating overlay HWNDs so opaque OpenGL swapchains never show black corners or cover
+/// the live desktop during `Countdown`, `Recording`, or `Paused`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WindowRegionShape {
+    /// Clears any clipping region (`SetWindowRgn(hwnd, 0, 1)`) for full-window rendering.
+    FullRect,
+    /// Union of physical `(x, y, w, h, radius_px)` rounded rectangles (`radius_px == 0` -> rect).
+    RoundedRects(Vec<(i32, i32, i32, i32, i32)>),
+    /// Cutout region for `RecordArea` during `Countdown`, `Recording`, and `Paused`:
+    /// 4 white border strips + `sizeRec` badge pill + optional `240×240` countdown circle.
+    RecordFrameCutout {
+        border_strips: [(i32, i32, i32, i32); 4],
+        badge_rect: (i32, i32, i32, i32, i32),
+        countdown_circle: Option<(i32, i32, i32)>,
+    },
+    /// Cutout region for `HeadFrameWindow` webcam PiP (Circle or Rounded Rectangle, plus optional
+    /// hover `1px` border strips, 4 corner resize circles, and bottom `115×40` control pill).
+    HeadFrame {
+        inner: (i32, i32, i32, i32),
+        is_circle: bool,
+        rect_radius_px: i32,
+        hover_border_strips: Option<[(i32, i32, i32, i32); 4]>,
+        hover_corner_dots: Option<[(i32, i32, i32); 4]>,
+        hover_pill: Option<(i32, i32, i32, i32, i32)>,
+    },
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn build_win32_region(shape: &WindowRegionShape) -> isize {
+    const RGN_OR: i32 = 2;
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+        fn CreateEllipticRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CombineRgn(hrgn_dst: isize, hrgn_src1: isize, hrgn_src2: isize, i_mode: i32) -> i32;
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    unsafe fn make_rect(x: i32, y: i32, w: i32, h: i32) -> isize {
+        if w <= 0 || h <= 0 {
+            return 0;
+        }
+        unsafe { CreateRectRgn(x, y, x + w, y + h) }
+    }
+
+    unsafe fn make_round_rect(x: i32, y: i32, w: i32, h: i32, radius: i32) -> isize {
+        if w <= 0 || h <= 0 {
+            return 0;
+        }
+        if radius <= 0 {
+            return unsafe { CreateRectRgn(x, y, x + w, y + h) };
+        }
+        let diam = (radius * 2).min(w).min(h);
+        // Win32 `CreateRoundRectRgn` is exclusive on bottom-right by an extra 1px vs `CreateRectRgn`.
+        unsafe { CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, diam, diam) }
+    }
+
+    unsafe fn make_ellipse(x: i32, y: i32, w: i32, h: i32) -> isize {
+        if w <= 0 || h <= 0 {
+            return 0;
+        }
+        unsafe { CreateEllipticRgn(x, y, x + w + 1, y + h + 1) }
+    }
+
+    unsafe fn union_into(acc: &mut isize, add: isize) {
+        if add == 0 {
+            return;
+        }
+        if *acc == 0 {
+            *acc = add;
+            return;
+        }
+        unsafe {
+            let _ = CombineRgn(*acc, *acc, add, RGN_OR);
+            let _ = DeleteObject(add);
+        }
+    }
+
+    let mut acc: isize = 0;
+    match shape {
+        WindowRegionShape::FullRect => return 0,
+        WindowRegionShape::RoundedRects(rects) => {
+            for &(x, y, w, h, r) in rects {
+                let rgn = unsafe { make_round_rect(x, y, w, h, r) };
+                unsafe { union_into(&mut acc, rgn) };
+            }
+        }
+        WindowRegionShape::RecordFrameCutout {
+            border_strips,
+            badge_rect,
+            countdown_circle,
+        } => {
+            for &(x, y, w, h) in border_strips {
+                let rgn = unsafe { make_rect(x, y, w, h) };
+                unsafe { union_into(&mut acc, rgn) };
+            }
+            let (bx, by, bw, bh, br) = *badge_rect;
+            let badge_rgn = unsafe { make_round_rect(bx, by, bw, bh, br) };
+            unsafe { union_into(&mut acc, badge_rgn) };
+            if let Some((cx, cy, r)) = *countdown_circle {
+                if r > 0 {
+                    let circ = unsafe { make_ellipse(cx - r, cy - r, r * 2, r * 2) };
+                    unsafe { union_into(&mut acc, circ) };
+                }
+            }
+        }
+        WindowRegionShape::HeadFrame {
+            inner,
+            is_circle,
+            rect_radius_px,
+            hover_border_strips,
+            hover_corner_dots,
+            hover_pill,
+        } => {
+            let (ix, iy, iw, ih) = *inner;
+            let base = if *is_circle {
+                unsafe { make_ellipse(ix, iy, iw, ih) }
+            } else {
+                unsafe { make_round_rect(ix, iy, iw, ih, *rect_radius_px) }
+            };
+            unsafe { union_into(&mut acc, base) };
+            if let Some(strips) = hover_border_strips {
+                for &(x, y, w, h) in strips {
+                    let rgn = unsafe { make_rect(x, y, w, h) };
+                    unsafe { union_into(&mut acc, rgn) };
+                }
+            }
+            if let Some(dots) = hover_corner_dots {
+                for &(cx, cy, r) in dots {
+                    if r > 0 {
+                        let dot = unsafe { make_ellipse(cx - r, cy - r, r * 2, r * 2) };
+                        unsafe { union_into(&mut acc, dot) };
+                    }
+                }
+            }
+            if let Some((px, py, pw, ph, pr)) = *hover_pill {
+                let pill = unsafe { make_round_rect(px, py, pw, ph, pr) };
+                unsafe { union_into(&mut acc, pill) };
+            }
+        }
+    }
+    acc
+}
+
+/// Applies `shape` to the top-level window named `window_title` via Win32 `SetWindowRgn`,
+/// skipping redundant GDI calls when `(hwnd, shape)` matches `cache`.
+/// Returns the resolved `HWND` (or `0` if the window hasn't been created yet).
+#[cfg(target_os = "windows")]
+pub(crate) fn apply_window_region_by_title(
+    window_title: &str,
+    shape: &WindowRegionShape,
+    cache: &mut Option<(isize, WindowRegionShape)>,
+) -> isize {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, b_redraw: i32) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(window_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the duration of `FindWindowW`.
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if hwnd == 0 {
+        return 0;
+    }
+    if cache
+        .as_ref()
+        .is_some_and(|(cached_hwnd, cached_shape)| *cached_hwnd == hwnd && cached_shape == shape)
+    {
+        return hwnd;
+    }
+
+    // SAFETY: On success `SetWindowRgn` takes ownership of `hrgn`; on failure we free `hrgn`.
+    unsafe {
+        match shape {
+            WindowRegionShape::FullRect => {
+                if SetWindowRgn(hwnd, 0, 1) != 0 {
+                    *cache = Some((hwnd, shape.clone()));
+                }
+            }
+            _ => {
+                let rgn = build_win32_region(shape);
+                if rgn != 0 {
+                    if SetWindowRgn(hwnd, rgn, 1) != 0 {
+                        *cache = Some((hwnd, shape.clone()));
+                    } else {
+                        let _ = DeleteObject(rgn);
+                    }
+                }
+            }
+        }
+    }
+    hwnd
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn apply_window_region_by_title(
+    _window_title: &str,
+    _shape: &WindowRegionShape,
+    _cache: &mut Option<(isize, WindowRegionShape)>,
+) -> isize {
+    0
+}
+
 /// Opens Windows Explorer with the saved recording file highlighted (`explorer /select,<path>`),
 /// matching CapCut Desktop 10.0's post-Download behavior.
 pub(crate) fn reveal_recording_in_explorer(path: &Path) {
@@ -1763,5 +2148,87 @@ mod tests {
             "1798863803046"
         );
         assert!(!download_subfolder_name(Path::new("C:/Recordings/custom.mp4")).is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn capture_primary_desktop_rgba_and_win32_window_regions_match_exact_geometry() {
+        let (pw, ph) = primary_screen_size_physical();
+        let frame = capture_primary_desktop_rgba().expect("desktop BitBlt snapshot must succeed");
+        assert_eq!(frame.width, pw);
+        assert_eq!(frame.height, ph);
+        assert_eq!(frame.rgba.len(), (pw as usize) * (ph as usize) * 4);
+        assert_eq!(frame.rgba[3], 255);
+        assert_eq!(frame.rgba[frame.rgba.len() - 1], 255);
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct RgnBox {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn GetRgnBox(hrgn: isize, lprc: *mut RgnBox) -> i32;
+            fn PtInRegion(hrgn: isize, x: i32, y: i32) -> i32;
+            fn DeleteObject(ho: isize) -> i32;
+        }
+
+        // 1. `VideoRecordPanel` RoundedRects (`357×60` radius `12`): corners excluded, body included!
+        let panel_shape = WindowRegionShape::RoundedRects(vec![(0, 0, 357, 60, 12)]);
+        // SAFETY: `rgn` is explicitly freed with `DeleteObject`.
+        unsafe {
+            let rgn = build_win32_region(&panel_shape);
+            assert_ne!(rgn, 0);
+            let mut bx = RgnBox::default();
+            assert_ne!(GetRgnBox(rgn, &mut bx), 0);
+            assert_eq!((bx.left, bx.top, bx.right, bx.bottom), (0, 0, 357, 60));
+            assert_eq!(PtInRegion(rgn, 0, 0), 0, "rounded corner (0,0) must be excluded");
+            assert_eq!(PtInRegion(rgn, 356, 59), 0, "rounded corner (356,59) must be excluded");
+            assert_ne!(PtInRegion(rgn, 178, 30), 0, "panel interior must be included");
+            let _ = DeleteObject(rgn);
+        }
+
+        // 2. `RecordFrameCutout`: hollow interior excluded, border + badge + countdown circle included!
+        let cutout_shape = WindowRegionShape::RecordFrameCutout {
+            border_strips: [
+                (100, 100, 502, 2),
+                (100, 400, 502, 2),
+                (100, 102, 2, 298),
+                (600, 102, 2, 298),
+            ],
+            badge_rect: (101, 70, 74, 25, 4),
+            countdown_circle: Some((351, 251, 120)),
+        };
+        unsafe {
+            let rgn = build_win32_region(&cutout_shape);
+            assert_ne!(rgn, 0);
+            assert_eq!(PtInRegion(rgn, 10, 10), 0, "outside desktop must be excluded");
+            assert_eq!(PtInRegion(rgn, 150, 150), 0, "hollow interior outside circle must be excluded");
+            assert_ne!(PtInRegion(rgn, 100, 200), 0, "left border strip must be included");
+            assert_ne!(PtInRegion(rgn, 120, 82), 0, "sizeRec badge must be included");
+            assert_ne!(PtInRegion(rgn, 351, 251), 0, "countdown circle center must be included");
+            let _ = DeleteObject(rgn);
+        }
+
+        // 3. `HeadFrame` Circle (`240×240` inside `4px` pad): corners excluded, center included!
+        let head_shape = WindowRegionShape::HeadFrame {
+            inner: (4, 4, 240, 240),
+            is_circle: true,
+            rect_radius_px: 12,
+            hover_border_strips: None,
+            hover_corner_dots: None,
+            hover_pill: None,
+        };
+        unsafe {
+            let rgn = build_win32_region(&head_shape);
+            assert_ne!(rgn, 0);
+            assert_eq!(PtInRegion(rgn, 4, 4), 0, "circle bounding corner must be excluded");
+            assert_ne!(PtInRegion(rgn, 124, 124), 0, "circle center must be included");
+            let _ = DeleteObject(rgn);
+        }
     }
 }

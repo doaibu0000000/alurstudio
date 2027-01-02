@@ -38,7 +38,8 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::screen_recorder_engine::{
     CompletedRecording, DshowDeviceInventory, MicLevelMonitor, ScreenCaptureOptions,
-    ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, current_cursor_pos_logical,
+    ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, WindowRegionShape,
+    apply_window_region_by_title, capture_primary_desktop_rgba, current_cursor_pos_logical,
     enumerate_dshow_devices, enumerate_visible_desktop_windows, primary_screen_size_logical,
     set_window_exclude_from_capture,
 };
@@ -240,6 +241,19 @@ pub(crate) struct ScreenRecorderState {
     panel_affinity_hwnd: isize,
     head_frame_affinity_hwnd: isize,
     last_passthrough: bool,
+    /// CapCut 10.2 `RecordArea.qml:85-92` `staticImage` desktop snapshot captured right before
+    /// `RecordArea` opens (and refreshed before `Countdown`) so an opaque OpenGL swapchain shows
+    /// the real crisp bright/dimmed desktop instead of solid black.
+    static_desktop_frame: Option<RgbaFrame>,
+    static_desktop_texture: Option<TextureHandle>,
+    /// Cached Win32 `SetWindowRgn` states so steady frames perform zero redundant GDI calls.
+    area_rgn_cache: Option<(isize, WindowRegionShape)>,
+    panel_rgn_cache: Option<(isize, WindowRegionShape)>,
+    head_frame_rgn_cache: Option<(isize, WindowRegionShape)>,
+    /// Latest geometry-aligned hardware clipping shapes computed by `render_*` methods.
+    pub(crate) desired_area_rgn: WindowRegionShape,
+    pub(crate) desired_panel_rgn: WindowRegionShape,
+    pub(crate) desired_head_frame_rgn: WindowRegionShape,
     webcam_sink: Arc<WebcamFrameSink>,
     webcam_preview: Option<WebcamPreviewStream>,
     webcam_texture: Option<TextureHandle>,
@@ -285,6 +299,14 @@ impl Default for ScreenRecorderState {
             panel_affinity_hwnd: 0,
             head_frame_affinity_hwnd: 0,
             last_passthrough: false,
+            static_desktop_frame: None,
+            static_desktop_texture: None,
+            area_rgn_cache: None,
+            panel_rgn_cache: None,
+            head_frame_rgn_cache: None,
+            desired_area_rgn: WindowRegionShape::FullRect,
+            desired_panel_rgn: WindowRegionShape::FullRect,
+            desired_head_frame_rgn: WindowRegionShape::FullRect,
             webcam_sink: Arc::new(WebcamFrameSink::new()),
             webcam_preview: None,
             webcam_texture: None,
@@ -321,6 +343,14 @@ impl ScreenRecorderState {
         if self.phase != ScreenRecorderPhase::Idle {
             return;
         }
+        // Capture full-desktop `staticImage` (`RecordArea.qml:85-92`) BEFORE opening `RecordArea`.
+        self.static_desktop_frame = capture_primary_desktop_rgba();
+        self.static_desktop_texture = None;
+        self.area_rgn_cache = None;
+        self.panel_rgn_cache = None;
+        self.head_frame_rgn_cache = None;
+        self.desired_area_rgn = WindowRegionShape::FullRect;
+
         let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
         let (sw, sh) = primary_screen_size_logical(ppp);
         self.screen_size_logical = (sw, sh);
@@ -559,6 +589,14 @@ impl ScreenRecorderState {
         if self.phase != ScreenRecorderPhase::SelectingRegion {
             return;
         }
+        // Refresh the desktop snapshot underneath our `WDA_EXCLUDEFROMCAPTURE` overlay so the
+        // translucent `240×240` countdown circle shows up-to-date desktop pixels behind `3/2/1`.
+        if self.area_affinity_hwnd != 0 {
+            if let Some(fresh) = capture_primary_desktop_rgba() {
+                self.static_desktop_frame = Some(fresh);
+                self.static_desktop_texture = None;
+            }
+        }
         self.device_popup = PanelDevicePopup::None;
         self.drag_mode = None;
         self.countdown_started_at = now;
@@ -659,6 +697,12 @@ impl ScreenRecorderState {
         self.webcam_preview = None;
         self.mic_meter = None;
         self.mic_level = 0.0;
+        self.static_desktop_frame = None;
+        self.static_desktop_texture = None;
+        self.area_rgn_cache = None;
+        self.panel_rgn_cache = None;
+        self.head_frame_rgn_cache = None;
+        self.desired_area_rgn = WindowRegionShape::FullRect;
         let Some(session) = self.capture_session.take() else {
             self.phase = ScreenRecorderPhase::Idle;
             return;
@@ -695,6 +739,14 @@ impl ScreenRecorderState {
         self.panel_affinity_hwnd = 0;
         self.head_frame_affinity_hwnd = 0;
         self.last_passthrough = false;
+        self.static_desktop_frame = None;
+        self.static_desktop_texture = None;
+        self.area_rgn_cache = None;
+        self.panel_rgn_cache = None;
+        self.head_frame_rgn_cache = None;
+        self.desired_area_rgn = WindowRegionShape::FullRect;
+        self.desired_panel_rgn = WindowRegionShape::FullRect;
+        self.desired_head_frame_rgn = WindowRegionShape::FullRect;
     }
 
     /// Total elapsed recording seconds including the live active segment.
@@ -824,6 +876,7 @@ impl ScreenRecorderState {
             .with_mouse_passthrough(passthrough);
 
         let mut affinity_hwnd = self.area_affinity_hwnd;
+        let mut area_rgn_cache = self.area_rgn_cache.take();
         let need_passthrough_cmd = self.last_passthrough != passthrough;
         let mut cancel_requested = false;
 
@@ -850,9 +903,19 @@ impl ScreenRecorderState {
                     cancel_requested = true;
                 }
             });
+
+            let rgn_hwnd = apply_window_region_by_title(
+                RECORD_AREA_VIEWPORT_TITLE,
+                &self.desired_area_rgn,
+                &mut area_rgn_cache,
+            );
+            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+                vui.request_repaint();
+            }
         });
 
         self.area_affinity_hwnd = affinity_hwnd;
+        self.area_rgn_cache = area_rgn_cache;
         self.last_passthrough = passthrough;
         if cancel_requested {
             self.cancel_all();
@@ -1121,7 +1184,41 @@ impl ScreenRecorderState {
             Pos2::new(active_rect.x as f32, active_rect.y as f32),
             Vec2::new(active_rect.w as f32, active_rect.h as f32),
         );
+        let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+        let is_countdown = self.phase == ScreenRecorderPhase::Countdown;
+        let is_recording_or_countdown = matches!(
+            self.phase,
+            ScreenRecorderPhase::Countdown
+                | ScreenRecorderPhase::Recording
+                | ScreenRecorderPhase::Paused
+        );
+
+        // Upload captured desktop `staticImage` once to GPU texture and release CPU copy immediately.
+        if let Some(frame) = self.static_desktop_frame.take() {
+            let img = ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            self.static_desktop_texture = Some(ui.ctx().load_texture(
+                "screen_rec_static_desktop",
+                img,
+                TextureOptions::LINEAR,
+            ));
+        }
+
         let painter = ui.painter();
+
+        // 0. CapCut 10.2 `RecordArea.qml:85-92` `staticImage` backing:
+        //    - During `HoverWindow`/`SelectingRegion`, fills the full screen beneath the 4 dark masks
+        //      so the bright desktop & 60%-dimmed background stay crisp instead of opaque black.
+        //    - During `Countdown`, fills beneath the `240×240` 40%-opacity circle while `SetWindowRgn`
+        //      cuts away everything outside the white border, `sizeRec` pill, and countdown circle.
+        if show_masks || is_countdown {
+            if let Some(tex) = &self.static_desktop_texture {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                painter.image(tex.id(), full, uv, Color32::WHITE);
+            }
+        }
 
         // 1. 4-side dimmed mask (`opacity: 0.6` = alpha 153, `RecordArea.qml:247-299`).
         if show_masks {
@@ -1171,26 +1268,28 @@ impl ScreenRecorderState {
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 102)),
                 StrokeKind::Inside,
             );
+            self.desired_area_rgn = WindowRegionShape::FullRect;
             return cancel_requested;
         }
 
         // 2. Crisp `1px` solid pure-white `operationBox` border (`RecordArea.qml:424`).
-        painter.rect_stroke(
-            sel,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::WHITE),
-            StrokeKind::Outside,
-        );
+        let border_strips = compute_record_border_strips_logical(sel, full, 1.0);
+        if is_recording_or_countdown {
+            for strip in border_strips {
+                painter.rect_filled(strip, CornerRadius::ZERO, Color32::WHITE);
+            }
+        } else {
+            painter.rect_stroke(
+                sel,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, Color32::WHITE),
+                StrokeKind::Outside,
+            );
+        }
 
         // 3. Exact `VEBoxFrame.qml` dotted midline crosshair (`[1, 4]`) & pure-white `16×16` / `48×16` handles.
         let is_marquee_resizing = active_hover_marquee
             || matches!(self.drag_mode, Some(AreaDragMode::Marquee { .. }));
-        let is_recording_or_countdown = matches!(
-            self.phase,
-            ScreenRecorderPhase::Countdown
-                | ScreenRecorderPhase::Recording
-                | ScreenRecorderPhase::Paused
-        );
         let spec = box_frame_handle_spec(
             active_rect.w,
             active_rect.h,
@@ -1238,6 +1337,10 @@ impl ScreenRecorderState {
             Pos2::new(bx as f32, by as f32),
             Vec2::new(badge_w, badge_h),
         );
+        if is_recording_or_countdown {
+            // Solid `#E5E5E5` backing eliminates any 1px black corner pixel inside `CreateRoundRectRgn`.
+            painter.rect_filled(badge_rect, CornerRadius::ZERO, Color32::from_rgb(0xE5, 0xE5, 0xE5));
+        }
         painter.rect(
             badge_rect,
             CornerRadius::same(4),
@@ -1257,7 +1360,8 @@ impl ScreenRecorderState {
 
         // 5. Centered `240×240` translucent dark countdown circle (`3 -> 2 -> 1`,
         //    `RecordArea.qml:462-481` & `VideoRecordSystemWindow.qml:291-326`).
-        if self.phase == ScreenRecorderPhase::Countdown {
+        let mut countdown_circle_phys = None;
+        if is_countdown {
             let elapsed_ms = ((now - self.countdown_started_at).max(0.0) * 1000.0) as u64;
             let cd = countdown_state_at(elapsed_ms);
             if cd.visible && cd.number > 0 {
@@ -1266,9 +1370,10 @@ impl ScreenRecorderState {
                     .min(sel.height() * 0.65)
                     .max(72.0);
                 let radius = diameter * 0.5;
+                // Overfill by 2px so Win32 `CreateEllipticRgn` clips a crisp anti-black circular rim.
                 painter.circle_filled(
                     sel.center(),
-                    radius,
+                    radius + 2.0,
                     Color32::from_rgba_unmultiplied(0, 0, 0, 102),
                 );
                 painter.text(
@@ -1281,7 +1386,28 @@ impl ScreenRecorderState {
                     ),
                     Color32::WHITE,
                 );
+                countdown_circle_phys = Some((
+                    (sel.center().x * ppp).round() as i32,
+                    (sel.center().y * ppp).round() as i32,
+                    (radius * ppp).round() as i32,
+                ));
             }
+        }
+
+        if is_recording_or_countdown {
+            let (bpx, bpy, bpw, bph) = rect_to_phys(badge_rect, ppp);
+            self.desired_area_rgn = WindowRegionShape::RecordFrameCutout {
+                border_strips: [
+                    rect_to_phys(border_strips[0], ppp),
+                    rect_to_phys(border_strips[1], ppp),
+                    rect_to_phys(border_strips[2], ppp),
+                    rect_to_phys(border_strips[3], ppp),
+                ],
+                badge_rect: (bpx, bpy, bpw, bph, (4.0 * ppp).round() as i32),
+                countdown_circle: countdown_circle_phys,
+            };
+        } else {
+            self.desired_area_rgn = WindowRegionShape::FullRect;
         }
 
         cancel_requested
@@ -1407,6 +1533,8 @@ impl ScreenRecorderState {
         };
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let prev_cam_enabled = self.camera_enabled;
+        let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+        let mut panel_rgn_rects: Vec<(i32, i32, i32, i32, i32)> = Vec::with_capacity(2);
 
         // 0. Optional CapCut 10.2 Camera / Microphone popup (`openPopupMenu(0|1)` `0x181c14560`)
         if popup_open {
@@ -1425,6 +1553,8 @@ impl ScreenRecorderState {
                 Pos2::new(popup_x, full.min.y),
                 Vec2::new(popup_w, popup_h),
             );
+            let (px, py_p, pw, ph) = rect_to_phys(popup_rect, ppp);
+            panel_rgn_rects.push((px, py_p, pw, ph, (8.0 * ppp).round() as i32));
             let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30); // `LVColor.Fill_Background_Level4`
             let pop_hover = Color32::from_rgb(0x3D, 0x3D, 0x42);
             let pop_border = Color32::from_rgb(0x3E, 0x3E, 0x42);
@@ -1432,6 +1562,9 @@ impl ScreenRecorderState {
             let text_primary = Color32::from_rgb(0xE5, 0xE5, 0xE5);
             let text_header = Color32::from_rgb(0x8E, 0x8E, 0x93);
 
+            // Solid border-colored backing prevents any black corner pixel inside `CreateRoundRectRgn`.
+            ui.painter()
+                .rect_filled(popup_rect, CornerRadius::ZERO, pop_border);
             ui.painter().rect(
                 popup_rect,
                 CornerRadius::same(8),
@@ -1663,10 +1796,15 @@ impl ScreenRecorderState {
             Pos2::new(full.min.x, full.max.y - bar_h),
             Vec2::new(full.width(), bar_h),
         );
+        let (bx, by, bw, bh) = rect_to_phys(bar_rect, ppp);
+        panel_rgn_rects.push((bx, by, bw, bh, (12.0 * ppp).round() as i32));
+        self.desired_panel_rgn = WindowRegionShape::RoundedRects(panel_rgn_rects);
+
         let panel_bg = Color32::from_rgb(0x13, 0x13, 0x13);
         let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
+        // Hardware `CreateRoundRectRgn(radius=12)` clips the outer silhouette cleanly; solid fill avoids dark corner fringes.
         ui.painter()
-            .rect_filled(bar_rect, CornerRadius::same(12), panel_bg);
+            .rect_filled(bar_rect, CornerRadius::ZERO, panel_bg);
 
         let cy = bar_rect.center().y;
         let mut x = bar_rect.min.x + 12.0;
@@ -2069,6 +2207,7 @@ impl ScreenRecorderState {
 
         let mut actions = RecordPanelFrameActions::default();
         let mut affinity_hwnd = self.panel_affinity_hwnd;
+        let mut panel_rgn_cache = self.panel_rgn_cache.take();
         let mut updated_outer_pos: Option<Pos2> = None;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
@@ -2105,9 +2244,19 @@ impl ScreenRecorderState {
                 actions.cancel |= sub.cancel;
                 actions.dragged |= sub.dragged;
             });
+
+            let rgn_hwnd = apply_window_region_by_title(
+                RECORD_PANEL_VIEWPORT_TITLE,
+                &self.desired_panel_rgn,
+                &mut panel_rgn_cache,
+            );
+            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+                vui.request_repaint();
+            }
         });
 
         self.panel_affinity_hwnd = affinity_hwnd;
+        self.panel_rgn_cache = panel_rgn_cache;
         if actions.dragged {
             self.panel_drag_moved = true;
         }
@@ -2121,6 +2270,7 @@ impl ScreenRecorderState {
             self.cancel_all();
         } else if actions.start {
             self.start_countdown(now);
+            ctx.request_repaint();
         } else if actions.pause {
             self.pause_capture(now);
         } else if actions.resume {
@@ -2176,20 +2326,16 @@ impl ScreenRecorderState {
         }
 
         // 1. Portrait surface: live masked webcam frame OR CapCut `Black3` `#252528` + rotating
-        //    `24×24` `cameraLoading.svg` (`HeadFrameWindow.qml:80-100`, `1000ms` full rotation)
+        //    `24×24` `cameraLoading.svg` (`HeadFrameWindow.qml:80-100`, `1000ms` full rotation).
+        //    Hardware `SetWindowRgn` clips Circle/Rectangle cleanly; solid `#252528` backing
+        //    eliminates any dark 1px edge fringe on opaque OpenGL swapchains.
+        let load_bg = Color32::from_rgb(0x25, 0x25, 0x28);
+        ui.painter().rect_filled(inner, CornerRadius::ZERO, load_bg);
         if self.webcam_sink.is_first_frame_ready() {
             if let Some(tex) = &self.webcam_texture {
                 ui.painter().image(tex.id(), inner, uv, Color32::WHITE);
             }
         } else {
-            let load_bg = Color32::from_rgb(0x25, 0x25, 0x28);
-            if is_circle {
-                ui.painter()
-                    .circle_filled(inner.center(), inner.width().min(inner.height()) * 0.5, load_bg);
-            } else {
-                ui.painter()
-                    .rect_filled(inner, CornerRadius::same(12), load_bg);
-            }
             // Rotate CapCut's exact `24×24` `cameraLoading.svg` texture at 360°/sec
             let angle = (now * std::f64::consts::TAU) as f32;
             let (sin_a, cos_a) = angle.sin_cos();
@@ -2242,6 +2388,11 @@ impl ScreenRecorderState {
             .is_some_and(|p| full.contains(p));
         let show_controls =
             !is_countdown && (force_hover_controls || pointer_inside || self.head_frame_drag.is_some());
+
+        let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+        let mut hover_border_strips_phys = None;
+        let mut hover_corner_dots_phys = None;
+        let mut hover_pill_phys = None;
 
         if show_controls {
             // Pill geometry (`HeadFrameWindow.qml:145-248`: `115×40`, `radius: 8`, `bottomMargin: 12`)
@@ -2398,22 +2549,39 @@ impl ScreenRecorderState {
             }
 
             // Paint border + 4 `8×8` white corner circles
-            ui.painter().rect_stroke(
-                inner,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::WHITE),
-                StrokeKind::Inside,
-            );
+            let hf_border_strips = compute_record_border_strips_logical(inner, full, 1.0);
+            for strip in hf_border_strips {
+                ui.painter()
+                    .rect_filled(strip, CornerRadius::ZERO, Color32::WHITE);
+            }
             for (_, c) in corners {
-                ui.painter().circle_filled(c, 4.0, Color32::WHITE);
+                ui.painter().circle_filled(c, 4.5, Color32::WHITE);
             }
 
-            // Paint bottom pill (`#000000 @ 0.8`, `radius: 8`)
+            // Paint bottom pill (`#000000 @ 0.8`, `radius: 8`) with dark backing for `CreateRoundRectRgn`
+            ui.painter()
+                .rect_filled(pill_rect, CornerRadius::ZERO, Color32::from_rgb(0x14, 0x14, 0x16));
             ui.painter().rect_filled(
                 pill_rect,
                 CornerRadius::same(8),
                 Color32::from_rgba_unmultiplied(0, 0, 0, 204),
             );
+
+            let (ppx, ppy, ppw, pph) = rect_to_phys(pill_rect, ppp);
+            hover_border_strips_phys = Some([
+                rect_to_phys(hf_border_strips[0], ppp),
+                rect_to_phys(hf_border_strips[1], ppp),
+                rect_to_phys(hf_border_strips[2], ppp),
+                rect_to_phys(hf_border_strips[3], ppp),
+            ]);
+            let dot_r = (4.0 * ppp).round().max(2.0) as i32;
+            hover_corner_dots_phys = Some([
+                ((corners[0].1.x * ppp).round() as i32, (corners[0].1.y * ppp).round() as i32, dot_r),
+                ((corners[1].1.x * ppp).round() as i32, (corners[1].1.y * ppp).round() as i32, dot_r),
+                ((corners[2].1.x * ppp).round() as i32, (corners[2].1.y * ppp).round() as i32, dot_r),
+                ((corners[3].1.x * ppp).round() as i32, (corners[3].1.y * ppp).round() as i32, dot_r),
+            ]);
+            hover_pill_phys = Some((ppx, ppy, ppw, pph, (8.0 * ppp).round() as i32));
 
             // Button 1: Circle shape toggle
             let circle_resp = ui.interact(
@@ -2485,6 +2653,15 @@ impl ScreenRecorderState {
             }
         }
 
+        self.desired_head_frame_rgn = WindowRegionShape::HeadFrame {
+            inner: rect_to_phys(inner, ppp),
+            is_circle,
+            rect_radius_px: (12.0 * ppp).round() as i32,
+            hover_border_strips: hover_border_strips_phys,
+            hover_corner_dots: hover_corner_dots_phys,
+            hover_pill: hover_pill_phys,
+        };
+
         cancel_requested
     }
 
@@ -2514,6 +2691,7 @@ impl ScreenRecorderState {
             .with_resizable(false);
 
         let mut affinity_hwnd = self.head_frame_affinity_hwnd;
+        let mut head_frame_rgn_cache = self.head_frame_rgn_cache.take();
         let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
@@ -2530,9 +2708,18 @@ impl ScreenRecorderState {
                     cancel_requested = true;
                 }
             });
+            let rgn_hwnd = apply_window_region_by_title(
+                RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+                &self.desired_head_frame_rgn,
+                &mut head_frame_rgn_cache,
+            );
+            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+                vui.request_repaint();
+            }
         });
 
         self.head_frame_affinity_hwnd = affinity_hwnd;
+        self.head_frame_rgn_cache = head_frame_rgn_cache;
         if cancel_requested {
             self.cancel_all();
         }
@@ -2553,12 +2740,21 @@ impl ScreenRecorderState {
         self.tick_background(ctx, now, &mut outcome);
         if self.has_transparent_overlay_open() {
             self.show_record_area_overlay(ctx, now, cleartype_text);
+        } else {
+            self.area_affinity_hwnd = 0;
+            self.area_rgn_cache = None;
         }
         if self.is_head_frame_visible() {
             self.show_head_frame_window(ctx, now, editor_icons);
+        } else {
+            self.head_frame_affinity_hwnd = 0;
+            self.head_frame_rgn_cache = None;
         }
         if self.is_control_panel_visible() {
             self.show_record_control_panel(ctx, now, editor_icons, cleartype_text);
+        } else {
+            self.panel_affinity_hwnd = 0;
+            self.panel_rgn_cache = None;
         }
         if self.phase == ScreenRecorderPhase::ReviewModal {
             crate::screen_recorder_review::show_review_modal_viewport(
@@ -2571,6 +2767,35 @@ impl ScreenRecorderState {
         }
         outcome
     }
+}
+
+/// Converts a logical viewport-local `Rect` to physical Win32 `(x, y, w, h)` pixels for `SetWindowRgn`.
+fn rect_to_phys(r: Rect, ppp: f32) -> (i32, i32, i32, i32) {
+    let x1 = (r.min.x * ppp).round() as i32;
+    let y1 = (r.min.y * ppp).round() as i32;
+    let x2 = (r.max.x * ppp).round() as i32;
+    let y2 = (r.max.y * ppp).round() as i32;
+    (x1, y1, (x2 - x1).max(1), (y2 - y1).max(1))
+}
+
+/// Computes 4 exact border strips around `sel` (clamped inside `full` so fullscreen capture still
+/// renders a crisp `1px` white outline along all 4 monitor edges).
+fn compute_record_border_strips_logical(sel: Rect, full: Rect, thickness: f32) -> [Rect; 4] {
+    let t = thickness.max(1.0);
+    let x0 = (sel.min.x - t).max(full.min.x);
+    let x1 = (sel.max.x + t).min(full.max.x);
+    let top_y0 = (sel.min.y - t).max(full.min.y);
+    let top_y1 = (top_y0 + t).min(full.max.y);
+    let bot_y1 = (sel.max.y + t).min(full.max.y);
+    let bot_y0 = (bot_y1 - t).max(full.min.y);
+    let left_x1 = (x0 + t).min(full.max.x);
+    let right_x0 = (x1 - t).max(full.min.x);
+    [
+        Rect::from_min_max(Pos2::new(x0, top_y0), Pos2::new(x1, top_y1)),
+        Rect::from_min_max(Pos2::new(x0, bot_y0), Pos2::new(x1, bot_y1)),
+        Rect::from_min_max(Pos2::new(x0, top_y1), Pos2::new(left_x1, bot_y0)),
+        Rect::from_min_max(Pos2::new(right_x0, top_y1), Pos2::new(x1, bot_y0)),
+    ]
 }
 
 fn handle_positions(sel: Rect) -> [(ScreenRecordHandle, Pos2); 8] {
@@ -2909,5 +3134,186 @@ mod tests {
         out5.textures_delta.clear();
         assert!(!st.camera_enabled);
         assert!(!st.is_head_frame_visible());
+    }
+
+    #[test]
+    fn static_desktop_image_and_hardware_window_region_shapes_cover_all_phases() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+
+        let mut st = ScreenRecorderState::default();
+        st.screen_size_logical = (1920.0, 1080.0);
+        st.capture_rect = ScreenRecordRect::new(271, 121, 1268, 650);
+        st.hovered_window_rect = st.capture_rect;
+        // Seed a synthetic non-black desktop snapshot to verify `staticImage` upload + draw.
+        st.static_desktop_frame = Some(RgbaFrame {
+            width: 4,
+            height: 4,
+            rgba: vec![120, 160, 200, 255].repeat(16),
+        });
+        st.phase = ScreenRecorderPhase::HoverWindow;
+
+        let run_area = |st: &mut ScreenRecorderState, ct: &mut ClearTypeTextCache, t: f64| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = st.render_record_area_canvas(ui, screen, t, ct);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        // 1. HoverWindow: uploads `static_desktop_texture`, draws full-screen textured mesh, `FullRect` region.
+        let hover_shapes = run_area(&mut st, &mut ct, 1.0);
+        assert!(st.static_desktop_frame.is_none(), "CPU copy must be released after GPU upload");
+        assert!(st.static_desktop_texture.is_some());
+        assert_eq!(st.desired_area_rgn, WindowRegionShape::FullRect);
+        assert!(
+            hover_shapes
+                .iter()
+                .any(|cs| matches!(&cs.shape, egui::Shape::Mesh(m) if m.texture_id == st.static_desktop_texture.as_ref().unwrap().id())),
+            "HoverWindow must paint static desktop image underneath masks"
+        );
+
+        // 2. SelectingRegion: stays `FullRect` with `static_desktop_texture` backing.
+        st.phase = ScreenRecorderPhase::SelectingRegion;
+        let _ = run_area(&mut st, &mut ct, 1.5);
+        assert_eq!(st.desired_area_rgn, WindowRegionShape::FullRect);
+
+        // 3. Countdown: switches to `RecordFrameCutout` WITH centered `240×240` countdown circle!
+        st.start_countdown(2.0);
+        let _ = run_area(&mut st, &mut ct, 2.2);
+        match &st.desired_area_rgn {
+            WindowRegionShape::RecordFrameCutout {
+                border_strips,
+                badge_rect,
+                countdown_circle,
+            } => {
+                assert!(border_strips.iter().all(|&(_, _, w, h)| w > 0 && h > 0));
+                assert!(badge_rect.2 >= 50 && badge_rect.3 == 25);
+                let (cx, cy, r) = countdown_circle.expect("countdown circle must be present at t=2.2s");
+                assert_eq!((cx, cy), (905, 446));
+                assert_eq!(r, 120);
+            }
+            other => panic!("expected RecordFrameCutout during Countdown, got {other:?}"),
+        }
+
+        // 4. Recording: switches to `RecordFrameCutout` with `countdown_circle == None` (hollow live frame!).
+        st.phase = ScreenRecorderPhase::Recording;
+        let _ = run_area(&mut st, &mut ct, 5.5);
+        match &st.desired_area_rgn {
+            WindowRegionShape::RecordFrameCutout {
+                countdown_circle, ..
+            } => assert!(countdown_circle.is_none()),
+            other => panic!("expected RecordFrameCutout during Recording, got {other:?}"),
+        }
+
+        // 5. VideoRecordPanel: 1 rounded rect when popup closed, 2 rounded rects (gap excluded!) when Camera popup open.
+        st.phase = ScreenRecorderPhase::SelectingRegion;
+        st.device_popup = PanelDevicePopup::None;
+        let closed_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, 60.0));
+        let mut out_p1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(closed_rect),
+                time: Some(6.0),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_control_panel_contents(ui, closed_rect, 6.0, &icons, &mut ct, false);
+            },
+        );
+        out_p1.textures_delta.clear();
+        assert_eq!(
+            st.desired_panel_rgn,
+            WindowRegionShape::RoundedRects(vec![(0, 0, 357, 60, 12)])
+        );
+
+        st.device_popup = PanelDevicePopup::Camera;
+        let pop_h = compute_device_popup_height(PanelDevicePopup::Camera, 0, 0);
+        let open_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, pop_h + 8.0 + 60.0));
+        let mut out_p2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(open_rect),
+                time: Some(6.1),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_control_panel_contents(ui, open_rect, 6.1, &icons, &mut ct, false);
+            },
+        );
+        out_p2.textures_delta.clear();
+        match &st.desired_panel_rgn {
+            WindowRegionShape::RoundedRects(rects) => {
+                assert_eq!(rects.len(), 2, "open popup must produce 2 separate rounded rects leaving 8px gap transparent");
+                assert_eq!(rects[0].4, 8);
+                assert_eq!(rects[1].4, 12);
+            }
+            other => panic!("expected RoundedRects for VideoRecordPanel, got {other:?}"),
+        }
+
+        // 6. HeadFrameWindow: unhovered Circle -> pure ellipse, hovered Circle -> ellipse + border + 4 dots + pill.
+        st.camera_enabled = true;
+        st.head_frame_shape = HeadFrameShape::Circle;
+        let hf_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(248.0, 248.0));
+        let mut out_hf1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(hf_rect),
+                time: Some(7.0),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_head_frame_canvas(ui, hf_rect, 7.0, &icons, false);
+            },
+        );
+        out_hf1.textures_delta.clear();
+        match &st.desired_head_frame_rgn {
+            WindowRegionShape::HeadFrame {
+                inner,
+                is_circle,
+                hover_border_strips,
+                hover_corner_dots,
+                hover_pill,
+                ..
+            } => {
+                assert_eq!(*inner, (4, 4, 240, 240));
+                assert!(*is_circle);
+                assert!(hover_border_strips.is_none());
+                assert!(hover_corner_dots.is_none());
+                assert!(hover_pill.is_none());
+            }
+            other => panic!("expected HeadFrame shape, got {other:?}"),
+        }
+
+        let mut out_hf2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(hf_rect),
+                time: Some(7.1),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_head_frame_canvas(ui, hf_rect, 7.1, &icons, true);
+            },
+        );
+        out_hf2.textures_delta.clear();
+        match &st.desired_head_frame_rgn {
+            WindowRegionShape::HeadFrame {
+                hover_border_strips,
+                hover_corner_dots,
+                hover_pill,
+                ..
+            } => {
+                assert!(hover_border_strips.is_some());
+                assert!(hover_corner_dots.is_some());
+                assert!(hover_pill.is_some());
+            }
+            other => panic!("expected HeadFrame shape with hover regions, got {other:?}"),
+        }
     }
 }
