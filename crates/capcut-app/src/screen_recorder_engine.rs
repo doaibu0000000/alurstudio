@@ -1759,16 +1759,57 @@ pub(crate) fn set_window_owner_above(
     last_bound
 }
 
-/// Disables Windows 11 DWM open/close zoom+fade transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`)
-/// and rounded window corners (`DWMWCP_DONOTROUND`) on a floating screen-recorder overlay HWND.
+#[cfg(target_os = "windows")]
+static OVERLAY_ORIG_WNDPROC: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn overlay_nccalcsize_wndproc(
+    hwnd: isize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CallWindowProcW(
+            prev: isize,
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    // Undo winit's `MARKER_UNDECORATED_SHADOW` `+1px` top/bottom `WM_NCCALCSIZE` inset
+    // (`params.rgrc[0].top += 1; bottom += 1`), which shifts the entire OpenGL client surface
+    // downward by 1 physical pixel (`ClientToScreen(0, 0) == (0, 1)`) and makes the desktop
+    // visibly drop down by 1px when `RecordArea` opens. Returning `0` keeps `ClientToScreen(0, 0)`
+    // at exact `(0, 0)` (0px shift, matching CapCut 10.2 `JY Record Window` 1:1).
+    if msg == WM_NCCALCSIZE && wparam != 0 {
+        return 0;
+    }
+
+    let orig = OVERLAY_ORIG_WNDPROC.load(Ordering::Acquire);
+    if orig != 0 {
+        unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+    } else {
+        0
+    }
+}
+
+/// Disables Windows 11 DWM open/close zoom+fade transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`),
+/// disables rounded window corners (`DWMWCP_DONOTROUND`), and removes `winit`'s `+1px` undecorated
+/// `WM_NCCALCSIZE` top inset on a floating screen-recorder overlay HWND.
 ///
 /// Called on Frame 0 **while the viewport is still hidden** (`.with_visible(false)`), before
-/// `ViewportCommand::Visible(true)` reveals it after the first `swap_buffers()`, so `RecordArea`,
-/// `VideoRecordPanel`, and `HeadFrameWindow` appear and close instantaneously in a single VSync
-/// frame without Windows 11's 7-frame zoom/fade "kedipan" (matching CapCut 10.2 `JY Record Window`).
+/// `SetWindowRgn` and `ViewportCommand::Visible(true)` reveal it after the first `swap_buffers()`,
+/// so `RecordArea`, `VideoRecordPanel`, and `HeadFrameWindow` appear and close instantaneously in
+/// a single VSync frame with exact `0px` desktop alignment (matching CapCut 10.2 `JY Record Window`).
 ///
-/// Note: DWM attributes persist in DWM's per-HWND state even when `winit` updates `GWL_STYLE` /
-/// `GWL_EXSTYLE` during `ShowWindow` or `MousePassthrough` transitions.
+/// Note: DWM attributes and the `WM_NCCALCSIZE` hook both persist even when `winit` updates
+/// `GWL_STYLE` / `GWL_EXSTYLE` during `ShowWindow` or `MousePassthrough` transitions.
 #[cfg(target_os = "windows")]
 pub(crate) fn configure_overlay_window_no_transitions(
     window_title: &str,
@@ -1780,6 +1821,16 @@ pub(crate) fn configure_overlay_window_no_transitions(
     #[link(name = "user32")]
     unsafe extern "system" {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
     }
     #[link(name = "dwmapi")]
     unsafe extern "system" {
@@ -1801,6 +1852,12 @@ pub(crate) fn configure_overlay_window_no_transitions(
         return hwnd;
     }
 
+    const GWLP_WNDPROC: i32 = -4;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
     const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
@@ -1809,6 +1866,11 @@ pub(crate) fn configure_overlay_window_no_transitions(
 
     // SAFETY: `hwnd` is a valid top-level overlay window owned by this process; attribute sizes match Win32 DWM ABI.
     unsafe {
+        let hook_ptr = overlay_nccalcsize_wndproc as *const () as isize;
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook_ptr);
+        if prev != 0 && prev != hook_ptr {
+            OVERLAY_ORIG_WNDPROC.store(prev, Ordering::Release);
+        }
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -1820,6 +1882,17 @@ pub(crate) fn configure_overlay_window_no_transitions(
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner_pref,
             std::mem::size_of::<u32>() as u32,
+        );
+        // Trigger `WM_NCCALCSIZE` immediately while still hidden so `ClientToScreen(0, 0)` snaps
+        // to exact `(0, 0)` before `SetWindowRgn` and Frame 0 `swap_buffers()`.
+        let _ = SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
     hwnd
@@ -2788,5 +2861,19 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&completed.path);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn overlay_nccalcsize_wndproc_eliminates_winit_1px_vertical_client_shift() {
+        const WM_NCCALCSIZE: u32 = 0x0083;
+        // SAFETY: `WM_NCCALCSIZE` with `wparam = 1` short-circuits immediately to `0` without
+        // dereferencing `hwnd` or `lparam`, matching `crisp_nccalcsize_wndproc` and `modal_nccalcsize_wndproc`.
+        let res = unsafe { overlay_nccalcsize_wndproc(0, WM_NCCALCSIZE, 1, 0) };
+        assert_eq!(res, 0);
+        assert_eq!(
+            configure_overlay_window_no_transitions("__alurstudio_missing_overlay__", 0),
+            0
+        );
     }
 }
