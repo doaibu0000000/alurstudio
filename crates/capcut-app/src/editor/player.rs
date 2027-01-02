@@ -6470,24 +6470,41 @@ fn paint_timeline_composited_layers(
         let src_time = timeline_clip_effective_source_secs(clip, display_sample_secs);
         let mirror_primary = topmost_video_clip_id == Some(clip.id);
         let motion_sig = clip.stabilize_motion_signature(&asset.path);
-        // Lazily hydrate cached `.trf` trajectory from disk if a stabilized project was reopened.
+        // Lazily hydrate cached `.trf` trajectory off-thread if a stabilized project was reopened
+        // (checked once per `motion_sig` so missing `.trf` files never stat NTFS every frame).
         if clip.quick_tools.stabilize
             && asset.kind != MediaAssetKind::Photo
             && !ui_state.stabilize_trajectories.contains_key(&motion_sig)
             && !ui_state.stabilize_in_flight.contains(&motion_sig)
+            && ui_state.stabilize_trf_checked.insert(motion_sig)
         {
-            let trf_path = stabilize_trf_cache_path(motion_sig);
-            if trf_path.is_file()
-                && let Ok(raw) = std::fs::read_to_string(&trf_path)
-                && raw.starts_with("VID.STAB")
-            {
-                let traj = ::timeline::StabilizeTrajectory::from_vidstab_ascii_trf(
-                    &raw,
-                    asset.width,
-                    asset.height,
-                    asset.fps,
-                );
-                ui_state.stabilize_trajectories.insert(motion_sig, traj);
+            if ui_state.stabilize_trf_tx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                ui_state.stabilize_trf_tx = Some(tx);
+                ui_state.stabilize_trf_rx = Some(rx);
+            }
+            if let Some(tx) = ui_state.stabilize_trf_tx.clone() {
+                let trf_path = stabilize_trf_cache_path(motion_sig);
+                let aw = asset.width;
+                let ah = asset.height;
+                let afps = asset.fps;
+                let ctx_bg = ui.ctx().clone();
+                let _ = std::thread::Builder::new()
+                    .name("alur-trf-load".to_owned())
+                    .spawn(move || {
+                        let traj = if trf_path.is_file()
+                            && let Ok(raw) = std::fs::read_to_string(&trf_path)
+                            && raw.starts_with("VID.STAB")
+                        {
+                            Some(::timeline::StabilizeTrajectory::from_vidstab_ascii_trf(
+                                &raw, aw, ah, afps,
+                            ))
+                        } else {
+                            None
+                        };
+                        let _ = tx.send((motion_sig, traj));
+                        ctx_bg.request_repaint();
+                    });
             }
         }
         let rmbg_stroke = state.current_remove_bg_stroke_style();
@@ -7002,23 +7019,56 @@ fn paint_timeline_composited_layers(
                         })
                         .or_else(|| {
                             if !ui_state.media_photo_images.contains_key(&asset.id)
-                                && std::path::Path::new(&asset.path).is_file()
+                                && !ui_state.media_photo_image_in_flight.contains(&asset.id)
+                                && !ui_state.media_photo_image_failed.contains(&asset.id)
                             {
-                                let target_dims = if asset.width > 1440 || asset.height > 1440 {
-                                    ::media::fit_even_dimensions(asset.width, asset.height, 1440)
-                                } else {
-                                    None
-                                };
-                                if let Some(frame) = ::media::decode_video_frame_at(
-                                    std::path::Path::new(&asset.path),
-                                    0.0,
-                                    target_dims,
-                                ) {
-                                    let ci = egui::ColorImage::from_rgba_unmultiplied(
-                                        frame.dimensions(),
-                                        &frame.rgba,
-                                    );
-                                    ui_state.media_photo_images.insert(asset.id, Arc::new(ci));
+                                ui_state.media_photo_image_in_flight.insert(asset.id);
+                                if ui_state.media_photo_image_tx.is_none() {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    ui_state.media_photo_image_tx = Some(tx);
+                                    ui_state.media_photo_image_rx = Some(rx);
+                                }
+                                if let Some(tx) = ui_state.media_photo_image_tx.clone() {
+                                    let asset_id = asset.id;
+                                    let path = std::path::PathBuf::from(&asset.path);
+                                    let target_dims = if asset.width > 1440 || asset.height > 1440 {
+                                        ::media::fit_even_dimensions(asset.width, asset.height, 1440)
+                                    } else {
+                                        None
+                                    };
+                                    let ctx_bg = ui.ctx().clone();
+                                    let _ = std::thread::Builder::new()
+                                        .name("alur-photo-decode".to_owned())
+                                        .spawn(move || {
+                                            let img = if path.is_file() {
+                                                super::font_preview_wic::decode_image_rgba_fitted(
+                                                    &path, 1440,
+                                                )
+                                                .map(|dec| {
+                                                    egui::ColorImage::from_rgba_unmultiplied(
+                                                        [dec.width, dec.height],
+                                                        &dec.rgba,
+                                                    )
+                                                })
+                                                .or_else(|| {
+                                                    ::media::decode_video_frame_at(
+                                                        &path,
+                                                        0.0,
+                                                        target_dims,
+                                                    )
+                                                    .map(|frame| {
+                                                        egui::ColorImage::from_rgba_unmultiplied(
+                                                            frame.dimensions(),
+                                                            &frame.rgba,
+                                                        )
+                                                    })
+                                                })
+                                            } else {
+                                                None
+                                            };
+                                            let _ = tx.send((asset_id, img));
+                                            ctx_bg.request_repaint();
+                                        });
                                 }
                             }
                             ui_state.media_photo_images.get(&asset.id).map(|img| {

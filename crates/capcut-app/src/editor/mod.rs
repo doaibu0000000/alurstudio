@@ -411,6 +411,13 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
         flag.store(true, Ordering::Relaxed);
     }
     ui_state.stabilize_in_flight.clear();
+    ui_state.stabilize_trf_checked.clear();
+    ui_state.stabilize_trf_tx = None;
+    ui_state.stabilize_trf_rx = None;
+    ui_state.media_photo_image_in_flight.clear();
+    ui_state.media_photo_image_failed.clear();
+    ui_state.media_photo_image_tx = None;
+    ui_state.media_photo_image_rx = None;
     ui_state.stabilize_progress_pct.clear();
     ui_state.stabilize_queued_clips.clear();
     ui_state.enhance_quality_in_flight.clear();
@@ -1479,6 +1486,11 @@ pub struct EditorUiState {
     pub stabilize_trajectories: HashMap<u64, ::timeline::StabilizeTrajectory>,
     /// Active `motion_sig` currently being analyzed by FFmpeg `vidstabdetect`.
     pub stabilize_in_flight: HashSet<u64>,
+    /// `motion_sig` keys whose cached `.trf` file has already been checked off-thread so missing
+    /// files never hit NTFS stat on every frame.
+    pub stabilize_trf_checked: HashSet<u64>,
+    pub(crate) stabilize_trf_tx: Option<mpsc::Sender<(u64, Option<::timeline::StabilizeTrajectory>)>>,
+    pub(crate) stabilize_trf_rx: Option<mpsc::Receiver<(u64, Option<::timeline::StabilizeTrajectory>)>>,
     /// Per-clip cancellation flags for active `Stabilize` background workers.
     pub stabilize_cancel_flags: HashMap<u64, Arc<std::sync::atomic::AtomicBool>>,
     /// Live CapCut 10.0 `Video > Basic > Enhance quality` phase per `clip_id`
@@ -1626,6 +1638,10 @@ pub struct EditorUiState {
         HashMap<String, Option<(auto_removal_engine::AutoRemovalMaskMeta, std::path::PathBuf)>>,
     pub timeline_clip_images: HashMap<u64, (u64, u64, Arc<egui::ColorImage>)>,
     pub media_photo_images: HashMap<u64, Arc<egui::ColorImage>>,
+    pub media_photo_image_in_flight: HashSet<u64>,
+    pub media_photo_image_failed: HashSet<u64>,
+    pub(crate) media_photo_image_tx: Option<mpsc::Sender<(u64, Option<egui::ColorImage>)>>,
+    pub(crate) media_photo_image_rx: Option<mpsc::Receiver<(u64, Option<egui::ColorImage>)>>,
     pub blend_frame_gen: u64,
     /// Background reversed-audio pre-warm channel populated when reopening a saved project.
     pub(crate) reverse_prewarm_rx: Option<mpsc::Receiver<(u64, std::path::PathBuf)>>,
