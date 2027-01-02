@@ -272,7 +272,7 @@ pub fn decode_video_frame_at(
     let ch = (th.min(1920) & !1).max(2);
     let vf = format!("scale={cw}:{ch}:flags=lanczos+accurate_rnd+full_chroma_int");
     let out = hidden_command("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-ss", &seek, "-i"])
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-ss", &seek, "-i"])
         .arg(path)
         .args([
             "-an",
@@ -348,7 +348,16 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
 
     if duration_secs >= 4.0 {
         if let Ok(out) = hidden_command("ffmpeg")
-            .args(["-nostdin", "-v", "error", "-skip_frame", "nokey", "-i"])
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "1",
+                "-skip_frame",
+                "nokey",
+                "-i",
+            ])
             .arg(path)
             .args([
                 "-an", "-sn", "-dn", "-vf", &vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
@@ -370,6 +379,8 @@ pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFra
             "-nostdin",
             "-v",
             "error",
+            "-threads",
+            "1",
             "-flags2",
             "+fast",
             "-skip_loop_filter",
@@ -410,6 +421,8 @@ pub fn decode_video_timeline_atlas(path: &Path, duration_secs: f64) -> Option<Rg
             "-nostdin",
             "-v",
             "error",
+            "-threads",
+            "1",
             "-flags2",
             "+fast",
             "-skip_loop_filter",

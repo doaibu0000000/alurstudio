@@ -370,7 +370,7 @@ fn run_scrub_cache_builder(
         "-probesize",
         "500000",
         "-threads",
-        "0",
+        "1",
     ]);
     if plan.keyframe_only {
         cmd.args(["-skip_frame", "nokey"]);
@@ -378,7 +378,7 @@ fn run_scrub_cache_builder(
     // Fast bilinear scaling into native YUV420p skips expensive Lanczos + YUV->RGB conversion
     // across all cached scrub frames (~45% lower FFmpeg CPU & 50% smaller RAM footprint).
     let vf = format!(
-        "fps={:.4},scale={}:{}:flags=bilinear",
+        "fps={:.4},scale={}:{}:flags=fast_bilinear",
         plan.sample_fps, plan.width, plan.height
     );
     let Ok(mut child) = cmd

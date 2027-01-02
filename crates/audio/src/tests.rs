@@ -849,3 +849,44 @@ fn mf_audio_reader_decodes_wav_and_mp4_aac_in_process_with_accurate_seek() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn waveform_peak_folder_push_stereo_frames_matches_push_bytes_bit_for_bit() {
+    let mut frames = Vec::with_capacity(500);
+    let mut bytes = Vec::with_capacity(2000);
+    for i in 0..500_usize {
+        let l = ((i as i32 * 97 - 20_000) % 30_000) as i16;
+        let r = ((-((i as i32) * 131) + 15_000) % 30_000) as i16;
+        frames.push((l, r));
+        bytes.extend_from_slice(&l.to_le_bytes());
+        bytes.extend_from_slice(&r.to_le_bytes());
+    }
+    let mut via_bytes = WaveformPeakFolder::new();
+    via_bytes.push_bytes(&bytes[..37]);
+    via_bytes.push_bytes(&bytes[37..]);
+    let mut via_frames = WaveformPeakFolder::new();
+    via_frames.push_stereo_frames(&frames[..13]);
+    via_frames.push_stereo_frames(&frames[13..]);
+    assert_eq!(
+        via_bytes.finish(MAX_WAVEFORM_PEAKS),
+        via_frames.finish(MAX_WAVEFORM_PEAKS)
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        let mp4 = std::path::Path::new("C:/Users/agung/Pictures/SahamSummary_video_no_watermark.mp4");
+        if mp4.is_file() {
+            let peaks = extract_audio_waveform_peaks(mp4);
+            assert!(
+                peaks.len() > 20_000,
+                "expected >20k 2100Hz waveform peaks for 46s MP4, got {}",
+                peaks.len()
+            );
+            assert!(
+                peaks.iter().any(|&p| p > 0.25),
+                "expected audible peak energy > 0.25"
+            );
+        }
+    }
+}
+
+

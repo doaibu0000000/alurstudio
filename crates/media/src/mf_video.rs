@@ -255,6 +255,18 @@ mod win_mf {
         data3: 0x0010,
         data4: [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71],
     };
+    const IID_ICODEC_API: Guid = Guid {
+        data1: 0x901db4c7,
+        data2: 0x31ce,
+        data3: 0x41a2,
+        data4: [0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda],
+    };
+    const CODECAPI_AVDEC_NUM_WORKER_THREADS: Guid = Guid {
+        data1: 0x9561c3e8,
+        data2: 0xea9e,
+        data3: 0x4435,
+        data4: [0x9b, 0x1e, 0xa9, 0x3e, 0x69, 0x18, 0x94, 0xd8],
+    };
 
     const MF_VERSION: u32 = (0x0002 << 16) | 0x0070;
     const MFSTARTUP_LITE: u32 = 0x1;
@@ -263,7 +275,19 @@ mod win_mf {
     const MF_SOURCE_READERF_ENDOFSTREAM: u32 = 0x2;
     const MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED: u32 = 0x20;
     const COINIT_MULTITHREADED: u32 = 0x0;
+    const VT_I4: u16 = 3;
     const VT_I8: u16 = 20;
+
+    #[repr(C)]
+    struct VariantI32 {
+        vt: u16,
+        r1: u16,
+        r2: u16,
+        r3: u16,
+        val: i32,
+        _pad0: u32,
+        _pad1: u64,
+    }
 
     #[repr(C)]
     struct PropVariantI64 {
@@ -643,6 +667,49 @@ mod win_mf {
                 }
                 if !self.refresh_current_format() {
                     return false;
+                }
+                // Cap Microsoft H.264/HEVC decoder MFT (`msmpeg2vdec.dll`) from default all-core
+                // worker threading (12+ threads & ~87 MB Private RAM ring buffer) down to 1 worker
+                // thread for <=1080p (2 for >1080p/4K). `msmpeg2vdec.dll` requires `VT_I4` (`3`);
+                // `VT_UI4` returns `E_INVALIDARG`. Saves ~38 MB Private RAM & 5+ threads per video.
+                let worker_threads: i32 = if self.fmt.crop_w.max(self.fmt.crop_h) <= 1920 {
+                    1
+                } else {
+                    2
+                };
+                let get_service: unsafe extern "system" fn(
+                    *mut c_void,
+                    u32,
+                    *const Guid,
+                    *const Guid,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(vtbl_slot(self.reader, 11));
+                let mut codec_api: *mut c_void = std::ptr::null_mut();
+                if get_service(
+                    self.reader,
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    &GUID_NULL,
+                    &IID_ICODEC_API,
+                    &mut codec_api,
+                ) >= 0
+                    && !codec_api.is_null()
+                {
+                    let set_val_i32: unsafe extern "system" fn(
+                        *mut c_void,
+                        *const Guid,
+                        *const VariantI32,
+                    ) -> i32 = std::mem::transmute(vtbl_slot(codec_api, 9));
+                    let v_threads = VariantI32 {
+                        vt: VT_I4,
+                        r1: 0,
+                        r2: 0,
+                        r3: 0,
+                        val: worker_threads,
+                        _pad0: 0,
+                        _pad1: 0,
+                    };
+                    let _ = set_val_i32(codec_api, &CODECAPI_AVDEC_NUM_WORKER_THREADS, &v_threads);
+                    com_release(codec_api);
                 }
 
                 if start_secs > 1e-4 {
