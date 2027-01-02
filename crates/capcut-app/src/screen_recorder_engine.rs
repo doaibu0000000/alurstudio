@@ -1759,6 +1759,80 @@ pub(crate) fn set_window_owner_above(
     last_bound
 }
 
+/// Disables Windows 11 DWM open/close zoom+fade transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`)
+/// and rounded window corners (`DWMWCP_DONOTROUND`) on a floating screen-recorder overlay HWND.
+///
+/// Called on Frame 0 **while the viewport is still hidden** (`.with_visible(false)`), before
+/// `ViewportCommand::Visible(true)` reveals it after the first `swap_buffers()`, so `RecordArea`,
+/// `VideoRecordPanel`, and `HeadFrameWindow` appear and close instantaneously in a single VSync
+/// frame without Windows 11's 7-frame zoom/fade "kedipan" (matching CapCut 10.2 `JY Record Window`).
+///
+/// Note: DWM attributes persist in DWM's per-HWND state even when `winit` updates `GWL_STYLE` /
+/// `GWL_EXSTYLE` during `ShowWindow` or `MousePassthrough` transitions.
+#[cfg(target_os = "windows")]
+pub(crate) fn configure_overlay_window_no_transitions(
+    window_title: &str,
+    last_hwnd: isize,
+) -> isize {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    }
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            pv_attribute: *const u32,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(window_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the `FindWindowW` call.
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if hwnd == 0 || hwnd == last_hwnd {
+        return hwnd;
+    }
+
+    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    let disable_transitions: u32 = 1;
+    let corner_pref: u32 = DWMWCP_DONOTROUND;
+
+    // SAFETY: `hwnd` is a valid top-level overlay window owned by this process; attribute sizes match Win32 DWM ABI.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_transitions,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+    hwnd
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn configure_overlay_window_no_transitions(
+    _window_title: &str,
+    last_hwnd: isize,
+) -> isize {
+    last_hwnd
+}
+
 /// Captures the primary display (`SM_CXSCREEN` × `SM_CYSCREEN`, physical pixels) as a top-down
 /// `RgbaFrame` via pure Win32 GDI `BitBlt(SRCCOPY)` + `GetDIBits` (~8 ms, zero subprocesses).
 /// Matches CapCut 10.2 `RecordArea.qml:85-92` (`staticImage` / `VECreator.dll` `screenStaticImage`)
