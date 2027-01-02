@@ -170,7 +170,7 @@ struct SvTextureCache {
 
 /// Converts sRGB `[r, g, b]` (`0..=255`) to HSV `(hue_deg [0..360), sat [0..1], val [0..1])`.
 #[must_use]
-pub(super) fn rgb_to_hsv(r: u8, g: u8, b: u8, fallback_hue: f32) -> (f32, f32, f32) {
+pub(crate) fn rgb_to_hsv(r: u8, g: u8, b: u8, fallback_hue: f32) -> (f32, f32, f32) {
     let rf = f32::from(r) / 255.0;
     let gf = f32::from(g) / 255.0;
     let bf = f32::from(b) / 255.0;
@@ -193,7 +193,7 @@ pub(super) fn rgb_to_hsv(r: u8, g: u8, b: u8, fallback_hue: f32) -> (f32, f32, f
 
 /// Converts HSV `(hue_deg, sat, val)` to opaque sRGB `[r, g, b, 255]`.
 #[must_use]
-pub(super) fn hsv_to_rgba(hue_deg: f32, sat: f32, val: f32) -> [u8; 4] {
+pub(crate) fn hsv_to_rgba(hue_deg: f32, sat: f32, val: f32) -> [u8; 4] {
     let h = hue_deg.rem_euclid(360.0);
     let s = sat.clamp(0.0, 1.0);
     let v = val.clamp(0.0, 1.0);
@@ -401,7 +401,7 @@ fn paint_capcut_chevron(
 
 /// Renders CapCut 10.0's full Color Picker popup (`SV gradient + Eyedropper + Rainbow Hue + Hex/RGB +
 /// My colors + 81-swatch scrollable grid`) and returns `(picked_rgba, should_close, pointer_over_popup)`.
-pub(super) fn show_capcut_color_picker_popup(
+pub(crate) fn show_capcut_color_picker_popup(
     ui: &mut egui::Ui,
     anchor: Rect,
     slot: u8,
