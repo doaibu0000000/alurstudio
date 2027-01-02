@@ -6,9 +6,17 @@
 //! with pure 3x1 RGB subpixel blending in linear sRGB framebuffer space (`gamma = 1.0`, avoiding
 //! dark-mode `gamma = 1.8` stroke bloom and legacy GDI's harsh bi-level contrast).
 
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
 
-use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+#[cfg(target_os = "windows")]
+use eframe::egui::TextureHandle;
+
+/// Hard upper bound on resident DirectWrite subpixel label GPU textures so long editing sessions
+/// and 30/60fps timecode playback keep VRAM tightly bounded on 2 GB GPUs.
+#[cfg(target_os = "windows")]
+const MAX_CLEARTYPE_ENTRIES: usize = 768;
 
 /// Font weight matching CapCut's REA-measured `QFont::weight` (`400` Regular, `500` Medium, `600` SemiBold, `700` Bold).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,9 +35,9 @@ enum TextFill {
     AiClipperGradient,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CacheKey {
-    text: String,
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LabelStyleKey {
     pixel_size_tenths: u16,
     weight: CtWeight,
     tabular_digits: bool,
@@ -38,6 +46,44 @@ struct CacheKey {
     bg_tag: u64,
 }
 
+#[cfg(target_os = "windows")]
+#[inline]
+fn hash_label_key(text: &str, style: LabelStyleKey) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    #[inline(always)]
+    fn mix(h: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    mix(&mut h, text.as_bytes());
+    mix(&mut h, &[0xFF]);
+    mix(&mut h, &style.pixel_size_tenths.to_le_bytes());
+    mix(
+        &mut h,
+        &[match style.weight {
+            CtWeight::Regular => 0,
+            CtWeight::Medium => 1,
+            CtWeight::SemiBold => 2,
+            CtWeight::Bold => 3,
+        }],
+    );
+    mix(&mut h, &[u8::from(style.tabular_digits)]);
+    match style.fill {
+        TextFill::Solid(c) => {
+            mix(&mut h, &[1]);
+            mix(&mut h, &c.to_array());
+        }
+        TextFill::UltraGradient => mix(&mut h, &[2]),
+        TextFill::AiClipperGradient => mix(&mut h, &[3]),
+    }
+    mix(&mut h, &style.bg.to_array());
+    mix(&mut h, &style.bg_tag.to_le_bytes());
+    h
+}
+
+#[cfg(target_os = "windows")]
 struct CachedLabel {
     texture: TextureHandle,
     logical_size: Vec2,
@@ -49,11 +95,101 @@ struct CachedLabel {
     cap_height_logical: f32,
 }
 
-/// Caches pre-rendered DirectWrite subpixel label textures keyed by `(text, size, weight, fg, bg)`.
+#[cfg(target_os = "windows")]
+struct CacheEntry {
+    text: String,
+    style: LabelStyleKey,
+    label: CachedLabel,
+    last_used: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::large_enum_variant)]
+enum CacheBucket {
+    Single(CacheEntry),
+    Multi(Vec<CacheEntry>),
+}
+
+#[cfg(target_os = "windows")]
+impl CacheBucket {
+    #[inline]
+    fn touch_match(&mut self, text: &str, style: LabelStyleKey, stamp: u64) -> Option<usize> {
+        match self {
+            Self::Single(entry) => {
+                if entry.style == style && entry.text == text {
+                    entry.last_used = stamp;
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            Self::Multi(list) => {
+                for (i, entry) in list.iter_mut().enumerate() {
+                    if entry.style == style && entry.text == text {
+                        entry.last_used = stamp;
+                        return Some(i);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    #[inline]
+    fn get(&self, idx: usize) -> Option<&CachedLabel> {
+        match self {
+            Self::Single(entry) if idx == 0 => Some(&entry.label),
+            Self::Single(_) => None,
+            Self::Multi(list) => list.get(idx).map(|e| &e.label),
+        }
+    }
+
+    fn push(&mut self, entry: CacheEntry) -> usize {
+        match self {
+            Self::Single(_) => {
+                let placeholder = CacheBucket::Multi(Vec::with_capacity(2));
+                let prev = std::mem::replace(self, placeholder);
+                if let Self::Single(first) = prev
+                    && let Self::Multi(list) = self
+                {
+                    list.push(first);
+                    list.push(entry);
+                    return 1;
+                }
+                0
+            }
+            Self::Multi(list) => {
+                let idx = list.len();
+                list.push(entry);
+                idx
+            }
+        }
+    }
+
+    fn retain_entries(&mut self, mut pred: impl FnMut(&CacheEntry) -> bool) -> usize {
+        match self {
+            Self::Single(entry) => usize::from(pred(entry)),
+            Self::Multi(list) => {
+                list.retain(|e| pred(e));
+                list.len()
+            }
+        }
+    }
+}
+
+/// Caches pre-rendered DirectWrite subpixel label textures with zero-allocation hot lookups
+/// and bounded LRU eviction so steady-state frames incur zero label heap allocations and
+/// bounded VRAM usage.
 #[derive(Default)]
 pub struct ClearTypeTextCache {
+    #[cfg(target_os = "windows")]
     scale_key: u32,
-    entries: HashMap<CacheKey, CachedLabel>,
+    #[cfg(target_os = "windows")]
+    entries: HashMap<u64, CacheBucket>,
+    #[cfg(target_os = "windows")]
+    total_entries: usize,
+    #[cfg(target_os = "windows")]
+    access_gen: u64,
 }
 
 /// Pre-warms Windows DirectWrite COM factory & `Inter` font faces off the main thread at startup.
@@ -575,6 +711,82 @@ impl ClearTypeTextCache {
     }
 
     #[cfg(target_os = "windows")]
+    #[inline]
+    fn next_gen(&mut self) -> u64 {
+        self.access_gen = self.access_gen.wrapping_add(1);
+        self.access_gen
+    }
+
+    #[cfg(target_os = "windows")]
+    fn retain_all_entries(&mut self, mut pred: impl FnMut(&CacheEntry) -> bool) {
+        let mut surviving = 0usize;
+        self.entries.retain(|_, bucket| {
+            let kept = bucket.retain_entries(&mut pred);
+            surviving += kept;
+            kept > 0
+        });
+        self.total_entries = surviving;
+    }
+
+    #[cfg(target_os = "windows")]
+    fn evict_if_needed(&mut self, incoming_tabular: bool) {
+        if self.total_entries < MAX_CLEARTYPE_ENTRIES {
+            return;
+        }
+        // First purge ephemeral tabular timecode entries so live playback never evicts static UI labels.
+        let mut tabular_count = 0usize;
+        for bucket in self.entries.values() {
+            match bucket {
+                CacheBucket::Single(e) => {
+                    if e.style.tabular_digits {
+                        tabular_count += 1;
+                    }
+                }
+                CacheBucket::Multi(list) => {
+                    tabular_count += list.iter().filter(|e| e.style.tabular_digits).count();
+                }
+            }
+        }
+        if incoming_tabular || tabular_count > 128 {
+            self.retain_all_entries(|e| !e.style.tabular_digits);
+            if self.total_entries < MAX_CLEARTYPE_ENTRIES {
+                return;
+            }
+        }
+
+        // Still at cap: evict the oldest 25% of entries in O(N) via nth-element selection.
+        let mut gens = Vec::with_capacity(self.total_entries);
+        for bucket in self.entries.values() {
+            match bucket {
+                CacheBucket::Single(e) => gens.push(e.last_used),
+                CacheBucket::Multi(list) => gens.extend(list.iter().map(|e| e.last_used)),
+            }
+        }
+        if gens.is_empty() {
+            self.total_entries = 0;
+            return;
+        }
+        let evict_idx = (gens.len() / 4).clamp(1, gens.len() - 1);
+        let (_, cutoff_ref, _) = gens.select_nth_unstable(evict_idx);
+        let cutoff = *cutoff_ref;
+        self.retain_all_entries(|e| e.last_used > cutoff);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn insert_entry(&mut self, hash: u64, entry: CacheEntry) -> Option<&CachedLabel> {
+        self.evict_if_needed(entry.style.tabular_digits);
+        let idx = match self.entries.entry(hash) {
+            std::collections::hash_map::Entry::Occupied(mut occ) => occ.get_mut().push(entry),
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                vac.insert(CacheBucket::Single(entry));
+                0
+            }
+        };
+        self.total_entries += 1;
+        self.entries.get(&hash).and_then(|b| b.get(idx))
+    }
+
+    #[cfg(target_os = "windows")]
     #[allow(clippy::too_many_arguments)]
     fn get_or_render_impl(
         &mut self,
@@ -590,12 +802,12 @@ impl ClearTypeTextCache {
         let scale_key = (ppp * 100.0).round() as u32;
         if self.scale_key != scale_key {
             self.entries.clear();
+            self.total_entries = 0;
             self.scale_key = scale_key;
         }
         // Quantize bg to even RGB steps so smooth gradient scrolling keeps cache tiny (<100 KB).
         let qbg = Color32::from_rgb(bg.r() & !1, bg.g() & !1, bg.b() & !1);
-        let key = CacheKey {
-            text: text.to_owned(),
+        let style = LabelStyleKey {
             pixel_size_tenths: (pixel_size * 10.0).round() as u16,
             weight,
             tabular_digits,
@@ -603,48 +815,34 @@ impl ClearTypeTextCache {
             bg: qbg,
             bg_tag: 0,
         };
-        if !self.entries.contains_key(&key) {
-            if tabular_digits && self.entries.len() > 256 {
-                // Prevent live 30fps timecode playback from growing texture cache unboundedly.
-                self.entries.retain(|k, _| !k.tabular_digits);
-            }
-            let rendered = win_dwrite::rasterize_dwrite_label(
-                text,
-                pixel_size,
-                weight,
-                tabular_digits,
-                ppp,
-                fill,
-                Pos2::ZERO,
-                &|_, _| qbg,
-            )?;
-            let wtag = match weight {
-                CtWeight::Regular => "r",
-                CtWeight::Medium => "m",
-                CtWeight::SemiBold => "sb",
-                CtWeight::Bold => "b",
-            };
-            let ttag = if tabular_digits { "t" } else { "p" };
-            let ftag = match fill {
-                TextFill::Solid(fg) => format!("{:02x}{:02x}{:02x}", fg.r(), fg.g(), fg.b()),
-                TextFill::UltraGradient => "ultra".to_owned(),
-                TextFill::AiClipperGradient => "aiclip".to_owned(),
-            };
-            let tex_id = format!(
-                "dw_lbl_{}_{}_{}_{}_{}_{:02x}{:02x}{:02x}",
-                text,
-                wtag,
-                ttag,
-                key.pixel_size_tenths,
-                ftag,
-                qbg.r(),
-                qbg.g(),
-                qbg.b()
-            );
-            let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
-            self.entries.insert(
-                key.clone(),
-                CachedLabel {
+        let hash = hash_label_key(text, style);
+        let stamp = self.next_gen();
+        if let Some(hit_idx) = self
+            .entries
+            .get_mut(&hash)
+            .and_then(|bucket| bucket.touch_match(text, style, stamp))
+        {
+            return self.entries.get(&hash).and_then(|b| b.get(hit_idx));
+        }
+
+        let rendered = win_dwrite::rasterize_dwrite_label(
+            text,
+            pixel_size,
+            weight,
+            tabular_digits,
+            ppp,
+            fill,
+            Pos2::ZERO,
+            &|_, _| qbg,
+        )?;
+        let tex_id = format!("dw_lbl_{hash:016x}_{stamp}");
+        let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
+        self.insert_entry(
+            hash,
+            CacheEntry {
+                text: text.to_owned(),
+                style,
+                label: CachedLabel {
                     texture,
                     logical_size: Vec2::new(
                         rendered.phys_w as f32 / ppp,
@@ -657,9 +855,9 @@ impl ClearTypeTextCache {
                     ),
                     cap_height_logical: rendered.cap_height_logical,
                 },
-            );
-        }
-        self.entries.get(&key)
+                last_used: stamp,
+            },
+        )
     }
 
     #[cfg(target_os = "windows")]
@@ -679,10 +877,10 @@ impl ClearTypeTextCache {
         let scale_key = (ppp * 100.0).round() as u32;
         if self.scale_key != scale_key {
             self.entries.clear();
+            self.total_entries = 0;
             self.scale_key = scale_key;
         }
-        let key = CacheKey {
-            text: text.to_owned(),
+        let style = LabelStyleKey {
             pixel_size_tenths: (pixel_size * 10.0).round() as u16,
             weight,
             tabular_digits: false,
@@ -690,31 +888,34 @@ impl ClearTypeTextCache {
             bg: Color32::TRANSPARENT,
             bg_tag: bg_tag.max(1),
         };
-        if !self.entries.contains_key(&key) {
-            let rendered = win_dwrite::rasterize_dwrite_label(
-                text,
-                pixel_size,
-                weight,
-                false,
-                ppp,
-                fill,
-                pos_rel,
-                sample_bg,
-            )?;
-            let wtag = match weight {
-                CtWeight::Regular => "r",
-                CtWeight::Medium => "m",
-                CtWeight::SemiBold => "sb",
-                CtWeight::Bold => "b",
-            };
-            let tex_id = format!(
-                "dw_bgfn_{}_{}_{}_{:x}",
-                text, wtag, key.pixel_size_tenths, key.bg_tag
-            );
-            let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
-            self.entries.insert(
-                key.clone(),
-                CachedLabel {
+        let hash = hash_label_key(text, style);
+        let stamp = self.next_gen();
+        if let Some(hit_idx) = self
+            .entries
+            .get_mut(&hash)
+            .and_then(|bucket| bucket.touch_match(text, style, stamp))
+        {
+            return self.entries.get(&hash).and_then(|b| b.get(hit_idx));
+        }
+
+        let rendered = win_dwrite::rasterize_dwrite_label(
+            text,
+            pixel_size,
+            weight,
+            false,
+            ppp,
+            fill,
+            pos_rel,
+            sample_bg,
+        )?;
+        let tex_id = format!("dw_bgfn_{hash:016x}_{stamp}");
+        let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
+        self.insert_entry(
+            hash,
+            CacheEntry {
+                text: text.to_owned(),
+                style,
+                label: CachedLabel {
                     texture,
                     logical_size: Vec2::new(
                         rendered.phys_w as f32 / ppp,
@@ -727,9 +928,9 @@ impl ClearTypeTextCache {
                     ),
                     cap_height_logical: rendered.cap_height_logical,
                 },
-            );
-        }
-        self.entries.get(&key)
+                last_used: stamp,
+            },
+        )
     }
 }
 
@@ -1682,6 +1883,68 @@ mod win_dwrite {
                 tc_sep.phys_h,
                 tc_cur.phys_h
             );
+        }
+
+        #[test]
+        fn cleartype_cache_reuses_hot_labels_and_enforces_lru_cap() {
+            use crate::cleartype_text::{ClearTypeTextCache, MAX_CLEARTYPE_ENTRIES};
+
+            let ctx = eframe::egui::Context::default();
+            let mut cache = ClearTypeTextCache::default();
+            let fg = Color32::WHITE;
+            let bg = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+
+            let first_id = cache
+                .get_or_render_impl(&ctx, "AlurStudio", 12.0, CtWeight::Medium, false, TextFill::Solid(fg), bg)
+                .expect("first render")
+                .texture
+                .id();
+            let second_id = cache
+                .get_or_render_impl(&ctx, "AlurStudio", 12.0, CtWeight::Medium, false, TextFill::Solid(fg), bg)
+                .expect("cached hit")
+                .texture
+                .id();
+            assert_eq!(first_id, second_id, "identical label must reuse cached texture without re-rasterizing");
+            assert_eq!(cache.total_entries, 1);
+
+            // Fill past `MAX_CLEARTYPE_ENTRIES` while touching `"AlurStudio"` right before the
+            // eviction boundary so LRU retains the hot label and drops cold entries like `"L0"`.
+            let total_unique = MAX_CLEARTYPE_ENTRIES + 48;
+            for i in 0..total_unique {
+                if i == MAX_CLEARTYPE_ENTRIES - 5 {
+                    let _ = cache.get_or_render_impl(
+                        &ctx,
+                        "AlurStudio",
+                        12.0,
+                        CtWeight::Medium,
+                        false,
+                        TextFill::Solid(fg),
+                        bg,
+                    );
+                }
+                let lbl = format!("L{i}");
+                let _ = cache.get_or_render_impl(
+                    &ctx,
+                    &lbl,
+                    11.0,
+                    CtWeight::Regular,
+                    false,
+                    TextFill::Solid(fg),
+                    bg,
+                );
+            }
+            assert!(
+                cache.total_entries <= MAX_CLEARTYPE_ENTRIES,
+                "cache size {} exceeded hard cap {}",
+                cache.total_entries,
+                MAX_CLEARTYPE_ENTRIES
+            );
+            let after_id = cache
+                .get_or_render_impl(&ctx, "AlurStudio", 12.0, CtWeight::Medium, false, TextFill::Solid(fg), bg)
+                .expect("recently touched label survives LRU eviction")
+                .texture
+                .id();
+            assert_eq!(after_id, first_id, "recently touched label must remain cached after eviction");
         }
     }
 }
