@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::screen_recorder_audio::{
+    SCREEN_AUDIO_CHANNELS, SCREEN_AUDIO_SAMPLE_RATE, ScreenAudioPipeSession,
+    enumerate_wasapi_capture_device_names,
+};
 use media::decode::decode_video_frame_at;
 use media::probe::{fit_even_dimensions, probe_with_ffprobe};
 use media::{RgbaFrame, hidden_command};
@@ -32,6 +36,8 @@ pub(crate) struct DshowDeviceInventory {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScreenCaptureOptions {
     pub mic_device: Option<String>,
+    pub mic_enabled_live: Option<Arc<AtomicBool>>,
+    pub mic_level_bits: Option<Arc<AtomicU32>>,
     pub camera_device: Option<String>,
     pub camera_mode: ScreenRecordCameraMode,
     pub head_frame_rect: Option<ScreenRecordRect>,
@@ -549,19 +555,25 @@ pub(crate) struct CompletedRecording {
     pub camera_is_circle: bool,
     /// True when camera capture was active (single-track or separate-tracks).
     pub has_camera: bool,
-    /// True when microphone audio capture was active.
+    /// True when microphone voice capture was enabled (drives CapCut 10.2 recommended tool buckets).
     pub has_audio: bool,
+    /// True when the recorded MP4 actually contains an audio track (Windows System Audio loopback
+    /// and/or Microphone), driving `RecordPlaybackWindow` synchronized audio playback.
+    pub has_audio_stream: bool,
 }
 
-/// Active FFmpeg `gdigrab` screen capture session supporting multi-segment Pause/Resume,
-/// single-track or separate-tracks webcam capture, live `HeadFrameWindow` stdout preview tee,
-/// and graceful `q\n` shutdown so MP4 `moov` atoms are always written cleanly.
+/// Active FFmpeg `gdigrab` screen capture session supporting Windows WASAPI Loopback system audio
+/// + optional live-toggleable Microphone mixing, multi-segment Pause/Resume, single-track or
+/// separate-tracks webcam capture, live `HeadFrameWindow` stdout preview tee, and graceful `q\n`
+/// shutdown so MP4 `moov` atoms and AAC audio tracks are always written cleanly.
 pub(crate) struct ScreenCaptureSession {
     phys_rect: ScreenRecordRect,
     phys_head_frame: Option<ScreenRecordRect>,
     camera_rect_norm: Option<[f32; 4]>,
     fps: u32,
     mic_device: Option<String>,
+    mic_enabled_live: Arc<AtomicBool>,
+    mic_level_bits: Arc<AtomicU32>,
     camera_device: Option<String>,
     camera_mode: ScreenRecordCameraMode,
     head_frame_shape: HeadFrameShape,
@@ -572,6 +584,7 @@ pub(crate) struct ScreenCaptureSession {
     segments: Vec<PathBuf>,
     camera_segments: Vec<PathBuf>,
     active_child: Option<Child>,
+    active_audio_pipe: Option<ScreenAudioPipeSession>,
     active_preview_join: Option<JoinHandle<()>>,
     active_segment: Option<PathBuf>,
     active_camera_segment: Option<PathBuf>,
@@ -624,6 +637,12 @@ impl ScreenCaptureSession {
             .camera_device
             .filter(|c| !c.trim().is_empty());
         let mic_device = options.mic_device.filter(|m| !m.trim().is_empty());
+        let mic_enabled_live = options
+            .mic_enabled_live
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(mic_device.is_some())));
+        let mic_level_bits = options
+            .mic_level_bits
+            .unwrap_or_else(|| Arc::new(AtomicU32::new(0.0_f32.to_bits())));
 
         let (phys_head_frame, camera_rect_norm) = if camera_device.is_some() {
             let logical_hf = options
@@ -674,6 +693,8 @@ impl ScreenCaptureSession {
             camera_rect_norm,
             fps: SCREEN_RECORD_DEFAULT_FPS,
             mic_device,
+            mic_enabled_live,
+            mic_level_bits,
             camera_device,
             camera_mode: options.camera_mode,
             head_frame_shape: options.head_frame_shape,
@@ -684,6 +705,7 @@ impl ScreenCaptureSession {
             segments: Vec::new(),
             camera_segments: Vec::new(),
             active_child: None,
+            active_audio_pipe: None,
             active_preview_join: None,
             active_segment: None,
             active_camera_segment: None,
@@ -759,6 +781,7 @@ impl ScreenCaptureSession {
         let _ = std::fs::remove_dir_all(&self.session_dir);
 
         let (dur, w, h, fps) = probe_with_ffprobe(&self.final_path);
+        let has_audio_stream = probe_has_audio_stream(&self.final_path);
         Ok(CompletedRecording {
             path: self.final_path.clone(),
             duration_secs: dur.max(0.2),
@@ -771,6 +794,7 @@ impl ScreenCaptureSession {
             },
             has_camera: self.camera_device.is_some(),
             has_audio: self.mic_device.is_some(),
+            has_audio_stream,
             camera_path,
             camera_rect_norm: self.camera_rect_norm,
             camera_is_circle: self.head_frame_shape == HeadFrameShape::Circle,
@@ -779,9 +803,15 @@ impl ScreenCaptureSession {
 
     /// Aborts the recording session and removes all temporary files.
     pub(crate) fn cancel(mut self) {
+        if let Some(ref pipe) = self.active_audio_pipe {
+            pipe.signal_stop();
+        }
         if let Some(mut child) = self.active_child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(pipe) = self.active_audio_pipe.take() {
+            pipe.finish();
         }
         if let Some(h) = self.active_preview_join.take() {
             let _ = h.join();
@@ -804,13 +834,27 @@ impl ScreenCaptureSession {
         let mut cmd = hidden_command("ffmpeg");
         cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
 
-        let has_mic = self.mic_device.is_some();
         let mut wants_preview_stdout = false;
+        let mut spawned_audio_pipe: Option<ScreenAudioPipeSession> = None;
+        let cam_status_tag = if self.camera_device.is_some() {
+            "open"
+        } else {
+            "close"
+        };
+        let mic_status_tag = if self.mic_device.is_some()
+            || self.mic_enabled_live.load(Ordering::Acquire)
+        {
+            "open"
+        } else {
+            "close"
+        };
 
         #[cfg(target_os = "windows")]
         {
-            // Input 0: Desktop region capture
+            // Input 0: Desktop region capture (`gdigrab`, 30 fps)
             cmd.args([
+                "-thread_queue_size",
+                "1024",
                 "-f",
                 "gdigrab",
                 "-framerate",
@@ -827,19 +871,48 @@ impl ScreenCaptureSession {
                 "desktop",
             ]);
 
+            // Input 1: Continuous Windows System Audio (WASAPI Loopback) + optional live Microphone
+            // mixer streamed at `44100 Hz` stereo `s16le` over an overlapped Windows Named Pipe,
+            // matching CapCut 10.2 (`TEWindowsAudioRecord.cpp` + `screen_audio_track_`).
             let mut next_input_idx: usize = 1;
+            let sys_audio_idx = match ScreenAudioPipeSession::start(
+                self.mic_device.clone(),
+                Arc::clone(&self.mic_enabled_live),
+                Arc::clone(&self.mic_level_bits),
+                self.repaint_ctx.clone(),
+            ) {
+                Ok(pipe) => {
+                    let idx = next_input_idx;
+                    next_input_idx += 1;
+                    cmd.args([
+                        "-thread_queue_size",
+                        "1024",
+                        "-f",
+                        "s16le",
+                        "-ar",
+                        &SCREEN_AUDIO_SAMPLE_RATE.to_string(),
+                        "-ac",
+                        &SCREEN_AUDIO_CHANNELS.to_string(),
+                        "-i",
+                        pipe.pipe_name(),
+                    ]);
+                    spawned_audio_pipe = Some(pipe);
+                    Some(idx)
+                }
+                Err(_) => None,
+            };
+
             let cam_input_idx = if let Some(ref cam) = self.camera_device {
                 let idx = next_input_idx;
                 next_input_idx += 1;
-                cmd.args(["-f", "dshow", "-i", &format!("video={cam}")]);
-                Some(idx)
-            } else {
-                None
-            };
-            let mic_input_idx = if let Some(ref mic) = self.mic_device {
-                let idx = next_input_idx;
-                next_input_idx += 1;
-                cmd.args(["-f", "dshow", "-i", &format!("audio={mic}")]);
+                cmd.args([
+                    "-thread_queue_size",
+                    "256",
+                    "-f",
+                    "dshow",
+                    "-i",
+                    &format!("video={cam}"),
+                ]);
                 Some(idx)
             } else {
                 None
@@ -851,6 +924,45 @@ impl ScreenCaptureSession {
                 Some(idx)
             } else {
                 None
+            };
+
+            let append_video_encode_args = |c: &mut std::process::Command| {
+                // Match CapCut 10.2 `ffprobe` (`h264 Main`, `yuv420p`, `bt709`, low-latency fast encode).
+                c.args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "superfast",
+                    "-tune",
+                    "zerolatency",
+                    "-profile:v",
+                    "main",
+                    "-crf",
+                    "20",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-threads",
+                    "2",
+                ]);
+            };
+            let append_audio_encode_args = |c: &mut std::process::Command| {
+                // Match CapCut 10.2 `ffprobe` (`aac (LC)`, `44100 Hz`, `stereo`, `fltp`).
+                c.args([
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    &SCREEN_AUDIO_SAMPLE_RATE.to_string(),
+                    "-ac",
+                    &SCREEN_AUDIO_CHANNELS.to_string(),
+                    "-b:a",
+                    "192k",
+                ]);
             };
 
             if let Some(cidx) = cam_input_idx {
@@ -871,29 +983,34 @@ impl ScreenCaptureSession {
                         };
                         cmd.args(["-filter_complex", &fc]);
 
-                        // Output 1: Clean screen track (+ optional mic)
-                        cmd.args(["-map", "0:v"]);
-                        if let Some(midx) = mic_input_idx {
-                            cmd.args(["-map", &format!("{midx}:a")]);
+                        // Output 1: Clean screen video + WASAPI System Audio (& optional live Mic)
+                        cmd.args(["-map", "0:v:0"]);
+                        if let Some(aidx) = sys_audio_idx {
+                            cmd.args(["-map", &format!("{aidx}:a:0")]);
+                        }
+                        append_video_encode_args(&mut cmd);
+                        if sys_audio_idx.is_some() {
+                            append_audio_encode_args(&mut cmd);
                         }
                         cmd.args([
-                            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                            "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
-                        ]);
-                        if mic_input_idx.is_some() {
-                            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-                        }
-                        cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+                            "-metadata",
+                            "is_screen_recording=true",
+                            "-metadata",
+                            &format!("front_camera_status={cam_status_tag}"),
+                            "-metadata",
+                            &format!("microphone_status={mic_status_tag}"),
+                            "-metadata",
+                            "Mouse_cursor=close",
+                            "-movflags",
+                            "+faststart",
+                        ])
+                        .arg(&seg_path);
 
                         // Output 2: Separate camera track MP4
                         if let Some(ref cam_seg) = separate_cam_path {
-                            cmd.args([
-                                "-map", "[cam_out]",
-                                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                                "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
-                                "-movflags", "+faststart",
-                            ])
-                            .arg(cam_seg);
+                            cmd.args(["-map", "[cam_out]"]);
+                            append_video_encode_args(&mut cmd);
+                            cmd.args(["-movflags", "+faststart"]).arg(cam_seg);
                         }
 
                         // Output 3: Live 240×240 RGBA preview stream for `HeadFrameWindow`
@@ -952,17 +1069,26 @@ impl ScreenCaptureSession {
                         };
 
                         cmd.args(["-filter_complex", &fc, "-map", "[comp_out]"]);
-                        if let Some(midx) = mic_input_idx {
-                            cmd.args(["-map", &format!("{midx}:a")]);
+                        if let Some(aidx) = sys_audio_idx {
+                            cmd.args(["-map", &format!("{aidx}:a:0")]);
+                        }
+                        append_video_encode_args(&mut cmd);
+                        if sys_audio_idx.is_some() {
+                            append_audio_encode_args(&mut cmd);
                         }
                         cmd.args([
-                            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                            "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
-                        ]);
-                        if mic_input_idx.is_some() {
-                            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-                        }
-                        cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+                            "-metadata",
+                            "is_screen_recording=true",
+                            "-metadata",
+                            &format!("front_camera_status={cam_status_tag}"),
+                            "-metadata",
+                            &format!("microphone_status={mic_status_tag}"),
+                            "-metadata",
+                            "Mouse_cursor=close",
+                            "-movflags",
+                            "+faststart",
+                        ])
+                        .arg(&seg_path);
 
                         if tee_preview {
                             cmd.args([
@@ -972,19 +1098,33 @@ impl ScreenCaptureSession {
                     }
                 }
             } else {
-                cmd.args([
-                    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                    "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
-                ]);
-                if has_mic {
-                    cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+                cmd.args(["-map", "0:v:0"]);
+                if let Some(aidx) = sys_audio_idx {
+                    cmd.args(["-map", &format!("{aidx}:a:0")]);
                 }
-                cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+                append_video_encode_args(&mut cmd);
+                if sys_audio_idx.is_some() {
+                    append_audio_encode_args(&mut cmd);
+                }
+                cmd.args([
+                    "-metadata",
+                    "is_screen_recording=true",
+                    "-metadata",
+                    &format!("front_camera_status={cam_status_tag}"),
+                    "-metadata",
+                    &format!("microphone_status={mic_status_tag}"),
+                    "-metadata",
+                    "Mouse_cursor=close",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(&seg_path);
             }
         }
 
         #[cfg(not(target_os = "windows"))]
         {
+            let _ = (cam_status_tag, mic_status_tag);
             cmd.args([
                 "-f",
                 "lavfi",
@@ -993,6 +1133,11 @@ impl ScreenCaptureSession {
                     "color=c=#18181b:s={}x{}:r={}",
                     self.phys_rect.w, self.phys_rect.h, self.fps
                 ),
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-shortest",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -1005,11 +1150,18 @@ impl ScreenCaptureSession {
                 "yuv420p",
                 "-threads",
                 "1",
-            ]);
-            if has_mic {
-                cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-            }
-            cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+                "-c:a",
+                "aac",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&seg_path);
         }
 
         cmd.stdin(Stdio::piped())
@@ -1020,9 +1172,15 @@ impl ScreenCaptureSession {
             })
             .stderr(Stdio::null());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Couldn't start FFmpeg screen capture: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(pipe) = spawned_audio_pipe.take() {
+                    pipe.finish();
+                }
+                return Err(format!("Couldn't start FFmpeg screen capture: {e}"));
+            }
+        };
         if wants_preview_stdout {
             if let (Some(stdout), Some(sink)) = (child.stdout.take(), self.preview_sink.clone()) {
                 self.active_preview_join = spawn_raw_rgba_preview_reader(
@@ -1035,6 +1193,7 @@ impl ScreenCaptureSession {
             }
         }
         self.active_child = Some(child);
+        self.active_audio_pipe = spawned_audio_pipe;
         self.active_segment = Some(seg_path);
         self.active_camera_segment = separate_cam_path;
         Ok(())
@@ -1042,11 +1201,19 @@ impl ScreenCaptureSession {
 
     fn stop_active_segment(&mut self) -> Result<(), String> {
         let Some(mut child) = self.active_child.take() else {
+            if let Some(pipe) = self.active_audio_pipe.take() {
+                pipe.finish();
+            }
             return Ok(());
         };
         let seg_path = self.active_segment.take();
         let cam_seg_path = self.active_camera_segment.take();
 
+        // Signal WASAPI audio pump to stop & close pipe (EOF) right alongside `q\n` so both
+        // video (`gdigrab`) and audio (`s16le` pipe) terminate cleanly on the exact same timestamp.
+        if let Some(ref pipe) = self.active_audio_pipe {
+            pipe.signal_stop();
+        }
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(b"q\n");
             let _ = stdin.flush();
@@ -1067,6 +1234,9 @@ impl ScreenCaptureSession {
             }
         }
 
+        if let Some(pipe) = self.active_audio_pipe.take() {
+            pipe.finish();
+        }
         if let Some(h) = self.active_preview_join.take() {
             let _ = h.join();
         }
@@ -1078,6 +1248,27 @@ impl ScreenCaptureSession {
         }
         Ok(())
     }
+}
+
+/// Probes whether `path` contains at least one audio stream via `ffprobe`.
+pub(crate) fn probe_has_audio_stream(path: &Path) -> bool {
+    let Ok(out) = hidden_command("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "audio"
 }
 
 fn finalize_segments_to_mp4(
@@ -1120,9 +1311,15 @@ fn finalize_segments_to_mp4(
 
 impl Drop for ScreenCaptureSession {
     fn drop(&mut self) {
+        if let Some(ref pipe) = self.active_audio_pipe {
+            pipe.signal_stop();
+        }
         if let Some(mut child) = self.active_child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(pipe) = self.active_audio_pipe.take() {
+            pipe.finish();
         }
         if let Some(h) = self.active_preview_join.take() {
             let _ = h.join();
@@ -1171,16 +1368,28 @@ pub(crate) fn export_trimmed_recording(
             "libx264",
             "-preset",
             "veryfast",
+            "-profile:v",
+            "main",
             "-crf",
             "20",
             "-pix_fmt",
             "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
             "-threads",
-            "1",
+            "2",
             "-c:a",
             "aac",
+            "-ar",
+            &SCREEN_AUDIO_SAMPLE_RATE.to_string(),
+            "-ac",
+            &SCREEN_AUDIO_CHANNELS.to_string(),
             "-b:a",
-            "128k",
+            "192k",
             "-movflags",
             "+faststart",
         ])
@@ -1281,7 +1490,8 @@ pub(crate) fn decode_review_preview_frame(
     decode_video_frame_at(path, ts, target)
 }
 
-/// Enumerates Windows DirectShow camera & microphone devices without failing if none exist.
+/// Enumerates Windows DirectShow camera & microphone devices (augmented by active WASAPI
+/// capture endpoints) without failing if none exist.
 pub(crate) fn enumerate_dshow_devices() -> DshowDeviceInventory {
     let mut inv = DshowDeviceInventory::default();
     #[cfg(target_os = "windows")]
@@ -1300,6 +1510,15 @@ pub(crate) fn enumerate_dshow_devices() -> DshowDeviceInventory {
         {
             let stderr = String::from_utf8_lossy(&out.stderr);
             inv = parse_dshow_device_list(&stderr);
+        }
+        for wasapi_mic in enumerate_wasapi_capture_device_names() {
+            if !inv
+                .microphones
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&wasapi_mic))
+            {
+                inv.microphones.push(wasapi_mic);
+            }
         }
     }
     inv
@@ -2356,5 +2575,144 @@ mod tests {
             assert_ne!(PtInRegion(rgn, 124, 124), 0, "circle center must be included");
             let _ = DeleteObject(rgn);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wasapi_loopback_captures_live_desktop_audio_into_44100hz_aac_mp4_without_microphone() {
+        use std::ffi::c_void;
+
+        // Play a brief audible 440 Hz stereo sine wave through Win32 `waveOut` while
+        // `ScreenCaptureSession` records with `mic_device: None` (zero microphone), then verify
+        // that Windows WASAPI Loopback captured real non-silent audio into `Stream #0:1` (`aac`,
+        // `44100 Hz`, `stereo`) and preserved it through `export_trimmed_recording`.
+        #[repr(C)]
+        struct WaveFormatEx {
+            w_format_tag: u16,
+            n_channels: u16,
+            n_samples_per_sec: u32,
+            n_avg_bytes_per_sec: u32,
+            n_block_align: u16,
+            w_bits_per_sample: u16,
+            cb_size: u16,
+        }
+        #[repr(C)]
+        struct WaveHdr {
+            lp_data: *mut u8,
+            dw_buffer_length: u32,
+            dw_bytes_recorded: u32,
+            dw_user: usize,
+            dw_flags: u32,
+            dw_loops: u32,
+            lp_next: *mut WaveHdr,
+            reserved: usize,
+        }
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn waveOutOpen(
+                phwo: *mut *mut c_void,
+                u_device_id: u32,
+                pwfx: *const WaveFormatEx,
+                dw_callback: usize,
+                dw_instance: usize,
+                fdw_open: u32,
+            ) -> u32;
+            fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveOutWrite(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveOutReset(hwo: *mut c_void) -> u32;
+            fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveOutClose(hwo: *mut c_void) -> u32;
+        }
+
+        let rect = ScreenRecordRect::new(0, 0, 320, 240);
+        let session = ScreenCaptureSession::start(rect, 1.0, None)
+            .expect("ScreenCaptureSession must start with WASAPI loopback");
+
+        // Give FFmpeg + WASAPI named pipe ~350ms to connect, then play a 900ms 440 Hz tone.
+        std::thread::sleep(Duration::from_millis(350));
+        let sr = 44_100u32;
+        let n_frames = (sr as usize * 9) / 10;
+        let mut pcm = Vec::with_capacity(n_frames * 4);
+        for i in 0..n_frames {
+            let t = i as f32 / sr as f32;
+            let s = ((std::f32::consts::TAU * 440.0 * t).sin() * 0.35 * 32767.0) as i16;
+            pcm.extend_from_slice(&s.to_le_bytes());
+            pcm.extend_from_slice(&s.to_le_bytes());
+        }
+        let fmt = WaveFormatEx {
+            w_format_tag: 1,
+            n_channels: 2,
+            n_samples_per_sec: sr,
+            n_avg_bytes_per_sec: sr * 4,
+            n_block_align: 4,
+            w_bits_per_sample: 16,
+            cb_size: 0,
+        };
+        let mut hwo: *mut c_void = std::ptr::null_mut();
+        let opened = unsafe { waveOutOpen(&mut hwo, 0xFFFF_FFFF, &fmt, 0, 0, 0) } == 0 && !hwo.is_null();
+        if opened {
+            let mut hdr = WaveHdr {
+                lp_data: pcm.as_mut_ptr(),
+                dw_buffer_length: pcm.len() as u32,
+                dw_bytes_recorded: 0,
+                dw_user: 0,
+                dw_flags: 0,
+                dw_loops: 0,
+                lp_next: std::ptr::null_mut(),
+                reserved: 0,
+            };
+            let hsz = std::mem::size_of::<WaveHdr>() as u32;
+            unsafe {
+                if waveOutPrepareHeader(hwo, &mut hdr, hsz) == 0 {
+                    let _ = waveOutWrite(hwo, &mut hdr, hsz);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(950));
+            unsafe {
+                let _ = waveOutReset(hwo);
+                let _ = waveOutUnprepareHeader(hwo, &mut hdr, hsz);
+                let _ = waveOutClose(hwo);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(950));
+        }
+
+        let completed = session.finish().expect("finish must produce valid MP4");
+        assert!(completed.has_audio_stream, "final MP4 must report has_audio_stream == true");
+        assert!(
+            probe_has_audio_stream(&completed.path),
+            "ffprobe must confirm AAC audio stream in finalized MP4"
+        );
+
+        let info_out = hidden_command("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,sample_rate,channels",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(&completed.path)
+            .output()
+            .expect("ffprobe audio info");
+        let info = String::from_utf8_lossy(&info_out.stdout);
+        assert!(info.contains("codec_name=aac"), "expected aac audio, got: {info}");
+        assert!(info.contains("sample_rate=44100"), "expected 44100 Hz audio, got: {info}");
+        assert!(info.contains("channels=2"), "expected stereo audio, got: {info}");
+
+        if opened {
+            let peaks = audio::extract_audio_waveform_peaks(&completed.path);
+            let max_peak = peaks.iter().copied().fold(0.0_f32, f32::max);
+            assert!(
+                max_peak > 0.05,
+                "WASAPI loopback must capture real non-silent desktop tone (max_peak={max_peak:.4}, peaks_len={})",
+                peaks.len()
+            );
+        }
+
+        let _ = std::fs::remove_file(&completed.path);
     }
 }

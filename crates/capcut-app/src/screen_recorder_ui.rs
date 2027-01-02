@@ -10,9 +10,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread::JoinHandle;
 
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, Sense,
@@ -36,6 +35,7 @@ use timeline::{
 
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+use crate::media_playback::VideoPlaybackEngine;
 use crate::screen_recorder_engine::{
     CompletedRecording, DshowDeviceInventory, MicLevelMonitor, ScreenCaptureOptions,
     ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, WindowRegionShape,
@@ -163,8 +163,7 @@ pub(crate) struct ReviewModalState {
     pub edit_more_rx: Option<Receiver<ReviewEditMoreResult>>,
     pub busy_label: Option<String>,
     pub dwm_hwnd: isize,
-    pub audio_stop: Option<Arc<AtomicBool>>,
-    pub audio_join: Option<JoinHandle<()>>,
+    pub playback: Option<VideoPlaybackEngine>,
 }
 
 impl ReviewModalState {
@@ -184,17 +183,13 @@ impl ReviewModalState {
             edit_more_rx: None,
             busy_label: None,
             dwm_hwnd: 0,
-            audio_stop: None,
-            audio_join: None,
+            playback: None,
         }
     }
 
     pub(crate) fn stop_audio_playback(&mut self) {
-        if let Some(stop) = self.audio_stop.take() {
-            stop.store(true, Ordering::Release);
-        }
-        if let Some(join) = self.audio_join.take() {
-            let _ = join.join();
+        if let Some(mut engine) = self.playback.take() {
+            engine.stop_nonblocking();
         }
     }
 }
@@ -262,6 +257,11 @@ pub(crate) struct ScreenRecorderState {
     webcam_texture_shape: Option<HeadFrameShape>,
     webcam_last_seq: u64,
     mic_meter: Option<MicLevelMonitor>,
+    /// Shared live microphone mute/unmute toggle read by the active WASAPI capture mixer so
+    /// clicking the mic button on `VideoRecordPanel` mid-recording takes effect immediately.
+    live_mic_enabled: Arc<AtomicBool>,
+    /// Shared live microphone VU level written by the active WASAPI capture mixer while recording.
+    live_mic_level_bits: Arc<AtomicU32>,
 }
 
 impl Default for ScreenRecorderState {
@@ -317,6 +317,8 @@ impl Default for ScreenRecorderState {
             webcam_texture_shape: None,
             webcam_last_seq: 0,
             mic_meter: None,
+            live_mic_enabled: Arc::new(AtomicBool::new(false)),
+            live_mic_level_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
         }
     }
 }
@@ -498,34 +500,47 @@ impl ScreenRecorderState {
     }
 
     /// Keeps live WinMM `MicLevelMonitor` and pre-recording `WebcamPreviewStream` synchronized
-    /// with UI toggles and recording lifecycle without ever double-opening DirectShow hardware.
+    /// with UI toggles and recording lifecycle without ever double-opening hardware.
     pub(crate) fn sync_live_device_monitors(&mut self, ctx: &egui::Context) {
-        let wants_mic_meter = self.mic_enabled
-            && matches!(
-                self.phase,
-                ScreenRecorderPhase::SelectingRegion
-                    | ScreenRecorderPhase::Countdown
-                    | ScreenRecorderPhase::Recording
-                    | ScreenRecorderPhase::Paused
-            );
-        if wants_mic_meter {
-            let need_restart = match &self.mic_meter {
-                Some(m) => m.device_name() != self.selected_mic.as_deref(),
-                None => true,
-            };
-            if need_restart {
-                self.mic_meter = None;
-                self.mic_meter = Some(MicLevelMonitor::start(
-                    self.selected_mic.clone(),
-                    Some(ctx.clone()),
-                ));
-            }
-            if let Some(ref meter) = self.mic_meter {
-                self.mic_level = meter.current_level();
-            }
-        } else {
+        self.live_mic_enabled
+            .store(self.mic_enabled, Ordering::Release);
+
+        // During live `Recording`, the active WASAPI audio mixer owns microphone capture and
+        // publishes its live VU level into `live_mic_level_bits` directly (zero duplicate handles).
+        if self.phase == ScreenRecorderPhase::Recording {
             self.mic_meter = None;
-            self.mic_level = 0.0;
+            self.mic_level = if self.mic_enabled {
+                f32::from_bits(self.live_mic_level_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        } else {
+            let wants_mic_meter = self.mic_enabled
+                && matches!(
+                    self.phase,
+                    ScreenRecorderPhase::SelectingRegion
+                        | ScreenRecorderPhase::Countdown
+                        | ScreenRecorderPhase::Paused
+                );
+            if wants_mic_meter {
+                let need_restart = match &self.mic_meter {
+                    Some(m) => m.device_name() != self.selected_mic.as_deref(),
+                    None => true,
+                };
+                if need_restart {
+                    self.mic_meter = None;
+                    self.mic_meter = Some(MicLevelMonitor::start(
+                        self.selected_mic.clone(),
+                        Some(ctx.clone()),
+                    ));
+                }
+                if let Some(ref meter) = self.mic_meter {
+                    self.mic_level = meter.current_level();
+                }
+            } else {
+                self.mic_meter = None;
+                self.mic_level = 0.0;
+            }
         }
 
         let wants_preview_stream = self.camera_enabled
@@ -624,14 +639,18 @@ impl ScreenRecorderState {
 
     /// Transitions from Countdown into live FFmpeg `gdigrab` screen recording.
     pub(crate) fn begin_live_capture(&mut self, ctx: &egui::Context, now: f64, ppp: f32) {
-        // Release DirectShow camera from pre-recording preview BEFORE capture opens the same camera.
+        // Release DirectShow camera & WinMM preview meter BEFORE capture opens hardware.
         self.webcam_preview = None;
+        self.mic_meter = None;
+        self.live_mic_enabled
+            .store(self.mic_enabled, Ordering::Release);
+        self.live_mic_level_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
 
-        let mic_device = if self.mic_enabled {
-            self.selected_mic.clone()
-        } else {
-            None
-        };
+        let mic_device = self
+            .selected_mic
+            .clone()
+            .or_else(|| self.devices.microphones.first().cloned());
         let camera_device = if self.camera_enabled {
             self.selected_camera.clone()
         } else {
@@ -639,6 +658,8 @@ impl ScreenRecorderState {
         };
         let options = ScreenCaptureOptions {
             mic_device,
+            mic_enabled_live: Some(Arc::clone(&self.live_mic_enabled)),
+            mic_level_bits: Some(Arc::clone(&self.live_mic_level_bits)),
             camera_device: camera_device.clone(),
             camera_mode: self.camera_mode,
             head_frame_rect: Some(self.head_frame_rect),
@@ -1973,6 +1994,8 @@ impl ScreenRecorderState {
                 self.device_popup = PanelDevicePopup::Microphone;
             } else {
                 self.mic_enabled = !self.mic_enabled;
+                self.live_mic_enabled
+                    .store(self.mic_enabled, Ordering::Release);
             }
         }
         let mic_tip = if self.mic_enabled {
