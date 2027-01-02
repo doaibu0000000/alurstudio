@@ -1335,6 +1335,37 @@ impl ShapeEndpointCap {
     }
 }
 
+/// One anchor vertex + symmetric/independent cubic Bezier tangent handles for a CapCut
+/// `10.2.0.4372` `Custom` Vector Shape (`ContourVectorView` Pen tool).
+///
+/// Stored in normalized `[0..=1, 0..=1]` bounding-box coordinates on [`ClipShapeSpec`] (and in raw
+/// project-canvas pixels inside the ephemeral Pen drawing buffer).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CustomBezierNode {
+    pub anchor: [f32; 2],
+    /// Incoming cubic Bezier control handle offset relative to `anchor` (`[0, 0]` = sharp corner).
+    pub handle_in: [f32; 2],
+    /// Outgoing cubic Bezier control handle offset relative to `anchor` (`[0, 0]` = sharp corner).
+    pub handle_out: [f32; 2],
+}
+
+impl CustomBezierNode {
+    #[must_use]
+    pub const fn sharp(x: f32, y: f32) -> Self {
+        Self {
+            anchor: [x, y],
+            handle_in: [0.0, 0.0],
+            handle_out: [0.0, 0.0],
+        }
+    }
+
+    #[must_use]
+    pub fn has_handles(&self) -> bool {
+        self.handle_in[0].hypot(self.handle_in[1]) > 1e-4
+            || self.handle_out[0].hypot(self.handle_out[1]) > 1e-4
+    }
+}
+
 /// Parametric vector descriptor for CapCut `10.2.0.4372` Fundamental Shapes
 /// (`FundamentalShapeEditSubView.qml` + `MainTimeLineSegmentShape.qml`).
 #[derive(Debug, Clone, PartialEq)]
@@ -1379,8 +1410,14 @@ pub struct ClipShapeSpec {
     pub shadow_distance: f32,
     pub shadow_angle_deg: f32,
     pub shadow_opacity_pct: f32,
-    /// Normalized `[0..=1, 0..=1]` polygon vertices for `Custom` (`AnchorBox` / multi-point) shapes.
+    /// Legacy normalized `[0..=1, 0..=1]` polygon vertices for older drafts.
     pub custom_points: Vec<[f32; 2]>,
+    /// CapCut `10.2.0.4372` Custom Vector Pen cubic Bezier nodes (normalized `[0..=1, 0..=1]`).
+    pub custom_nodes: Vec<CustomBezierNode>,
+    /// Whether a Custom Vector Pen path is closed (`Fill` available) or open (`Stroke` + `Caps`).
+    pub custom_closed: bool,
+    /// Active interactive Pen drawing / Bezier node-edit mode (`ContourVectorView`).
+    pub custom_drawing_active: bool,
 }
 
 impl ClipShapeSpec {
@@ -1419,27 +1456,22 @@ impl ClipShapeSpec {
     pub fn default_for(kind: crate::sticker_library::StickerShapeKind) -> Self {
         use crate::sticker_library::StickerShapeKind;
         let is_line = matches!(kind, StickerShapeKind::Line | StickerShapeKind::Arrow);
-        let custom_points = if kind == StickerShapeKind::AnchorBox {
-            // Exact `multi_point_fundamental_shape.svg` normalized 4-vertex polygon.
-            vec![[0.06, 0.06], [0.94, 0.06], [0.94, 0.44], [0.06, 0.94]]
-        } else {
-            Vec::new()
-        };
+        let is_custom = kind == StickerShapeKind::AnchorBox;
         Self {
             kind,
-            width_px: 569.0,
-            height_px: if is_line { 0.0 } else { 569.0 },
+            width_px: if is_custom { 0.0 } else { 569.0 },
+            height_px: if is_line || is_custom { 0.0 } else { 569.0 },
             line_dx: 569.0,
             line_dy: 0.0,
             lock_aspect: false,
             opacity_pct: 100.0,
-            fill_enabled: !is_line,
+            fill_enabled: !is_line && !is_custom,
             fill_mode: ShapeFillMode::Solid,
             fill_color_rgb: [0x94, 0x94, 0x94],
             fill_gradient_end_rgb: [0x00, 0xC1, 0xCD],
             fill_gradient_angle_deg: 0.0,
             fill_opacity_pct: 100.0,
-            stroke_enabled: is_line,
+            stroke_enabled: is_line || is_custom,
             stroke_style: ShapeStrokeStyle::Solid,
             stroke_start_cap: ShapeEndpointCap::None,
             stroke_end_cap: if kind == StickerShapeKind::Arrow {
@@ -1447,14 +1479,16 @@ impl ClipShapeSpec {
             } else {
                 ShapeEndpointCap::None
             },
-            stroke_color_rgb: if is_line {
+            stroke_color_rgb: if is_custom {
+                [0xFF, 0xFF, 0xFF]
+            } else if is_line {
                 [0x94, 0x94, 0x94]
             } else {
                 [0xCC, 0xCC, 0xCC]
             },
             stroke_weight: 4.0,
             stroke_opacity_pct: 100.0,
-            radius_enabled: !is_line && kind != StickerShapeKind::Circle,
+            radius_enabled: !is_line && !is_custom && kind != StickerShapeKind::Circle,
             corner_radius: 0.0,
             per_corner_enabled: false,
             corner_radii: [0.0, 0.0, 0.0, 0.0],
@@ -1463,7 +1497,10 @@ impl ClipShapeSpec {
             shadow_distance: 10.0,
             shadow_angle_deg: 45.0,
             shadow_opacity_pct: 50.0,
-            custom_points,
+            custom_points: Vec::new(),
+            custom_nodes: Vec::new(),
+            custom_closed: false,
+            custom_drawing_active: is_custom,
         }
     }
 
@@ -1476,10 +1513,35 @@ impl ClipShapeSpec {
         )
     }
 
+    /// True while a `Custom` pen shape has fewer than 2 drawn vertices (`"Shape to draw"` state,
+    /// CapCut `ShapeEditSettingSubView.qml:4273` `isDrawing` + `MainTimeLineSegmentShape.qml:59`).
     #[must_use]
-    pub const fn supports_corner_radius(&self) -> bool {
+    pub fn is_awaiting_custom_draw(&self) -> bool {
+        self.is_custom_shape() && self.custom_nodes.len() < 2 && self.custom_points.len() < 3
+    }
+
+    /// True for a drawn open Custom Bezier curve (`!custom_closed`, `>= 2` nodes).
+    #[must_use]
+    pub fn is_custom_open_path(&self) -> bool {
+        self.is_custom_shape() && !self.custom_closed && self.custom_nodes.len() >= 2
+    }
+
+    /// True for a drawn closed Custom Bezier shape (`custom_closed`, `>= 3` nodes).
+    #[must_use]
+    pub fn is_custom_closed_bezier(&self) -> bool {
+        self.is_custom_shape() && self.custom_closed && self.custom_nodes.len() >= 3
+    }
+
+    #[must_use]
+    pub fn supports_fill(&self) -> bool {
+        !self.is_line_shape() && !self.is_custom_open_path()
+    }
+
+    #[must_use]
+    pub fn supports_corner_radius(&self) -> bool {
         !self.is_line_shape()
             && !matches!(self.kind, crate::sticker_library::StickerShapeKind::Circle)
+            && !(self.is_custom_shape() && !self.custom_nodes.is_empty())
     }
 
     #[must_use]
@@ -1488,15 +1550,18 @@ impl ClipShapeSpec {
     }
 
     #[must_use]
-    pub const fn supports_endpoint_caps(&self) -> bool {
-        self.is_line_shape()
+    pub fn supports_endpoint_caps(&self) -> bool {
+        self.is_line_shape() || self.is_custom_open_path()
     }
 
     /// Exact CapCut `10.2.0.4372` `MainTimeLineSegmentShape.qml` segment pill title
-    /// (`shape_pc => "Vector image"`, `pc_shape_timeline_tag_custom => "Custom shape"`).
+    /// (`pc_shape_timeline_custom_drawing => "Shape to draw"`,
+    /// `pc_shape_timeline_tag_custom => "Custom shape"`, `shape_pc => "Vector image"`).
     #[must_use]
-    pub const fn timeline_tag_label(&self) -> &'static str {
-        if matches!(self.kind, crate::sticker_library::StickerShapeKind::AnchorBox) {
+    pub fn timeline_tag_label(&self) -> &'static str {
+        if self.is_awaiting_custom_draw() {
+            "Shape to draw"
+        } else if self.is_custom_shape() {
             "Custom shape"
         } else {
             "Vector image"
@@ -1545,12 +1610,189 @@ impl ClipShapeSpec {
         if self.is_line_shape() {
             let (dx, dy) = self.line_vector_px();
             (dx.abs().clamp(0.0, 9999.0), dy.abs().clamp(0.0, 9999.0))
+        } else if self.is_custom_open_path() || self.is_awaiting_custom_draw() {
+            (
+                self.width_px.clamp(0.0, 9999.0),
+                self.height_px.clamp(0.0, 9999.0),
+            )
         } else {
             (
                 self.width_px.clamp(1.0, 9999.0),
                 self.height_px.clamp(1.0, 9999.0),
             )
         }
+    }
+
+    /// Evaluates a smooth cubic Bezier polyline across `nodes` (`closed` adds closing segment
+    /// `last -> first`). Returns sampled `[x, y]` points in the exact coordinate space of `nodes`.
+    #[must_use]
+    pub fn sample_bezier_nodes(
+        nodes: &[CustomBezierNode],
+        closed: bool,
+        steps_per_seg: usize,
+    ) -> Vec<[f32; 2]> {
+        let n = nodes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        if n == 1 {
+            return vec![nodes[0].anchor];
+        }
+        let seg_count = if closed && n >= 3 { n } else { n - 1 };
+        let steps = steps_per_seg.clamp(4, 64);
+        let mut out = Vec::with_capacity(seg_count * steps + 1);
+        out.push(nodes[0].anchor);
+        for i in 0..seg_count {
+            let a = &nodes[i];
+            let b = &nodes[(i + 1) % n];
+            let p0 = a.anchor;
+            let p1 = [a.anchor[0] + a.handle_out[0], a.anchor[1] + a.handle_out[1]];
+            let p2 = [b.anchor[0] + b.handle_in[0], b.anchor[1] + b.handle_in[1]];
+            let p3 = b.anchor;
+            let is_straight = a.handle_out[0].hypot(a.handle_out[1]) <= 1e-5
+                && b.handle_in[0].hypot(b.handle_in[1]) <= 1e-5;
+            if is_straight {
+                out.push(p3);
+            } else {
+                for s in 1..=steps {
+                    let t = (s as f32) / (steps as f32);
+                    let u = 1.0 - t;
+                    let u2 = u * u;
+                    let t2 = t * t;
+                    let c0 = u2 * u;
+                    let c1 = 3.0 * u2 * t;
+                    let c2 = 3.0 * u * t2;
+                    let c3 = t2 * t;
+                    let x = c0 * p0[0] + c1 * p1[0] + c2 * p2[0] + c3 * p3[0];
+                    let y = c0 * p0[1] + c1 * p1[1] + c2 * p2[1] + c3 * p3[1];
+                    out.push([x, y]);
+                }
+            }
+        }
+        out
+    }
+
+    /// Samples this shape's `custom_nodes` in centered local coordinates `[-half_w..=half_w, -half_h..=half_h]`.
+    #[must_use]
+    pub fn sample_custom_bezier_local(
+        &self,
+        half_w: f32,
+        half_h: f32,
+        steps_per_seg: usize,
+    ) -> Vec<[f32; 2]> {
+        if self.custom_nodes.len() < 2 {
+            return Vec::new();
+        }
+        let local_nodes: Vec<CustomBezierNode> = self
+            .custom_nodes
+            .iter()
+            .map(|n| CustomBezierNode {
+                anchor: [
+                    (n.anchor[0] * 2.0 - 1.0) * half_w,
+                    (n.anchor[1] * 2.0 - 1.0) * half_h,
+                ],
+                handle_in: [n.handle_in[0] * half_w * 2.0, n.handle_in[1] * half_h * 2.0],
+                handle_out: [n.handle_out[0] * half_w * 2.0, n.handle_out[1] * half_h * 2.0],
+            })
+            .collect();
+        Self::sample_bezier_nodes(&local_nodes, self.custom_closed, steps_per_seg)
+    }
+
+    /// Updates `width_px`, `height_px`, and normalized `custom_nodes` from raw project-canvas
+    /// Bezier nodes (`canvas_w × canvas_h`), returning the exact CapCut sticker `(pos_x, pos_y)`
+    /// center so the Inspector `Size W / H` & `Position X / Y` stay locked 1:1 with drawn pixels.
+    pub fn set_custom_nodes_from_canvas(
+        &mut self,
+        canvas_nodes: &[CustomBezierNode],
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Option<(f32, f32)> {
+        if canvas_nodes.len() < 2 {
+            self.custom_nodes.clear();
+            self.width_px = 0.0;
+            self.height_px = 0.0;
+            return None;
+        }
+        let sampled = Self::sample_bezier_nodes(canvas_nodes, self.custom_closed, 24);
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for pt in sampled.iter().chain(canvas_nodes.iter().map(|n| &n.anchor)) {
+            if pt[0].is_finite() && pt[1].is_finite() {
+                min_x = min_x.min(pt[0]);
+                min_y = min_y.min(pt[1]);
+                max_x = max_x.max(pt[0]);
+                max_y = max_y.max(pt[1]);
+            }
+        }
+        if !min_x.is_finite() || !min_y.is_finite() {
+            return None;
+        }
+        let span_x = (max_x - min_x).max(0.0);
+        let span_y = (max_y - min_y).max(0.0);
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+
+        self.width_px = span_x.round().clamp(0.0, 9999.0);
+        self.height_px = span_y.round().clamp(0.0, 9999.0);
+        let inv_x = if span_x > 1e-3 { 1.0 / span_x } else { 0.0 };
+        let inv_y = if span_y > 1e-3 { 1.0 / span_y } else { 0.0 };
+
+        self.custom_nodes = canvas_nodes
+            .iter()
+            .map(|n| CustomBezierNode {
+                anchor: [
+                    if span_x > 1e-3 { (n.anchor[0] - min_x) * inv_x } else { 0.5 },
+                    if span_y > 1e-3 { (n.anchor[1] - min_y) * inv_y } else { 0.5 },
+                ],
+                handle_in: [n.handle_in[0] * inv_x, n.handle_in[1] * inv_y],
+                handle_out: [n.handle_out[0] * inv_x, n.handle_out[1] * inv_y],
+            })
+            .collect();
+        self.custom_points.clear();
+
+        let pos_x = ((cx - canvas_w * 0.5) * 2.0).round();
+        let pos_y = ((canvas_h * 0.5 - cy) * 2.0).round();
+        Some((pos_x, pos_y))
+    }
+
+    /// Reconstructs raw project-canvas Bezier nodes from normalized `custom_nodes` + clip transform.
+    #[must_use]
+    pub fn custom_nodes_in_canvas(
+        &self,
+        tf: &VideoTransform,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Vec<CustomBezierNode> {
+        if self.custom_nodes.is_empty() {
+            return Vec::new();
+        }
+        let cx = canvas_w * 0.5 + tf.pos_x * 0.5;
+        let cy = canvas_h * 0.5 - tf.pos_y * 0.5;
+        let (sx, sy) = tf.effective_scales();
+        let w = self.width_px.max(0.0) * (sx / 100.0);
+        let h = self.height_px.max(0.0) * (sy / 100.0);
+        let rot = tf.rotate_deg.to_radians();
+        let cos = rot.cos();
+        let sin = rot.sin();
+        let rot_vec = |vx: f32, vy: f32| -> [f32; 2] { [vx * cos - vy * sin, vx * sin + vy * cos] };
+
+        self.custom_nodes
+            .iter()
+            .map(|n| {
+                let lx = (n.anchor[0] - 0.5) * w;
+                let ly = (n.anchor[1] - 0.5) * h;
+                let ra = rot_vec(lx, ly);
+                let ri = rot_vec(n.handle_in[0] * w, n.handle_in[1] * h);
+                let ro = rot_vec(n.handle_out[0] * w, n.handle_out[1] * h);
+                CustomBezierNode {
+                    anchor: [cx + ra[0], cy + ra[1]],
+                    handle_in: ri,
+                    handle_out: ro,
+                }
+            })
+            .collect()
     }
 
     /// Returns clockwise vertices of a polygonal shape in centered local coordinates
@@ -1728,6 +1970,26 @@ impl ClipShapeSpec {
         for pt in &self.custom_points {
             mix(&mut h, &pt[0].to_bits().to_le_bytes());
             mix(&mut h, &pt[1].to_bits().to_le_bytes());
+        }
+        mix(
+            &mut h,
+            &[
+                u8::from(self.custom_closed),
+                u8::from(self.custom_drawing_active),
+            ],
+        );
+        mix(&mut h, &(self.custom_nodes.len() as u32).to_le_bytes());
+        for n in &self.custom_nodes {
+            for v in [
+                n.anchor[0],
+                n.anchor[1],
+                n.handle_in[0],
+                n.handle_in[1],
+                n.handle_out[0],
+                n.handle_out[1],
+            ] {
+                mix(&mut h, &v.to_bits().to_le_bytes());
+            }
         }
         h
     }

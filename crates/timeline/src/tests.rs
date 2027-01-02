@@ -6041,10 +6041,33 @@ fn fundamental_shapes_defaults_persistence_and_copy_paste_match_capcut_10_2() {
     assert_eq!(diag_line.line_vector_px(), (-500.0, -300.0));
     assert_ne!(line.content_hash(), diag_line.content_hash());
 
-    let custom = ClipShapeSpec::default_for(StickerShapeKind::AnchorBox);
+    let mut custom = ClipShapeSpec::default_for(StickerShapeKind::AnchorBox);
     assert!(custom.is_custom_shape());
+    assert!(custom.is_awaiting_custom_draw());
+    assert!(custom.custom_drawing_active);
+    assert_eq!(custom.timeline_tag_label(), "Shape to draw");
+    let pen_nodes = vec![
+        CustomBezierNode::sharp(427.0, 1020.0),
+        CustomBezierNode {
+            anchor: [558.0, 740.0],
+            handle_in: [-40.0, 60.0],
+            handle_out: [40.0, -60.0],
+        },
+        CustomBezierNode::sharp(774.0, 620.0),
+    ];
+    let pos = custom
+        .set_custom_nodes_from_canvas(&pen_nodes, 1920.0, 1080.0)
+        .expect("custom bezier bbox");
+    assert!(!custom.is_awaiting_custom_draw());
     assert_eq!(custom.timeline_tag_label(), "Custom shape");
-    assert!(custom.custom_points.len() >= 4);
+    assert!(custom.width_px >= 340.0 && custom.height_px >= 390.0);
+    let mut tf = VideoTransform::default();
+    tf.pos_x = pos.0;
+    tf.pos_y = pos.1;
+    let recovered = custom.custom_nodes_in_canvas(&tf, 1920.0, 1080.0);
+    assert_eq!(recovered.len(), 3);
+    assert!((recovered[0].anchor[0] - 427.0).abs() < 2.0);
+    assert!((recovered[1].handle_out[0] - 40.0).abs() < 2.0);
 
     // 3. `content_hash` changes whenever any visual parameter changes.
     let h0 = rect.content_hash();

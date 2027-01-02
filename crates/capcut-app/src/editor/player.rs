@@ -1938,21 +1938,39 @@ pub(super) fn show_player_panel(
                     ui_state,
                 )
             };
-            let edit_hovered_corner = if caption_consumed || basic_fx_consumed {
-                ui_state.player_edit_drag = None;
-                None
+            let custom_pen_consumed = if caption_consumed || basic_fx_consumed {
+                ui_state.custom_shape_pen = None;
+                false
             } else {
-                update_player_edit_control_interaction(
+                super::custom_shape_pen::update_custom_shape_pen_interaction(
                     ui,
                     canvas_rect,
                     base_rect,
                     canvas_w,
                     canvas_h,
+                    display_timeline_sample_secs,
                     minimap_rect,
+                    marquee_dragging,
                     state,
                     ui_state,
                 )
             };
+            let edit_hovered_corner =
+                if caption_consumed || basic_fx_consumed || custom_pen_consumed {
+                    ui_state.player_edit_drag = None;
+                    None
+                } else {
+                    update_player_edit_control_interaction(
+                        ui,
+                        canvas_rect,
+                        base_rect,
+                        canvas_w,
+                        canvas_h,
+                        minimap_rect,
+                        state,
+                        ui_state,
+                    )
+                };
 
             // Re-read unoccluded visual layers (bottom-to-top) after interactive transform / delete
             // updates so completely covered lower tracks never trigger redundant decodes or draws.
@@ -2089,10 +2107,30 @@ pub(super) fn show_player_panel(
                 paint_previewing_sticker_overlay(
                     ui,
                     &canvas_painter,
+                    canvas_rect,
                     base_rect,
                     preview,
                     now,
                     uv,
+                    cleartype_text,
+                );
+            } else if !trim_previewing
+                && super::custom_shape_pen::active_custom_pen_clip_id(
+                    state,
+                    display_timeline_sample_secs,
+                )
+                .is_some()
+            {
+                super::custom_shape_pen::paint_custom_shape_pen_overlay(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    canvas_w,
+                    canvas_h,
+                    display_timeline_sample_secs,
+                    state,
+                    ui_state,
+                    cleartype_text,
                 );
             } else if !trim_previewing {
                 // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
@@ -2141,7 +2179,16 @@ pub(super) fn show_player_panel(
                 compute_player_frame_rect_zoomed(canvas_rect, pw, ph, 1.0, ppp);
             let frame_painter = ui.painter().with_clip_rect(preview_rect.intersect(canvas_rect));
             frame_painter.rect_filled(preview_rect, CornerRadius::ZERO, Color32::BLACK);
-            paint_previewing_sticker_overlay(ui, &frame_painter, preview_rect, preview, now, uv);
+            paint_previewing_sticker_overlay(
+                ui,
+                &frame_painter,
+                canvas_rect,
+                preview_rect,
+                preview,
+                now,
+                uv,
+                cleartype_text,
+            );
         }
     } else {
         ui_state.player_edit_drag = None;
@@ -6770,12 +6817,16 @@ fn paint_timeline_composited_layers(
         }
         let mut shape_canvas_draw_dims: Option<[f32; 2]> = None;
         let preview_tex: Option<egui::TextureHandle> = if let Some(shape) = clip.shape_spec() {
-            // Live parametric CapCut `10.2.0.4372` Fundamental Shape GPU texture (updates at 60 FPS
-            // as user edits Size, Fill, Gradient, Stroke, Caps, Corner Radius, Shadow, or Opacity).
-            let (tex, _, dims) =
-                super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
-            shape_canvas_draw_dims = Some(dims);
-            Some(tex)
+            if shape.is_awaiting_custom_draw() {
+                None
+            } else {
+                // Live parametric CapCut `10.2.0.4372` Fundamental Shape GPU texture (updates at 60 FPS
+                // as user edits Size, Fill, Gradient, Stroke, Caps, Corner Radius, Shadow, or Opacity).
+                let (tex, _, dims) =
+                    super::shape_render::resolve_shape_texture(ui.ctx(), clip.id, shape);
+                shape_canvas_draw_dims = Some(dims);
+                Some(tex)
+            }
         } else if asset.kind == MediaAssetKind::Photo {
             let animated_sticker_tex = if clip.is_sticker_clip()
                 && let Some(ref sm) = clip.meta.sticker_meta
@@ -7464,13 +7515,16 @@ pub(super) fn apply_clip_transform_rect(
 /// Paints the live CapCut `10.2.0.4372` hovered or single-clicked Sticker card preview
 /// (`Previewing — Stickers`) centered inside `target_rect` at `42%` of the frame short side,
 /// scrubbing or animating `.awebp` frames live.
+#[allow(clippy::too_many_arguments)]
 fn paint_previewing_sticker_overlay(
     ui: &egui::Ui,
     painter: &egui::Painter,
+    stage_rect: Rect,
     target_rect: Rect,
     preview: &super::stickers_panel_ui::StickerPreviewState,
     now: f64,
     uv: Rect,
+    cleartype_text: &mut ClearTypeTextCache,
 ) {
     let max_side = (target_rect.width().min(target_rect.height()) * 0.42).max(28.0);
     let elapsed = preview
@@ -7511,6 +7565,20 @@ fn paint_previewing_sticker_overlay(
         painter.image(tex.id(), dst, uv, Color32::WHITE);
     } else if let Some((motif, accent)) = preview.builtin_motif {
         if let ::timeline::StickerVisualMotif::ShapeOutline(shape_kind) = motif {
+            if shape_kind == ::timeline::StickerShapeKind::AnchorBox {
+                // CapCut `10.2.0.4372` `pc_shape_player_custom_preview`: clicking the `Custom`
+                // shape card shows the clean white capsule hint without drawing a fake grey box.
+                let stage_painter = ui.painter().with_clip_rect(stage_rect);
+                super::custom_shape_pen::paint_vector_drawing_toast(
+                    ui,
+                    &stage_painter,
+                    stage_rect,
+                    "Click \"+\" to start drawing",
+                    false,
+                    cleartype_text,
+                );
+                return;
+            }
             let spec = ::timeline::ClipShapeSpec::default_for(shape_kind);
             let (tex, [tw, th], _) =
                 super::shape_render::resolve_shape_texture(ui.ctx(), u64::MAX - 7, &spec);
@@ -8602,6 +8670,9 @@ pub(super) fn update_player_edit_control_interaction(
                     &eff_tf,
                 );
                 dist_point_to_segment_2d(pos, p0, p1) <= 10.0
+            } else if clip.is_shape_clip() {
+                let hit_size = Vec2::new(geom.size.x.max(16.0), geom.size.y.max(16.0));
+                point_in_rotated_box(pos, geom.center, hit_size, geom.rotation_deg)
             } else {
                 point_in_rotated_box(pos, geom.center, geom.size, geom.rotation_deg)
             };

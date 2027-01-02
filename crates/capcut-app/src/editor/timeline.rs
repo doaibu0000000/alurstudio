@@ -6140,12 +6140,21 @@ pub(super) fn paint_timeline_clip(
     // (Shapes show `fundamentalShapeIcon` + `#E3B165` `"Shapes"` / `#B09667` `"Custom shape"` pill).
     if clip.is_sticker_clip() {
         const STICKER_CLIP_BG: Color32 = Color32::from_rgb(0xD6, 0x93, 0x29);
+        const SHAPE_DRAWING_CLIP_BG: Color32 = Color32::from_rgb(0x91, 0x69, 0x2A);
+        let clip_bg = if clip
+            .shape_spec()
+            .is_some_and(::timeline::ClipShapeSpec::is_awaiting_custom_draw)
+        {
+            SHAPE_DRAWING_CLIP_BG
+        } else {
+            STICKER_CLIP_BG
+        };
         let full_radius = if selected {
             CornerRadius::ZERO
         } else {
             CornerRadius::same(4)
         };
-        ui.painter().rect_filled(rect, full_radius, STICKER_CLIP_BG);
+        ui.painter().rect_filled(rect, full_radius, clip_bg);
 
         let vis_clip = rect.intersect(ui.clip_rect());
         if vis_clip.is_positive() && rect.width() >= 12.0 {
@@ -6183,7 +6192,7 @@ pub(super) fn paint_timeline_clip(
                     );
 
                     let tag_lbl = shape.timeline_tag_label();
-                    let tag_bg = if shape.is_custom_shape() {
+                    let tag_bg = if shape.is_awaiting_custom_draw() {
                         Color32::from_rgb(0xB0, 0x96, 0x67) // LVColor.Track_Shapedrawing_icon
                     } else {
                         Color32::from_rgb(0xE3, 0xB1, 0x65) // LVColor.Track_Shape_icon

@@ -2425,6 +2425,28 @@ fn write_timeline_clip(w: &mut JsonWriter, c: &TimelineClip) {
                 }
                 w.end_arr();
             }
+            if !sh.custom_nodes.is_empty() {
+                w.field_bool("custom_closed", sh.custom_closed);
+                w.key("custom_nodes");
+                w.begin_arr();
+                for n in &sh.custom_nodes {
+                    w.arr_sep();
+                    w.begin_arr();
+                    for v in [
+                        n.anchor[0],
+                        n.anchor[1],
+                        n.handle_in[0],
+                        n.handle_in[1],
+                        n.handle_out[0],
+                        n.handle_out[1],
+                    ] {
+                        w.arr_sep();
+                        w.f64_val(f64::from(v));
+                    }
+                    w.end_arr();
+                }
+                w.end_arr();
+            }
             w.end_obj();
         }
         w.end_obj();
@@ -3721,6 +3743,30 @@ fn parse_timeline_clip(v: &JsonVal) -> Option<TimelineClip> {
                             .collect();
                         if parsed.len() >= 3 {
                             shape.custom_points = parsed;
+                            shape.custom_drawing_active = false;
+                        }
+                    }
+                    shape.custom_closed = obj_bool(sh, "custom_closed").unwrap_or(false);
+                    if let Some(nodes) = obj_arr(sh, "custom_nodes") {
+                        let parsed: Vec<crate::clip::CustomBezierNode> = nodes
+                            .iter()
+                            .filter_map(|entry| {
+                                let JsonVal::Arr(arr) = entry else {
+                                    return None;
+                                };
+                                if arr.len() < 6 {
+                                    return None;
+                                }
+                                Some(crate::clip::CustomBezierNode {
+                                    anchor: [arr[0].as_f64()? as f32, arr[1].as_f64()? as f32],
+                                    handle_in: [arr[2].as_f64()? as f32, arr[3].as_f64()? as f32],
+                                    handle_out: [arr[4].as_f64()? as f32, arr[5].as_f64()? as f32],
+                                })
+                            })
+                            .collect();
+                        if parsed.len() >= 2 {
+                            shape.custom_nodes = parsed;
+                            shape.custom_drawing_active = false;
                         }
                     }
                     spec.shape = Some(shape);

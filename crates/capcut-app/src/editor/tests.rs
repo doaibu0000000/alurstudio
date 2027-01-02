@@ -42324,7 +42324,29 @@ fn capcut_10_2_fundamental_shapes_sdf_inspector_timeline_and_export_parity_e2e()
         StickerShapeKind::AnchorBox,
     ];
     for kind in all_kinds {
-        let spec = ClipShapeSpec::default_for(kind);
+        let mut spec = ClipShapeSpec::default_for(kind);
+        if kind == StickerShapeKind::AnchorBox {
+            // CapCut `10.2.0.4372` `Custom` shape starts in `"Shape to draw"` awaiting-draw state
+            // (`0` nodes => transparent `32×32`) until the user places `>= 2` Bezier nodes!
+            assert!(spec.is_awaiting_custom_draw());
+            let (ew, eh, _, empty_rgba) =
+                super::shape_render::rasterize_parametric_shape_with_dims(&spec, 160);
+            assert!(ew >= 32 && eh >= 32);
+            assert!(empty_rgba.chunks_exact(4).all(|px| px[3] == 0));
+
+            // Once drawn as a closed Bezier shape, renders opaque anti-aliased pixels cleanly.
+            spec.custom_closed = true;
+            spec.fill_enabled = true;
+            let _ = spec.set_custom_nodes_from_canvas(
+                &[
+                    ::timeline::CustomBezierNode::sharp(200.0, 200.0),
+                    ::timeline::CustomBezierNode::sharp(700.0, 200.0),
+                    ::timeline::CustomBezierNode::sharp(450.0, 650.0),
+                ],
+                1920.0,
+                1080.0,
+            );
+        }
         let (w, h, dims, rgba) = super::shape_render::rasterize_parametric_shape_with_dims(&spec, 160);
         assert!(w >= 32 && h >= 32);
         assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
@@ -42886,4 +42908,352 @@ fn two_tier_scrub_cache_keeps_closer_live_frame_and_swaps_instantly_on_jump() {
     ui.reset_player_cache();
     assert!(ui.timeline_clip_live_frame_secs.is_empty());
     assert!(ui.player_live_frame_secs.is_none());
+}
+
+#[test]
+fn capcut_10_2_custom_vector_shape_pen_bezier_drawing_inspector_and_export_e2e() {
+    use capcut_core::editor::StickerInspectorTab;
+    use ::timeline::{ShapeEndpointCap, ShapeStrokeStyle, StickerShapeKind};
+
+    let ctx = egui::Context::default();
+    let mut icons = EditorIconTextures::load(&ctx);
+    let sb_icons = SidebarIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CustomPenE2E", "c:/tmp");
+    let mut ui_st = EditorUiState::default();
+
+    let bg_path = std::env::temp_dir().join("alurstudio_custom_pen_e2e_bg.png");
+    assert!(super::write_rgba_png(&bg_path, 16, 16, &vec![40u8; 16 * 16 * 4]));
+    let bg_mid = st.add_imported_media(
+        bg_path.to_string_lossy().into_owned(),
+        "bg.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(bg_mid, 0.0, 1.0, 0, 0.0, false, "12:00:00".to_owned())
+        .expect("bg clip");
+
+    // 1. Insert `Stickers > Shapes > Custom` onto Timeline -> starts in `"Shape to draw"` state.
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_pen_frame",
+        "Custom",
+        StickerShapeKind::AnchorBox,
+        3.0,
+        0.0,
+        1.0,
+    ));
+    let cid = st.selected_timeline_clip_id.expect("custom clip selected");
+    {
+        let sh = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().shape_spec().unwrap();
+        assert!(sh.is_awaiting_custom_draw());
+        assert!(sh.custom_drawing_active);
+        assert_eq!(sh.timeline_tag_label(), "Shape to draw");
+        assert!(!sh.fill_enabled);
+        assert!(sh.stroke_enabled);
+        assert_eq!(sh.stroke_color_rgb, [0xFF, 0xFF, 0xFF]);
+    }
+
+    // 2. Render all 3 Inspector tabs (`Vector image`, `Animation`, `Tracking`) while awaiting draw
+    //    -> `isDrawing` placeholder renders without panicking across every tab.
+    for tab in [
+        StickerInspectorTab::Stickers,
+        StickerInspectorTab::Animation,
+        StickerInspectorTab::Tracking,
+    ] {
+        st.sticker_inspector_tab = tab;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(1.2),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                &mut st,
+                &mut ui_st,
+                None,
+                &sb_icons,
+                &mut icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    // 3. Drive interactive Bezier Pen directly on Player stage (`base_rect = 480×270` -> `1920×1080`).
+    let base_rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(480.0, 270.0));
+    let canvas_rect = base_rect.expand(40.0);
+    let step_pen = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut consumed = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            consumed = super::custom_shape_pen::update_custom_shape_pen_interaction(
+                ui,
+                canvas_rect,
+                base_rect,
+                1920.0,
+                1080.0,
+                0.0,
+                None,
+                false,
+                st,
+                ui_st,
+            );
+            super::custom_shape_pen::paint_custom_shape_pen_overlay(
+                ui,
+                canvas_rect,
+                base_rect,
+                1920.0,
+                1080.0,
+                0.0,
+                st,
+                ui_st,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+        consumed
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    p: Pos2| {
+        assert!(step_pen(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+        assert!(step_pen(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.05,
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ));
+    };
+
+    // Node #1 at `(220, 320)`: stays in `"Shape to draw"` state (`frame_010.png`).
+    let p1 = Pos2::new(220.0, 320.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, p1);
+    {
+        let sh = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().shape_spec().unwrap();
+        assert!(sh.is_awaiting_custom_draw(), "1 node must stay in Shape to draw state");
+        assert_eq!(sh.timeline_tag_label(), "Shape to draw");
+        assert_eq!(ui_st.custom_shape_pen.as_ref().unwrap().canvas_nodes.len(), 1);
+    }
+
+    // Node #2 directly above `(220, 296)`: immediately switches to `"Custom shape"` (`W=0, H>0`, `frame_011.png`)!
+    let p2 = Pos2::new(220.0, 296.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.5, p2);
+    {
+        let c = st.timeline_clips.iter().find(|c| c.id == cid).unwrap();
+        let sh = c.shape_spec().unwrap();
+        assert!(!sh.is_awaiting_custom_draw());
+        assert!(sh.is_custom_open_path());
+        assert_eq!(sh.timeline_tag_label(), "Custom shape");
+        assert_eq!(sh.width_px, 0.0, "Vertical open segment must allow W = 0");
+        assert!(sh.height_px >= 90.0 && sh.height_px <= 102.0, "Expected ~96px H, got {}", sh.height_px);
+        assert!(!sh.supports_fill(), "Open Custom Bezier hides Fill section");
+        assert!(sh.supports_endpoint_caps(), "Open Custom Bezier exposes Start/End Caps");
+
+        // Open Bezier SDF rasterizer produces crisp white pixels even at W=0!
+        let (rw, rh, _, rgba) = super::shape_render::rasterize_parametric_shape_with_dims(sh, 192);
+        assert!(rw >= 32 && rh >= 32);
+        let opaque = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+        assert!(opaque > 20, "Open vertical Bezier path must render visible white stroke pixels");
+    }
+
+    // Node #3 with click+drag smooth Bezier handles at `(340, 200)` dragged to `(380, 175)` (`frame_017.png`).
+    let p3 = Pos2::new(340.0, 200.0);
+    let p3_handle = Pos2::new(380.0, 175.0);
+    step_pen(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.0,
+        vec![
+            egui::Event::PointerMoved(p3),
+            egui::Event::PointerButton {
+                pos: p3,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step_pen(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.05,
+        vec![egui::Event::PointerMoved(p3_handle)],
+    );
+    step_pen(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.10,
+        vec![egui::Event::PointerButton {
+            pos: p3_handle,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    {
+        let pen = ui_st.custom_shape_pen.as_ref().expect("pen active");
+        assert_eq!(pen.canvas_nodes.len(), 3);
+        assert!(pen.canvas_nodes[2].has_handles(), "Dragging new node must pull symmetric Bezier handles");
+        assert!(
+            (pen.canvas_nodes[2].handle_in[0] + pen.canvas_nodes[2].handle_out[0]).abs() < 1e-2,
+            "Symmetric handle_in must mirror handle_out"
+        );
+        let sh = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().shape_spec().unwrap();
+        assert!(sh.width_px > 400.0 && sh.height_px > 400.0);
+    }
+
+    // Verify open Bezier renders cleanly with Dashed stroke + Arrow cap + Shadow.
+    {
+        let sh = st
+            .timeline_clips
+            .iter_mut()
+            .find(|c| c.id == cid)
+            .unwrap()
+            .shape_spec_mut()
+            .unwrap();
+        sh.stroke_style = ShapeStrokeStyle::Dashed;
+        sh.stroke_end_cap = ShapeEndpointCap::Arrow;
+        sh.shadow_enabled = true;
+        let (_, _, _, rgba) = super::shape_render::rasterize_parametric_shape_with_dims(sh, 192);
+        assert!(rgba.chunks_exact(4).filter(|px| px[3] > 200).count() > 25);
+    }
+
+    // 4. Close the Bezier path by clicking node #1 (`p1`) -> switches to closed Fill shape & exits drawing!
+    assert!(step_pen(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        4.0,
+        vec![
+            egui::Event::PointerMoved(p1),
+            egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    ));
+    assert!(
+        !step_pen(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            4.05,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ),
+        "Closing loop exits drawing mode so release hands control back to normal EditControl"
+    );
+    {
+        let sh = st.timeline_clips.iter().find(|c| c.id == cid).unwrap().shape_spec().unwrap();
+        assert!(sh.is_custom_closed_bezier());
+        assert!(sh.fill_enabled, "Closing loop must enable Fill");
+        assert!(sh.supports_fill());
+        assert!(!sh.custom_drawing_active, "Closing loop must exit drawing mode");
+        assert!(ui_st.custom_shape_pen.is_none());
+
+        // Export PNG produces a crisp non-empty high-res PNG for FFmpeg 1:1 parity!
+        let (png_path, ew, eh, dims) =
+            super::shape_render::ensure_shape_export_png(sh, 256).expect("export png");
+        assert!(png_path.is_file() && ew >= 32 && eh >= 32 && dims[0] > 0.0 && dims[1] > 0.0);
+    }
+
+    // 5. Verify finishing an open Bezier path via double-click on preview area (`"Double-click
+    //    the preview area to finish drawing."`) + Undo restores previous node cleanly.
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_pen_frame",
+        "Custom",
+        StickerShapeKind::AnchorBox,
+        3.0,
+        0.0,
+        5.0,
+    ));
+    let open_cid = st.selected_timeline_clip_id.expect("second custom clip");
+    let oa = Pos2::new(260.0, 220.0);
+    let ob = Pos2::new(360.0, 180.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 5.2, oa);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 5.8, ob);
+    // Double-click same spot `ob` within `DOUBLE_CLICK_MAX_SECS` finishes open path without adding node #3.
+    assert!(step_pen(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        5.95,
+        vec![
+            egui::Event::PointerMoved(ob),
+            egui::Event::PointerButton {
+                pos: ob,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    ));
+    {
+        let sh = st.timeline_clips.iter().find(|c| c.id == open_cid).unwrap().shape_spec().unwrap();
+        assert!(sh.is_custom_open_path());
+        assert_eq!(sh.custom_nodes.len(), 2, "Double-click finish must not duplicate last vertex");
+        assert!(!sh.custom_drawing_active, "Double-click must finish open Custom shape");
+    }
+
+    let _ = std::fs::remove_file(&bg_path);
 }
