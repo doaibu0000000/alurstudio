@@ -15,12 +15,28 @@ pub const SCREEN_RECORD_RESUME_BTN: &str = "Resume";
 pub const SCREEN_RECORD_DOWNLOAD_BTN: &str = "Download";
 pub const SCREEN_RECORD_EDIT_MORE_BTN: &str = "Edit more";
 pub const SCREEN_RECORD_RECOMMENDED_TITLE: &str = "Recommended tools for your recording";
+pub const SCREEN_RECORD_AUTO_CAPTIONS_TITLE: &str = "Auto captions";
+pub const SCREEN_RECORD_AUTO_CAPTIONS_SUBTITLE: &str = "Automatically generate captions.";
+pub const SCREEN_RECORD_RETOUCH_TITLE: &str = "Retouch";
+pub const SCREEN_RECORD_RETOUCH_SUBTITLE: &str = "Retouch face and body in one click.";
+pub const SCREEN_RECORD_ENHANCE_VOICE_TITLE: &str = "Enhance voice";
+pub const SCREEN_RECORD_ENHANCE_VOICE_SUBTITLE: &str = "Improve sound quality.";
+pub const SCREEN_RECORD_CHANGE_VOICE_TITLE: &str = "Change voice";
+pub const SCREEN_RECORD_CHANGE_VOICE_SUBTITLE: &str = "Choose from a wide variety of voices.";
 pub const SCREEN_RECORD_TTS_TITLE: &str = "Text to speech";
 pub const SCREEN_RECORD_TTS_SUBTITLE: &str = "Convert text into human-like speech.";
 pub const SCREEN_RECORD_CAMERA_OFF_TIP: &str = "Camera is off";
 pub const SCREEN_RECORD_MIC_OFF_TIP: &str = "Microphone is off";
 pub const SCREEN_RECORD_CAMERA_LABEL: &str = "Camera";
 pub const SCREEN_RECORD_MIC_LABEL: &str = "Microphone";
+pub const SCREEN_RECORD_MODE_HEADER: &str = "Recording mode";
+pub const SCREEN_RECORD_MODE_SEPARATE: &str = "Camera & screen separate tracks (recommended)";
+pub const SCREEN_RECORD_MODE_SINGLE: &str = "Camera & screen single track";
+pub const SCREEN_RECORD_TOOL_SHORTCUT: &str = "Shift+Ctrl+R";
+pub const HEAD_FRAME_DEFAULT_SIZE_PX: i32 = 240;
+pub const HEAD_FRAME_MIN_SIZE_PX: i32 = 100;
+pub const HEAD_FRAME_RESIZE_MIN_PX: i32 = 160;
+pub const HEAD_FRAME_INSET_PX: i32 = 10;
 pub const SCREEN_RECORD_MAX_DURATION_SECS: u64 = 7200; // 02:00:00
 pub const SCREEN_RECORD_MAX_DURATION_LABEL: &str = "02:00:00";
 pub const SCREEN_RECORD_DEFAULT_FPS: u32 = 30;
@@ -413,6 +429,127 @@ pub fn compute_trim_range(
     }
 }
 
+/// CapCut 10.2 `VideoRecordViewModel::openPopupMenu(0)` camera recording mode (`recordCameraSeparately`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScreenRecordCameraMode {
+    /// Records screen and camera into separate files imported onto Main + Overlay tracks.
+    #[default]
+    SeparateTracks,
+    /// Composites camera PiP directly into the recorded screen video track.
+    SingleTrack,
+}
+
+/// CapCut 10.2 `HeadFrameWindow.qml` webcam PiP silhouette (`isCircleHeadFrame`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeadFrameShape {
+    #[default]
+    Circle,
+    Rectangle,
+}
+
+/// CapCut 10.2 `RecordPlaybackViewModel` recommended post-recording tools
+/// (decompiled `VECreator.dll @ 0x181c07680..0x181c07f9f`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenRecordRecommendedTool {
+    AutoCaptions,
+    Retouch,
+    EnhanceVoice,
+    ChangeVoice,
+    TextToSpeech,
+}
+
+impl ScreenRecordRecommendedTool {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::AutoCaptions => SCREEN_RECORD_AUTO_CAPTIONS_TITLE,
+            Self::Retouch => SCREEN_RECORD_RETOUCH_TITLE,
+            Self::EnhanceVoice => SCREEN_RECORD_ENHANCE_VOICE_TITLE,
+            Self::ChangeVoice => SCREEN_RECORD_CHANGE_VOICE_TITLE,
+            Self::TextToSpeech => SCREEN_RECORD_TTS_TITLE,
+        }
+    }
+
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::AutoCaptions => SCREEN_RECORD_AUTO_CAPTIONS_SUBTITLE,
+            Self::Retouch => SCREEN_RECORD_RETOUCH_SUBTITLE,
+            Self::EnhanceVoice => SCREEN_RECORD_ENHANCE_VOICE_SUBTITLE,
+            Self::ChangeVoice => SCREEN_RECORD_CHANGE_VOICE_SUBTITLE,
+            Self::TextToSpeech => SCREEN_RECORD_TTS_SUBTITLE,
+        }
+    }
+
+    pub const fn feature_key(self) -> &'static str {
+        match self {
+            Self::AutoCaptions => "caption_auto_subtitles",
+            Self::Retouch => "video_figure_beauty",
+            Self::EnhanceVoice => "audio_vocal_beautify",
+            Self::ChangeVoice => "voice_changer",
+            Self::TextToSpeech => "text_to_speech",
+        }
+    }
+}
+
+/// Exact CapCut 10.2 `video_record_config.deeplink_order_map` 4-bucket mapping
+/// (`VECreator.dll @ 0x181c01a44..0x181c01ef0`):
+/// - `all` (camera + audio): `[AutoCaptions, Retouch, EnhanceVoice, ChangeVoice]`
+/// - `only_human` (camera only): `[TextToSpeech, Retouch]`
+/// - `only_vocal` (audio only): `[AutoCaptions, EnhanceVoice, ChangeVoice]`
+/// - `none` (screen only): `[TextToSpeech]`
+pub const fn recommended_tools_for_recording(
+    has_camera: bool,
+    has_audio: bool,
+) -> &'static [ScreenRecordRecommendedTool] {
+    use ScreenRecordRecommendedTool::*;
+    match (has_camera, has_audio) {
+        (true, true) => &[AutoCaptions, Retouch, EnhanceVoice, ChangeVoice],
+        (true, false) => &[TextToSpeech, Retouch],
+        (false, true) => &[AutoCaptions, EnhanceVoice, ChangeVoice],
+        (false, false) => &[TextToSpeech],
+    }
+}
+
+/// Computes CapCut `VideoRecordSystemWindow.qml:179-181` default bottom-left `HeadFrameWindow`
+/// placement (`10px` inset, `240×240` shrunk cleanly if `capture` is smaller, returning `None`
+/// if the capture region cannot fit `HEAD_FRAME_MIN_SIZE_PX + 2 * HEAD_FRAME_INSET_PX`).
+pub fn default_head_frame_rect(capture: ScreenRecordRect) -> Option<ScreenRecordRect> {
+    let max_side = (capture.w - HEAD_FRAME_INSET_PX * 2).min(capture.h - HEAD_FRAME_INSET_PX * 2);
+    if max_side < HEAD_FRAME_MIN_SIZE_PX {
+        return None;
+    }
+    let side = ((HEAD_FRAME_DEFAULT_SIZE_PX.min(max_side) / 2) * 2).max(HEAD_FRAME_MIN_SIZE_PX);
+    let x = capture.x + HEAD_FRAME_INSET_PX;
+    let y = capture.bottom() - side - HEAD_FRAME_INSET_PX;
+    Some(ScreenRecordRect::new(x, y, side, side))
+}
+
+/// Clamps a moved or resized 1:1 `HeadFrameWindow` rect inside `capture` with `10px` inset
+/// (`VideoRecordSystemWindow.qml:244-290`). Returns `None` when `capture` is too small.
+pub fn clamp_head_frame_rect(
+    desired: ScreenRecordRect,
+    capture: ScreenRecordRect,
+    is_resize: bool,
+) -> Option<ScreenRecordRect> {
+    let max_side = (capture.w - HEAD_FRAME_INSET_PX * 2).min(capture.h - HEAD_FRAME_INSET_PX * 2);
+    if max_side < HEAD_FRAME_MIN_SIZE_PX {
+        return None;
+    }
+    let min_side = if is_resize {
+        HEAD_FRAME_RESIZE_MIN_PX.min(max_side)
+    } else {
+        HEAD_FRAME_MIN_SIZE_PX
+    };
+    let raw_side = desired.w.max(desired.h).clamp(min_side, max_side);
+    let side = ((raw_side / 2) * 2).max(HEAD_FRAME_MIN_SIZE_PX).min(max_side);
+    let min_x = capture.x + HEAD_FRAME_INSET_PX;
+    let max_x = (capture.right() - HEAD_FRAME_INSET_PX - side).max(min_x);
+    let min_y = capture.y + HEAD_FRAME_INSET_PX;
+    let max_y = (capture.bottom() - HEAD_FRAME_INSET_PX - side).max(min_y);
+    let x = desired.x.clamp(min_x, max_x);
+    let y = desired.y.clamp(min_y, max_y);
+    Some(ScreenRecordRect::new(x, y, side, side))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +782,45 @@ mod tests {
             assert_eq!(format_playback_timecode(bad, 30), "00:00:00:00");
         }
         assert_eq!(format_playback_timecode(2.0, 0), "00:00:02:00");
+    }
+
+    #[test]
+    fn capcut_10_2_recommended_tools_and_head_frame_geometry_match_rea() {
+        use ScreenRecordRecommendedTool::*;
+        assert_eq!(
+            recommended_tools_for_recording(true, true),
+            &[AutoCaptions, Retouch, EnhanceVoice, ChangeVoice]
+        );
+        assert_eq!(
+            recommended_tools_for_recording(true, false),
+            &[TextToSpeech, Retouch]
+        );
+        assert_eq!(
+            recommended_tools_for_recording(false, true),
+            &[AutoCaptions, EnhanceVoice, ChangeVoice]
+        );
+        assert_eq!(recommended_tools_for_recording(false, false), &[TextToSpeech]);
+
+        assert_eq!(AutoCaptions.feature_key(), "caption_auto_subtitles");
+        assert_eq!(Retouch.feature_key(), "video_figure_beauty");
+        assert_eq!(EnhanceVoice.feature_key(), "audio_vocal_beautify");
+        assert_eq!(ChangeVoice.feature_key(), "voice_changer");
+        assert_eq!(TextToSpeech.feature_key(), "text_to_speech");
+
+        // `HeadFrameWindow` default placement: bottom-left + 10px inset (`240×240`).
+        let cap = ScreenRecordRect::new(200, 100, 1280, 720);
+        let hf = default_head_frame_rect(cap).expect("fits in 1280x720");
+        assert_eq!(hf, ScreenRecordRect::new(210, 570, 240, 240));
+
+        // Moving outside capture bounds clamps strictly to `10px` inset.
+        let moved = clamp_head_frame_rect(ScreenRecordRect::new(0, 0, 240, 240), cap, false)
+            .expect("clamps inside cap");
+        assert_eq!(moved, ScreenRecordRect::new(210, 110, 240, 240));
+
+        // Tiny capture rect (< 120×120) disables HeadFrameWindow cleanly.
+        assert_eq!(
+            default_head_frame_rect(ScreenRecordRect::new(0, 0, 100, 100)),
+            None
+        );
     }
 }

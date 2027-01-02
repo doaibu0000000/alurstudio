@@ -1,39 +1,51 @@
-//! CapCut Desktop 10.0.0.4298-matched built-in Screen Recorder UI & state machine:
+//! CapCut Desktop 10.2.0.4372-matched built-in Screen Recorder UI & state machine:
 //! - Full-desktop transparent region-selection overlay (`RecordArea.qml`)
 //! - Centered `240×240` `3 -> 2 -> 1` countdown circle (`VideoRecordSystemWindow.qml`)
-//! - Floating always-on-top draggable control bar (`VideoRecordPanel.qml`)
-//! - `Screen recording` playback, filmstrip trim, `Download`, `Edit more`, and
-//!   `Recommended tools for your recording` (`Text to speech`) modal (`RecordPlaybackWindow.qml`).
+//! - Floating always-on-top draggable control bar (`VideoRecordPanel.qml`) with live WinMM
+//!   microphone level meter and CapCut `Camera` (`Recording mode`) / `Microphone` popup menus
+//! - Floating `HeadFrameWindow.qml` webcam PiP overlay with Circle/Rectangle shape switcher,
+//!   4-corner square resize handles, and Close button
+//! - `Screen recording` playback, filmstrip trim, `Download`, `Edit more`, and dynamic 4-bucket
+//!   `Recommended tools for your recording` modal (`RecordPlaybackWindow.qml`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, TextureHandle, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2, ViewportBuilder,
+    ViewportCommand, ViewportId,
 };
 use media::RgbaFrame;
 use timeline::{
-    CountdownPhase, SCREEN_RECORD_CAMERA_LABEL, SCREEN_RECORD_CAMERA_OFF_TIP,
+    CountdownPhase, HeadFrameShape, SCREEN_RECORD_CAMERA_LABEL, SCREEN_RECORD_CAMERA_OFF_TIP,
     SCREEN_RECORD_MAX_DURATION_LABEL, SCREEN_RECORD_MAX_DURATION_SECS, SCREEN_RECORD_MIC_LABEL,
-    SCREEN_RECORD_MIC_OFF_TIP, SCREEN_RECORD_PAUSE_BTN, SCREEN_RECORD_RESUME_BTN,
-    SCREEN_RECORD_START_BTN, SCREEN_RECORD_STOP_BTN, ScreenRecordHandle, ScreenRecordRect,
-    SelectionGestureKind, VE_BOX_FRAME_DOT_LENGTH_PX, VE_BOX_FRAME_DOT_WIDTH_PX,
-    VeBoxFrameSpec, box_frame_handle_spec, clamp_even_capture_rect, classify_selection_gesture,
-    compute_record_panel_pos, compute_size_badge_pos, countdown_state_at, format_record_elapsed,
-    hit_test_desktop_window, move_capture_rect, record_panel_width, resize_capture_rect,
+    SCREEN_RECORD_MIC_OFF_TIP, SCREEN_RECORD_MODE_HEADER, SCREEN_RECORD_MODE_SEPARATE,
+    SCREEN_RECORD_MODE_SINGLE, SCREEN_RECORD_PAUSE_BTN, SCREEN_RECORD_RESUME_BTN,
+    SCREEN_RECORD_START_BTN, SCREEN_RECORD_STOP_BTN, ScreenRecordCameraMode, ScreenRecordHandle,
+    ScreenRecordRecommendedTool, ScreenRecordRect, SelectionGestureKind,
+    VE_BOX_FRAME_DOT_LENGTH_PX, VE_BOX_FRAME_DOT_WIDTH_PX, VeBoxFrameSpec, box_frame_handle_spec,
+    clamp_even_capture_rect, clamp_head_frame_rect, classify_selection_gesture,
+    compute_record_panel_pos, compute_size_badge_pos, countdown_state_at, default_head_frame_rect,
+    format_record_elapsed, hit_test_desktop_window, move_capture_rect, record_panel_width,
+    resize_capture_rect,
 };
 
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::screen_recorder_engine::{
-    CompletedRecording, DshowDeviceInventory, ScreenCaptureSession, current_cursor_pos_logical,
+    CompletedRecording, DshowDeviceInventory, MicLevelMonitor, ScreenCaptureOptions,
+    ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, current_cursor_pos_logical,
     enumerate_dshow_devices, enumerate_visible_desktop_windows, primary_screen_size_logical,
     set_window_exclude_from_capture,
 };
 
 pub(crate) const RECORD_AREA_VIEWPORT_TITLE: &str = "AlurStudio Record Area";
 pub(crate) const RECORD_PANEL_VIEWPORT_TITLE: &str = "AlurStudio Record Panel";
+pub(crate) const RECORD_HEAD_FRAME_VIEWPORT_TITLE: &str = "AlurStudio Head Frame";
 pub(crate) const RECORD_REVIEW_VIEWPORT_TITLE: &str = "Screen recording";
 
 /// Action emitted back to the Editor workspace when the user finishes in `RecordPlaybackWindow`.
@@ -44,8 +56,14 @@ pub(crate) struct ScreenRecordEditAction {
     pub width: u32,
     pub height: u32,
     pub fps: f32,
-    /// When true (`Text to speech` recommended tool card), also switch the left panel to `Text`.
-    pub open_text_to_speech: bool,
+    /// Optional separate camera MP4 recorded in `SeparateTracks` mode.
+    pub camera_path: Option<PathBuf>,
+    /// Normalized `[x_norm, y_norm, w_norm, h_norm]` placement inside the capture rect.
+    pub camera_rect_norm: Option<[f32; 4]>,
+    /// True when `HeadFrameShape::Circle` was selected during recording.
+    pub camera_is_circle: bool,
+    /// Optional CapCut 10.2 `Recommended tools for your recording` card clicked by the user.
+    pub recommended_tool: Option<ScreenRecordRecommendedTool>,
 }
 
 /// Per-frame side effects emitted by the Screen Recorder UI back to `editor/mod.rs`.
@@ -102,6 +120,32 @@ pub(crate) enum PanelDevicePopup {
     Microphone,
 }
 
+/// Active drag interaction inside `HeadFrameWindow.qml`.
+#[derive(Debug, Clone, Copy)]
+enum HeadFrameDragMode {
+    Move {
+        anchor_global: Pos2,
+        initial_rect: ScreenRecordRect,
+    },
+    Resize {
+        corner: HeadFrameCorner,
+        anchor_global: Pos2,
+        initial_rect: ScreenRecordRect,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadFrameCorner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+/// Payload emitted when background trimming completes for `Edit more` / recommended tool cards.
+pub(crate) type ReviewEditMoreResult =
+    Result<(PathBuf, Option<PathBuf>, Option<ScreenRecordRecommendedTool>), String>;
+
 /// Review modal (`RecordPlaybackWindow.qml`) runtime state populated once capture finishes.
 pub(crate) struct ReviewModalState {
     pub recording: CompletedRecording,
@@ -115,9 +159,11 @@ pub(crate) struct ReviewModalState {
     pub filmstrip_textures: Vec<TextureHandle>,
     pub filmstrip_rx: Option<Receiver<Vec<RgbaFrame>>>,
     pub download_rx: Option<Receiver<Result<PathBuf, String>>>,
-    pub edit_more_rx: Option<Receiver<Result<(PathBuf, bool), String>>>,
+    pub edit_more_rx: Option<Receiver<ReviewEditMoreResult>>,
     pub busy_label: Option<String>,
     pub dwm_hwnd: isize,
+    pub audio_stop: Option<Arc<AtomicBool>>,
+    pub audio_join: Option<JoinHandle<()>>,
 }
 
 impl ReviewModalState {
@@ -137,7 +183,24 @@ impl ReviewModalState {
             edit_more_rx: None,
             busy_label: None,
             dwm_hwnd: 0,
+            audio_stop: None,
+            audio_join: None,
         }
+    }
+
+    pub(crate) fn stop_audio_playback(&mut self) {
+        if let Some(stop) = self.audio_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        if let Some(join) = self.audio_join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for ReviewModalState {
+    fn drop(&mut self) {
+        self.stop_audio_playback();
     }
 }
 
@@ -157,6 +220,10 @@ pub(crate) struct ScreenRecorderState {
     pub mic_enabled: bool,
     pub selected_camera: Option<String>,
     pub selected_mic: Option<String>,
+    pub camera_mode: ScreenRecordCameraMode,
+    pub head_frame_shape: HeadFrameShape,
+    pub head_frame_rect: ScreenRecordRect,
+    pub mic_level: f32,
     pub devices: DshowDeviceInventory,
     pub devices_rx: Option<Receiver<DshowDeviceInventory>>,
     pub device_popup: PanelDevicePopup,
@@ -168,17 +235,26 @@ pub(crate) struct ScreenRecorderState {
     capture_session: Option<ScreenCaptureSession>,
     finalize_rx: Option<Receiver<Result<CompletedRecording, String>>>,
     drag_mode: Option<AreaDragMode>,
+    head_frame_drag: Option<HeadFrameDragMode>,
     area_affinity_hwnd: isize,
     panel_affinity_hwnd: isize,
+    head_frame_affinity_hwnd: isize,
     last_passthrough: bool,
+    webcam_sink: Arc<WebcamFrameSink>,
+    webcam_preview: Option<WebcamPreviewStream>,
+    webcam_texture: Option<TextureHandle>,
+    webcam_texture_shape: Option<HeadFrameShape>,
+    webcam_last_seq: u64,
+    mic_meter: Option<MicLevelMonitor>,
 }
 
 impl Default for ScreenRecorderState {
     fn default() -> Self {
+        let capture_rect = ScreenRecordRect::new(271, 121, 1268, 650);
         Self {
             phase: ScreenRecorderPhase::Idle,
-            capture_rect: ScreenRecordRect::new(271, 121, 1268, 650),
-            hovered_window_rect: ScreenRecordRect::new(271, 121, 1268, 650),
+            capture_rect,
+            hovered_window_rect: capture_rect,
             desktop_windows: Vec::new(),
             last_windows_refresh_at: -10.0,
             screen_size_logical: (1920.0, 1080.0),
@@ -188,6 +264,11 @@ impl Default for ScreenRecorderState {
             mic_enabled: false,
             selected_camera: None,
             selected_mic: None,
+            camera_mode: ScreenRecordCameraMode::SeparateTracks,
+            head_frame_shape: HeadFrameShape::Circle,
+            head_frame_rect: default_head_frame_rect(capture_rect)
+                .unwrap_or_else(|| ScreenRecordRect::new(281, 521, 240, 240)),
+            mic_level: 0.0,
             devices: DshowDeviceInventory::default(),
             devices_rx: None,
             device_popup: PanelDevicePopup::None,
@@ -199,9 +280,17 @@ impl Default for ScreenRecorderState {
             capture_session: None,
             finalize_rx: None,
             drag_mode: None,
+            head_frame_drag: None,
             area_affinity_hwnd: 0,
             panel_affinity_hwnd: 0,
+            head_frame_affinity_hwnd: 0,
             last_passthrough: false,
+            webcam_sink: Arc::new(WebcamFrameSink::new()),
+            webcam_preview: None,
+            webcam_texture: None,
+            webcam_texture_shape: None,
+            webcam_last_seq: 0,
+            mic_meter: None,
         }
     }
 }
@@ -238,7 +327,11 @@ impl ScreenRecorderState {
 
         self.desktop_windows = enumerate_visible_desktop_windows(
             ppp,
-            &[RECORD_AREA_VIEWPORT_TITLE, RECORD_PANEL_VIEWPORT_TITLE],
+            &[
+                RECORD_AREA_VIEWPORT_TITLE,
+                RECORD_PANEL_VIEWPORT_TITLE,
+                RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+            ],
         );
         self.last_windows_refresh_at = ctx.input(|i| i.time);
 
@@ -264,6 +357,8 @@ impl ScreenRecorderState {
 
         self.hovered_window_rect = initial_hover;
         self.capture_rect = initial_hover;
+        self.head_frame_rect = default_head_frame_rect(initial_hover)
+            .unwrap_or_else(|| ScreenRecordRect::new(initial_hover.x + 10, initial_hover.y + 10, 100, 100));
         self.panel_drag_moved = false;
         self.sync_panel_pos_to_region();
         self.phase = ScreenRecorderPhase::HoverWindow;
@@ -271,9 +366,15 @@ impl ScreenRecorderState {
         self.recorded_elapsed_secs = 0.0;
         self.last_error = None;
         self.drag_mode = None;
+        self.head_frame_drag = None;
         self.area_affinity_hwnd = 0;
         self.panel_affinity_hwnd = 0;
+        self.head_frame_affinity_hwnd = 0;
         self.last_passthrough = false;
+        self.mic_level = 0.0;
+        self.webcam_sink.reset();
+        self.webcam_texture = None;
+        self.webcam_last_seq = 0;
 
         // Enumerate DirectShow camera & microphone devices asynchronously so UI opens instantly.
         let (tx, rx) = mpsc::channel();
@@ -309,10 +410,113 @@ impl ScreenRecorderState {
             sw as f64,
             sh as f64,
         );
+        self.head_frame_rect = default_head_frame_rect(self.capture_rect).unwrap_or_else(|| {
+            ScreenRecordRect::new(self.capture_rect.x + 10, self.capture_rect.y + 10, 100, 100)
+        });
+        self.clamp_head_frame_to_capture();
         self.phase = ScreenRecorderPhase::SelectingRegion;
         self.drag_mode = None;
         self.panel_drag_moved = false;
         self.sync_panel_pos_to_region();
+    }
+
+    /// Clamps `head_frame_rect` strictly inside `capture_rect` (`10px` inset, matching CapCut 10.2
+    /// `VideoRecordSystemWindow.qml:244-290`), automatically disabling camera if the capture box
+    /// shrinks below `120×120`.
+    pub(crate) fn clamp_head_frame_to_capture(&mut self) {
+        if let Some(clamped) = clamp_head_frame_rect(self.head_frame_rect, self.capture_rect, false) {
+            self.head_frame_rect = clamped;
+        } else {
+            self.camera_enabled = false;
+        }
+    }
+
+    /// Returns `true` when CapCut 10.2's floating `HeadFrameWindow.qml` webcam PiP should render.
+    pub(crate) fn is_head_frame_visible(&self) -> bool {
+        self.camera_enabled
+            && matches!(
+                self.phase,
+                ScreenRecorderPhase::SelectingRegion
+                    | ScreenRecorderPhase::Countdown
+                    | ScreenRecorderPhase::Recording
+                    | ScreenRecorderPhase::Paused
+            )
+    }
+
+    /// Keeps live WinMM `MicLevelMonitor` and pre-recording `WebcamPreviewStream` synchronized
+    /// with UI toggles and recording lifecycle without ever double-opening DirectShow hardware.
+    pub(crate) fn sync_live_device_monitors(&mut self, ctx: &egui::Context) {
+        let wants_mic_meter = self.mic_enabled
+            && matches!(
+                self.phase,
+                ScreenRecorderPhase::SelectingRegion
+                    | ScreenRecorderPhase::Countdown
+                    | ScreenRecorderPhase::Recording
+                    | ScreenRecorderPhase::Paused
+            );
+        if wants_mic_meter {
+            let need_restart = match &self.mic_meter {
+                Some(m) => m.device_name() != self.selected_mic.as_deref(),
+                None => true,
+            };
+            if need_restart {
+                self.mic_meter = None;
+                self.mic_meter = Some(MicLevelMonitor::start(
+                    self.selected_mic.clone(),
+                    Some(ctx.clone()),
+                ));
+            }
+            if let Some(ref meter) = self.mic_meter {
+                self.mic_level = meter.current_level();
+            }
+        } else {
+            self.mic_meter = None;
+            self.mic_level = 0.0;
+        }
+
+        let wants_preview_stream = self.camera_enabled
+            && matches!(
+                self.phase,
+                ScreenRecorderPhase::SelectingRegion
+                    | ScreenRecorderPhase::Countdown
+                    | ScreenRecorderPhase::Paused
+            )
+            && self
+                .selected_camera
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
+
+        if wants_preview_stream {
+            let target_cam = self.selected_camera.clone().unwrap_or_default();
+            let need_restart = match &self.webcam_preview {
+                Some(p) => p.camera_name() != target_cam.as_str(),
+                None => true,
+            };
+            if need_restart {
+                self.webcam_preview = None;
+                self.webcam_sink.reset();
+                self.webcam_texture = None;
+                self.webcam_last_seq = 0;
+                self.webcam_preview = WebcamPreviewStream::start(
+                    target_cam,
+                    Arc::clone(&self.webcam_sink),
+                    Some(ctx.clone()),
+                );
+            }
+        } else if !self.camera_enabled
+            || matches!(
+                self.phase,
+                ScreenRecorderPhase::Idle
+                    | ScreenRecorderPhase::HoverWindow
+                    | ScreenRecorderPhase::Finalizing
+                    | ScreenRecorderPhase::ReviewModal
+            )
+        {
+            self.webcam_preview = None;
+            self.webcam_sink.reset();
+            self.webcam_texture = None;
+            self.webcam_last_seq = 0;
+        }
     }
 
     /// Recomputes `panel_pos` below (or inside bottom of) `capture_rect` unless manually dragged.
@@ -363,13 +567,39 @@ impl ScreenRecorderState {
     }
 
     /// Transitions from Countdown into live FFmpeg `gdigrab` screen recording.
-    pub(crate) fn begin_live_capture(&mut self, now: f64, ppp: f32) {
-        let mic = if self.mic_enabled {
+    pub(crate) fn begin_live_capture(&mut self, ctx: &egui::Context, now: f64, ppp: f32) {
+        // Release DirectShow camera from pre-recording preview BEFORE capture opens the same camera.
+        self.webcam_preview = None;
+
+        let mic_device = if self.mic_enabled {
             self.selected_mic.clone()
         } else {
             None
         };
-        match ScreenCaptureSession::start(self.capture_rect, ppp, mic) {
+        let camera_device = if self.camera_enabled {
+            self.selected_camera.clone()
+        } else {
+            None
+        };
+        let options = ScreenCaptureOptions {
+            mic_device,
+            camera_device: camera_device.clone(),
+            camera_mode: self.camera_mode,
+            head_frame_rect: Some(self.head_frame_rect),
+            head_frame_shape: self.head_frame_shape,
+        };
+        let preview_sink = if camera_device.is_some() {
+            Some(Arc::clone(&self.webcam_sink))
+        } else {
+            None
+        };
+        match ScreenCaptureSession::start_with_options(
+            self.capture_rect,
+            ppp,
+            options,
+            preview_sink,
+            Some(ctx.clone()),
+        ) {
             Ok(session) => {
                 self.capture_session = Some(session);
                 self.active_segment_started_at = now;
@@ -402,6 +632,8 @@ impl ScreenRecorderState {
         if self.phase != ScreenRecorderPhase::Paused {
             return;
         }
+        // Release preview camera stream before resuming capture FFmpeg.
+        self.webcam_preview = None;
         if let Some(session) = self.capture_session.as_mut() {
             if let Err(err) = session.resume() {
                 self.last_error = Some(err);
@@ -424,6 +656,9 @@ impl ScreenRecorderState {
         if self.phase == ScreenRecorderPhase::Recording {
             self.recorded_elapsed_secs += (now - self.active_segment_started_at).max(0.0);
         }
+        self.webcam_preview = None;
+        self.mic_meter = None;
+        self.mic_level = 0.0;
         let Some(session) = self.capture_session.take() else {
             self.phase = ScreenRecorderPhase::Idle;
             return;
@@ -444,13 +679,21 @@ impl ScreenRecorderState {
         if let Some(session) = self.capture_session.take() {
             session.cancel();
         }
+        self.webcam_preview = None;
+        self.mic_meter = None;
+        self.mic_level = 0.0;
+        self.webcam_sink.reset();
+        self.webcam_texture = None;
+        self.webcam_last_seq = 0;
         self.finalize_rx = None;
         self.review = None;
         self.drag_mode = None;
+        self.head_frame_drag = None;
         self.device_popup = PanelDevicePopup::None;
         self.phase = ScreenRecorderPhase::Idle;
         self.area_affinity_hwnd = 0;
         self.panel_affinity_hwnd = 0;
+        self.head_frame_affinity_hwnd = 0;
         self.last_passthrough = false;
     }
 
@@ -496,7 +739,7 @@ impl ScreenRecorderState {
             let st = countdown_state_at(elapsed_ms);
             if st.phase == CountdownPhase::Recording {
                 let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
-                self.begin_live_capture(now, ppp);
+                self.begin_live_capture(ctx, now, ppp);
                 if let Some(err) = self.last_error.take() {
                     outcome.toast = Some(err);
                 }
@@ -504,6 +747,8 @@ impl ScreenRecorderState {
                 ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
         }
+
+        self.sync_live_device_monitors(ctx);
 
         if self.phase == ScreenRecorderPhase::Recording {
             if self.current_elapsed_secs(now) >= SCREEN_RECORD_MAX_DURATION_SECS as f64 {
@@ -557,7 +802,11 @@ impl ScreenRecorderState {
             let ppp = ctx.pixels_per_point().clamp(0.5, 4.0);
             self.desktop_windows = enumerate_visible_desktop_windows(
                 ppp,
-                &[RECORD_AREA_VIEWPORT_TITLE, RECORD_PANEL_VIEWPORT_TITLE],
+                &[
+                    RECORD_AREA_VIEWPORT_TITLE,
+                    RECORD_PANEL_VIEWPORT_TITLE,
+                    RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+                ],
             );
             self.last_windows_refresh_at = now;
         }
@@ -584,7 +833,9 @@ impl ScreenRecorderState {
             if need_passthrough_cmd {
                 vui.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
             }
-            if interactive && vui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if interactive
+                && vui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            {
                 cancel_requested = true;
             }
 
@@ -629,7 +880,9 @@ impl ScreenRecorderState {
                 egui::Id::NULL.with("screen_rec_area_canvas"),
                 Sense::click_and_drag(),
             );
-            if resp.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if resp.secondary_clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            {
                 cancel_requested = true;
             }
             let pointer_pos = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
@@ -842,6 +1095,7 @@ impl ScreenRecorderState {
                         }
                     }
                     self.drag_mode = None;
+                    self.clamp_head_frame_to_capture();
                     self.panel_drag_moved = false;
                     self.sync_panel_pos_to_region();
                 }
@@ -909,11 +1163,12 @@ impl ScreenRecorderState {
         }
 
         if pure_hover_mode {
-            // `RecordArea.qml:110-121` `windowHoveredShowBox`: subtle `1px` cyan `#00CAE0` border only!
+            // CapCut 10.2 `RecordArea.qml:110-121` `windowHoveredShowBox`:
+            // `1px` `LVColor.Brand_Primary_Default` (`#00C1CD`) at `opacity: 0.4` (alpha `102`).
             painter.rect_stroke(
                 sel,
                 CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x00, 0xCA, 0xE0, 145)),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 102)),
                 StrokeKind::Inside,
             );
             return cancel_requested;
@@ -1028,11 +1283,748 @@ impl ScreenRecorderState {
 
         cancel_requested
     }
+}
 
-    /// Renders CapCut 10.0 `VideoRecordPanel.qml` floating always-on-top control bar
-    /// (`height: 60`, `radius: 12`, `#1F1F23`, `WDA_EXCLUDEFROMCAPTURE`):
-    /// - Init (`SelectingRegion`): `[⋮⋮ drag]` `[📹 ▾]` `[🎙 ▾]` `|` `[● Start recording]` `[×]`
-    /// - Recording/Paused: `[⋮⋮ drag]` `[📹]` `[🎙]` `|` `00:00:04 / 02:00:00` `[⏸/▶]` `[■]`
+/// Actions emitted by `render_record_control_panel_contents` for a single UI frame.
+#[derive(Debug, Default)]
+pub(crate) struct RecordPanelFrameActions {
+    pub start: bool,
+    pub pause: bool,
+    pub resume: bool,
+    pub stop: bool,
+    pub cancel: bool,
+    pub dragged: bool,
+}
+
+/// Computes exact popup height for CapCut 10.2 `VideoRecordViewModel::openPopupMenu(0|1)`.
+fn compute_device_popup_height(
+    popup: PanelDevicePopup,
+    cam_count: usize,
+    mic_count: usize,
+) -> f32 {
+    match popup {
+        PanelDevicePopup::None => 0.0,
+        PanelDevicePopup::Camera => {
+            let dev_rows = cam_count.clamp(1, 3) as f32;
+            // padding(16) + "Camera"(24) + dev_rows(28*n) + "Camera is off"(28)
+            // + divider(9) + "Recording mode"(24) + separate(28) + single(28)
+            16.0 + 24.0 + dev_rows * 28.0 + 28.0 + 9.0 + 24.0 + 28.0 + 28.0
+        }
+        PanelDevicePopup::Microphone => {
+            let dev_rows = mic_count.clamp(1, 3) as f32;
+            // padding(16) + "Microphone"(24) + dev_rows(28*n) + "Microphone is off"(28)
+            16.0 + 24.0 + dev_rows * 28.0 + 28.0
+        }
+    }
+}
+
+/// Builds an anti-aliased circular or rounded-square masked `ColorImage` for `HeadFrameWindow`.
+fn build_masked_webcam_color_image(frame: &RgbaFrame, shape: HeadFrameShape) -> ColorImage {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let mut out = frame.rgba.clone();
+    let wf = w as f32;
+    let hf = h as f32;
+    match shape {
+        HeadFrameShape::Circle => {
+            let cx = (wf - 1.0) * 0.5;
+            let cy = (hf - 1.0) * 0.5;
+            let r = wf.min(hf) * 0.5 - 0.5;
+            for y in 0..h {
+                let dy = y as f32 - cy;
+                for x in 0..w {
+                    let dx = x as f32 - cx;
+                    let cov = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                    let a_idx = (y * w + x) * 4 + 3;
+                    out[a_idx] = ((out[a_idx] as f32) * cov).round() as u8;
+                }
+            }
+        }
+        HeadFrameShape::Rectangle => {
+            let corner_r = (wf.min(hf) * 0.06).clamp(8.0, 18.0);
+            for y in 0..h {
+                let py = y as f32 + 0.5;
+                let dy = if py < corner_r {
+                    corner_r - py
+                } else if py > hf - corner_r {
+                    py - (hf - corner_r)
+                } else {
+                    0.0
+                };
+                if dy <= 0.0 {
+                    continue;
+                }
+                for x in 0..w {
+                    let px = x as f32 + 0.5;
+                    let dx = if px < corner_r {
+                        corner_r - px
+                    } else if px > wf - corner_r {
+                        px - (wf - corner_r)
+                    } else {
+                        0.0
+                    };
+                    if dx > 0.0 {
+                        let cov = (corner_r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                        let a_idx = (y * w + x) * 4 + 3;
+                        out[a_idx] = ((out[a_idx] as f32) * cov).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([w, h], &out)
+}
+
+impl ScreenRecorderState {
+    /// Renders CapCut 10.2 `VideoRecordPanel.qml` contents inside `full`.
+    /// Shared by both the live floating secondary viewport and headless egui parity tests.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_record_control_panel_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: Rect,
+        now: f64,
+        editor_icons: &EditorIconTextures,
+        cleartype_text: &mut ClearTypeTextCache,
+        allow_viewport_drag: bool,
+    ) -> RecordPanelFrameActions {
+        let mut actions = RecordPanelFrameActions::default();
+        let is_init = self.phase == ScreenRecorderPhase::SelectingRegion;
+        let is_recording = self.phase == ScreenRecorderPhase::Recording;
+        let bar_h = 60.0_f32;
+        let popup_open = is_init && self.device_popup != PanelDevicePopup::None;
+        let popup_h = if popup_open {
+            compute_device_popup_height(
+                self.device_popup,
+                self.devices.cameras.len(),
+                self.devices.microphones.len(),
+            )
+        } else {
+            0.0
+        };
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let prev_cam_enabled = self.camera_enabled;
+
+        // 0. Optional CapCut 10.2 Camera / Microphone popup (`openPopupMenu(0|1)` `0x181c14560`)
+        if popup_open {
+            let is_cam = self.device_popup == PanelDevicePopup::Camera;
+            let popup_w = if is_cam {
+                296.0_f32.min(full.width() - 8.0)
+            } else {
+                244.0_f32.min(full.width() - 8.0)
+            };
+            let popup_x = if is_cam {
+                (full.min.x + 44.0).min(full.max.x - popup_w - 4.0).max(full.min.x + 4.0)
+            } else {
+                (full.min.x + 104.0).min(full.max.x - popup_w - 4.0).max(full.min.x + 4.0)
+            };
+            let popup_rect = Rect::from_min_size(
+                Pos2::new(popup_x, full.min.y),
+                Vec2::new(popup_w, popup_h),
+            );
+            let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30); // `LVColor.Fill_Background_Level4`
+            let pop_hover = Color32::from_rgb(0x3D, 0x3D, 0x42);
+            let pop_border = Color32::from_rgb(0x3E, 0x3E, 0x42);
+            let cyan = Color32::from_rgb(0x00, 0xC1, 0xCD);
+            let text_primary = Color32::from_rgb(0xE5, 0xE5, 0xE5);
+            let text_header = Color32::from_rgb(0x8E, 0x8E, 0x93);
+
+            ui.painter().rect(
+                popup_rect,
+                CornerRadius::same(8),
+                pop_bg,
+                Stroke::new(1.0, pop_border),
+                StrokeKind::Inside,
+            );
+
+            let mut py = popup_rect.min.y + 8.0;
+            let row_x = popup_rect.min.x + 6.0;
+            let row_w = popup_rect.width() - 12.0;
+
+            // Section 1 header: `"Camera"` or `"Microphone"`
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(popup_rect.min.x + 12.0, py + 12.0),
+                if is_cam {
+                    SCREEN_RECORD_CAMERA_LABEL
+                } else {
+                    SCREEN_RECORD_MIC_LABEL
+                },
+                11.0,
+                CtWeight::Regular,
+                text_header,
+                pop_bg,
+            );
+            py += 24.0;
+
+            // Detected devices (up to 3) or muted hint
+            let dev_list: Vec<String> = if is_cam {
+                self.devices.cameras.iter().take(3).cloned().collect()
+            } else {
+                self.devices.microphones.iter().take(3).cloned().collect()
+            };
+            if dev_list.is_empty() {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(popup_rect.min.x + 28.0, py + 14.0),
+                    if is_cam {
+                        "No camera detected"
+                    } else {
+                        "No microphone detected"
+                    },
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0x7A, 0x7A, 0x80),
+                    pop_bg,
+                );
+                py += 28.0;
+            } else {
+                for (idx, dev_name) in dev_list.iter().enumerate() {
+                    let row_rect = Rect::from_min_size(Pos2::new(row_x, py), Vec2::new(row_w, 26.0));
+                    let is_sel = if is_cam {
+                        self.camera_enabled && self.selected_camera.as_deref() == Some(dev_name.as_str())
+                    } else {
+                        self.mic_enabled && self.selected_mic.as_deref() == Some(dev_name.as_str())
+                    };
+                    let r = ui.interact(
+                        row_rect,
+                        egui::Id::NULL.with(("rec_dev_item", is_cam, idx)),
+                        Sense::click(),
+                    );
+                    let row_bg = if r.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        pop_hover
+                    } else {
+                        pop_bg
+                    };
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(5), row_bg);
+                    if is_sel {
+                        ui.painter().image(
+                            editor_icons.menu_check_cyan.id(),
+                            Rect::from_center_size(
+                                Pos2::new(row_rect.min.x + 11.0, row_rect.center().y),
+                                Vec2::splat(12.0),
+                            ),
+                            uv,
+                            Color32::WHITE,
+                        );
+                    }
+                    let short_label = truncate_label(dev_name, if is_cam { 34 } else { 28 });
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(row_rect.min.x + 22.0, row_rect.center().y),
+                        &short_label,
+                        11.0,
+                        CtWeight::Regular,
+                        if is_sel { cyan } else { text_primary },
+                        row_bg,
+                    );
+                    if r.clicked() {
+                        if is_cam {
+                            self.selected_camera = Some(dev_name.clone());
+                            self.camera_enabled = true;
+                        } else {
+                            self.selected_mic = Some(dev_name.clone());
+                            self.mic_enabled = true;
+                        }
+                        self.device_popup = PanelDevicePopup::None;
+                    }
+                    py += 28.0;
+                }
+            }
+
+            // Off row: `"Camera is off"` or `"Microphone is off"`
+            let off_rect = Rect::from_min_size(Pos2::new(row_x, py), Vec2::new(row_w, 26.0));
+            let off_selected = if is_cam { !self.camera_enabled } else { !self.mic_enabled };
+            let off_resp = ui.interact(
+                off_rect,
+                egui::Id::NULL.with(("rec_dev_off", is_cam)),
+                Sense::click(),
+            );
+            let off_bg = if off_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                pop_hover
+            } else {
+                pop_bg
+            };
+            ui.painter().rect_filled(off_rect, CornerRadius::same(5), off_bg);
+            if off_selected {
+                ui.painter().image(
+                    editor_icons.menu_check_cyan.id(),
+                    Rect::from_center_size(
+                        Pos2::new(off_rect.min.x + 11.0, off_rect.center().y),
+                        Vec2::splat(12.0),
+                    ),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(off_rect.min.x + 22.0, off_rect.center().y),
+                if is_cam {
+                    SCREEN_RECORD_CAMERA_OFF_TIP
+                } else {
+                    SCREEN_RECORD_MIC_OFF_TIP
+                },
+                11.0,
+                CtWeight::Regular,
+                if off_selected { cyan } else { text_primary },
+                off_bg,
+            );
+            if off_resp.clicked() {
+                if is_cam {
+                    self.camera_enabled = false;
+                } else {
+                    self.mic_enabled = false;
+                }
+                self.device_popup = PanelDevicePopup::None;
+            }
+            py += 28.0;
+
+            // CapCut 10.2 Camera popup Section 2: `Recording mode` (`openPopupMenu(0)`)
+            if is_cam {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(popup_rect.min.x + 10.0, py + 4.0),
+                        Pos2::new(popup_rect.max.x - 10.0, py + 4.0),
+                    ],
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(250, 250, 250, 20)),
+                );
+                py += 9.0;
+
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(popup_rect.min.x + 12.0, py + 12.0),
+                    SCREEN_RECORD_MODE_HEADER,
+                    11.0,
+                    CtWeight::Regular,
+                    text_header,
+                    pop_bg,
+                );
+                py += 24.0;
+
+                for (mode, label, id_tag) in [
+                    (
+                        ScreenRecordCameraMode::SeparateTracks,
+                        SCREEN_RECORD_MODE_SEPARATE,
+                        "rec_mode_separate",
+                    ),
+                    (
+                        ScreenRecordCameraMode::SingleTrack,
+                        SCREEN_RECORD_MODE_SINGLE,
+                        "rec_mode_single",
+                    ),
+                ] {
+                    let mr = Rect::from_min_size(Pos2::new(row_x, py), Vec2::new(row_w, 26.0));
+                    let is_sel = self.camera_mode == mode;
+                    let resp = ui.interact(mr, egui::Id::NULL.with(id_tag), Sense::click());
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        pop_hover
+                    } else {
+                        pop_bg
+                    };
+                    ui.painter().rect_filled(mr, CornerRadius::same(5), rbg);
+                    if is_sel {
+                        ui.painter().image(
+                            editor_icons.menu_check_cyan.id(),
+                            Rect::from_center_size(
+                                Pos2::new(mr.min.x + 11.0, mr.center().y),
+                                Vec2::splat(12.0),
+                            ),
+                            uv,
+                            Color32::WHITE,
+                        );
+                    }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(mr.min.x + 22.0, mr.center().y),
+                        label,
+                        11.0,
+                        CtWeight::Regular,
+                        if is_sel { cyan } else { text_primary },
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        self.camera_mode = mode;
+                        self.device_popup = PanelDevicePopup::None;
+                    }
+                    py += 28.0;
+                }
+            }
+        }
+
+        // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `#16161A`)
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(full.min.x, full.max.y - bar_h),
+            Vec2::new(full.width(), bar_h),
+        );
+        let panel_bg = Color32::from_rgb(0x16, 0x16, 0x1A);
+        let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
+        ui.painter()
+            .rect_filled(bar_rect, CornerRadius::same(12), panel_bg);
+
+        let cy = bar_rect.center().y;
+        let mut x = bar_rect.min.x + 12.0;
+
+        // 1. 6-dot drag grip (`mouseMoveItem`, `36×36`, `moveItem.svg` `24×24`)
+        let move_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
+        let move_resp = ui.interact(
+            move_rect,
+            egui::Id::NULL.with("rec_panel_drag"),
+            Sense::click_and_drag(),
+        );
+        if move_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        if move_resp.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if allow_viewport_drag {
+                ui.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            actions.dragged = true;
+        }
+        ui.painter().image(
+            editor_icons.rec_move_grip.id(),
+            Rect::from_center_size(move_rect.center(), Vec2::splat(24.0)),
+            uv,
+            Color32::WHITE,
+        );
+        x += 36.0 + 8.0;
+
+        // 2. Camera icon (`36×36`, `radius: 4`, `24×24`) + chevron (`leftMargin: 1`, `16×36`)
+        let cam_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
+        let cam_resp = ui.interact(
+            cam_rect,
+            egui::Id::NULL.with("rec_panel_cam"),
+            Sense::click(),
+        );
+        if cam_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter()
+                .rect_filled(cam_rect, CornerRadius::same(4), hover_bg);
+        }
+        let cam_tex = if self.camera_enabled {
+            &editor_icons.rec_camera_on
+        } else {
+            &editor_icons.rec_camera_off
+        };
+        ui.painter().image(
+            cam_tex.id(),
+            Rect::from_center_size(cam_rect.center(), Vec2::splat(24.0)),
+            uv,
+            Color32::WHITE,
+        );
+        if cam_resp.clicked() {
+            if !self.camera_enabled && self.devices.cameras.is_empty() {
+                self.device_popup = PanelDevicePopup::Camera;
+            } else {
+                self.camera_enabled = !self.camera_enabled;
+            }
+        }
+        let cam_tip = if self.camera_enabled {
+            self.selected_camera
+                .as_deref()
+                .unwrap_or(SCREEN_RECORD_CAMERA_LABEL)
+        } else {
+            SCREEN_RECORD_CAMERA_OFF_TIP
+        };
+        cam_resp.on_hover_text(cam_tip);
+        x += 36.0;
+
+        if is_init {
+            x += 1.0; // `anchors.leftMargin: 1`
+            let arr_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
+            let arr_resp = ui.interact(
+                arr_rect,
+                egui::Id::NULL.with("rec_panel_cam_arr"),
+                Sense::click(),
+            );
+            if arr_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter()
+                    .rect_filled(arr_rect, CornerRadius::same(4), hover_bg);
+            }
+            ui.painter().image(
+                editor_icons.rec_arrow_down.id(),
+                Rect::from_center_size(arr_rect.center(), Vec2::new(8.0, 16.0)),
+                uv,
+                Color32::WHITE,
+            );
+            if arr_resp.clicked() {
+                self.device_popup = if self.device_popup == PanelDevicePopup::Camera {
+                    PanelDevicePopup::None
+                } else {
+                    PanelDevicePopup::Camera
+                };
+            }
+            x += 16.0;
+        }
+        x += 8.0; // `leftRow.spacing: 8`
+
+        // 3. Microphone icon (`36×36`, `radius: 4`, `24×24`) + exact CapCut 10.2 live cyan
+        //    volume level capsule (`VideoRecordPanel.qml:222-246`: `10×15`, `radius: 5`,
+        //    `topMargin: 8`, `#00C1CD` masked from top by `15 - volumeLevel * 15` `#121212`)
+        let mic_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
+        let mic_resp = ui.interact(
+            mic_rect,
+            egui::Id::NULL.with("rec_panel_mic"),
+            Sense::click(),
+        );
+        if mic_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter()
+                .rect_filled(mic_rect, CornerRadius::same(4), hover_bg);
+        }
+        if self.mic_enabled {
+            let cap_rect = Rect::from_min_size(
+                Pos2::new(mic_rect.center().x - 5.0, mic_rect.min.y + 8.0),
+                Vec2::new(10.0, 15.0),
+            );
+            ui.painter().rect_filled(
+                cap_rect,
+                CornerRadius::same(5),
+                Color32::from_rgb(0x00, 0xC1, 0xCD),
+            );
+            let mask_h = (15.0 * (1.0 - self.mic_level.clamp(0.0, 1.0))).clamp(0.0, 15.0);
+            if mask_h > 0.2 {
+                let mask_rect = Rect::from_min_size(cap_rect.min, Vec2::new(10.0, mask_h));
+                ui.painter().rect_filled(
+                    mask_rect,
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(0x12, 0x12, 0x12),
+                );
+            }
+        }
+        let mic_tex = if self.mic_enabled {
+            &editor_icons.rec_mic_on
+        } else {
+            &editor_icons.rec_mic_off
+        };
+        ui.painter().image(
+            mic_tex.id(),
+            Rect::from_center_size(mic_rect.center(), Vec2::splat(24.0)),
+            uv,
+            Color32::WHITE,
+        );
+        if mic_resp.clicked() {
+            if !self.mic_enabled && self.devices.microphones.is_empty() {
+                self.device_popup = PanelDevicePopup::Microphone;
+            } else {
+                self.mic_enabled = !self.mic_enabled;
+            }
+        }
+        let mic_tip = if self.mic_enabled {
+            self.selected_mic
+                .as_deref()
+                .unwrap_or(SCREEN_RECORD_MIC_LABEL)
+        } else {
+            SCREEN_RECORD_MIC_OFF_TIP
+        };
+        mic_resp.on_hover_text(mic_tip);
+        x += 36.0;
+
+        if is_init {
+            x += 1.0; // `anchors.leftMargin: 1`
+            let arr_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
+            let arr_resp = ui.interact(
+                arr_rect,
+                egui::Id::NULL.with("rec_panel_mic_arr"),
+                Sense::click(),
+            );
+            if arr_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter()
+                    .rect_filled(arr_rect, CornerRadius::same(4), hover_bg);
+            }
+            ui.painter().image(
+                editor_icons.rec_arrow_down.id(),
+                Rect::from_center_size(arr_rect.center(), Vec2::new(8.0, 16.0)),
+                uv,
+                Color32::WHITE,
+            );
+            if arr_resp.clicked() {
+                self.device_popup = if self.device_popup == PanelDevicePopup::Microphone {
+                    PanelDevicePopup::None
+                } else {
+                    PanelDevicePopup::Microphone
+                };
+            }
+            x += 16.0;
+        }
+
+        // 4. Vertical divider (`spaceItem`: `width: 33`, centered `1×12` `White0 @ 0.08`)
+        let sep_cx = x + 16.5;
+        ui.painter().line_segment(
+            [Pos2::new(sep_cx, cy - 6.0), Pos2::new(sep_cx, cy + 6.0)],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+        );
+        x += 33.0;
+
+        // 5. Right action controls (`VideoRecordPanel.qml:395-517`)
+        if is_init {
+            // Exact CapCut 10.2 `LVColor.Track_VmRed` `#EA3223` (`height: 36`, `radius: 8`)
+            let btn_w = (bar_rect.max.x - x - 12.0).max(128.0);
+            let start_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(btn_w, 36.0));
+            let start_resp = ui.interact(
+                start_rect,
+                egui::Id::NULL.with("rec_panel_start_btn"),
+                Sense::click(),
+            );
+            let start_bg = if start_resp.is_pointer_button_down_on() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0xD1, 0x28, 0x1A)
+            } else if start_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0xF2, 0x44, 0x36)
+            } else {
+                Color32::from_rgb(0xEA, 0x32, 0x23) // `LVColor.Track_VmRed`
+            };
+            ui.painter()
+                .rect_filled(start_rect, CornerRadius::same(8), start_bg);
+            let text_w = cleartype_text.measure_width(
+                ui,
+                SCREEN_RECORD_START_BTN,
+                12.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                start_bg,
+            );
+            let content_w = 18.0 + 8.0 + text_w;
+            let content_x = (start_rect.center().x - content_w * 0.5).round();
+            ui.painter().image(
+                editor_icons.rec_start_dot.id(),
+                Rect::from_min_size(Pos2::new(content_x, cy - 9.0), Vec2::splat(18.0)),
+                uv,
+                Color32::WHITE,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(content_x + 26.0, cy),
+                SCREEN_RECORD_START_BTN,
+                12.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                start_bg,
+            );
+            if start_resp.clicked() {
+                actions.start = true;
+            }
+        } else {
+            // Exact CapCut 10.2 `recordTimeItem` (`152×22`, `#D4D4D4` + `#6C6C6C` 16px Bold)
+            let elapsed_secs = self.current_elapsed_secs(now);
+            let elapsed_str = format_record_elapsed(elapsed_secs);
+            let limit_str = format!(" / {SCREEN_RECORD_MAX_DURATION_LABEL}");
+            let elapsed_w = cleartype_text.measure_width(
+                ui,
+                &elapsed_str,
+                16.0,
+                CtWeight::Bold,
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                panel_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(x, cy),
+                &elapsed_str,
+                16.0,
+                CtWeight::Bold,
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                panel_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(x + elapsed_w, cy),
+                &limit_str,
+                16.0,
+                CtWeight::Bold,
+                Color32::from_rgb(0x6C, 0x6C, 0x6C),
+                panel_bg,
+            );
+
+            // Pause / Resume (`36×36`, `spacing: 12`)
+            let stop_x = bar_rect.max.x - 12.0 - 36.0;
+            let pause_x = stop_x - 12.0 - 36.0;
+            let pause_rect = Rect::from_min_size(Pos2::new(pause_x, cy - 18.0), Vec2::splat(36.0));
+            let pause_resp = ui.interact(
+                pause_rect,
+                egui::Id::NULL.with("rec_panel_pause_btn"),
+                Sense::click(),
+            );
+            if pause_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if is_recording {
+                ui.painter().image(
+                    editor_icons.rec_pause_circle.id(),
+                    pause_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+                if pause_resp.clicked() {
+                    actions.pause = true;
+                }
+                pause_resp.on_hover_text(SCREEN_RECORD_PAUSE_BTN);
+            } else {
+                ui.painter().circle_filled(
+                    pause_rect.center(),
+                    18.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                );
+                ui.painter().image(
+                    editor_icons.rec_resume_play.id(),
+                    Rect::from_center_size(pause_rect.center(), Vec2::splat(20.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                if pause_resp.clicked() {
+                    actions.resume = true;
+                }
+                pause_resp.on_hover_text(SCREEN_RECORD_RESUME_BTN);
+            }
+
+            // Stop recording (`36×36`, CapCut `recordStopBtn.svg` with `#AE1C1C` rounded square)
+            let stop_rect = Rect::from_min_size(Pos2::new(stop_x, cy - 18.0), Vec2::splat(36.0));
+            let stop_resp = ui.interact(
+                stop_rect,
+                egui::Id::NULL.with("rec_panel_stop_btn"),
+                Sense::click(),
+            );
+            if stop_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().image(
+                editor_icons.rec_stop_circle.id(),
+                stop_rect,
+                uv,
+                Color32::WHITE,
+            );
+            if stop_resp.clicked() {
+                actions.stop = true;
+            }
+            stop_resp.on_hover_text(SCREEN_RECORD_STOP_BTN);
+        }
+
+        // If camera was just enabled, position `HeadFrameWindow` cleanly inside `capture_rect`.
+        if !prev_cam_enabled && self.camera_enabled {
+            self.head_frame_rect = clamp_head_frame_rect(
+                self.head_frame_rect,
+                self.capture_rect,
+                false,
+            )
+            .or_else(|| default_head_frame_rect(self.capture_rect))
+            .unwrap_or_else(|| {
+                ScreenRecordRect::new(self.capture_rect.x + 10, self.capture_rect.y + 10, 100, 100)
+            });
+            self.clamp_head_frame_to_capture();
+        }
+
+        actions
+    }
+
+    /// Renders CapCut 10.2 `VideoRecordPanel.qml` floating always-on-top control bar
+    /// (`height: 60`, `radius: 12`, `#16161A`, `WDA_EXCLUDEFROMCAPTURE`).
     pub(crate) fn show_record_control_panel(
         &mut self,
         ctx: &egui::Context,
@@ -1045,11 +2037,18 @@ impl ScreenRecorderState {
         }
 
         let is_init = self.phase == ScreenRecorderPhase::SelectingRegion;
-        let is_recording = self.phase == ScreenRecorderPhase::Recording;
         let panel_w = self.current_panel_width();
         let bar_h = 60.0_f32;
         let popup_open = is_init && self.device_popup != PanelDevicePopup::None;
-        let popup_h = if popup_open { 132.0_f32 } else { 0.0_f32 };
+        let popup_h = if popup_open {
+            compute_device_popup_height(
+                self.device_popup,
+                self.devices.cameras.len(),
+                self.devices.microphones.len(),
+            )
+        } else {
+            0.0
+        };
         let popup_gap = if popup_open { 8.0_f32 } else { 0.0_f32 };
         let total_h = bar_h + popup_gap + popup_h;
 
@@ -1065,28 +2064,17 @@ impl ScreenRecorderState {
             .with_taskbar(false)
             .with_resizable(false);
 
-        let mut action_start = false;
-        let mut action_pause = false;
-        let mut action_resume = false;
-        let mut action_stop = false;
-        let mut action_cancel = false;
-        let mut dragged = false;
+        let mut actions = RecordPanelFrameActions::default();
         let mut affinity_hwnd = self.panel_affinity_hwnd;
-        let mut camera_enabled = self.camera_enabled;
-        let mut mic_enabled = self.mic_enabled;
-        let mut selected_camera = self.selected_camera.clone();
-        let mut selected_mic = self.selected_mic.clone();
-        let mut device_popup = self.device_popup;
-        let cameras = self.devices.cameras.clone();
-        let microphones = self.devices.microphones.clone();
-        let elapsed_secs = self.current_elapsed_secs(now);
         let mut updated_outer_pos: Option<Pos2> = None;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
             affinity_hwnd =
                 set_window_exclude_from_capture(RECORD_PANEL_VIEWPORT_TITLE, affinity_hwnd);
-            if is_init && vui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                action_cancel = true;
+            if is_init
+                && vui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+            {
+                actions.cancel = true;
             }
             if let Some(outer) = vui.input(|i| i.viewport().outer_rect) {
                 updated_outer_pos = Some(Pos2::new(outer.min.x, outer.min.y + popup_h + popup_gap));
@@ -1099,510 +2087,25 @@ impl ScreenRecorderState {
             egui::CentralPanel::default().frame(frame).show(vui, |ui| {
                 let full = ui.max_rect();
                 ui.set_min_size(full.size());
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-
-                // Optional floating device dropdown popup above Camera / Microphone icon
-                if popup_open {
-                    let is_cam = device_popup == PanelDevicePopup::Camera;
-                    let list = if is_cam { &cameras } else { &microphones };
-                    let popup_x = if is_cam { 44.0 } else { 104.0 };
-                    let popup_rect = Rect::from_min_size(
-                        Pos2::new(full.min.x + popup_x, full.min.y),
-                        Vec2::new(224.0_f32.min(full.width() - popup_x - 4.0), popup_h),
-                    );
-                    let pop_bg = Color32::from_rgb(0x26, 0x26, 0x2B);
-                    ui.painter().rect(
-                        popup_rect,
-                        CornerRadius::same(8),
-                        pop_bg,
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
-                        StrokeKind::Inside,
-                    );
-                    let header_title = if is_cam {
-                        SCREEN_RECORD_CAMERA_LABEL
-                    } else {
-                        SCREEN_RECORD_MIC_LABEL
-                    };
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(popup_rect.min.x + 12.0, popup_rect.min.y + 18.0),
-                        header_title,
-                        11.0,
-                        CtWeight::SemiBold,
-                        Color32::from_rgb(0xA1, 0xA1, 0xAA),
-                        pop_bg,
-                    );
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(popup_rect.min.x + 8.0, popup_rect.min.y + 30.0),
-                            Pos2::new(popup_rect.max.x - 8.0, popup_rect.min.y + 30.0),
-                        ],
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 16)),
-                    );
-
-                    // Row 0: Off option
-                    let off_rect = Rect::from_min_size(
-                        Pos2::new(popup_rect.min.x + 6.0, popup_rect.min.y + 36.0),
-                        Vec2::new(popup_rect.width() - 12.0, 26.0),
-                    );
-                    let off_selected = if is_cam { !camera_enabled } else { !mic_enabled };
-                    let off_resp = ui.interact(
-                        off_rect,
-                        egui::Id::NULL.with(("rec_dev_off", is_cam)),
-                        Sense::click(),
-                    );
-                    let off_bg = if off_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0x36, 0x36, 0x3D)
-                    } else if off_selected {
-                        Color32::from_rgb(0x2F, 0x2F, 0x36)
-                    } else {
-                        pop_bg
-                    };
-                    ui.painter().rect_filled(off_rect, CornerRadius::same(5), off_bg);
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(off_rect.min.x + 8.0, off_rect.center().y),
-                        if is_cam {
-                            SCREEN_RECORD_CAMERA_OFF_TIP
-                        } else {
-                            SCREEN_RECORD_MIC_OFF_TIP
-                        },
-                        11.0,
-                        CtWeight::Regular,
-                        if off_selected {
-                            Color32::from_rgb(0x00, 0xCA, 0xE0)
-                        } else {
-                            Color32::from_rgb(0xE8, 0xE8, 0xED)
-                        },
-                        off_bg,
-                    );
-                    if off_resp.clicked() {
-                        if is_cam {
-                            camera_enabled = false;
-                        } else {
-                            mic_enabled = false;
-                        }
-                        device_popup = PanelDevicePopup::None;
-                    }
-
-                    // Detected hardware devices (up to 2 rows) or empty hint
-                    if list.is_empty() {
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(popup_rect.min.x + 14.0, popup_rect.min.y + 78.0),
-                            if is_cam {
-                                "No camera detected"
-                            } else {
-                                "No microphone detected"
-                            },
-                            11.0,
-                            CtWeight::Regular,
-                            Color32::from_rgb(0x7C, 0x7C, 0x84),
-                            pop_bg,
-                        );
-                    } else {
-                        for (idx, dev_name) in list.iter().take(2).enumerate() {
-                            let row_rect = Rect::from_min_size(
-                                Pos2::new(
-                                    popup_rect.min.x + 6.0,
-                                    popup_rect.min.y + 66.0 + idx as f32 * 28.0,
-                                ),
-                                Vec2::new(popup_rect.width() - 12.0, 26.0),
-                            );
-                            let is_sel = if is_cam {
-                                camera_enabled && selected_camera.as_deref() == Some(dev_name.as_str())
-                            } else {
-                                mic_enabled && selected_mic.as_deref() == Some(dev_name.as_str())
-                            };
-                            let r = ui.interact(
-                                row_rect,
-                                egui::Id::NULL.with(("rec_dev_item", is_cam, idx)),
-                                Sense::click(),
-                            );
-                            let row_bg = if r.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                Color32::from_rgb(0x36, 0x36, 0x3D)
-                            } else if is_sel {
-                                Color32::from_rgb(0x2F, 0x2F, 0x36)
-                            } else {
-                                pop_bg
-                            };
-                            ui.painter().rect_filled(row_rect, CornerRadius::same(5), row_bg);
-                            let short_label = truncate_label(dev_name, 26);
-                            cleartype_text.paint_left_center_w(
-                                ui,
-                                Pos2::new(row_rect.min.x + 8.0, row_rect.center().y),
-                                &short_label,
-                                11.0,
-                                CtWeight::Regular,
-                                if is_sel {
-                                    Color32::from_rgb(0x00, 0xCA, 0xE0)
-                                } else {
-                                    Color32::from_rgb(0xE8, 0xE8, 0xED)
-                                },
-                                row_bg,
-                            );
-                            if r.clicked() {
-                                if is_cam {
-                                    selected_camera = Some(dev_name.clone());
-                                    camera_enabled = true;
-                                } else {
-                                    selected_mic = Some(dev_name.clone());
-                                    mic_enabled = true;
-                                }
-                                device_popup = PanelDevicePopup::None;
-                            }
-                        }
-                    }
-                }
-
-                // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `#16161A`, borderless)
-                let bar_rect = Rect::from_min_size(
-                    Pos2::new(full.min.x, full.max.y - bar_h),
-                    Vec2::new(full.width(), bar_h),
+                let sub = self.render_record_control_panel_contents(
+                    ui,
+                    full,
+                    now,
+                    editor_icons,
+                    cleartype_text,
+                    true,
                 );
-                let panel_bg = Color32::from_rgb(0x16, 0x16, 0x1A);
-                let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 16);
-                ui.painter()
-                    .rect_filled(bar_rect, CornerRadius::same(12), panel_bg);
-
-                let cy = bar_rect.center().y;
-                let mut x = bar_rect.min.x + 12.0;
-
-                // 1. 6-dot drag grip (`mouseMoveItem`, `36×36`, `moveItem.svg` `24×24`)
-                let move_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
-                let move_resp = ui.interact(
-                    move_rect,
-                    egui::Id::NULL.with("rec_panel_drag"),
-                    Sense::click_and_drag(),
-                );
-                if move_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                }
-                if move_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                    ui.send_viewport_cmd(ViewportCommand::StartDrag);
-                    dragged = true;
-                }
-                ui.painter().image(
-                    editor_icons.rec_move_grip.id(),
-                    Rect::from_center_size(move_rect.center(), Vec2::splat(24.0)),
-                    uv,
-                    Color32::WHITE,
-                );
-                x += 36.0 + 8.0;
-
-                // 2. Camera icon (`36×36`) + chevron (`16×36` in Init only)
-                let cam_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
-                let cam_resp = ui.interact(
-                    cam_rect,
-                    egui::Id::NULL.with("rec_panel_cam"),
-                    Sense::click(),
-                );
-                if cam_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    ui.painter().rect_filled(cam_rect, CornerRadius::same(8), hover_bg);
-                }
-                let cam_tex = if camera_enabled {
-                    &editor_icons.rec_camera_on
-                } else {
-                    &editor_icons.rec_camera_off
-                };
-                ui.painter().image(
-                    cam_tex.id(),
-                    Rect::from_center_size(cam_rect.center(), Vec2::splat(22.0)),
-                    uv,
-                    Color32::WHITE,
-                );
-                if cam_resp.clicked() {
-                    if !camera_enabled && cameras.is_empty() {
-                        device_popup = PanelDevicePopup::Camera;
-                    } else {
-                        camera_enabled = !camera_enabled;
-                    }
-                }
-                let cam_tip = if camera_enabled {
-                    selected_camera
-                        .as_deref()
-                        .unwrap_or(SCREEN_RECORD_CAMERA_LABEL)
-                } else {
-                    SCREEN_RECORD_CAMERA_OFF_TIP
-                };
-                cam_resp.on_hover_text(cam_tip);
-                x += 36.0;
-
-                if is_init {
-                    let arr_rect =
-                        Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
-                    let arr_resp = ui.interact(
-                        arr_rect,
-                        egui::Id::NULL.with("rec_panel_cam_arr"),
-                        Sense::click(),
-                    );
-                    if arr_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter().rect_filled(arr_rect, CornerRadius::same(6), hover_bg);
-                    }
-                    ui.painter().image(
-                        editor_icons.rec_arrow_down.id(),
-                        Rect::from_center_size(arr_rect.center(), Vec2::new(8.0, 14.0)),
-                        uv,
-                        Color32::from_rgb(0xCC, 0xCC, 0xD2),
-                    );
-                    if arr_resp.clicked() {
-                        device_popup = if device_popup == PanelDevicePopup::Camera {
-                            PanelDevicePopup::None
-                        } else {
-                            PanelDevicePopup::Camera
-                        };
-                    }
-                    x += 16.0;
-                }
-                x += 6.0;
-
-                // 3. Microphone icon (`36×36`) + live cyan level bar when ON + chevron (`16×36` in Init)
-                let mic_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::splat(36.0));
-                let mic_resp = ui.interact(
-                    mic_rect,
-                    egui::Id::NULL.with("rec_panel_mic"),
-                    Sense::click(),
-                );
-                if mic_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    ui.painter().rect_filled(mic_rect, CornerRadius::same(8), hover_bg);
-                }
-                let mic_tex = if mic_enabled {
-                    &editor_icons.rec_mic_on
-                } else {
-                    &editor_icons.rec_mic_off
-                };
-                ui.painter().image(
-                    mic_tex.id(),
-                    Rect::from_center_size(mic_rect.center(), Vec2::splat(22.0)),
-                    uv,
-                    if mic_enabled {
-                        Color32::from_rgb(0x00, 0xC1, 0xCD)
-                    } else {
-                        Color32::WHITE
-                    },
-                );
-                if mic_resp.clicked() {
-                    if !mic_enabled && microphones.is_empty() {
-                        device_popup = PanelDevicePopup::Microphone;
-                    } else {
-                        mic_enabled = !mic_enabled;
-                    }
-                }
-                let mic_tip = if mic_enabled {
-                    selected_mic
-                        .as_deref()
-                        .unwrap_or(SCREEN_RECORD_MIC_LABEL)
-                } else {
-                    SCREEN_RECORD_MIC_OFF_TIP
-                };
-                mic_resp.on_hover_text(mic_tip);
-                x += 36.0;
-
-                if is_init {
-                    let arr_rect =
-                        Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
-                    let arr_resp = ui.interact(
-                        arr_rect,
-                        egui::Id::NULL.with("rec_panel_mic_arr"),
-                        Sense::click(),
-                    );
-                    if arr_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter().rect_filled(arr_rect, CornerRadius::same(6), hover_bg);
-                    }
-                    ui.painter().image(
-                        editor_icons.rec_arrow_down.id(),
-                        Rect::from_center_size(arr_rect.center(), Vec2::new(8.0, 14.0)),
-                        uv,
-                        Color32::from_rgb(0xCC, 0xCC, 0xD2),
-                    );
-                    if arr_resp.clicked() {
-                        device_popup = if device_popup == PanelDevicePopup::Microphone {
-                            PanelDevicePopup::None
-                        } else {
-                            PanelDevicePopup::Microphone
-                        };
-                    }
-                    x += 16.0;
-                }
-
-                // 4. Vertical divider (`spaceItem`: `width: 33`, centered `1×12` `White0 @ 0.08`, `VideoRecordPanel.qml:377-393`)
-                let sep_cx = x + 16.5;
-                ui.painter().line_segment(
-                    [Pos2::new(sep_cx, cy - 6.0), Pos2::new(sep_cx, cy + 6.0)],
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-                );
-                x += 33.0;
-
-                // 5. Right action controls (`VideoRecordPanel.qml:395-517` — NO extra `[×]` button!)
-                if is_init {
-                    // Red CTA pill button `● Start recording` (`#F13F40`, `height: 36`, `radius: 8`)
-                    let btn_w = (bar_rect.max.x - x - 12.0).max(128.0);
-                    let start_rect =
-                        Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(btn_w, 36.0));
-                    let start_resp = ui.interact(
-                        start_rect,
-                        egui::Id::NULL.with("rec_panel_start_btn"),
-                        Sense::click(),
-                    );
-                    let start_bg = if start_resp.is_pointer_button_down_on() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0xD9, 0x32, 0x34)
-                    } else if start_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0xF7, 0x4A, 0x4B)
-                    } else {
-                        Color32::from_rgb(0xF1, 0x3F, 0x40)
-                    };
-                    ui.painter()
-                        .rect_filled(start_rect, CornerRadius::same(8), start_bg);
-                    let text_w = cleartype_text.measure_width(
-                        ui,
-                        SCREEN_RECORD_START_BTN,
-                        12.0,
-                        CtWeight::Regular,
-                        Color32::WHITE,
-                        start_bg,
-                    );
-                    let content_w = 18.0 + 8.0 + text_w;
-                    let content_x = (start_rect.center().x - content_w * 0.5).round();
-                    ui.painter().image(
-                        editor_icons.rec_start_dot.id(),
-                        Rect::from_min_size(Pos2::new(content_x, cy - 9.0), Vec2::splat(18.0)),
-                        uv,
-                        Color32::WHITE,
-                    );
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(content_x + 26.0, cy),
-                        SCREEN_RECORD_START_BTN,
-                        12.0,
-                        CtWeight::Regular,
-                        Color32::WHITE,
-                        start_bg,
-                    );
-                    if start_resp.clicked() {
-                        action_start = true;
-                    }
-                } else {
-                    // Recording / Paused: `00:00:04 / 02:00:00` (`16px` Bold) + `[⏸/▶]` + `[■]`
-                    let elapsed_str = format_record_elapsed(elapsed_secs);
-                    let limit_str = format!(" / {SCREEN_RECORD_MAX_DURATION_LABEL}");
-                    let elapsed_w = cleartype_text.measure_width(
-                        ui,
-                        &elapsed_str,
-                        16.0,
-                        CtWeight::Bold,
-                        Color32::WHITE,
-                        panel_bg,
-                    );
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(x, cy),
-                        &elapsed_str,
-                        16.0,
-                        CtWeight::Bold,
-                        if is_recording {
-                            Color32::from_rgb(0xFA, 0xFA, 0xFA)
-                        } else {
-                            Color32::from_rgb(0xF5, 0x9E, 0x0B)
-                        },
-                        panel_bg,
-                    );
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(x + elapsed_w, cy),
-                        &limit_str,
-                        16.0,
-                        CtWeight::Bold,
-                        Color32::from_rgb(0x88, 0x88, 0x90),
-                        panel_bg,
-                    );
-
-                    // Pause / Resume (`36×36`, `spacing: 12`)
-                    let stop_x = bar_rect.max.x - 12.0 - 36.0;
-                    let pause_x = stop_x - 12.0 - 36.0;
-                    let pause_rect =
-                        Rect::from_min_size(Pos2::new(pause_x, cy - 18.0), Vec2::splat(36.0));
-                    let pause_resp = ui.interact(
-                        pause_rect,
-                        egui::Id::NULL.with("rec_panel_pause_btn"),
-                        Sense::click(),
-                    );
-                    if pause_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter()
-                            .circle_filled(pause_rect.center(), 18.0, hover_bg);
-                    }
-                    if is_recording {
-                        ui.painter().image(
-                            editor_icons.rec_pause_circle.id(),
-                            pause_rect,
-                            uv,
-                            Color32::WHITE,
-                        );
-                        if pause_resp.clicked() {
-                            action_pause = true;
-                        }
-                        pause_resp.on_hover_text(SCREEN_RECORD_PAUSE_BTN);
-                    } else {
-                        ui.painter().circle_filled(
-                            pause_rect.center(),
-                            18.0,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-                        );
-                        ui.painter().image(
-                            editor_icons.rec_resume_play.id(),
-                            Rect::from_center_size(pause_rect.center(), Vec2::splat(16.0)),
-                            uv,
-                            Color32::WHITE,
-                        );
-                        if pause_resp.clicked() {
-                            action_resume = true;
-                        }
-                        pause_resp.on_hover_text(SCREEN_RECORD_RESUME_BTN);
-                    }
-
-                    // Stop recording (`36×36`, CapCut `recordStopBtn.svg` with `#AE1C1C` rounded square)
-                    let stop_rect =
-                        Rect::from_min_size(Pos2::new(stop_x, cy - 18.0), Vec2::splat(36.0));
-                    let stop_resp = ui.interact(
-                        stop_rect,
-                        egui::Id::NULL.with("rec_panel_stop_btn"),
-                        Sense::click(),
-                    );
-                    if stop_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter()
-                            .circle_filled(stop_rect.center(), 18.0, hover_bg);
-                    }
-                    ui.painter().image(
-                        editor_icons.rec_stop_circle.id(),
-                        stop_rect,
-                        uv,
-                        Color32::WHITE,
-                    );
-                    if stop_resp.clicked() {
-                        action_stop = true;
-                    }
-                    stop_resp.on_hover_text(SCREEN_RECORD_STOP_BTN);
-                }
+                actions.start |= sub.start;
+                actions.pause |= sub.pause;
+                actions.resume |= sub.resume;
+                actions.stop |= sub.stop;
+                actions.cancel |= sub.cancel;
+                actions.dragged |= sub.dragged;
             });
         });
 
         self.panel_affinity_hwnd = affinity_hwnd;
-        self.camera_enabled = camera_enabled;
-        self.mic_enabled = mic_enabled;
-        self.selected_camera = selected_camera;
-        self.selected_mic = selected_mic;
-        self.device_popup = device_popup;
-        if dragged {
+        if actions.dragged {
             self.panel_drag_moved = true;
         }
         if self.panel_drag_moved {
@@ -1611,16 +2114,424 @@ impl ScreenRecorderState {
             }
         }
 
-        if action_cancel {
+        if actions.cancel {
             self.cancel_all();
-        } else if action_start {
+        } else if actions.start {
             self.start_countdown(now);
-        } else if action_pause {
+        } else if actions.pause {
             self.pause_capture(now);
-        } else if action_resume {
+        } else if actions.resume {
             self.resume_capture(now);
-        } else if action_stop {
+        } else if actions.stop {
             self.stop_and_finalize(ctx, now);
+        }
+    }
+
+    /// Renders CapCut 10.2 `HeadFrameWindow.qml` + `controlPanelWindow` inside `full`
+    /// (`full` includes `4px` margin on all sides for the `8×8` white corner resize handles).
+    /// Reusable both in the live secondary viewport and in headless egui parity tests.
+    pub(crate) fn render_head_frame_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: Rect,
+        now: f64,
+        editor_icons: &EditorIconTextures,
+        force_hover_controls: bool,
+    ) -> bool {
+        let mut cancel_requested = false;
+        let pad = 4.0_f32;
+        let inner = Rect::from_min_max(
+            Pos2::new(full.min.x + pad, full.min.y + pad),
+            Pos2::new(full.max.x - pad, full.max.y - pad),
+        );
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let is_circle = self.head_frame_shape == HeadFrameShape::Circle;
+
+        // Upload newest live webcam frame (or re-mask if shape switched between Circle/Rectangle)
+        let shape_changed = self.webcam_texture_shape != Some(self.head_frame_shape);
+        let incoming = self.webcam_sink.take_latest_if_newer(&mut self.webcam_last_seq);
+        if let Some(frame) = incoming {
+            let img = build_masked_webcam_color_image(&frame, self.head_frame_shape);
+            self.webcam_texture = Some(ui.ctx().load_texture(
+                "screen_rec_head_frame_cam",
+                img,
+                TextureOptions::LINEAR,
+            ));
+            self.webcam_texture_shape = Some(self.head_frame_shape);
+        } else if shape_changed && self.webcam_sink.current_seq() > 0 {
+            // Re-fetch current cached frame when user clicks Circle / Rectangle toggle
+            let mut zero = 0;
+            if let Some(frame) = self.webcam_sink.take_latest_if_newer(&mut zero) {
+                let img = build_masked_webcam_color_image(&frame, self.head_frame_shape);
+                self.webcam_texture = Some(ui.ctx().load_texture(
+                    "screen_rec_head_frame_cam",
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+                self.webcam_texture_shape = Some(self.head_frame_shape);
+            }
+        }
+
+        // 1. Portrait surface: live masked webcam frame OR CapCut `Black3` `#252528` + rotating
+        //    `24×24` `cameraLoading.svg` (`HeadFrameWindow.qml:80-100`, `1000ms` full rotation)
+        if self.webcam_sink.is_first_frame_ready() {
+            if let Some(tex) = &self.webcam_texture {
+                ui.painter().image(tex.id(), inner, uv, Color32::WHITE);
+            }
+        } else {
+            let load_bg = Color32::from_rgb(0x25, 0x25, 0x28);
+            if is_circle {
+                ui.painter()
+                    .circle_filled(inner.center(), inner.width().min(inner.height()) * 0.5, load_bg);
+            } else {
+                ui.painter()
+                    .rect_filled(inner, CornerRadius::same(12), load_bg);
+            }
+            // Rotate CapCut's exact `24×24` `cameraLoading.svg` texture at 360°/sec
+            let angle = (now * std::f64::consts::TAU) as f32;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let c = inner.center();
+            let half = 12.0_f32;
+            let rot = |dx: f32, dy: f32| {
+                Pos2::new(c.x + dx * cos_a - dy * sin_a, c.y + dx * sin_a + dy * cos_a)
+            };
+            let mut mesh = egui::Mesh::with_texture(editor_icons.rec_camera_loading.id());
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: rot(-half, -half),
+                uv: Pos2::new(0.0, 0.0),
+                color: Color32::WHITE,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: rot(half, -half),
+                uv: Pos2::new(1.0, 0.0),
+                color: Color32::WHITE,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: rot(half, half),
+                uv: Pos2::new(1.0, 1.0),
+                color: Color32::WHITE,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: rot(-half, half),
+                uv: Pos2::new(0.0, 1.0),
+                color: Color32::WHITE,
+            });
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            ui.painter().add(Shape::mesh(mesh));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+
+        let is_countdown = self.phase == ScreenRecorderPhase::Countdown;
+        let is_recording_or_paused = matches!(
+            self.phase,
+            ScreenRecorderPhase::Recording | ScreenRecorderPhase::Paused
+        );
+        if !is_recording_or_paused
+            && ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+        {
+            cancel_requested = true;
+        }
+
+        // 2. Hover-triggered `controlPanelWindow` (`VEBoxFrame` 4-corner `8×8` handles + `115×40` pill)
+        let pointer_inside = ui
+            .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
+            .is_some_and(|p| full.contains(p));
+        let show_controls =
+            !is_countdown && (force_hover_controls || pointer_inside || self.head_frame_drag.is_some());
+
+        if show_controls {
+            // Pill geometry (`HeadFrameWindow.qml:145-248`: `115×40`, `radius: 8`, `bottomMargin: 12`)
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(
+                    (inner.center().x - 57.5).round(),
+                    (inner.max.y - 12.0 - 40.0).max(inner.min.y + 4.0),
+                ),
+                Vec2::new(115.0, 40.0),
+            );
+            let pill_y = pill_rect.center().y - 14.0;
+            let row_x0 = pill_rect.center().x - (28.0 + 8.0 + 28.0 + 8.0 + 1.0 + 8.0 + 28.0) * 0.5;
+            let circle_rect = Rect::from_min_size(Pos2::new(row_x0, pill_y), Vec2::splat(28.0));
+            let rect_btn_rect =
+                Rect::from_min_size(Pos2::new(row_x0 + 36.0, pill_y), Vec2::splat(28.0));
+            let div_x = row_x0 + 36.0 + 28.0 + 8.0;
+            let close_rect =
+                Rect::from_min_size(Pos2::new(div_x + 9.0, pill_y), Vec2::splat(28.0));
+
+            // 4 corner resize handles (`dotWidth: 8`, square `ratio: 1`)
+            let corners = [
+                (HeadFrameCorner::TopLeft, inner.left_top()),
+                (HeadFrameCorner::TopRight, inner.right_top()),
+                (HeadFrameCorner::BottomRight, inner.right_bottom()),
+                (HeadFrameCorner::BottomLeft, inner.left_bottom()),
+            ];
+            let local_ptr = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+            let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+            let global_ptr = current_cursor_pos_logical(ppp).map(|(gx, gy)| Pos2::new(gx, gy));
+
+            let body_resp = ui.interact(
+                full,
+                egui::Id::NULL.with("screen_rec_head_frame_body"),
+                Sense::click_and_drag(),
+            );
+
+            // Detect corner vs interior move (avoiding pill area)
+            let hovered_corner = local_ptr.and_then(|p| {
+                corners
+                    .iter()
+                    .find(|(_, c)| c.distance(p) <= 9.0)
+                    .map(|(k, _)| *k)
+            });
+
+            if self.head_frame_drag.is_none() {
+                if let Some(corner) = hovered_corner {
+                    ui.ctx().set_cursor_icon(match corner {
+                        HeadFrameCorner::TopLeft | HeadFrameCorner::BottomRight => {
+                            CursorIcon::ResizeNwSe
+                        }
+                        HeadFrameCorner::TopRight | HeadFrameCorner::BottomLeft => {
+                            CursorIcon::ResizeNeSw
+                        }
+                    });
+                } else if local_ptr.is_some_and(|p| inner.contains(p) && !pill_rect.contains(p)) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
+            }
+
+            if body_resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(lp) = local_ptr {
+                    if !pill_rect.contains(lp) {
+                        let gp = global_ptr.unwrap_or(Pos2::new(
+                            self.head_frame_rect.x as f32 + lp.x - pad,
+                            self.head_frame_rect.y as f32 + lp.y - pad,
+                        ));
+                        if let Some(corner) = hovered_corner {
+                            self.head_frame_drag = Some(HeadFrameDragMode::Resize {
+                                corner,
+                                anchor_global: gp,
+                                initial_rect: self.head_frame_rect,
+                            });
+                        } else {
+                            self.head_frame_drag = Some(HeadFrameDragMode::Move {
+                                anchor_global: gp,
+                                initial_rect: self.head_frame_rect,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if body_resp.dragged_by(egui::PointerButton::Primary) {
+                if let Some(mode) = self.head_frame_drag {
+                    let gp = global_ptr.or_else(|| {
+                        local_ptr.map(|lp| {
+                            Pos2::new(
+                                self.head_frame_rect.x as f32 + lp.x - pad,
+                                self.head_frame_rect.y as f32 + lp.y - pad,
+                            )
+                        })
+                    });
+                    if let Some(cur_g) = gp {
+                        match mode {
+                            HeadFrameDragMode::Move {
+                                anchor_global,
+                                initial_rect,
+                            } => {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                let dx = (cur_g.x - anchor_global.x).round() as i32;
+                                let dy = (cur_g.y - anchor_global.y).round() as i32;
+                                let desired = ScreenRecordRect::new(
+                                    initial_rect.x + dx,
+                                    initial_rect.y + dy,
+                                    initial_rect.w,
+                                    initial_rect.h,
+                                );
+                                if let Some(clamped) =
+                                    clamp_head_frame_rect(desired, self.capture_rect, false)
+                                {
+                                    self.head_frame_rect = clamped;
+                                }
+                            }
+                            HeadFrameDragMode::Resize {
+                                corner,
+                                anchor_global,
+                                initial_rect,
+                            } => {
+                                let dx = (cur_g.x - anchor_global.x).round() as i32;
+                                let dy = (cur_g.y - anchor_global.y).round() as i32;
+                                let delta = match corner {
+                                    HeadFrameCorner::TopLeft => (-dx).max(-dy),
+                                    HeadFrameCorner::TopRight => dx.max(-dy),
+                                    HeadFrameCorner::BottomRight => dx.max(dy),
+                                    HeadFrameCorner::BottomLeft => (-dx).max(dy),
+                                };
+                                let new_side = (initial_rect.w + delta).max(160);
+                                let (nx, ny) = match corner {
+                                    HeadFrameCorner::TopLeft => (
+                                        initial_rect.right() - new_side,
+                                        initial_rect.bottom() - new_side,
+                                    ),
+                                    HeadFrameCorner::TopRight => {
+                                        (initial_rect.x, initial_rect.bottom() - new_side)
+                                    }
+                                    HeadFrameCorner::BottomRight => (initial_rect.x, initial_rect.y),
+                                    HeadFrameCorner::BottomLeft => {
+                                        (initial_rect.right() - new_side, initial_rect.y)
+                                    }
+                                };
+                                let desired = ScreenRecordRect::new(nx, ny, new_side, new_side);
+                                if let Some(clamped) =
+                                    clamp_head_frame_rect(desired, self.capture_rect, true)
+                                {
+                                    self.head_frame_rect = clamped;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if body_resp.drag_stopped() {
+                self.head_frame_drag = None;
+            }
+
+            // Paint border + 4 `8×8` white corner circles
+            ui.painter().rect_stroke(
+                inner,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+            for (_, c) in corners {
+                ui.painter().circle_filled(c, 4.0, Color32::WHITE);
+            }
+
+            // Paint bottom pill (`#000000 @ 0.8`, `radius: 8`)
+            ui.painter().rect_filled(
+                pill_rect,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 204),
+            );
+
+            // Button 1: Circle shape toggle
+            let circle_resp = ui.interact(
+                circle_rect,
+                egui::Id::NULL.with("screen_rec_head_circle"),
+                Sense::click(),
+            );
+            if circle_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let circle_tex = if is_circle {
+                &editor_icons.rec_head_circle_on
+            } else {
+                &editor_icons.rec_head_circle_off
+            };
+            ui.painter()
+                .image(circle_tex.id(), circle_rect, uv, Color32::WHITE);
+            if circle_resp.clicked() {
+                self.head_frame_shape = HeadFrameShape::Circle;
+            }
+
+            // Button 2: Rectangle shape toggle
+            let rect_resp = ui.interact(
+                rect_btn_rect,
+                egui::Id::NULL.with("screen_rec_head_rect"),
+                Sense::click(),
+            );
+            if rect_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let rect_tex = if is_circle {
+                &editor_icons.rec_head_rect_off
+            } else {
+                &editor_icons.rec_head_rect_on
+            };
+            ui.painter()
+                .image(rect_tex.id(), rect_btn_rect, uv, Color32::WHITE);
+            if rect_resp.clicked() {
+                self.head_frame_shape = HeadFrameShape::Rectangle;
+            }
+
+            // Divider (`1×16` `#FAFAFA @ 0.8`)
+            ui.painter().line_segment(
+                [
+                    Pos2::new(div_x, pill_rect.center().y - 8.0),
+                    Pos2::new(div_x, pill_rect.center().y + 8.0),
+                ],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 204)),
+            );
+
+            // Button 3: Close (`attemptSetIsOnlyScreenRecord(true)`)
+            let close_resp = ui.interact(
+                close_rect,
+                egui::Id::NULL.with("screen_rec_head_close"),
+                Sense::click(),
+            );
+            if close_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    close_rect,
+                    CornerRadius::same(8),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+                );
+            }
+            ui.painter()
+                .image(editor_icons.rec_head_close.id(), close_rect, uv, Color32::WHITE);
+            if close_resp.clicked() {
+                self.camera_enabled = false;
+            }
+        }
+
+        cancel_requested
+    }
+
+    /// Shows CapCut 10.2's floating `HeadFrameWindow.qml` webcam PiP viewport (`WDA_EXCLUDEFROMCAPTURE`).
+    pub(crate) fn show_head_frame_window(
+        &mut self,
+        ctx: &egui::Context,
+        now: f64,
+        editor_icons: &EditorIconTextures,
+    ) {
+        if !self.is_head_frame_visible() {
+            return;
+        }
+        let hf = self.head_frame_rect;
+        let pad = 4.0_f32;
+        let vp_pos = Pos2::new((hf.x as f32 - pad).max(0.0), (hf.y as f32 - pad).max(0.0));
+        let vp_size = Vec2::new(hf.w as f32 + pad * 2.0, hf.h as f32 + pad * 2.0);
+        let viewport_id = ViewportId::from_hash_of("alurstudio_screen_record_head_frame");
+        let builder = ViewportBuilder::default()
+            .with_title(RECORD_HEAD_FRAME_VIEWPORT_TITLE)
+            .with_position([vp_pos.x, vp_pos.y])
+            .with_inner_size([vp_size.x, vp_size.y])
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_resizable(false);
+
+        let mut affinity_hwnd = self.head_frame_affinity_hwnd;
+        let mut cancel_requested = false;
+
+        ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
+            affinity_hwnd =
+                set_window_exclude_from_capture(RECORD_HEAD_FRAME_VIEWPORT_TITLE, affinity_hwnd);
+            let frame = egui::Frame::NONE
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .inner_margin(Margin::ZERO);
+            egui::CentralPanel::default().frame(frame).show(vui, |ui| {
+                let full = ui.max_rect();
+                ui.set_min_size(full.size());
+                if self.render_head_frame_canvas(ui, full, now, editor_icons, false) {
+                    cancel_requested = true;
+                }
+            });
+        });
+
+        self.head_frame_affinity_hwnd = affinity_hwnd;
+        if cancel_requested {
+            self.cancel_all();
         }
     }
 
@@ -1639,6 +2550,9 @@ impl ScreenRecorderState {
         self.tick_background(ctx, now, &mut outcome);
         if self.has_transparent_overlay_open() {
             self.show_record_area_overlay(ctx, now, cleartype_text);
+        }
+        if self.is_head_frame_visible() {
+            self.show_head_frame_window(ctx, now, editor_icons);
         }
         if self.is_control_panel_visible() {
             self.show_record_control_panel(ctx, now, editor_icons, cleartype_text);
@@ -1847,5 +2761,150 @@ mod tests {
         assert!(st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::ReviewModal;
         assert!(!st.is_control_panel_visible());
+    }
+
+    #[test]
+    fn capcut_10_2_camera_popup_recording_mode_and_head_frame_controls() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = ScreenRecorderState::default();
+        st.phase = ScreenRecorderPhase::SelectingRegion;
+        st.devices.cameras = vec!["HD Webcam".to_string()];
+        st.selected_camera = Some("HD Webcam".to_string());
+        st.device_popup = PanelDevicePopup::Camera;
+        st.camera_mode = ScreenRecordCameraMode::SeparateTracks;
+
+        // 1. Render Camera popup and click `"Camera & screen single track"`
+        let pop_h = compute_device_popup_height(PanelDevicePopup::Camera, 1, 0);
+        let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, pop_h + 8.0 + 60.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(panel_rect),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_control_panel_contents(
+                    ui,
+                    panel_rect,
+                    1.0,
+                    &icons,
+                    &mut ct,
+                    false,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let single_rect = ctx
+            .read_response(egui::Id::NULL.with("rec_mode_single"))
+            .expect("single track radio row must exist")
+            .rect;
+        let click_single = vec![
+            egui::Event::PointerMoved(single_rect.center()),
+            egui::Event::PointerButton {
+                pos: single_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: single_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(panel_rect),
+                time: Some(1.1),
+                events: click_single,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_record_control_panel_contents(
+                    ui,
+                    panel_rect,
+                    1.1,
+                    &icons,
+                    &mut ct,
+                    false,
+                );
+            },
+        );
+        out2.textures_delta.clear();
+        assert_eq!(st.camera_mode, ScreenRecordCameraMode::SingleTrack);
+        assert_eq!(st.device_popup, PanelDevicePopup::None);
+
+        // 2. Render `HeadFrameWindow` hover controls: switch Circle -> Rectangle, then Close!
+        st.camera_enabled = true;
+        st.head_frame_shape = HeadFrameShape::Circle;
+        assert!(st.is_head_frame_visible());
+        let hf_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(248.0, 248.0));
+        let mut out3 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(hf_rect),
+                time: Some(2.0),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_head_frame_canvas(ui, hf_rect, 2.0, &icons, true);
+            },
+        );
+        out3.textures_delta.clear();
+        let rect_btn = ctx
+            .read_response(egui::Id::NULL.with("screen_rec_head_rect"))
+            .expect("HeadFrame Rectangle button must exist")
+            .rect;
+        let close_btn = ctx
+            .read_response(egui::Id::NULL.with("screen_rec_head_close"))
+            .expect("HeadFrame Close button must exist")
+            .rect;
+        let click_at = |p: Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let mut out4 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(hf_rect),
+                time: Some(2.1),
+                events: click_at(rect_btn.center()),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_head_frame_canvas(ui, hf_rect, 2.1, &icons, true);
+            },
+        );
+        out4.textures_delta.clear();
+        assert_eq!(st.head_frame_shape, HeadFrameShape::Rectangle);
+
+        let mut out5 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(hf_rect),
+                time: Some(2.2),
+                events: click_at(close_btn.center()),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = st.render_head_frame_canvas(ui, hf_rect, 2.2, &icons, true);
+            },
+        );
+        out5.textures_delta.clear();
+        assert!(!st.camera_enabled);
+        assert!(!st.is_head_frame_visible());
     }
 }

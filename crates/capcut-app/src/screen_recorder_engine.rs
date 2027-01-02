@@ -2,21 +2,535 @@
 //! and frame-accurate trim/export engine backing AlurStudio's CapCut 10.0-matched
 //! built-in Screen Recorder.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use media::decode::decode_video_frame_at;
 use media::probe::{fit_even_dimensions, probe_with_ffprobe};
 use media::{RgbaFrame, hidden_command};
-use timeline::{SCREEN_RECORD_DEFAULT_FPS, ScreenRecordRect, ScreenRecordTrimRange};
+use timeline::{
+    HeadFrameShape, SCREEN_RECORD_DEFAULT_FPS, ScreenRecordCameraMode, ScreenRecordRect,
+    ScreenRecordTrimRange,
+};
+
+/// Pixel width/height of the live square RGBA webcam preview stream feeding `HeadFrameWindow`.
+pub(crate) const WEBCAM_PREVIEW_SIZE_PX: u32 = 240;
 
 /// Discovered Windows DirectShow video & audio capture devices.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DshowDeviceInventory {
     pub cameras: Vec<String>,
     pub microphones: Vec<String>,
+}
+
+/// Optional camera & microphone configuration passed into `ScreenCaptureSession::start_with_options`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScreenCaptureOptions {
+    pub mic_device: Option<String>,
+    pub camera_device: Option<String>,
+    pub camera_mode: ScreenRecordCameraMode,
+    pub head_frame_rect: Option<ScreenRecordRect>,
+    pub head_frame_shape: HeadFrameShape,
+}
+
+/// Lock-free / mutex-backed live webcam frame sink shared between `WebcamPreviewStream`
+/// (before recording) and `ScreenCaptureSession` (during recording) so `HeadFrameWindow`
+/// stays continuously live without double-opening the DirectShow camera device.
+#[derive(Default)]
+pub(crate) struct WebcamFrameSink {
+    latest: Mutex<Option<RgbaFrame>>,
+    seq: AtomicU64,
+    first_frame_ready: AtomicBool,
+}
+
+impl WebcamFrameSink {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn reset(&self) {
+        self.first_frame_ready.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.latest.lock() {
+            *guard = None;
+        }
+    }
+
+    pub(crate) fn push_frame(&self, frame: RgbaFrame) {
+        if let Ok(mut guard) = self.latest.lock() {
+            *guard = Some(frame);
+        }
+        self.seq.fetch_add(1, Ordering::Release);
+        self.first_frame_ready.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_first_frame_ready(&self) -> bool {
+        self.first_frame_ready.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn current_seq(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn take_latest_if_newer(&self, last_seq: &mut u64) -> Option<RgbaFrame> {
+        let cur = self.seq.load(Ordering::Acquire);
+        if cur == *last_seq {
+            return None;
+        }
+        let guard = self.latest.lock().ok()?;
+        let frame = guard.clone()?;
+        *last_seq = cur;
+        Some(frame)
+    }
+}
+
+/// Live pre-recording webcam preview stream for `HeadFrameWindow` (`240×240` RGBA at 20 fps).
+/// Synchronously releases the DirectShow camera when dropped or stopped so `ScreenCaptureSession`
+/// can immediately open the same camera with zero device lock conflict.
+pub(crate) struct WebcamPreviewStream {
+    camera_name: String,
+    child: Arc<Mutex<Option<Child>>>,
+    reader_join: Option<JoinHandle<()>>,
+}
+
+impl WebcamPreviewStream {
+    pub(crate) fn start(
+        camera_name: String,
+        sink: Arc<WebcamFrameSink>,
+        repaint_ctx: Option<eframe::egui::Context>,
+    ) -> Option<Self> {
+        if camera_name.trim().is_empty() {
+            return None;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = hidden_command("ffmpeg");
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                "1",
+                "-f",
+                "dshow",
+                "-i",
+                &format!("video={camera_name}"),
+                "-vf",
+                "crop=min(iw\\,ih):min(iw\\,ih),scale=240:240,fps=20",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+            let mut child = cmd.spawn().ok()?;
+            let stdout = child.stdout.take()?;
+            let child_arc = Arc::new(Mutex::new(Some(child)));
+            let reader_join = spawn_raw_rgba_preview_reader(
+                stdout,
+                WEBCAM_PREVIEW_SIZE_PX,
+                WEBCAM_PREVIEW_SIZE_PX,
+                sink,
+                repaint_ctx,
+            );
+            Some(Self {
+                camera_name,
+                child: child_arc,
+                reader_join,
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (camera_name, sink, repaint_ctx);
+            None
+        }
+    }
+
+    pub(crate) fn camera_name(&self) -> &str {
+        &self.camera_name
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut c) = guard.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        if let Some(h) = self.reader_join.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for WebcamPreviewStream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_raw_rgba_preview_reader(
+    mut stdout: ChildStdout,
+    width: u32,
+    height: u32,
+    sink: Arc<WebcamFrameSink>,
+    repaint_ctx: Option<eframe::egui::Context>,
+) -> Option<JoinHandle<()>> {
+    let frame_bytes = (width as usize) * (height as usize) * 4;
+    std::thread::Builder::new()
+        .name("alurstudio-cam-preview".into())
+        .spawn(move || {
+            let mut buf = vec![0u8; frame_bytes];
+            loop {
+                if stdout.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                sink.push_frame(RgbaFrame {
+                    width,
+                    height,
+                    rgba: buf.clone(),
+                });
+                if let Some(ref ctx) = repaint_ctx {
+                    ctx.request_repaint();
+                }
+            }
+        })
+        .ok()
+}
+
+/// Pure Win32 `winmm.dll` (`waveIn*`) live microphone level monitor driving CapCut 10.2's
+/// `VideoRecordPanel.qml:222-246` animated `#00C1CD` microphone level capsule with zero
+/// `ffmpeg.exe` subprocesses and near-zero idle CPU.
+pub(crate) struct MicLevelMonitor {
+    device_name: Option<String>,
+    stop: Arc<AtomicBool>,
+    level_bits: Arc<AtomicU32>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl MicLevelMonitor {
+    pub(crate) fn start(
+        device_name: Option<String>,
+        repaint_ctx: Option<eframe::egui::Context>,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let level_bits = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
+
+        #[cfg(target_os = "windows")]
+        let join = {
+            let stop_bg = Arc::clone(&stop);
+            let level_bg = Arc::clone(&level_bits);
+            let dev_name = device_name.clone();
+            std::thread::Builder::new()
+                .name("alurstudio-rec-mic-meter".into())
+                .spawn(move || {
+                    run_winmm_mic_level_loop(dev_name.as_deref(), stop_bg, level_bg, repaint_ctx);
+                })
+                .ok()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let join = {
+            let _ = repaint_ctx;
+            None
+        };
+
+        Self {
+            device_name,
+            stop,
+            level_bits,
+            join,
+        }
+    }
+
+    pub(crate) fn device_name(&self) -> Option<&str> {
+        self.device_name.as_deref()
+    }
+
+    pub(crate) fn current_level(&self) -> f32 {
+        f32::from_bits(self.level_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+}
+
+impl Drop for MicLevelMonitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Resolves a DirectShow microphone display name to its matching WinMM `waveIn` device index,
+/// falling back to `WAVE_MAPPER` (`0xFFFF_FFFF`) when no substring matches.
+pub(crate) fn resolve_winmm_device_id(target_name: Option<&str>, winmm_names: &[String]) -> u32 {
+    const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
+    let Some(target) = target_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return WAVE_MAPPER;
+    };
+    let lower_target = target.to_ascii_lowercase();
+    for (idx, cand) in winmm_names.iter().enumerate() {
+        let lower_cand = cand.trim().to_ascii_lowercase();
+        if !lower_cand.is_empty()
+            && (lower_target == lower_cand
+                || lower_target.starts_with(&lower_cand)
+                || lower_cand.starts_with(&lower_target)
+                || lower_target.contains(&lower_cand))
+        {
+            return idx as u32;
+        }
+    }
+    WAVE_MAPPER
+}
+
+#[cfg(target_os = "windows")]
+fn run_winmm_mic_level_loop(
+    device_name: Option<&str>,
+    stop: Arc<AtomicBool>,
+    level_bits: Arc<AtomicU32>,
+    repaint_ctx: Option<eframe::egui::Context>,
+) {
+    use std::ffi::c_void;
+
+    const WAVE_FORMAT_PCM: u16 = 1;
+    const CALLBACK_NULL: u32 = 0;
+    const WHDR_DONE: u32 = 0x0000_0001;
+    const MMSYSERR_NOERROR: u32 = 0;
+
+    #[repr(C)]
+    struct WaveInCapsW {
+        w_mid: u16,
+        w_pid: u16,
+        v_driver_version: u32,
+        sz_pname: [u16; 32],
+        dw_formats: u32,
+        w_channels: u16,
+        w_reserved1: u16,
+    }
+
+    #[repr(C)]
+    struct WaveFormatEx {
+        w_format_tag: u16,
+        n_channels: u16,
+        n_samples_per_sec: u32,
+        n_avg_bytes_per_sec: u32,
+        n_block_align: u16,
+        w_bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        lp_data: *mut u8,
+        dw_buffer_length: u32,
+        dw_bytes_recorded: u32,
+        dw_user: usize,
+        dw_flags: u32,
+        dw_loops: u32,
+        lp_next: *mut WaveHdr,
+        reserved: usize,
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn waveInGetNumDevs() -> u32;
+        fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> u32;
+        fn waveInOpen(
+            phwi: *mut *mut c_void,
+            u_device_id: u32,
+            pwfx: *const WaveFormatEx,
+            dw_callback: usize,
+            dw_instance: usize,
+            fdw_open: u32,
+        ) -> u32;
+        fn waveInPrepareHeader(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveInUnprepareHeader(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveInAddBuffer(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveInStart(hwi: *mut c_void) -> u32;
+        fn waveInReset(hwi: *mut c_void) -> u32;
+        fn waveInClose(hwi: *mut c_void) -> u32;
+    }
+
+    // Enumerate WinMM input device names to match the selected DirectShow mic.
+    let mut winmm_names = Vec::new();
+    // SAFETY: pure WinMM count/caps query.
+    let count = unsafe { waveInGetNumDevs() };
+    for idx in 0..count {
+        let mut caps = WaveInCapsW {
+            w_mid: 0,
+            w_pid: 0,
+            v_driver_version: 0,
+            sz_pname: [0u16; 32],
+            dw_formats: 0,
+            w_channels: 0,
+            w_reserved1: 0,
+        };
+        // SAFETY: `caps` matches `WAVEINCAPSW`.
+        if unsafe {
+            waveInGetDevCapsW(
+                idx as usize,
+                &mut caps,
+                std::mem::size_of::<WaveInCapsW>() as u32,
+            )
+        } == MMSYSERR_NOERROR
+        {
+            let end = caps
+                .sz_pname
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(caps.sz_pname.len());
+            winmm_names.push(String::from_utf16_lossy(&caps.sz_pname[..end]));
+        } else {
+            winmm_names.push(String::new());
+        }
+    }
+    let dev_id = resolve_winmm_device_id(device_name, &winmm_names);
+
+    let fmt = WaveFormatEx {
+        w_format_tag: WAVE_FORMAT_PCM,
+        n_channels: 1,
+        n_samples_per_sec: 16_000,
+        n_avg_bytes_per_sec: 32_000,
+        n_block_align: 2,
+        w_bits_per_sample: 16,
+        cb_size: 0,
+    };
+
+    let mut hwi: *mut c_void = std::ptr::null_mut();
+    // SAFETY: valid `WaveFormatEx` and out-pointer.
+    let open_res = unsafe { waveInOpen(&mut hwi, dev_id, &fmt, 0, 0, CALLBACK_NULL) };
+    if open_res != MMSYSERR_NOERROR || hwi.is_null() {
+        return;
+    }
+
+    const BUF_COUNT: usize = 3;
+    const BUF_SAMPLES: usize = 512;
+    const BUF_BYTES: usize = BUF_SAMPLES * 2;
+    let mut buffers: Vec<Vec<u8>> = (0..BUF_COUNT).map(|_| vec![0u8; BUF_BYTES]).collect();
+    let mut hdrs: Vec<WaveHdr> = buffers
+        .iter_mut()
+        .map(|b| WaveHdr {
+            lp_data: b.as_mut_ptr(),
+            dw_buffer_length: BUF_BYTES as u32,
+            dw_bytes_recorded: 0,
+            dw_user: 0,
+            dw_flags: 0,
+            dw_loops: 0,
+            lp_next: std::ptr::null_mut(),
+            reserved: 0,
+        })
+        .collect();
+    let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
+
+    // SAFETY: `buffers` and `hdrs` stay pinned until after `waveInReset` + `waveInUnprepareHeader`.
+    unsafe {
+        for hdr in &mut hdrs {
+            if waveInPrepareHeader(hwi, hdr, hdr_sz) == MMSYSERR_NOERROR {
+                let _ = waveInAddBuffer(hwi, hdr, hdr_sz);
+            }
+        }
+        let _ = waveInStart(hwi);
+    }
+
+    let mut smoothed = 0.0_f32;
+    let mut last_repainted_level = -1.0_f32;
+    while !stop.load(Ordering::Acquire) {
+        let mut got_any = false;
+        for idx in 0..BUF_COUNT {
+            if (hdrs[idx].dw_flags & WHDR_DONE) != 0 {
+                got_any = true;
+                let recorded = (hdrs[idx].dw_bytes_recorded as usize).min(BUF_BYTES);
+                let mut sum_sq = 0.0_f64;
+                let mut n = 0_usize;
+                for pair in buffers[idx][..recorded].chunks_exact(2) {
+                    let s = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.0;
+                    sum_sq += s * s;
+                    n += 1;
+                }
+                let rms = if n > 0 { (sum_sq / n as f64).sqrt() as f32 } else { 0.0 };
+                // Perceptual curve so normal speech fills 35-85% of CapCut's 15px capsule cleanly.
+                let target = (rms * 4.5).sqrt().clamp(0.0, 1.0);
+                smoothed = if target > smoothed {
+                    smoothed * 0.35 + target * 0.65
+                } else {
+                    smoothed * 0.72 + target * 0.28
+                };
+                if smoothed < 0.015 {
+                    smoothed = 0.0;
+                }
+                level_bits.store(smoothed.to_bits(), Ordering::Relaxed);
+                if (smoothed - last_repainted_level).abs() >= 0.02 {
+                    last_repainted_level = smoothed;
+                    if let Some(ref ctx) = repaint_ctx {
+                        ctx.request_repaint();
+                    }
+                }
+                hdrs[idx].dw_bytes_recorded = 0;
+                hdrs[idx].dw_flags &= !WHDR_DONE;
+                // SAFETY: header already prepared and returned by driver.
+                unsafe {
+                    let _ = waveInAddBuffer(hwi, &mut hdrs[idx], hdr_sz);
+                }
+            }
+        }
+        if !got_any {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    }
+
+    // SAFETY: stop capture and unprepare all headers before freeing `buffers`.
+    unsafe {
+        let _ = waveInReset(hwi);
+        for hdr in &mut hdrs {
+            let _ = waveInUnprepareHeader(hwi, hdr, hdr_sz);
+        }
+        let _ = waveInClose(hwi);
+    }
+    level_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
+}
+
+/// Computes normalized `[x_norm, y_norm, w_norm, h_norm]` of `head_frame` inside `capture`.
+pub(crate) fn normalize_head_frame_rect(
+    head_frame: ScreenRecordRect,
+    capture: ScreenRecordRect,
+) -> [f32; 4] {
+    let cw = capture.w.max(1) as f32;
+    let ch = capture.h.max(1) as f32;
+    [
+        ((head_frame.x - capture.x) as f32 / cw).clamp(0.0, 1.0),
+        ((head_frame.y - capture.y) as f32 / ch).clamp(0.0, 1.0),
+        (head_frame.w as f32 / cw).clamp(0.05, 1.0),
+        (head_frame.h as f32 / ch).clamp(0.05, 1.0),
+    ]
+}
+
+/// Writes a fast anti-aliased grayscale circular alpha mask (`P5` PGM) for FFmpeg `alphamerge`
+/// single-track circular webcam overlays (`< 1 ms`, zero external crates).
+pub(crate) fn write_circle_mask_pgm(path: &Path, width: u32, height: u32) -> Result<(), String> {
+    let w = width.max(2);
+    let h = height.max(2);
+    let mut data = Vec::with_capacity((w * h) as usize + 32);
+    data.extend_from_slice(format!("P5\n{w} {h}\n255\n").as_bytes());
+    let cx = (w as f32 - 1.0) * 0.5;
+    let cy = (h as f32 - 1.0) * 0.5;
+    let r = (w.min(h) as f32) * 0.5 - 0.5;
+    for y in 0..h {
+        let dy = y as f32 - cy;
+        for x in 0..w {
+            let dx = x as f32 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let alpha = ((r + 0.5 - dist).clamp(0.0, 1.0) * 255.0).round() as u8;
+            data.push(alpha);
+        }
+    }
+    std::fs::write(path, data).map_err(|e| format!("Failed to write circle mask: {e}"))
 }
 
 /// Metadata for a finished, finalized screen recording MP4 file.
@@ -27,28 +541,73 @@ pub(crate) struct CompletedRecording {
     pub width: u32,
     pub height: u32,
     pub fps: f32,
+    /// Optional separate camera track MP4 recorded in `SeparateTracks` mode.
+    pub camera_path: Option<PathBuf>,
+    /// Normalized `[x_norm, y_norm, w_norm, h_norm]` of `HeadFrameWindow` inside capture rect.
+    pub camera_rect_norm: Option<[f32; 4]>,
+    /// True when `HeadFrameShape::Circle` was selected during recording.
+    pub camera_is_circle: bool,
+    /// True when camera capture was active (single-track or separate-tracks).
+    pub has_camera: bool,
+    /// True when microphone audio capture was active.
+    pub has_audio: bool,
 }
 
-/// Active FFmpeg `gdigrab` screen capture session supporting multi-segment Pause/Resume
+/// Active FFmpeg `gdigrab` screen capture session supporting multi-segment Pause/Resume,
+/// single-track or separate-tracks webcam capture, live `HeadFrameWindow` stdout preview tee,
 /// and graceful `q\n` shutdown so MP4 `moov` atoms are always written cleanly.
 pub(crate) struct ScreenCaptureSession {
     phys_rect: ScreenRecordRect,
+    phys_head_frame: Option<ScreenRecordRect>,
+    camera_rect_norm: Option<[f32; 4]>,
     fps: u32,
     mic_device: Option<String>,
+    camera_device: Option<String>,
+    camera_mode: ScreenRecordCameraMode,
+    head_frame_shape: HeadFrameShape,
+    circle_mask_path: Option<PathBuf>,
     session_dir: PathBuf,
     final_path: PathBuf,
+    final_camera_path: PathBuf,
     segments: Vec<PathBuf>,
+    camera_segments: Vec<PathBuf>,
     active_child: Option<Child>,
+    active_preview_join: Option<JoinHandle<()>>,
     active_segment: Option<PathBuf>,
+    active_camera_segment: Option<PathBuf>,
+    preview_sink: Option<Arc<WebcamFrameSink>>,
+    repaint_ctx: Option<eframe::egui::Context>,
     next_segment_idx: usize,
 }
 
 impl ScreenCaptureSession {
-    /// Starts recording the given logical capture rect at display scale `ppp`.
+    /// Starts recording the given logical capture rect at display scale `ppp` (screen + optional mic).
+    #[cfg(test)]
     pub(crate) fn start(
         logical_rect: ScreenRecordRect,
         ppp: f32,
         mic_device: Option<String>,
+    ) -> Result<Self, String> {
+        Self::start_with_options(
+            logical_rect,
+            ppp,
+            ScreenCaptureOptions {
+                mic_device,
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+    }
+
+    /// Starts recording with full CapCut 10.2 camera mode (`SeparateTracks` / `SingleTrack`),
+    /// `HeadFrameWindow` geometry/shape, optional microphone, and live preview tee sink.
+    pub(crate) fn start_with_options(
+        logical_rect: ScreenRecordRect,
+        ppp: f32,
+        options: ScreenCaptureOptions,
+        preview_sink: Option<Arc<WebcamFrameSink>>,
+        repaint_ctx: Option<eframe::egui::Context>,
     ) -> Result<Self, String> {
         let (screen_pw, screen_ph) = primary_screen_size_physical();
         let scale = ppp.clamp(0.5, 4.0) as f64;
@@ -61,6 +620,28 @@ impl ScreenCaptureSession {
             screen_ph as f64,
         );
 
+        let camera_device = options
+            .camera_device
+            .filter(|c| !c.trim().is_empty());
+        let mic_device = options.mic_device.filter(|m| !m.trim().is_empty());
+
+        let (phys_head_frame, camera_rect_norm) = if camera_device.is_some() {
+            let logical_hf = options
+                .head_frame_rect
+                .or_else(|| timeline::default_head_frame_rect(logical_rect))
+                .unwrap_or_else(|| {
+                    ScreenRecordRect::new(logical_rect.x + 10, logical_rect.y + 10, 100, 100)
+                });
+            let norm = normalize_head_frame_rect(logical_hf, logical_rect);
+            let hf_w = (((logical_hf.w as f64 * scale).round() as i32).max(64) / 2) * 2;
+            let hf_h = (((logical_hf.h as f64 * scale).round() as i32).max(64) / 2) * 2;
+            let hf_x = (logical_hf.x as f64 * scale).round() as i32;
+            let hf_y = (logical_hf.y as f64 * scale).round() as i32;
+            (Some(ScreenRecordRect::new(hf_x, hf_y, hf_w, hf_h)), Some(norm))
+        } else {
+            (None, None)
+        };
+
         let recordings_root = recordings_storage_dir();
         std::fs::create_dir_all(&recordings_root)
             .map_err(|e| format!("Could not create recordings folder: {e}"))?;
@@ -70,16 +651,44 @@ impl ScreenCaptureSession {
         std::fs::create_dir_all(&session_dir)
             .map_err(|e| format!("Could not create capture session folder: {e}"))?;
         let final_path = recordings_root.join(format!("screen_{stamp}.mp4"));
+        let final_camera_path = recordings_root.join(format!("camera_{stamp}.mp4"));
+
+        let circle_mask_path = if camera_device.is_some()
+            && options.camera_mode == ScreenRecordCameraMode::SingleTrack
+            && options.head_frame_shape == HeadFrameShape::Circle
+        {
+            if let Some(hf) = phys_head_frame {
+                let mp = session_dir.join("head_circle_mask.pgm");
+                write_circle_mask_pgm(&mp, hf.w as u32, hf.h as u32)?;
+                Some(mp)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let mut session = Self {
             phys_rect,
+            phys_head_frame,
+            camera_rect_norm,
             fps: SCREEN_RECORD_DEFAULT_FPS,
             mic_device,
+            camera_device,
+            camera_mode: options.camera_mode,
+            head_frame_shape: options.head_frame_shape,
+            circle_mask_path,
             session_dir,
             final_path,
+            final_camera_path,
             segments: Vec::new(),
+            camera_segments: Vec::new(),
             active_child: None,
+            active_preview_join: None,
             active_segment: None,
+            active_camera_segment: None,
+            preview_sink,
+            repaint_ctx,
             next_segment_idx: 0,
         };
         session.spawn_next_segment()?;
@@ -99,7 +708,8 @@ impl ScreenCaptureSession {
         self.spawn_next_segment()
     }
 
-    /// Gracefully stops recording, stitches multi-segment pauses into a single MP4, and probes metadata.
+    /// Gracefully stops recording, stitches multi-segment pauses into a single MP4 (and optional
+    /// separate camera MP4), and probes metadata.
     pub(crate) fn finish(mut self) -> Result<CompletedRecording, String> {
         self.stop_active_segment()?;
 
@@ -115,32 +725,36 @@ impl ScreenCaptureSession {
             return Err("Couldn't record: no video frames were captured.".to_string());
         }
 
-        if valid_segments.len() == 1 {
-            if std::fs::rename(&valid_segments[0], &self.final_path).is_err() {
-                std::fs::copy(&valid_segments[0], &self.final_path)
-                    .map_err(|e| format!("Failed to finalize screen recording: {e}"))?;
+        finalize_segments_to_mp4(
+            &valid_segments,
+            &self.session_dir,
+            "concat_list.txt",
+            &self.final_path,
+        )?;
+
+        let valid_cam_segments: Vec<PathBuf> = self
+            .camera_segments
+            .iter()
+            .filter(|p| std::fs::metadata(p).map(|m| m.len() > 512).unwrap_or(false))
+            .cloned()
+            .collect();
+
+        let camera_path = if !valid_cam_segments.is_empty() {
+            if finalize_segments_to_mp4(
+                &valid_cam_segments,
+                &self.session_dir,
+                "concat_cam_list.txt",
+                &self.final_camera_path,
+            )
+            .is_ok()
+            {
+                Some(self.final_camera_path.clone())
+            } else {
+                None
             }
         } else {
-            let list_path = self.session_dir.join("concat_list.txt");
-            let mut list_content = String::new();
-            for seg in &valid_segments {
-                let escaped = seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-                list_content.push_str(&format!("file '{escaped}'\n"));
-            }
-            std::fs::write(&list_path, list_content)
-                .map_err(|e| format!("Failed to write concat manifest: {e}"))?;
-
-            let status = hidden_command("ffmpeg")
-                .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"])
-                .arg(&list_path)
-                .args(["-c", "copy", "-movflags", "+faststart"])
-                .arg(&self.final_path)
-                .status()
-                .map_err(|e| format!("Failed to launch FFmpeg concat: {e}"))?;
-            if !status.success() {
-                return Err("Failed to merge paused screen recording segments.".to_string());
-            }
-        }
+            None
+        };
 
         let _ = std::fs::remove_dir_all(&self.session_dir);
 
@@ -155,6 +769,11 @@ impl ScreenCaptureSession {
             } else {
                 SCREEN_RECORD_DEFAULT_FPS as f32
             },
+            has_camera: self.camera_device.is_some(),
+            has_audio: self.mic_device.is_some(),
+            camera_path,
+            camera_rect_norm: self.camera_rect_norm,
+            camera_is_circle: self.head_frame_shape == HeadFrameShape::Circle,
         })
     }
 
@@ -164,20 +783,33 @@ impl ScreenCaptureSession {
             let _ = child.kill();
             let _ = child.wait();
         }
+        if let Some(h) = self.active_preview_join.take() {
+            let _ = h.join();
+        }
         let _ = std::fs::remove_dir_all(&self.session_dir);
     }
 
     fn spawn_next_segment(&mut self) -> Result<(), String> {
-        let seg_path = self
-            .session_dir
-            .join(format!("seg_{:03}.mp4", self.next_segment_idx));
+        let seg_idx = self.next_segment_idx;
+        let seg_path = self.session_dir.join(format!("seg_{seg_idx:03}.mp4"));
+        let separate_cam_path = if self.camera_device.is_some()
+            && self.camera_mode == ScreenRecordCameraMode::SeparateTracks
+        {
+            Some(self.session_dir.join(format!("cam_seg_{seg_idx:03}.mp4")))
+        } else {
+            None
+        };
         self.next_segment_idx += 1;
 
         let mut cmd = hidden_command("ffmpeg");
         cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
 
+        let has_mic = self.mic_device.is_some();
+        let mut wants_preview_stdout = false;
+
         #[cfg(target_os = "windows")]
         {
+            // Input 0: Desktop region capture
             cmd.args([
                 "-f",
                 "gdigrab",
@@ -194,10 +826,160 @@ impl ScreenCaptureSession {
                 "-i",
                 "desktop",
             ]);
-            if let Some(ref mic) = self.mic_device {
-                if !mic.trim().is_empty() {
-                    cmd.args(["-f", "dshow", "-i", &format!("audio={mic}")]);
+
+            let mut next_input_idx: usize = 1;
+            let cam_input_idx = if let Some(ref cam) = self.camera_device {
+                let idx = next_input_idx;
+                next_input_idx += 1;
+                cmd.args(["-f", "dshow", "-i", &format!("video={cam}")]);
+                Some(idx)
+            } else {
+                None
+            };
+            let mic_input_idx = if let Some(ref mic) = self.mic_device {
+                let idx = next_input_idx;
+                next_input_idx += 1;
+                cmd.args(["-f", "dshow", "-i", &format!("audio={mic}")]);
+                Some(idx)
+            } else {
+                None
+            };
+            let mask_input_idx = if let Some(ref mask_path) = self.circle_mask_path {
+                let idx = next_input_idx;
+                cmd.args(["-loop", "1", "-i"]);
+                cmd.arg(mask_path);
+                Some(idx)
+            } else {
+                None
+            };
+
+            if let Some(cidx) = cam_input_idx {
+                let tee_preview = self.preview_sink.is_some();
+                if tee_preview {
+                    wants_preview_stdout = true;
                 }
+                match self.camera_mode {
+                    ScreenRecordCameraMode::SeparateTracks => {
+                        let fc = if tee_preview {
+                            format!(
+                                "[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),split=2[cam_enc][cam_p];\
+                                 [cam_enc]scale=480:480[cam_out];\
+                                 [cam_p]scale=240:240,fps=15[cam_prev]"
+                            )
+                        } else {
+                            format!("[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),scale=480:480[cam_out]")
+                        };
+                        cmd.args(["-filter_complex", &fc]);
+
+                        // Output 1: Clean screen track (+ optional mic)
+                        cmd.args(["-map", "0:v"]);
+                        if let Some(midx) = mic_input_idx {
+                            cmd.args(["-map", &format!("{midx}:a")]);
+                        }
+                        cmd.args([
+                            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                            "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
+                        ]);
+                        if mic_input_idx.is_some() {
+                            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+                        }
+                        cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+
+                        // Output 2: Separate camera track MP4
+                        if let Some(ref cam_seg) = separate_cam_path {
+                            cmd.args([
+                                "-map", "[cam_out]",
+                                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                                "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
+                                "-movflags", "+faststart",
+                            ])
+                            .arg(cam_seg);
+                        }
+
+                        // Output 3: Live 240×240 RGBA preview stream for `HeadFrameWindow`
+                        if tee_preview {
+                            cmd.args([
+                                "-map", "[cam_prev]", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+                            ]);
+                        }
+                    }
+                    ScreenRecordCameraMode::SingleTrack => {
+                        let hf = self
+                            .phys_head_frame
+                            .or_else(|| timeline::default_head_frame_rect(self.phys_rect))
+                            .unwrap_or_else(|| {
+                                ScreenRecordRect::new(
+                                    self.phys_rect.x + 10,
+                                    self.phys_rect.y + 10,
+                                    100,
+                                    100,
+                                )
+                            });
+                        let ox = (hf.x - self.phys_rect.x).clamp(0, (self.phys_rect.w - hf.w).max(0));
+                        let oy = (hf.y - self.phys_rect.y).clamp(0, (self.phys_rect.h - hf.h).max(0));
+                        let (hw, hh) = (hf.w.max(64), hf.h.max(64));
+
+                        let fc = if let Some(midx) = mask_input_idx {
+                            if tee_preview {
+                                format!(
+                                    "[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),split=2[cam_a][cam_p];\
+                                     [cam_a]scale={hw}:{hh},format=rgba[cam_s];\
+                                     [{midx}:v]format=gray[m];\
+                                     [cam_s][m]alphamerge[cam_ov];\
+                                     [0:v][cam_ov]overlay=x={ox}:y={oy}:shortest=1[comp_out];\
+                                     [cam_p]scale=240:240,fps=15[cam_prev]"
+                                )
+                            } else {
+                                format!(
+                                    "[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),scale={hw}:{hh},format=rgba[cam_s];\
+                                     [{midx}:v]format=gray[m];\
+                                     [cam_s][m]alphamerge[cam_ov];\
+                                     [0:v][cam_ov]overlay=x={ox}:y={oy}:shortest=1[comp_out]"
+                                )
+                            }
+                        } else if tee_preview {
+                            format!(
+                                "[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),split=2[cam_a][cam_p];\
+                                 [cam_a]scale={hw}:{hh}[cam_ov];\
+                                 [0:v][cam_ov]overlay=x={ox}:y={oy}:shortest=1[comp_out];\
+                                 [cam_p]scale=240:240,fps=15[cam_prev]"
+                            )
+                        } else {
+                            format!(
+                                "[{cidx}:v]crop=min(iw\\,ih):min(iw\\,ih),scale={hw}:{hh}[cam_ov];\
+                                 [0:v][cam_ov]overlay=x={ox}:y={oy}:shortest=1[comp_out]"
+                            )
+                        };
+
+                        cmd.args(["-filter_complex", &fc, "-map", "[comp_out]"]);
+                        if let Some(midx) = mic_input_idx {
+                            cmd.args(["-map", &format!("{midx}:a")]);
+                        }
+                        cmd.args([
+                            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                            "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
+                        ]);
+                        if mic_input_idx.is_some() {
+                            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+                        }
+                        cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
+
+                        if tee_preview {
+                            cmd.args([
+                                "-map", "[cam_prev]", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+                            ]);
+                        }
+                    }
+                }
+            } else {
+                cmd.args([
+                    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                    "-crf", "22", "-pix_fmt", "yuv420p", "-threads", "1",
+                ]);
+                if has_mic {
+                    cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+                }
+                cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
             }
         }
 
@@ -211,35 +993,50 @@ impl ScreenCaptureSession {
                     "color=c=#18181b:s={}x{}:r={}",
                     self.phys_rect.w, self.phys_rect.h, self.fps
                 ),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "1",
             ]);
+            if has_mic {
+                cmd.args(["-c:a", "aac", "-b:a", "128k"]);
+            }
+            cmd.args(["-movflags", "+faststart"]).arg(&seg_path);
         }
 
-        cmd.args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-        ]);
-        if self.mic_device.as_deref().is_some_and(|m| !m.trim().is_empty()) {
-            cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-        }
-        cmd.args(["-movflags", "+faststart"])
-            .arg(&seg_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+        cmd.stdin(Stdio::piped())
+            .stdout(if wants_preview_stdout {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null());
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Couldn't start FFmpeg screen capture: {e}"))?;
+        if wants_preview_stdout {
+            if let (Some(stdout), Some(sink)) = (child.stdout.take(), self.preview_sink.clone()) {
+                self.active_preview_join = spawn_raw_rgba_preview_reader(
+                    stdout,
+                    WEBCAM_PREVIEW_SIZE_PX,
+                    WEBCAM_PREVIEW_SIZE_PX,
+                    sink,
+                    self.repaint_ctx.clone(),
+                );
+            }
+        }
         self.active_child = Some(child);
         self.active_segment = Some(seg_path);
+        self.active_camera_segment = separate_cam_path;
         Ok(())
     }
 
@@ -248,6 +1045,7 @@ impl ScreenCaptureSession {
             return Ok(());
         };
         let seg_path = self.active_segment.take();
+        let cam_seg_path = self.active_camera_segment.take();
 
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(b"q\n");
@@ -269,11 +1067,55 @@ impl ScreenCaptureSession {
             }
         }
 
+        if let Some(h) = self.active_preview_join.take() {
+            let _ = h.join();
+        }
         if let Some(path) = seg_path {
             self.segments.push(path);
         }
+        if let Some(cpath) = cam_seg_path {
+            self.camera_segments.push(cpath);
+        }
         Ok(())
     }
+}
+
+fn finalize_segments_to_mp4(
+    valid_segments: &[PathBuf],
+    session_dir: &Path,
+    manifest_name: &str,
+    dest_path: &Path,
+) -> Result<(), String> {
+    if valid_segments.len() == 1 {
+        if std::fs::rename(&valid_segments[0], dest_path).is_err() {
+            std::fs::copy(&valid_segments[0], dest_path)
+                .map_err(|e| format!("Failed to finalize screen recording: {e}"))?;
+        }
+        return Ok(());
+    }
+    let list_path = session_dir.join(manifest_name);
+    let mut list_content = String::new();
+    for seg in valid_segments {
+        let escaped = seg.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+        list_content.push_str(&format!("file '{escaped}'\n"));
+    }
+    std::fs::write(&list_path, list_content)
+        .map_err(|e| format!("Failed to write concat manifest: {e}"))?;
+
+    let status = hidden_command("ffmpeg")
+        .args([
+            "-y", "-hide_banner", "-loglevel", "error", "-threads", "1", "-f", "concat", "-safe",
+            "0", "-i",
+        ])
+        .arg(&list_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(dest_path)
+        .status()
+        .map_err(|e| format!("Failed to launch FFmpeg concat: {e}"))?;
+    if !status.success() {
+        return Err("Failed to merge paused screen recording segments.".to_string());
+    }
+    Ok(())
 }
 
 impl Drop for ScreenCaptureSession {
@@ -281,6 +1123,9 @@ impl Drop for ScreenCaptureSession {
         if let Some(mut child) = self.active_child.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(h) = self.active_preview_join.take() {
+            let _ = h.join();
         }
     }
 }
@@ -312,6 +1157,8 @@ pub(crate) fn export_trimmed_recording(
             "-hide_banner",
             "-loglevel",
             "error",
+            "-threads",
+            "1",
             "-ss",
             &start,
             "-i",
@@ -328,6 +1175,8 @@ pub(crate) fn export_trimmed_recording(
             "20",
             "-pix_fmt",
             "yuv420p",
+            "-threads",
+            "1",
             "-c:a",
             "aac",
             "-b:a",
@@ -370,6 +1219,8 @@ pub(crate) fn extract_filmstrip_thumbnails(
 }
 
 /// Decodes a single preview frame for `RecordPlaybackWindow`'s 16:9 stage.
+/// Uses fast in-process Windows Media Foundation (`MfVideoReader`, zero `ffmpeg.exe` spawn)
+/// first and falls back cleanly to `decode_video_frame_at` if MF cannot open the container.
 pub(crate) fn decode_review_preview_frame(
     path: &Path,
     time_secs: f64,
@@ -377,7 +1228,24 @@ pub(crate) fn decode_review_preview_frame(
     src_h: u32,
 ) -> Option<RgbaFrame> {
     let target = fit_even_dimensions(src_w, src_h, 720).or(Some((640, 360)));
-    decode_video_frame_at(path, time_secs.max(0.0), target)
+    let ts = time_secs.max(0.0);
+    #[cfg(target_os = "windows")]
+    if let (Some((tw, th)), Some(path_str)) = (target, path.to_str()) {
+        if let Some(mut reader) = media::mf_video::MfVideoReader::open(path_str, ts) {
+            let mut rgba = vec![0u8; (tw as usize) * (th as usize) * 4];
+            if reader
+                .read_next_rgba_frame(Some((ts - 0.025).max(0.0)), tw, th, &mut rgba)
+                .is_some()
+            {
+                return Some(RgbaFrame {
+                    width: tw,
+                    height: th,
+                    rgba,
+                });
+            }
+        }
+    }
+    decode_video_frame_at(path, ts, target)
 }
 
 /// Enumerates Windows DirectShow camera & microphone devices without failing if none exist.
@@ -809,5 +1677,38 @@ mod tests {
             assert!(w.right() <= lw.round() as i32 + 1);
             assert!(w.bottom() <= lh.round() as i32 + 1);
         }
+    }
+
+    #[test]
+    fn circle_mask_pgm_and_head_frame_normalization_and_winmm_match() {
+        let mask_path = std::env::temp_dir().join("alurstudio_test_circle_mask.pgm");
+        write_circle_mask_pgm(&mask_path, 64, 64).expect("pgm mask write");
+        let bytes = std::fs::read(&mask_path).expect("read mask");
+        let _ = std::fs::remove_file(&mask_path);
+        assert!(bytes.starts_with(b"P5\n64 64\n255\n"));
+        let header_end = b"P5\n64 64\n255\n".len();
+        let pixels = &bytes[header_end..];
+        assert_eq!(pixels.len(), 64 * 64);
+        // Corner pixel is fully transparent (0); center pixel is fully opaque (255).
+        assert_eq!(pixels[0], 0);
+        assert_eq!(pixels[32 * 64 + 32], 255);
+
+        let cap = ScreenRecordRect::new(100, 50, 1000, 500);
+        let hf = timeline::default_head_frame_rect(cap).expect("default head frame");
+        let norm = normalize_head_frame_rect(hf, cap);
+        assert!((norm[0] - 0.01).abs() < 1e-4);
+        assert!((norm[1] - 0.50).abs() < 1e-4);
+        assert!((norm[2] - 0.24).abs() < 1e-4);
+        assert!((norm[3] - 0.48).abs() < 1e-4);
+
+        let winmm = vec![
+            "Headset Mic (HyperX)".to_string(),
+            "Microphone Array (Realtek(R) Au".to_string(),
+        ];
+        assert_eq!(
+            resolve_winmm_device_id(Some("Microphone Array (Realtek(R) Audio)"), &winmm),
+            1
+        );
+        assert_eq!(resolve_winmm_device_id(None, &winmm), 0xFFFF_FFFF);
     }
 }
