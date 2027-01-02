@@ -29,10 +29,8 @@ impl WaveformPeakFolder {
     }
 
     #[inline]
-    fn push_frame(&mut self, frame: [u8; 4]) {
-        let l = i16::from_le_bytes([frame[0], frame[1]]) as f32;
-        let r = i16::from_le_bytes([frame[2], frame[3]]) as f32;
-        let mag = (l.abs().max(r.abs()) / 32768.0).min(1.0);
+    fn push_stereo_sample(&mut self, l: i16, r: i16) {
+        let mag = (f32::from(l).abs().max(f32::from(r).abs()) / 32768.0).min(1.0);
         if mag > self.bucket_peak {
             self.bucket_peak = mag;
         }
@@ -41,6 +39,19 @@ impl WaveformPeakFolder {
             self.peaks.push(self.bucket_peak);
             self.frames_in_bucket = 0;
             self.bucket_peak = 0.0;
+        }
+    }
+
+    #[inline]
+    fn push_frame(&mut self, frame: [u8; 4]) {
+        let l = i16::from_le_bytes([frame[0], frame[1]]);
+        let r = i16::from_le_bytes([frame[2], frame[3]]);
+        self.push_stereo_sample(l, r);
+    }
+
+    pub fn push_stereo_frames(&mut self, frames: &[(i16, i16)]) {
+        for &(l, r) in frames {
+            self.push_stereo_sample(l, r);
         }
     }
 
@@ -273,9 +284,9 @@ pub fn extract_stereo_f32_waveform_peaks(
     peaks
 }
 
-/// Streams native `44.1 kHz` stereo PCM from `ffmpeg` (or reads PCM16 `.wav` files directly in
-/// pure Rust in ~2 ms) and folds every `21` frames (`2,100 Hz`) into true full-scale
-/// `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2` (`V3_jianyingpro`).
+/// Streams native `44.1 kHz` stereo PCM in-process via pure-Rust WAV / Windows Media Foundation
+/// (falling back to single-threaded `ffmpeg` for exotic containers) and folds every `21` frames
+/// (`2,100 Hz`) into true full-scale `max(|L|, |R|) / 32768.0` peaks matching CapCut `.waveDataV2`.
 pub fn extract_audio_waveform_peaks(path: &Path) -> Vec<f32> {
     if path
         .extension()
@@ -285,8 +296,27 @@ pub fn extract_audio_waveform_peaks(path: &Path) -> Vec<f32> {
     {
         return peaks;
     }
+    if media::mp4_has_audio_track(path) == Some(false) {
+        return Vec::new();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(path_str) = path.to_str()
+            && let Some(mut mf) = crate::mf_audio::MfAudioReader::open(path_str, 0.0)
+        {
+            let mut folder = WaveformPeakFolder::new();
+            let mut frames: Vec<(i16, i16)> = Vec::with_capacity(4096);
+            while mf.read_next_stereo_frames(&mut frames) {
+                folder.push_stereo_frames(&frames);
+            }
+            let peaks = folder.finish(MAX_WAVEFORM_PEAKS);
+            if !peaks.is_empty() {
+                return peaks;
+            }
+        }
+    }
     let Ok(mut child) = hidden_command("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-i"])
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
         .arg(path)
         .args(["-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1"])
         .stdin(Stdio::null())

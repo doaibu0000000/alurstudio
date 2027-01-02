@@ -438,7 +438,7 @@ struct ActiveAudioClipStream {
 
 #[cfg(target_os = "windows")]
 impl ActiveAudioClipStream {
-    const MAX_QUEUED_FRAMES: usize = 44_100 * 2;
+    const MAX_QUEUED_FRAMES: usize = 44_100 / 2;
     const FADE_IN_SAMPLES: usize = 64;
 
     fn spawn(
