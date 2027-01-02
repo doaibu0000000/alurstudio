@@ -235,7 +235,6 @@ pub(super) fn poll_media_imports_and_playback(
                         egui::TextureOptions::LINEAR,
                     );
                     ui_state.media_filmstrips.insert(id, tex);
-                    super::onnx_shot_detect::prewarm_transnetv2_pool_async();
                 }
             }
             MediaImportEvent::TimelineAtlas { job_id, image } => {

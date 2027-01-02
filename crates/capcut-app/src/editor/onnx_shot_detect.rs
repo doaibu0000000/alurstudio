@@ -39,7 +39,7 @@ use ::timeline::{
 use eframe::egui;
 use media::hidden_command;
 
-use super::onnx_rvm::{OrtGenericSession, ensure_ort_dll_ready, rvm_onnx_dll_path};
+use super::onnx_rvm::{OrtGenericSession, ensure_ort_dll_ready};
 
 /// Primary HuggingFace mirror for `transnetv2.onnx` (`29.80 MB`, input `'input'`, outputs `'534'`/`'535'`).
 pub const TRANSNETV2_ONNX_URL: &str =
@@ -59,7 +59,17 @@ const TIER2_CORE_PAD: usize = 8;
 const RESULT_CACHE_CAPACITY: usize = 16;
 
 static CACHED_TRANSNET_POOL: OnceLock<Mutex<Vec<OrtGenericSession>>> = OnceLock::new();
-static PREWARM_LAUNCHED: AtomicBool = AtomicBool::new(false);
+
+/// Releases any cached in-memory `TransNetV2` ONNX sessions (reclaiming ~120-160 MB RAM when
+/// leaving the Editor or switching projects).
+pub(super) fn release_transnetv2_pool() {
+    if let Some(pool) = CACHED_TRANSNET_POOL.get()
+        && let Ok(mut guard) = pool.try_lock()
+    {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct SceneCacheKey {
@@ -109,33 +119,6 @@ fn optimal_worker_and_intra_counts() -> (usize, i32) {
     // 1 Tier-2 window runs AND full 3-way parallel throughput (~230ms/batch) on multi-dissolve clips!
     let intra = (cpus / workers).clamp(2, 4) as i32;
     (workers, intra)
-}
-
-/// Lazily pre-warms 1 cached `OrtGenericSession` on a background thread once per process when
-/// both `onnxruntime.dll` and `transnetv2.onnx` are already cached on disk (zero network, zero
-/// UI block -> eliminates even the ~50ms cold session load on the very first `Split scenes` click).
-pub(super) fn prewarm_transnetv2_pool_async() {
-    if !is_transnetv2_model_installed() {
-        return;
-    }
-    let dll_path = rvm_onnx_dll_path();
-    if !std::fs::metadata(&dll_path).is_ok_and(|m| m.len() > 1_000_000) {
-        return;
-    }
-    if PREWARM_LAUNCHED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let model_path = transnetv2_model_path();
-    thread::spawn(move || {
-        let (_, intra) = optimal_worker_and_intra_counts();
-        let pool_mutex = CACHED_TRANSNET_POOL.get_or_init(|| Mutex::new(Vec::new()));
-        if let Ok(mut guard) = pool_mutex.lock()
-            && guard.is_empty()
-            && let Ok(sess) = OrtGenericSession::open(&dll_path, &model_path, intra)
-        {
-            guard.push(sess);
-        }
-    });
 }
 
 fn make_scene_cache_key(path: &str, trim_in: f64, trim_out: f64) -> Option<SceneCacheKey> {
@@ -896,9 +879,13 @@ pub(super) fn detect_scene_cuts_transnetv2_uncached(
         }
     });
 
-    // Return all initialized sessions back to the persistent process-wide pool!
+    // Keep at most 1 warm session inside the active project so repeat clicks stay fast without
+    // retaining 2-3x parallel ONNX session arenas in RAM; `release_transnetv2_pool()` frees it
+    // completely when leaving the Editor.
     for sess in worker_slots.into_iter().flatten() {
-        pool_guard.push(sess);
+        if pool_guard.is_empty() {
+            pool_guard.push(sess);
+        }
     }
     drop(pool_guard);
 
@@ -1102,6 +1089,9 @@ fn detect_scene_cuts_transnetv2_long_streaming(
         }
         total_decoded = prod_handle.join().unwrap_or(0);
     });
+    pool_guard.truncate(1);
+    pool_guard.shrink_to_fit();
+    drop(pool_guard);
 
     if cancel_flag.load(Ordering::Relaxed) {
         return Ok(None);
