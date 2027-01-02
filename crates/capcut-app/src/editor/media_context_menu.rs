@@ -492,6 +492,7 @@ pub(super) fn execute_delete_media_now(
     if ui_state.media_rename_dialog.open && media_ids.contains(&ui_state.media_rename_dialog.media_id) {
         ui_state.media_rename_dialog.close();
     }
+    crate::app::trim_process_memory();
     removed
 }
 
