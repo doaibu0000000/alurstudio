@@ -46,7 +46,7 @@ mod auto_captions_engine;
 pub(crate) mod auto_removal_engine;
 pub(crate) mod custom_removal_engine;
 mod caption_inspector_ui;
-mod color_picker_ui;
+pub(crate) mod color_picker_ui;
 pub(crate) mod custom_shape_pen;
 mod crop_modal;
 mod text_glow_shader;

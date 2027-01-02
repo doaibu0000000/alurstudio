@@ -43280,5 +43280,73 @@ fn capcut_10_2_custom_vector_shape_pen_bezier_drawing_inspector_and_export_e2e()
         );
     }
 
+    // 7. Render the full CapCut `10.2.0.4372` `Vector image` Inspector across both closed (`Rectangle`,
+    //    with `Fill` Solid/Gradient, `Stroke`, `Corner radius` + 2×2 popup, and `Shadow` DualWay Angle)
+    //    and open (`Custom` open path with `Cap` Start/End dropdowns) shapes across scrolled viewports.
+    assert!(super::sticker_raster::insert_shape_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        "shp_square",
+        "Rectangle",
+        StickerShapeKind::Square,
+        3.0,
+        0.0,
+        6.0,
+    ));
+    let rect_id = st.selected_timeline_clip_id.expect("rect clip");
+    if let Some(sh) = st.timeline_clips.iter_mut().find(|c| c.id == rect_id).and_then(|c| c.shape_spec_mut()) {
+        sh.fill_mode = ::timeline::ShapeFillMode::Gradient;
+        sh.stroke_enabled = true;
+        sh.radius_enabled = true;
+        sh.per_corner_enabled = true;
+        sh.corner_radii = [12.0, 24.0, 0.0, 8.0];
+        sh.shadow_enabled = true;
+        sh.shadow_angle_deg = -45.0;
+    }
+    st.sticker_inspector_tab = StickerInspectorTab::Stickers;
+    for scroll_y in [0.0_f32, 240.0, 520.0] {
+        ui_st.video_inspector_scroll_y = scroll_y;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(6.5),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                &mut st,
+                &mut ui_st,
+                None,
+                &sb_icons,
+                &mut icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+    }
+    st.select_single_timeline_clip(open_cid);
+    for scroll_y in [0.0_f32, 260.0] {
+        ui_st.video_inspector_scroll_y = scroll_y;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(6.8),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                &mut st,
+                &mut ui_st,
+                None,
+                &sb_icons,
+                &mut icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+    }
+
     let _ = std::fs::remove_file(&bg_path);
 }
