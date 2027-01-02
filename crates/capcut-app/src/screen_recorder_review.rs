@@ -10,10 +10,9 @@
 //!   `Enhance voice`, `Change voice`, `Text to speech`).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::sync::mpsc;
 
+use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, CursorIcon, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
@@ -27,6 +26,7 @@ use timeline::{
 
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+use crate::media_playback::VideoPlaybackEngine;
 use crate::screen_recorder_engine::{
     decode_review_preview_frame, default_download_dir, download_subfolder_name,
     export_trimmed_recording, extract_filmstrip_thumbnails, next_recording_filename,
@@ -64,7 +64,9 @@ pub(crate) fn kick_off_review_decoders(review: &mut ReviewModalState, ctx: &egui
         });
     }
 
-    request_preview_frame_decode(review, ctx, 0.0, src_w, src_h);
+    if review.last_decoded_secs < 0.0 && review.preview_texture.is_none() {
+        request_preview_frame_decode(review, ctx, 0.0, src_w, src_h);
+    }
 }
 
 fn request_preview_frame_decode(
@@ -195,32 +197,41 @@ pub(crate) fn poll_review_modal_async(
     review.playhead_secs = review.playhead_secs.clamp(trim.start_secs, trim.end_secs);
 
     if review.playing {
-        if review.audio_stop.is_none()
-            && review.recording.has_audio
-            && review.recording.path.exists()
-        {
-            start_review_audio_playback(review, review.playhead_secs);
-        }
-        review.playhead_secs += dt.clamp(0.0, 0.25);
-        if review.playhead_secs >= trim.end_secs {
-            review.playhead_secs = trim.start_secs;
-            review.stop_audio_playback();
-            if review.recording.has_audio && review.recording.path.exists() {
-                start_review_audio_playback(review, review.playhead_secs);
+        if review.playback.is_none() && review.recording.path.exists() {
+            if review.playhead_secs >= trim.end_secs - 0.05 {
+                review.playhead_secs = trim.start_secs;
             }
+            start_review_playback(review, review.playhead_secs, ctx);
         }
-        if (review.playhead_secs - review.last_decoded_secs).abs() >= 0.04 {
-            request_preview_frame_decode(
-                review,
-                ctx,
-                review.playhead_secs,
-                review.recording.width,
-                review.recording.height,
-            );
+        if let Some(ref engine) = review.playback {
+            let upd = engine.poll();
+            if let Some(img) = upd.frame {
+                review.preview_texture = Some(ctx.load_texture(
+                    "screen_rec_review_preview",
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+            }
+            review.playhead_secs = upd.current_time_secs.clamp(trim.start_secs, trim.end_secs);
+            review.last_decoded_secs = review.playhead_secs;
+            if upd.finished || upd.current_time_secs >= trim.end_secs - 0.03 {
+                review.playhead_secs = trim.start_secs;
+                review.stop_audio_playback();
+                if review.recording.path.exists() {
+                    start_review_playback(review, trim.start_secs, ctx);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            // Fallback for headless tests with non-existent synthetic recording paths.
+            review.playhead_secs += dt.clamp(0.0, 0.25);
+            if review.playhead_secs >= trim.end_secs {
+                review.playhead_secs = trim.start_secs;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
     } else {
-        if review.audio_stop.is_some() {
+        if review.playback.is_some() {
             review.stop_audio_playback();
         }
         if (review.playhead_secs - review.last_decoded_secs).abs() >= 0.04 {
@@ -235,49 +246,35 @@ pub(crate) fn poll_review_modal_async(
     }
 }
 
-fn start_review_audio_playback(review: &mut ReviewModalState, start_secs: f64) {
+fn start_review_playback(review: &mut ReviewModalState, start_secs: f64, ctx: &egui::Context) {
     review.stop_audio_playback();
     let Some(path_str) = review.recording.path.to_str().map(ToOwned::to_owned) else {
         return;
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_bg = Arc::clone(&stop);
-    let dur = review.recording.duration_secs.max(0.2);
-    let join = std::thread::Builder::new()
-        .name("alurstudio-rec-review-audio".into())
-        .spawn(move || {
-            let now = Instant::now();
-            let gain = AtomicU32::new(1.0_f32.to_bits());
-            let child = media::ChildHandle::default();
-            let shared = Mutex::new(media::PlaybackShared {
-                latest_frame: None,
-                recycled_frame: None,
-                current_time_secs: start_secs.max(0.0),
-                start_secs: start_secs.max(0.0),
-                duration_secs: dur,
-                started_at: now,
-                has_video: true,
-                first_video_frame_ready: true,
-                audio_levels: [0.0, 0.0],
-                finished: false,
-            });
-            let notifier = media::noop_notifier();
-            audio::run_audio_playback_loop(
-                &path_str,
-                start_secs.max(0.0),
-                now,
-                false,
-                &stop_bg,
-                &gain,
-                &child,
-                &shared,
-                &notifier,
-            );
-            child.kill_now();
-        })
-        .ok();
-    review.audio_stop = Some(stop);
-    review.audio_join = join;
+    let file_name = review
+        .recording
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.mp4")
+        .to_string();
+    let asset = ImportedMediaAsset {
+        id: 0x5245_4301,
+        path: path_str,
+        file_name,
+        kind: MediaAssetKind::Video,
+        duration_secs: review.recording.duration_secs.max(0.2),
+        width: review.recording.width.max(2),
+        height: review.recording.height.max(2),
+        fps: review.recording.fps.clamp(15.0, 60.0),
+        created_at_unix_ms: 0,
+    };
+    // CapCut `RecordPlaybackWindow` plays synchronized video + audio via in-process MF + waveOut.
+    let engine = VideoPlaybackEngine::start(&asset, start_secs.max(0.0), (720, 480), ctx.clone());
+    if !review.recording.has_audio_stream {
+        engine.set_audio_gain(0.0);
+    }
+    review.playback = Some(engine);
 }
 
 /// Shows CapCut 10.0 `RecordPlaybackWindow.qml` (`600×731`) as an independent native modal window.
@@ -320,6 +317,12 @@ pub(crate) fn show_review_modal_viewport(
         );
         if vui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
             frame_action.close_modal = true;
+        }
+        if vui.input(|i| i.key_pressed(egui::Key::Space)) {
+            review.playing = !review.playing;
+            if !review.playing {
+                review.stop_audio_playback();
+            }
         }
         let dt = vui.input(|i| i.stable_dt as f64);
         poll_review_modal_async(review, vui, dt, &mut frame_action);
@@ -756,10 +759,18 @@ pub(crate) fn render_review_modal_contents(
     };
     ui.painter()
         .rect_filled(dl_rect, CornerRadius::same(4), dl_bg);
+    let dl_label = if review.download_rx.is_some() {
+        review
+            .busy_label
+            .as_deref()
+            .unwrap_or(SCREEN_RECORD_DOWNLOAD_BTN)
+    } else {
+        SCREEN_RECORD_DOWNLOAD_BTN
+    };
     cleartype_text.paint_center_w(
         ui,
         dl_rect.center(),
-        SCREEN_RECORD_DOWNLOAD_BTN,
+        dl_label,
         12.0,
         CtWeight::SemiBold,
         Color32::WHITE,
@@ -787,10 +798,14 @@ pub(crate) fn render_review_modal_contents(
     };
     ui.painter()
         .rect_filled(edit_rect, CornerRadius::same(4), edit_bg);
-    let edit_label = review
-        .busy_label
-        .as_deref()
-        .unwrap_or(SCREEN_RECORD_EDIT_MORE_BTN);
+    let edit_label = if review.edit_more_rx.is_some() {
+        review
+            .busy_label
+            .as_deref()
+            .unwrap_or(SCREEN_RECORD_EDIT_MORE_BTN)
+    } else {
+        SCREEN_RECORD_EDIT_MORE_BTN
+    };
     cleartype_text.paint_center_w(
         ui,
         edit_rect.center(),
@@ -1124,6 +1139,7 @@ mod tests {
             camera_is_circle: true,
             has_camera,
             has_audio,
+            has_audio_stream: true,
         }
     }
 

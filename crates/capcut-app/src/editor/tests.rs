@@ -28544,6 +28544,7 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
         camera_is_circle: true,
         has_camera: false,
         has_audio: false,
+        has_audio_stream: true,
     });
     // Action row sits above divider (`731 - 20 - 108 - 12 - 18 - 16 - 16 - 18 = ~523`).
     let edit_more_pt = Pos2::new(420.0, 523.0);
@@ -28591,6 +28592,7 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
         camera_is_circle: true,
         has_camera: false,
         has_audio: false,
+        has_audio_stream: true,
     });
     let _ = run_review(&mut review2, &mut ct, 4.0, vec![]);
     let tts_out = run_review(&mut review2, &mut ct, 4.1, click_at(tts_card_pt));
@@ -28634,27 +28636,36 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
 fn screen_recorder_real_ffmpeg_gdigrab_pause_resume_filmstrip_trim_and_timeline_e2e() {
     use crate::screen_recorder_engine::{
         ScreenCaptureSession, decode_review_preview_frame, export_trimmed_recording,
-        extract_filmstrip_thumbnails,
+        extract_filmstrip_thumbnails, probe_has_audio_stream,
     };
     use crate::screen_recorder_ui::ScreenRecordEditAction;
 
-    // 1. Capture real desktop frames via FFmpeg gdigrab with a Pause -> Resume split!
+    // 1. Capture real desktop frames + Windows WASAPI Loopback system audio via FFmpeg gdigrab
+    //    with a Pause -> Resume split (playing real desktop sound during capture!).
     let rect = ::timeline::ScreenRecordRect::new(0, 0, 320, 240);
     let mut session = ScreenCaptureSession::start(rect, 1.0, None)
         .expect("FFmpeg gdigrab screen capture must start");
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    std::thread::sleep(std::time::Duration::from_millis(750));
     session.pause().expect("Pause must gracefully flush segment 0");
     std::thread::sleep(std::time::Duration::from_millis(120));
     session.resume().expect("Resume must start segment 1");
-    std::thread::sleep(std::time::Duration::from_millis(550));
+    std::thread::sleep(std::time::Duration::from_millis(750));
     let completed = session.finish().expect("Finish must concat segments into playable MP4");
 
     assert!(completed.path.exists(), "Final recorded MP4 must exist on disk");
     assert_eq!(completed.width, 320);
     assert_eq!(completed.height, 240);
     assert!(
-        completed.duration_secs >= 0.4,
-        "Concatenated multi-segment capture duration should be >= 0.4s (got {:.3}s)",
+        completed.has_audio_stream,
+        "Recorded screen MP4 must ALWAYS include 44100 Hz stereo AAC system audio stream (CapCut 10.2 parity)"
+    );
+    assert!(
+        probe_has_audio_stream(&completed.path),
+        "ffprobe must detect audio stream in finalized multi-segment screen recording"
+    );
+    assert!(
+        completed.duration_secs >= 0.6,
+        "Concatenated multi-segment capture duration should be >= 0.6s (got {:.3}s)",
         completed.duration_secs
     );
 
@@ -28679,13 +28690,17 @@ fn screen_recorder_real_ffmpeg_gdigrab_pause_resume_filmstrip_trim_and_timeline_
     assert_eq!(tiles[0].width, 96);
     assert_eq!(tiles[0].height, 54);
 
-    // 4. Verify frame-accurate FFmpeg trim export produces a valid shorter MP4.
+    // 4. Verify frame-accurate FFmpeg trim export produces a valid shorter MP4 WITH audio preserved.
     let trim = ::timeline::compute_trim_range(0.2, 0.8, completed.duration_secs, 0.2);
     assert!(trim.needs_trim);
     let trimmed_path = std::env::temp_dir().join("alurstudio_screen_rec_e2e_trimmed.mp4");
     let exported = export_trimmed_recording(&completed.path, &trimmed_path, trim)
         .expect("Trimmed screen recording export must succeed");
     assert!(exported.exists());
+    assert!(
+        probe_has_audio_stream(&exported),
+        "Trimmed screen recording export must preserve the AAC audio stream"
+    );
     let (trim_dur, trim_w, trim_h, _) = ::media::probe_with_ffprobe(&exported);
     assert_eq!(trim_w, 320);
     assert_eq!(trim_h, 240);
