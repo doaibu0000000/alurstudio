@@ -1413,11 +1413,17 @@ pub(crate) fn primary_screen_size_logical(ppp: f32) -> (f32, f32) {
     (pw as f32 / scale, ph as f32 / scale)
 }
 
-/// Marks a top-level viewport window (found by unique title) with Win32
-/// `WDA_EXCLUDEFROMCAPTURE` (`0x11`) so `gdigrab` & OBS exclude the overlay and control bar
-/// from recorded video frames (matching CapCut 10.0 `VideoRecordPanel` / `RecordArea`).
+/// Sets or clears Win32 `WDA_EXCLUDEFROMCAPTURE` (`0x11` vs `WDA_NONE = 0x00`) on a top-level
+/// viewport window found by unique title.
+/// Matches live CapCut 10.2 `JY Record Window` / `VideoRecordPanel`: `WDA_NONE` during pre-record
+/// region selection (`HoverWindow` / `SelectingRegion`), and `WDA_EXCLUDEFROMCAPTURE` during
+/// `Countdown` / `Recording` / `Paused` so `gdigrab` excludes overlays from the recorded video.
 #[cfg(target_os = "windows")]
-pub(crate) fn set_window_exclude_from_capture(window_title: &str, last_hwnd: isize) -> isize {
+pub(crate) fn set_window_capture_exclusion(
+    window_title: &str,
+    exclude: bool,
+    last_state: (isize, bool),
+) -> (isize, bool) {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -1433,21 +1439,105 @@ pub(crate) fn set_window_exclude_from_capture(window_title: &str, last_hwnd: isi
         .collect();
     // SAFETY: `wide` is NUL-terminated UTF-16 alive for the duration of `FindWindowW`.
     let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    if hwnd == 0 || hwnd == last_hwnd {
-        return hwnd;
+    if hwnd == 0 {
+        return (0, false);
+    }
+    if last_state == (hwnd, exclude) {
+        return last_state;
     }
 
+    const WDA_NONE: u32 = 0x0000_0000;
     const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    let flag = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
     // SAFETY: `hwnd` is a valid top-level window owned by the current process.
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let _ = SetWindowDisplayAffinity(hwnd, flag);
     }
-    hwnd
+    (hwnd, exclude)
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn set_window_exclude_from_capture(_window_title: &str, last_hwnd: isize) -> isize {
-    last_hwnd
+pub(crate) fn set_window_capture_exclusion(
+    _window_title: &str,
+    exclude: bool,
+    last_state: (isize, bool),
+) -> (isize, bool) {
+    (last_state.0, exclude)
+}
+
+/// Binds a floating child overlay (`VideoRecordPanel` / `HeadFrameWindow`) to its owner
+/// (`RecordArea`) via Win32 `GWLP_HWNDPARENT` and raises it above the owner without stealing
+/// focus, matching CapCut 10.2 `VideoRecordSystemWindow.qml:194-199` (`transientParent = obj`).
+/// Guarantees the floating control bar can never fall behind `RecordArea` when the user clicks
+/// or drags the selection box.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_window_owner_above(
+    child_title: &str,
+    owner_hwnd: isize,
+    last_bound: (isize, isize),
+) -> (isize, isize) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    if owner_hwnd == 0 {
+        return (0, 0);
+    }
+    let wide: Vec<u16> = OsStr::new(child_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the duration of `FindWindowW`.
+    let child_hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if child_hwnd == 0 || child_hwnd == owner_hwnd {
+        return (0, 0);
+    }
+    if last_bound == (child_hwnd, owner_hwnd) {
+        return last_bound;
+    }
+
+    const GWLP_HWNDPARENT: i32 = -8;
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    // SAFETY: Both `child_hwnd` and `owner_hwnd` are top-level windows owned by this process.
+    unsafe {
+        let _ = SetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT, owner_hwnd);
+        let _ = SetWindowPos(
+            child_hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    (child_hwnd, owner_hwnd)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn set_window_owner_above(
+    _child_title: &str,
+    _owner_hwnd: isize,
+    last_bound: (isize, isize),
+) -> (isize, isize) {
+    last_bound
 }
 
 /// Captures the primary display (`SM_CXSCREEN` × `SM_CYSCREEN`, physical pixels) as a top-down
@@ -1555,6 +1645,8 @@ pub(crate) fn capture_primary_desktop_rgba() -> Option<RgbaFrame> {
                 0,
                 SRCCOPY,
             ) != 0;
+            // Deselect `hbmp` from `mem_dc` BEFORE `GetDIBits` per Win32 GDI specification.
+            let _ = SelectObject(mem_dc, old_obj);
 
             let mut rgba = vec![0u8; (pw as usize) * (ph as usize) * 4];
             let mut bi = BitmapInfo {
@@ -1588,7 +1680,6 @@ pub(crate) fn capture_primary_desktop_rgba() -> Option<RgbaFrame> {
                 0
             };
 
-            let _ = SelectObject(mem_dc, old_obj);
             let _ = DeleteObject(hbmp);
             let _ = DeleteDC(mem_dc);
             let _ = ReleaseDC(0, screen_dc);
@@ -1776,14 +1867,33 @@ pub(crate) fn apply_window_region_by_title(
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinPoint {
+        x: i32,
+        y: i32,
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
         fn SetWindowRgn(hwnd: isize, hrgn: isize, b_redraw: i32) -> i32;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut WinRect) -> i32;
+        fn ClientToScreen(hwnd: isize, lp_point: *mut WinPoint) -> i32;
     }
 
     #[link(name = "gdi32")]
     unsafe extern "system" {
+        fn OffsetRgn(hrgn: isize, x: i32, y: i32) -> i32;
         fn DeleteObject(ho: isize) -> i32;
     }
 
@@ -1805,6 +1915,19 @@ pub(crate) fn apply_window_region_by_title(
 
     // SAFETY: On success `SetWindowRgn` takes ownership of `hrgn`; on failure we free `hrgn`.
     unsafe {
+        // Compute exact client-origin offset inside window coordinates (`(0, 1)` on winit
+        // undecorated Windows because `WM_NCCALCSIZE` shifts `top += 1` for undecorated shadow).
+        // Shifting the region by `(dx, dy)` excludes winit's 1px non-client top border line and
+        // aligns `SetWindowRgn` pixel-for-pixel with the OpenGL client framebuffer.
+        let mut wr = WinRect::default();
+        let mut client_pt = WinPoint::default();
+        let (dx, dy) = if GetWindowRect(hwnd, &mut wr) != 0 && ClientToScreen(hwnd, &mut client_pt) != 0
+        {
+            (client_pt.x - wr.left, client_pt.y - wr.top)
+        } else {
+            (0, 0)
+        };
+
         match shape {
             WindowRegionShape::FullRect => {
                 if SetWindowRgn(hwnd, 0, 1) != 0 {
@@ -1814,6 +1937,9 @@ pub(crate) fn apply_window_region_by_title(
             _ => {
                 let rgn = build_win32_region(shape);
                 if rgn != 0 {
+                    if dx != 0 || dy != 0 {
+                        let _ = OffsetRgn(rgn, dx, dy);
+                    }
                     if SetWindowRgn(hwnd, rgn, 1) != 0 {
                         *cache = Some((hwnd, shape.clone()));
                     } else {
@@ -2177,18 +2303,18 @@ mod tests {
             fn DeleteObject(ho: isize) -> i32;
         }
 
-        // 1. `VideoRecordPanel` RoundedRects (`357×60` radius `12`): corners excluded, body included!
-        let panel_shape = WindowRegionShape::RoundedRects(vec![(0, 0, 357, 60, 12)]);
+        // 1. `VideoRecordPanel` RoundedRects (`350×60` radius `12`): corners excluded, body included!
+        let panel_shape = WindowRegionShape::RoundedRects(vec![(0, 0, 350, 60, 12)]);
         // SAFETY: `rgn` is explicitly freed with `DeleteObject`.
         unsafe {
             let rgn = build_win32_region(&panel_shape);
             assert_ne!(rgn, 0);
             let mut bx = RgnBox::default();
             assert_ne!(GetRgnBox(rgn, &mut bx), 0);
-            assert_eq!((bx.left, bx.top, bx.right, bx.bottom), (0, 0, 357, 60));
+            assert_eq!((bx.left, bx.top, bx.right, bx.bottom), (0, 0, 350, 60));
             assert_eq!(PtInRegion(rgn, 0, 0), 0, "rounded corner (0,0) must be excluded");
-            assert_eq!(PtInRegion(rgn, 356, 59), 0, "rounded corner (356,59) must be excluded");
-            assert_ne!(PtInRegion(rgn, 178, 30), 0, "panel interior must be included");
+            assert_eq!(PtInRegion(rgn, 349, 59), 0, "rounded corner (349,59) must be excluded");
+            assert_ne!(PtInRegion(rgn, 175, 30), 0, "panel interior must be included");
             let _ = DeleteObject(rgn);
         }
 

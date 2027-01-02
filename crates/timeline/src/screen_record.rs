@@ -47,7 +47,7 @@ pub const VE_BOX_FRAME_DOT_LENGTH_PX: f32 = 48.0;
 /// CapCut 10.0 `RecordArea.qml:147` click-vs-marquee drag threshold in logical pixels.
 pub const SCREEN_RECORD_CLICK_THRESHOLD_PX: f64 = 10.0;
 /// CapCut 10.0 `VideoRecordPanel.qml:82` sleek Init & Recording control bar widths (no extra close button).
-pub const VIDEO_RECORD_PANEL_INIT_WIDTH: f32 = 357.0;
+pub const VIDEO_RECORD_PANEL_INIT_WIDTH: f32 = 350.0;
 pub const VIDEO_RECORD_PANEL_RECORDING_WIDTH: f32 = 429.0;
 
 /// Even-dimension desktop capture rectangle in logical screen pixels.
@@ -734,7 +734,7 @@ mod tests {
         let rec = box_frame_handle_spec(1168, 648, false, true);
         assert!(!rec.show_corners && !rec.show_side_pills && !rec.show_crosshair);
 
-        assert_eq!(record_panel_width(false), 357.0);
+        assert_eq!(record_panel_width(false), 350.0);
         assert_eq!(record_panel_width(true), 429.0);
     }
 

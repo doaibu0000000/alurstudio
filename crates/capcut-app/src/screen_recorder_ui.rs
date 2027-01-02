@@ -41,7 +41,7 @@ use crate::screen_recorder_engine::{
     ScreenCaptureSession, WebcamFrameSink, WebcamPreviewStream, WindowRegionShape,
     apply_window_region_by_title, capture_primary_desktop_rgba, current_cursor_pos_logical,
     enumerate_dshow_devices, enumerate_visible_desktop_windows, primary_screen_size_logical,
-    set_window_exclude_from_capture,
+    set_window_capture_exclusion, set_window_owner_above,
 };
 
 pub(crate) const RECORD_AREA_VIEWPORT_TITLE: &str = "AlurStudio Record Area";
@@ -237,9 +237,11 @@ pub(crate) struct ScreenRecorderState {
     finalize_rx: Option<Receiver<Result<CompletedRecording, String>>>,
     drag_mode: Option<AreaDragMode>,
     head_frame_drag: Option<HeadFrameDragMode>,
-    area_affinity_hwnd: isize,
-    panel_affinity_hwnd: isize,
-    head_frame_affinity_hwnd: isize,
+    area_affinity_state: (isize, bool),
+    panel_affinity_state: (isize, bool),
+    head_frame_affinity_state: (isize, bool),
+    panel_owner_bound: (isize, isize),
+    head_frame_owner_bound: (isize, isize),
     last_passthrough: bool,
     /// CapCut 10.2 `RecordArea.qml:85-92` `staticImage` desktop snapshot captured right before
     /// `RecordArea` opens (and refreshed before `Countdown`) so an opaque OpenGL swapchain shows
@@ -295,9 +297,11 @@ impl Default for ScreenRecorderState {
             finalize_rx: None,
             drag_mode: None,
             head_frame_drag: None,
-            area_affinity_hwnd: 0,
-            panel_affinity_hwnd: 0,
-            head_frame_affinity_hwnd: 0,
+            area_affinity_state: (0, false),
+            panel_affinity_state: (0, false),
+            head_frame_affinity_state: (0, false),
+            panel_owner_bound: (0, 0),
+            head_frame_owner_bound: (0, 0),
             last_passthrough: false,
             static_desktop_frame: None,
             static_desktop_texture: None,
@@ -397,9 +401,11 @@ impl ScreenRecorderState {
         self.last_error = None;
         self.drag_mode = None;
         self.head_frame_drag = None;
-        self.area_affinity_hwnd = 0;
-        self.panel_affinity_hwnd = 0;
-        self.head_frame_affinity_hwnd = 0;
+        self.area_affinity_state = (0, false);
+        self.panel_affinity_state = (0, false);
+        self.head_frame_affinity_state = (0, false);
+        self.panel_owner_bound = (0, 0);
+        self.head_frame_owner_bound = (0, 0);
         self.last_passthrough = false;
         self.mic_level = 0.0;
         self.webcam_sink.reset();
@@ -565,7 +571,7 @@ impl ScreenRecorderState {
         self.panel_pos = Pos2::new(px as f32, py as f32);
     }
 
-    /// Exact CapCut `VideoRecordPanel.qml:82` width (`357px` Init / `429px` Recording).
+    /// Exact CapCut `VideoRecordPanel.qml:82` width (`350px` Init / `429px` Recording).
     pub(crate) fn current_panel_width(&self) -> f32 {
         record_panel_width(matches!(
             self.phase,
@@ -585,17 +591,11 @@ impl ScreenRecorderState {
     }
 
     /// Starts the `3 -> 2 -> 1` countdown matching `VideoRecordSystemWindow.qml:291-326`.
+    /// Retains the clean unmasked desktop `static_desktop_texture` captured before `RecordArea`
+    /// opened so the `240×240` translucent countdown circle shows crisp desktop pixels behind `3/2/1`.
     pub(crate) fn start_countdown(&mut self, now: f64) {
         if self.phase != ScreenRecorderPhase::SelectingRegion {
             return;
-        }
-        // Refresh the desktop snapshot underneath our `WDA_EXCLUDEFROMCAPTURE` overlay so the
-        // translucent `240×240` countdown circle shows up-to-date desktop pixels behind `3/2/1`.
-        if self.area_affinity_hwnd != 0 {
-            if let Some(fresh) = capture_primary_desktop_rgba() {
-                self.static_desktop_frame = Some(fresh);
-                self.static_desktop_texture = None;
-            }
         }
         self.device_popup = PanelDevicePopup::None;
         self.drag_mode = None;
@@ -735,9 +735,11 @@ impl ScreenRecorderState {
         self.head_frame_drag = None;
         self.device_popup = PanelDevicePopup::None;
         self.phase = ScreenRecorderPhase::Idle;
-        self.area_affinity_hwnd = 0;
-        self.panel_affinity_hwnd = 0;
-        self.head_frame_affinity_hwnd = 0;
+        self.area_affinity_state = (0, false);
+        self.panel_affinity_state = (0, false);
+        self.head_frame_affinity_state = (0, false);
+        self.panel_owner_bound = (0, 0);
+        self.head_frame_owner_bound = (0, 0);
         self.last_passthrough = false;
         self.static_desktop_frame = None;
         self.static_desktop_texture = None;
@@ -869,20 +871,25 @@ impl ScreenRecorderState {
             .with_position([0.0, 0.0])
             .with_inner_size([sw, sh])
             .with_decorations(false)
+            .with_has_shadow(false)
             .with_transparent(true)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false)
             .with_mouse_passthrough(passthrough);
 
-        let mut affinity_hwnd = self.area_affinity_hwnd;
+        let exclude_from_capture = !interactive;
+        let mut affinity_state = self.area_affinity_state;
         let mut area_rgn_cache = self.area_rgn_cache.take();
         let need_passthrough_cmd = self.last_passthrough != passthrough;
         let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
-            affinity_hwnd =
-                set_window_exclude_from_capture(RECORD_AREA_VIEWPORT_TITLE, affinity_hwnd);
+            affinity_state = set_window_capture_exclusion(
+                RECORD_AREA_VIEWPORT_TITLE,
+                exclude_from_capture,
+                affinity_state,
+            );
             if need_passthrough_cmd {
                 vui.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
             }
@@ -909,12 +916,12 @@ impl ScreenRecorderState {
                 &self.desired_area_rgn,
                 &mut area_rgn_cache,
             );
-            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+            if affinity_state.0 == 0 || rgn_hwnd == 0 {
                 vui.request_repaint();
             }
         });
 
-        self.area_affinity_hwnd = affinity_hwnd;
+        self.area_affinity_state = affinity_state;
         self.area_rgn_cache = area_rgn_cache;
         self.last_passthrough = passthrough;
         if cancel_requested {
@@ -951,10 +958,11 @@ impl ScreenRecorderState {
             let pointer_pos = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
 
             if is_hover {
+                // Exact CapCut 10.2 `RecordArea.qml:124` cursor: default `Qt.ArrowCursor` (`IDC_ARROW`).
                 if let Some(pos) = pointer_pos {
                     if self.drag_mode.is_none() {
                         self.update_hover_window_at(pos);
-                        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                        ui.ctx().set_cursor_icon(CursorIcon::Default);
                     }
                 }
                 if ui.input(|i| i.pointer.primary_pressed()) {
@@ -1047,16 +1055,10 @@ impl ScreenRecorderState {
                     matches!(self.drag_mode, Some(AreaDragMode::Marquee { .. })),
                     false,
                 );
-                if let Some(pos) = pointer_pos {
-                    if self.drag_mode.is_none() {
-                        if let Some(h) = hit_test_resize_handle(sel, pos, spec) {
-                            ui.ctx().set_cursor_icon(cursor_for_handle(h));
-                        } else if sel.contains(pos) {
-                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                        } else {
-                            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                        }
-                    }
+                // Exact CapCut 10.2 `VEBoxFrame.qml:20` (`showCursorShape: false`):
+                // keeps `Qt.ArrowCursor` (`IDC_ARROW`) inside, on handles, and outside the box.
+                if pointer_pos.is_some() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
                 }
 
                 if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -1087,7 +1089,7 @@ impl ScreenRecorderState {
                                 anchor_pointer,
                                 initial_rect,
                             } => {
-                                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                ui.ctx().set_cursor_icon(CursorIcon::Default);
                                 self.capture_rect = move_capture_rect(
                                     initial_rect,
                                     (pos.x - anchor_pointer.x) as f64,
@@ -1100,7 +1102,7 @@ impl ScreenRecorderState {
                                 handle,
                                 initial_rect,
                             } => {
-                                ui.ctx().set_cursor_icon(cursor_for_handle(handle));
+                                ui.ctx().set_cursor_icon(CursorIcon::Default);
                                 self.capture_rect = resize_capture_rect(
                                     handle,
                                     initial_rect,
@@ -1111,7 +1113,7 @@ impl ScreenRecorderState {
                                 );
                             }
                             AreaDragMode::Marquee { anchor, .. } => {
-                                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                                ui.ctx().set_cursor_icon(CursorIcon::Default);
                                 if classify_selection_gesture(
                                     anchor.x as f64,
                                     anchor.y as f64,
@@ -1791,7 +1793,7 @@ impl ScreenRecorderState {
             }
         }
 
-        // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `LVColor.Black0B_BG_Level1` `#131313`)
+        // Main floating capsule (`VideoRecordPanel.qml:80-86`: `height: 60`, `radius: 12`, `#141414`)
         let bar_rect = Rect::from_min_size(
             Pos2::new(full.min.x, full.max.y - bar_h),
             Vec2::new(full.width(), bar_h),
@@ -1800,7 +1802,7 @@ impl ScreenRecorderState {
         panel_rgn_rects.push((bx, by, bw, bh, (12.0 * ppp).round() as i32));
         self.desired_panel_rgn = WindowRegionShape::RoundedRects(panel_rgn_rects);
 
-        let panel_bg = Color32::from_rgb(0x13, 0x13, 0x13);
+        let panel_bg = Color32::from_rgb(0x14, 0x14, 0x14);
         let hover_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
         // Hardware `CreateRoundRectRgn(radius=12)` clips the outer silhouette cleanly; solid fill avoids dark corner fringes.
         ui.painter()
@@ -1875,8 +1877,7 @@ impl ScreenRecorderState {
         x += 36.0;
 
         if is_init {
-            x += 1.0; // `anchors.leftMargin: 1`
-            let arr_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
+            let arr_rect = Rect::from_min_size(Pos2::new(x + 1.0, cy - 18.0), Vec2::new(16.0, 36.0));
             let arr_resp = ui.interact(
                 arr_rect,
                 egui::Id::NULL.with("rec_panel_cam_arr"),
@@ -1967,8 +1968,7 @@ impl ScreenRecorderState {
         x += 36.0;
 
         if is_init {
-            x += 1.0; // `anchors.leftMargin: 1`
-            let arr_rect = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(16.0, 36.0));
+            let arr_rect = Rect::from_min_size(Pos2::new(x + 1.0, cy - 18.0), Vec2::new(16.0, 36.0));
             let arr_resp = ui.interact(
                 arr_rect,
                 egui::Id::NULL.with("rec_panel_mic_arr"),
@@ -2200,19 +2200,31 @@ impl ScreenRecorderState {
             .with_position([vp_pos.x, vp_pos.y])
             .with_inner_size([panel_w, total_h])
             .with_decorations(false)
+            .with_has_shadow(false)
             .with_transparent(true)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false);
 
+        let exclude_from_capture = !is_init;
+        let area_owner_hwnd = self.area_affinity_state.0;
         let mut actions = RecordPanelFrameActions::default();
-        let mut affinity_hwnd = self.panel_affinity_hwnd;
+        let mut affinity_state = self.panel_affinity_state;
+        let mut owner_bound = self.panel_owner_bound;
         let mut panel_rgn_cache = self.panel_rgn_cache.take();
         let mut updated_outer_pos: Option<Pos2> = None;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
-            affinity_hwnd =
-                set_window_exclude_from_capture(RECORD_PANEL_VIEWPORT_TITLE, affinity_hwnd);
+            affinity_state = set_window_capture_exclusion(
+                RECORD_PANEL_VIEWPORT_TITLE,
+                exclude_from_capture,
+                affinity_state,
+            );
+            owner_bound = set_window_owner_above(
+                RECORD_PANEL_VIEWPORT_TITLE,
+                area_owner_hwnd,
+                owner_bound,
+            );
             if is_init
                 && vui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
             {
@@ -2250,12 +2262,13 @@ impl ScreenRecorderState {
                 &self.desired_panel_rgn,
                 &mut panel_rgn_cache,
             );
-            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+            if affinity_state.0 == 0 || rgn_hwnd == 0 || (area_owner_hwnd != 0 && owner_bound.0 == 0) {
                 vui.request_repaint();
             }
         });
 
-        self.panel_affinity_hwnd = affinity_hwnd;
+        self.panel_affinity_state = affinity_state;
+        self.panel_owner_bound = owner_bound;
         self.panel_rgn_cache = panel_rgn_cache;
         if actions.dragged {
             self.panel_drag_moved = true;
@@ -2685,18 +2698,33 @@ impl ScreenRecorderState {
             .with_position([vp_pos.x, vp_pos.y])
             .with_inner_size([vp_size.x, vp_size.y])
             .with_decorations(false)
+            .with_has_shadow(false)
             .with_transparent(true)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false);
 
-        let mut affinity_hwnd = self.head_frame_affinity_hwnd;
+        let exclude_from_capture = !matches!(
+            self.phase,
+            ScreenRecorderPhase::HoverWindow | ScreenRecorderPhase::SelectingRegion
+        );
+        let area_owner_hwnd = self.area_affinity_state.0;
+        let mut affinity_state = self.head_frame_affinity_state;
+        let mut owner_bound = self.head_frame_owner_bound;
         let mut head_frame_rgn_cache = self.head_frame_rgn_cache.take();
         let mut cancel_requested = false;
 
         ctx.show_viewport_immediate(viewport_id, builder, |vui, _class| {
-            affinity_hwnd =
-                set_window_exclude_from_capture(RECORD_HEAD_FRAME_VIEWPORT_TITLE, affinity_hwnd);
+            affinity_state = set_window_capture_exclusion(
+                RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+                exclude_from_capture,
+                affinity_state,
+            );
+            owner_bound = set_window_owner_above(
+                RECORD_HEAD_FRAME_VIEWPORT_TITLE,
+                area_owner_hwnd,
+                owner_bound,
+            );
             let frame = egui::Frame::NONE
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE)
@@ -2713,12 +2741,13 @@ impl ScreenRecorderState {
                 &self.desired_head_frame_rgn,
                 &mut head_frame_rgn_cache,
             );
-            if affinity_hwnd == 0 || rgn_hwnd == 0 {
+            if affinity_state.0 == 0 || rgn_hwnd == 0 || (area_owner_hwnd != 0 && owner_bound.0 == 0) {
                 vui.request_repaint();
             }
         });
 
-        self.head_frame_affinity_hwnd = affinity_hwnd;
+        self.head_frame_affinity_state = affinity_state;
+        self.head_frame_owner_bound = owner_bound;
         self.head_frame_rgn_cache = head_frame_rgn_cache;
         if cancel_requested {
             self.cancel_all();
@@ -2741,19 +2770,21 @@ impl ScreenRecorderState {
         if self.has_transparent_overlay_open() {
             self.show_record_area_overlay(ctx, now, cleartype_text);
         } else {
-            self.area_affinity_hwnd = 0;
+            self.area_affinity_state = (0, false);
             self.area_rgn_cache = None;
         }
         if self.is_head_frame_visible() {
             self.show_head_frame_window(ctx, now, editor_icons);
         } else {
-            self.head_frame_affinity_hwnd = 0;
+            self.head_frame_affinity_state = (0, false);
+            self.head_frame_owner_bound = (0, 0);
             self.head_frame_rgn_cache = None;
         }
         if self.is_control_panel_visible() {
             self.show_record_control_panel(ctx, now, editor_icons, cleartype_text);
         } else {
-            self.panel_affinity_hwnd = 0;
+            self.panel_affinity_state = (0, false);
+            self.panel_owner_bound = (0, 0);
             self.panel_rgn_cache = None;
         }
         if self.phase == ScreenRecorderPhase::ReviewModal {
@@ -2844,15 +2875,6 @@ fn hit_test_resize_handle(
         }
     }
     None
-}
-
-fn cursor_for_handle(handle: ScreenRecordHandle) -> CursorIcon {
-    match handle {
-        ScreenRecordHandle::TopLeft | ScreenRecordHandle::BottomRight => CursorIcon::ResizeNwSe,
-        ScreenRecordHandle::TopRight | ScreenRecordHandle::BottomLeft => CursorIcon::ResizeNeSw,
-        ScreenRecordHandle::Top | ScreenRecordHandle::Bottom => CursorIcon::ResizeVertical,
-        ScreenRecordHandle::Left | ScreenRecordHandle::Right => CursorIcon::ResizeHorizontal,
-    }
 }
 
 /// Paints exact CapCut 10.0 `VEBoxFrame.qml:32-33, 482-676` solid pure-white handles:
@@ -2973,7 +2995,7 @@ mod tests {
         assert!(!st.is_control_panel_visible());
         st.phase = ScreenRecorderPhase::SelectingRegion;
         assert!(st.is_control_panel_visible());
-        assert_eq!(st.current_panel_width(), 357.0);
+        assert_eq!(st.current_panel_width(), 350.0);
         st.drag_mode = Some(AreaDragMode::Move {
             anchor_pointer: Pos2::ZERO,
             initial_rect: st.capture_rect,
@@ -3005,7 +3027,7 @@ mod tests {
 
         // 1. Render Camera popup and click `"Camera & screen single track"`
         let pop_h = compute_device_popup_height(PanelDevicePopup::Camera, 1, 0);
-        let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, pop_h + 8.0 + 60.0));
+        let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(350.0, pop_h + 8.0 + 60.0));
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(panel_rect),
@@ -3218,7 +3240,7 @@ mod tests {
         // 5. VideoRecordPanel: 1 rounded rect when popup closed, 2 rounded rects (gap excluded!) when Camera popup open.
         st.phase = ScreenRecorderPhase::SelectingRegion;
         st.device_popup = PanelDevicePopup::None;
-        let closed_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, 60.0));
+        let closed_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(350.0, 60.0));
         let mut out_p1 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(closed_rect),
@@ -3232,12 +3254,12 @@ mod tests {
         out_p1.textures_delta.clear();
         assert_eq!(
             st.desired_panel_rgn,
-            WindowRegionShape::RoundedRects(vec![(0, 0, 357, 60, 12)])
+            WindowRegionShape::RoundedRects(vec![(0, 0, 350, 60, 12)])
         );
 
         st.device_popup = PanelDevicePopup::Camera;
         let pop_h = compute_device_popup_height(PanelDevicePopup::Camera, 0, 0);
-        let open_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(357.0, pop_h + 8.0 + 60.0));
+        let open_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(350.0, pop_h + 8.0 + 60.0));
         let mut out_p2 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(open_rect),
