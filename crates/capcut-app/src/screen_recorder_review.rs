@@ -28,8 +28,9 @@ use timeline::{
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::screen_recorder_engine::{
-    decode_review_preview_frame, default_download_dir, export_trimmed_recording,
-    extract_filmstrip_thumbnails, next_recording_filename, reveal_recording_in_explorer,
+    decode_review_preview_frame, default_download_dir, download_subfolder_name,
+    export_trimmed_recording, extract_filmstrip_thumbnails, next_recording_filename,
+    reveal_recording_in_explorer,
 };
 use crate::screen_recorder_ui::{
     RECORD_REVIEW_VIEWPORT_TITLE, ReviewModalState, ScreenRecordEditAction, ScreenRecorderOutcome,
@@ -369,7 +370,7 @@ pub(crate) fn render_review_modal_contents(
     out: &mut ReviewUiFrameAction,
 ) {
     let bg = Color32::from_rgb(0x1B, 0x1B, 0x1C); // `LVColor.Black1`
-    let title_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+    let title_bg = Color32::from_rgb(0x30, 0x30, 0x30); // `LVColor.Fill_Background_Level4`
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let dur = review.recording.duration_secs.max(0.1);
     let fps = review
@@ -381,10 +382,17 @@ pub(crate) fn render_review_modal_contents(
 
     ui.painter().rect_filled(full, CornerRadius::ZERO, bg);
 
-    // 1. Titlebar (`height: 36`, `RecordPlaybackWindow.qml:48-85`)
+    // 1. Titlebar (`LVWindow.TitleBar`, `height: 36`, `#303030` + `1px` `#000000` bottom separator)
     let title_rect = Rect::from_min_size(full.min, Vec2::new(full.width(), 36.0));
     ui.painter()
         .rect_filled(title_rect, CornerRadius::ZERO, title_bg);
+    ui.painter().line_segment(
+        [
+            Pos2::new(title_rect.min.x, title_rect.max.y),
+            Pos2::new(title_rect.max.x, title_rect.max.y),
+        ],
+        Stroke::new(1.0, Color32::BLACK),
+    );
 
     let close_rect = Rect::from_min_size(
         Pos2::new(title_rect.max.x - 36.0, title_rect.min.y + 2.0),
@@ -407,11 +415,11 @@ pub(crate) fn render_review_modal_contents(
 
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(title_rect.min.x + 14.0, title_rect.center().y),
+        Pos2::new(title_rect.min.x + 10.0, title_rect.center().y),
         SCREEN_RECORD_MODAL_TITLE,
-        12.0,
+        11.0,
         CtWeight::SemiBold,
-        Color32::from_rgb(0xEA, 0xEA, 0xEE),
+        Color32::from_rgb(0xD4, 0xD4, 0xD4), // `LVColor.Grey5`
         title_bg,
     );
 
@@ -429,8 +437,8 @@ pub(crate) fn render_review_modal_contents(
         );
     }
     let cc = close_rect.center();
-    let arm = 5.0;
-    let close_stroke = Stroke::new(1.3, Color32::from_rgb(0xC8, 0xC8, 0xCE));
+    let arm = 4.8;
+    let close_stroke = Stroke::new(1.2, Color32::from_rgb(0x99, 0x99, 0x99));
     ui.painter()
         .line_segment([Pos2::new(cc.x - arm, cc.y - arm), Pos2::new(cc.x + arm, cc.y + arm)], close_stroke);
     ui.painter()
@@ -439,16 +447,16 @@ pub(crate) fn render_review_modal_contents(
         out.close_modal = true;
     }
 
-    // Main content column (`left/right: 22`, `top: 22`, `bottom: 20`)
+    // Main content column (`left/right: 22`, `top: 22`, `bottom: 20`, `RecordPlaybackWindow.qml:128-137`)
     let content = Rect::from_min_max(
-        Pos2::new(full.min.x + 22.0, title_rect.max.y + 18.0),
+        Pos2::new(full.min.x + 22.0, title_rect.max.y + 22.0),
         Pos2::new(full.max.x - 22.0, full.max.y - 20.0),
     );
 
     // Bottom-anchored layout matching `RecordPlaybackWindow.qml:443-608`:
     // Recommended card (`108`) <- `12` <- Guide title (`18`) <- `16` <- Divider (`1`)
-    // <- `16` <- Download/Edit more (`36`) <- `16` <- Transport (`22`) <- `10` <- Filmstrip (`26`)
-    // <- `14` <- Player stage (fills remaining height!)
+    // <- `16` <- Download/Edit more (`36`) <- `16` <- Transport (`20`) <- `10` <- Filmstrip (`26`)
+    // <- `14` <- Player stage (`#262626` matte fills remaining height!)
     let card_h = 108.0_f32;
     let card_rect = Rect::from_min_max(
         Pos2::new(content.min.x, content.max.y - card_h),
@@ -464,8 +472,8 @@ pub(crate) fn render_review_modal_contents(
         Vec2::new(content.width(), 36.0),
     );
     let transport_rect = Rect::from_min_size(
-        Pos2::new(content.min.x, action_row_rect.min.y - 16.0 - 22.0),
-        Vec2::new(content.width(), 22.0),
+        Pos2::new(content.min.x, action_row_rect.min.y - 16.0 - 20.0),
+        Vec2::new(content.width(), 20.0),
     );
     let filmstrip_rect = Rect::from_min_size(
         Pos2::new(content.min.x, transport_rect.min.y - 10.0 - 26.0),
@@ -476,9 +484,10 @@ pub(crate) fn render_review_modal_contents(
         Pos2::new(content.max.x, (filmstrip_rect.min.y - 14.0).max(content.min.y + 120.0)),
     );
 
-    // 2. 16:9 Live Video Preview Stage (`#000000`)
+    // 2. Live Video Preview Stage (`#262626` CapCut 10.2 matte frame with fitted recording)
+    let player_matte = Color32::from_rgb(0x26, 0x26, 0x26);
     ui.painter()
-        .rect_filled(player_rect, CornerRadius::same(4), Color32::BLACK);
+        .rect_filled(player_rect, CornerRadius::ZERO, player_matte);
     let player_resp = ui.interact(
         player_rect,
         egui::Id::NULL.with("screen_rec_player_stage"),
@@ -510,11 +519,11 @@ pub(crate) fn render_review_modal_contents(
             12.0,
             CtWeight::Regular,
             Color32::from_rgb(0x88, 0x88, 0x92),
-            Color32::BLACK,
+            player_matte,
         );
     }
 
-    // 3. Filmstrip Trim Scrubber (`height: 26`, `radius: 4`, `rangeSliderLeft`/`Right` `12×28`)
+    // 3. Filmstrip Trim Scrubber (`height: 26`, `radius: 4`, flush `12×26` white range sliders)
     let handle_w = 12.0_f32;
     let track_rect = Rect::from_min_max(
         Pos2::new(filmstrip_rect.min.x + handle_w, filmstrip_rect.min.y),
@@ -560,14 +569,14 @@ pub(crate) fn render_review_modal_contents(
         );
     }
 
-    // Active range top/bottom 1px crisp white border
+    // Active range top/bottom `1px` crisp white border (`RecordPlaybackWindow.qml:300`)
     ui.painter().line_segment(
-        [Pos2::new(left_x, track_rect.min.y), Pos2::new(right_x, track_rect.min.y)],
-        Stroke::new(1.5, Color32::WHITE),
+        [Pos2::new(left_x, track_rect.min.y + 0.5), Pos2::new(right_x, track_rect.min.y + 0.5)],
+        Stroke::new(1.0, Color32::WHITE),
     );
     ui.painter().line_segment(
-        [Pos2::new(left_x, track_rect.max.y), Pos2::new(right_x, track_rect.max.y)],
-        Stroke::new(1.5, Color32::WHITE),
+        [Pos2::new(left_x, track_rect.max.y - 0.5), Pos2::new(right_x, track_rect.max.y - 0.5)],
+        Stroke::new(1.0, Color32::WHITE),
     );
 
     // Track scrubbing interaction (click/drag inside active filmstrip)
@@ -588,10 +597,10 @@ pub(crate) fn render_review_modal_contents(
         }
     }
 
-    // Left trim handle (`rangeSliderLeft.svg` `12×28`)
+    // Left trim handle (`rangeSliderLeft.svg`, flush `12×26` matching `anchors.top/bottom: parent`)
     let left_handle_rect = Rect::from_min_size(
-        Pos2::new(left_x - handle_w, filmstrip_rect.center().y - 14.0),
-        Vec2::new(handle_w, 28.0),
+        Pos2::new(left_x - handle_w, filmstrip_rect.min.y),
+        Vec2::new(handle_w, filmstrip_rect.height()),
     );
     let left_resp = ui.interact(
         left_handle_rect.expand2(Vec2::new(3.0, 2.0)),
@@ -618,10 +627,10 @@ pub(crate) fn render_review_modal_contents(
         Color32::WHITE,
     );
 
-    // Right trim handle (`rangeSliderRight.svg` `12×28`)
+    // Right trim handle (`rangeSliderRight.svg`, flush `12×26`)
     let right_handle_rect = Rect::from_min_size(
-        Pos2::new(right_x, filmstrip_rect.center().y - 14.0),
-        Vec2::new(handle_w, 28.0),
+        Pos2::new(right_x, filmstrip_rect.min.y),
+        Vec2::new(handle_w, filmstrip_rect.height()),
     );
     let right_resp = ui.interact(
         right_handle_rect.expand2(Vec2::new(3.0, 2.0)),
@@ -648,40 +657,43 @@ pub(crate) fn render_review_modal_contents(
         Color32::WHITE,
     );
 
-    // Crisp `5px` white rounded `progressBlock` playhead
+    // Crisp `5×26` white rounded `progressBlock` playhead (`RecordPlaybackWindow.qml:315-345`)
     let playhead_frac = (review.playhead_secs / dur).clamp(review.left_frac, review.right_frac);
-    let ph_x = track_rect.min.x + (playhead_frac as f32) * track_w;
+    let ph_x = (track_rect.min.x + (playhead_frac as f32) * track_w)
+        .clamp(left_x + 2.5, (right_x - 2.5).max(left_x + 2.5));
     let ph_rect = Rect::from_center_size(
         Pos2::new(ph_x, filmstrip_rect.center().y),
-        Vec2::new(5.0, 28.0),
+        Vec2::new(5.0, filmstrip_rect.height()),
     );
     ui.painter().rect(
         ph_rect,
         CornerRadius::same(3),
         Color32::WHITE,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 128)),
         StrokeKind::Outside,
     );
 
-    // 4. Centered Transport Row (`▶` / `⏸` + `00:00:00:00 / 00:00:13:04`)
+    // 4. Centered Transport Row (`operation_area`, `RecordPlaybackWindow.qml:350-430`):
+    //    `28×28` play/pause icon + `3px` spacing + tabular `11px` Regular `#D4D4D4` timecode
     let trim_now = compute_trim_range(review.left_frac, review.right_frac, dur, 0.2);
     let cur_tc = format_playback_timecode((review.playhead_secs - trim_now.start_secs).max(0.0), fps);
     let tot_tc = format_playback_timecode(trim_now.trimmed_secs, fps);
     let tc_text = format!("{cur_tc} / {tot_tc}");
+    let tc_fg = Color32::from_rgb(0xD4, 0xD4, 0xD4); // `LVColor.Grey5_Text_Primary`
     let tc_w = cleartype_text.measure_width(
         ui,
         &tc_text,
         11.0,
         CtWeight::Regular,
-        Color32::from_rgb(0xE6, 0xE6, 0xEC),
+        tc_fg,
         bg,
     );
-    let row_total_w = 24.0 + 6.0 + tc_w;
+    let row_total_w = 28.0 + 3.0 + tc_w;
     let row_start_x = (transport_rect.center().x - row_total_w * 0.5).round();
 
     let play_btn_rect = Rect::from_min_size(
-        Pos2::new(row_start_x, transport_rect.center().y - 12.0),
-        Vec2::splat(24.0),
+        Pos2::new(row_start_x, transport_rect.center().y - 14.0),
+        Vec2::splat(28.0),
     );
     let play_resp = ui.interact(
         play_btn_rect,
@@ -704,18 +716,19 @@ pub(crate) fn render_review_modal_contents(
         }
     }
 
-    cleartype_text.paint_left_center_w(
+    cleartype_text.paint_left_center_tabular_w(
         ui,
-        Pos2::new(row_start_x + 28.0, transport_rect.center().y),
+        Pos2::new(row_start_x + 31.0, transport_rect.center().y),
         &tc_text,
         11.0,
         CtWeight::Regular,
-        Color32::from_rgb(0xE6, 0xE6, 0xEC),
+        tc_fg,
         bg,
     );
 
-    // 5. Action Row (`Download` `w/3 - 5` dark + `Edit more` `w*2/3 - 5` `Brand_Primary_Default` `#00C1CD`)
-    let gap = 10.0_f32;
+    // 5. Action Row (`saveOrEditRow`, `RecordPlaybackWindow.qml:433-478`):
+    //    `spacing: 12`, `Download` (`#4F4F4F` `Fill_Button_Level3`) + `Edit more` (`#00C1CD`)
+    let gap = 12.0_f32;
     let dl_w = (action_row_rect.width() / 3.0 - 5.0).round();
     let edit_w = action_row_rect.width() - gap - dl_w;
     let dl_rect = Rect::from_min_size(action_row_rect.min, Vec2::new(dl_w, 36.0));
@@ -731,15 +744,15 @@ pub(crate) fn render_review_modal_contents(
         Sense::click(),
     );
     let dl_bg = if is_busy {
-        Color32::from_rgb(0x32, 0x32, 0x37)
+        Color32::from_rgb(0x3A, 0x3A, 0x3A)
     } else if dl_resp.is_pointer_button_down_on() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x36, 0x36, 0x3C)
+        Color32::from_rgb(0x42, 0x42, 0x42)
     } else if dl_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x4E, 0x4E, 0x55)
+        Color32::from_rgb(0x5E, 0x5E, 0x5E)
     } else {
-        Color32::from_rgb(0x40, 0x40, 0x46)
+        Color32::from_rgb(0x4F, 0x4F, 0x4F) // `LVColor.Fill_Button_Level3`
     };
     ui.painter()
         .rect_filled(dl_rect, CornerRadius::same(4), dl_bg);
@@ -928,6 +941,14 @@ pub(crate) fn render_review_modal_contents(
             start_edit_more_flow(review, ui.ctx(), trim_now, Some(tool), out);
         }
     }
+
+    // Crisp `1px` outer modal rim (`#3A3A3A`) matching CapCut 10.2 `LVModalDialog`
+    ui.painter().rect_stroke(
+        full,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3A)),
+        StrokeKind::Inside,
+    );
 }
 
 /// Word-wraps `text` into at most `max_lines` fitting within `max_width` (adding `...` on truncation).
@@ -986,7 +1007,9 @@ fn start_download_flow(
     trim: timeline::ScreenRecordTrimRange,
 ) {
     let src = review.recording.path.clone();
+    let cam_src = review.recording.camera_path.clone();
     let default_dir = default_download_dir();
+    let folder_stamp = download_subfolder_name(&src);
     let file_name = src
         .file_name()
         .and_then(|n| n.to_str())
@@ -997,11 +1020,31 @@ fn start_download_flow(
     review.busy_label = Some("Saving...".to_string());
     let repaint = ctx.clone();
 
+    // Matches CapCut 10.2 `RecordPlaybackViewModel::saveBtn` (`VECreator.dll @ 0xc7aa284`):
+    // creates `<chosen_dir>\<timestamp_ms>\` and writes `screen_<ts>.mp4` (+ `camera_<ts>.mp4`
+    // in `SeparateTracks` mode) inside it, then highlights the screen recording in Explorer.
     std::thread::spawn(move || {
         let result = match crate::export_dialog::pick_folder_blocking(&default_dir) {
             Some(dir) => {
-                let dest = PathBuf::from(dir).join(file_name);
-                export_trimmed_recording(&src, &dest, trim)
+                let target_dir = PathBuf::from(dir).join(&folder_stamp);
+                let dest = target_dir.join(&file_name);
+                export_trimmed_recording(&src, &dest, trim).map(|saved_screen| {
+                    if let Some(ref cam_path) = cam_src {
+                        if cam_path.exists() {
+                            let cam_name = cam_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| format!("camera_{folder_stamp}.mp4"));
+                            let _ = export_trimmed_recording(
+                                cam_path,
+                                &target_dir.join(cam_name),
+                                trim,
+                            );
+                        }
+                    }
+                    saved_screen
+                })
             }
             None => Err(String::new()),
         };

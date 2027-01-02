@@ -17,6 +17,9 @@ use crate::{cleartype_text, editor, editor_icons, header, home, project_persiste
 
 /// Custom font family name for the top-left AlurStudio brand wordmark.
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
+/// Bold (`weight: 700`) UI display font family (`Segoe UI Bold` on Windows) for large bold
+/// overlays such as CapCut 10.2's `120px` Screen Recorder `3 -> 2 -> 1` countdown numerals.
+pub const BOLD_FONT_FAMILY: &str = "AlurStudioBold";
 /// Custom geometric sans font family name for hero headings like "Create project".
 pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
 /// Custom geometric sans medium font family name for UI labels and buttons.
@@ -618,6 +621,12 @@ fn cached_segoe_ui_semibold_font_data() -> Option<Arc<FontData>> {
     cached_windows_font_data(&CACHE, r"C:\Windows\Fonts\seguisb.ttf")
 }
 
+#[cfg(target_os = "windows")]
+fn cached_segoe_ui_bold_font_data() -> Option<Arc<FontData>> {
+    static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    cached_windows_font_data(&CACHE, r"C:\Windows\Fonts\segoeuib.ttf")
+}
+
 /// Builds ultra-light Home startup `FontDefinitions` (`Inter-*` + `Segoe UI` only, skipping the
 /// 4 bundled `epaint_default_fonts` TTFs and the CapCut `SystemFont/en.ttf` scan until entering
 /// the Editor workspace) so Frame 1 font atlas build completes in a few milliseconds.
@@ -714,6 +723,17 @@ fn build_font_definitions(
                 vec!["segoe_ui_semibold".to_owned()],
             );
         }
+        if include_default_fonts {
+            if let Some(font_data) = cached_segoe_ui_bold_font_data() {
+                fonts
+                    .font_data
+                    .insert("segoe_ui_bold".to_owned(), font_data);
+                fonts.families.insert(
+                    FontFamily::Name(BOLD_FONT_FAMILY.into()),
+                    vec!["segoe_ui_bold".to_owned()],
+                );
+            }
+        }
     }
 
     fonts.families.insert(
@@ -733,6 +753,20 @@ fn build_font_definitions(
         fonts
             .families
             .insert(FontFamily::Name(BRAND_FONT_FAMILY.into()), fallback);
+    }
+    if !fonts
+        .families
+        .contains_key(&FontFamily::Name(BOLD_FONT_FAMILY.into()))
+    {
+        let fallback = fonts
+            .families
+            .get(&FontFamily::Name(HERO_FONT_FAMILY.into()))
+            .or_else(|| fonts.families.get(&FontFamily::Proportional))
+            .cloned()
+            .unwrap_or_default();
+        fonts
+            .families
+            .insert(FontFamily::Name(BOLD_FONT_FAMILY.into()), fallback);
     }
 
     fonts
