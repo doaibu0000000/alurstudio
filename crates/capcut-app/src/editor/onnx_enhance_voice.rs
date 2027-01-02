@@ -19,7 +19,6 @@
 //!      broadcast compressor, and lookahead limiter + polyphase `44.1 -> 48 kHz` resampling
 //!      (zero intermediate temp WAVs and zero post-neural FFmpeg subprocesses).
 
-use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -205,11 +204,14 @@ fn tensor_is_sane_nonzero(data: &[f32]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent Process-Wide Cached ONNX Sessions (CPU + DirectML GPU)
+// Single-Slot Bounded Process-Wide Cached ONNX Sessions (CPU + DirectML GPU)
 // ---------------------------------------------------------------------------
 
-type CpuSessionCache = HashMap<(PathBuf, i32), Arc<OrtGenericSession>>;
-static CACHED_CPU_SESSIONS: OnceLock<Mutex<CpuSessionCache>> = OnceLock::new();
+/// Single-active-slot CPU ONNX session cache: holds at most ONE heavy neural audio model
+/// (`mel-roformer`, `Kim_Vocal_2`, `Reverb_HQ`, etc.) in RAM at a time so switching audio AI
+/// tools never stacks multiple 100-450 MB model arenas simultaneously in memory.
+type CpuSessionSlot = Option<((PathBuf, i32), Arc<OrtGenericSession>)>;
+static CACHED_CPU_SESSIONS: OnceLock<Mutex<CpuSessionSlot>> = OnceLock::new();
 /// Single-active-slot DirectML GPU session cache: holds at most ONE heavy MDX-Net DirectML
 /// session in VRAM at a time so switching between `Kim_Vocal_2.onnx` (~1.3 GB VRAM) and
 /// `Reverb_HQ_By_FoxJoy.onnx` (~2.3 GB VRAM) NEVER overflows 4 GB GPUs into slow PCIe RAM paging.
@@ -217,21 +219,40 @@ static CACHED_DML_SESSION: OnceLock<Mutex<Option<(PathBuf, Arc<OrtGenericSession
     OnceLock::new();
 static DML_RUNTIME_FAILED: AtomicBool = AtomicBool::new(false);
 
+/// Releases cached CPU and DirectML audio ONNX sessions when leaving the Editor or switching
+/// projects so heavy neural weights & arenas do not stay resident while idle.
+pub(super) fn release_cached_sessions() {
+    if let Some(cache) = CACHED_CPU_SESSIONS.get()
+        && let Ok(mut guard) = cache.try_lock()
+    {
+        guard.take();
+    }
+    if let Some(cache) = CACHED_DML_SESSION.get()
+        && let Ok(mut guard) = cache.try_lock()
+    {
+        guard.take();
+    }
+}
+
 fn get_cached_cpu_session(
     dll_path: &Path,
     model_path: &Path,
     intra_threads: i32,
 ) -> Result<Arc<OrtGenericSession>, String> {
-    let cache = CACHED_CPU_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = CACHED_CPU_SESSIONS.get_or_init(|| Mutex::new(None));
     let key = (model_path.to_path_buf(), intra_threads);
-    if let Ok(guard) = cache.lock()
-        && let Some(sess) = guard.get(&key)
-    {
-        return Ok(Arc::clone(sess));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some((ref cached_key, ref sess)) = *guard {
+            if *cached_key == key {
+                return Ok(Arc::clone(sess));
+            }
+            // Evict the previous heavy model BEFORE loading the new one to prevent 2x RAM spikes.
+            guard.take();
+        }
     }
     let opened = Arc::new(OrtGenericSession::open(dll_path, model_path, intra_threads)?);
     if let Ok(mut guard) = cache.lock() {
-        guard.entry(key).or_insert_with(|| Arc::clone(&opened));
+        *guard = Some((key, Arc::clone(&opened)));
     }
     Ok(opened)
 }

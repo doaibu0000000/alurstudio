@@ -439,6 +439,8 @@ pub(crate) fn cancel_all_project_workers(ui_state: &mut EditorUiState) {
     ui_state.normalize_loudness_failed.clear();
     ui_state.reduce_noise_failed.clear();
     ui_state.enhance_voice_failed.clear();
+    onnx_shot_detect::release_transnetv2_pool();
+    onnx_enhance_voice::release_cached_sessions();
 }
 
 /// Computes aggregate CapCut `10.2.0.4372` `FunctionAssistantLoudnessNormalizeViewModel`
