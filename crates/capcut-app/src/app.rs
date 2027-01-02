@@ -143,6 +143,7 @@ pub struct AlurStudioApp {
     home_frames_painted: u8,
     editor_prewarm: Option<std::thread::JoinHandle<EditorBackgroundPrewarm>>,
     pending_memory_trim_at: Option<f64>,
+    was_playing: bool,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
     /// Lazily uploaded on first Editor launch from background-prewarmed / SSD-cached Editor SVGs.
@@ -241,6 +242,7 @@ impl AlurStudioApp {
             home_frames_painted: 0,
             editor_prewarm: None,
             pending_memory_trim_at: None,
+            was_playing: false,
             suite_textures,
             sidebar_icons,
             editor_icons: None,
@@ -1278,12 +1280,17 @@ impl eframe::App for AlurStudioApp {
             handle_window_resize_edges(ui, outer_rect);
         }
 
-        // One-shot idle working-set & heap compaction after startup, project hydration, or
-        // returning to Home (strictly suppressed during active playback; fires once then disarms
-        // completely so steady-state idle CPU stays at 0.0%).
+        // One-shot idle working-set & heap compaction after startup, project hydration,
+        // pausing playback, or returning to Home (strictly suppressed during active playback;
+        // fires once then disarms permanently so steady-state idle CPU stays at 0.0%).
+        let playing_now = self.screen == AppScreen::Editor && self.editor_state.is_playing;
+        if self.was_playing && !playing_now && self.screen == AppScreen::Editor {
+            self.schedule_memory_trim(ui.ctx(), 1.5);
+        }
+        self.was_playing = playing_now;
+
         if let Some(trim_at) = self.pending_memory_trim_at {
-            let playing = self.screen == AppScreen::Editor && self.editor_state.is_playing;
-            if playing {
+            if playing_now {
                 self.pending_memory_trim_at = None;
             } else {
                 let now = ui.input(|i| i.time);

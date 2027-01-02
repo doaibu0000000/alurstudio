@@ -8,6 +8,7 @@ use crate::{ChildHandle, PLAYBACK_BRIDGE_MAX_SECS, RepaintNotifier, RgbaFrame, h
 
 pub struct PlaybackShared {
     pub latest_frame: Option<(u32, u32, Vec<u8>)>,
+    pub recycled_frame: Option<Vec<u8>>,
     pub current_time_secs: f64,
     pub start_secs: f64,
     pub duration_secs: f64,
@@ -96,7 +97,17 @@ pub fn run_video_decode_loop(
                 last_present_elapsed = target_elapsed;
                 let cur_time = (start_secs + target_elapsed).min(duration_secs);
                 if let Ok(mut g) = shared.lock() {
-                    g.latest_frame = Some((w, h, buf.clone()));
+                    let next_buf = g
+                        .recycled_frame
+                        .take()
+                        .filter(|b| b.len() == frame_bytes)
+                        .unwrap_or_else(|| vec![0u8; frame_bytes]);
+                    let ready = std::mem::replace(&mut buf, next_buf);
+                    if let Some((_, _, old)) = g.latest_frame.replace((w, h, ready)) {
+                        if old.len() == frame_bytes {
+                            g.recycled_frame = Some(old);
+                        }
+                    }
                     g.current_time_secs = cur_time;
                     g.first_video_frame_ready = true;
                 }
@@ -319,6 +330,7 @@ pub fn compute_reverse_playback_windows(
 struct TimelineVideoSlotShared {
     latest_frame: Option<(u32, u32, Vec<u8>)>,
     prewarm_frame0: Option<(u32, u32, Vec<u8>)>,
+    recycled_frame: Option<Vec<u8>>,
     first_frame_ready: bool,
 }
 
@@ -343,6 +355,7 @@ impl TimelineVideoSlot {
         let shared = Arc::new(Mutex::new(TimelineVideoSlotShared {
             latest_frame: None,
             prewarm_frame0: None,
+            recycled_frame: None,
             first_frame_ready: false,
         }));
         let t_spec = spec.clone();
@@ -378,10 +391,15 @@ impl TimelineVideoSlot {
         } else {
             guard.prewarm_frame0.take()
         };
-        let frame = raw.map(|(w, h, rgba)| {
-            RgbaFrame::from_rgba(w, h, rgba)
-        });
+        let frame = raw.map(|(w, h, rgba)| RgbaFrame::from_rgba(w, h, rgba));
         (frame, guard.first_frame_ready)
+    }
+
+    /// Returns a consumed RGBA frame buffer to the decoder thread for zero-allocation ping-pong reuse.
+    pub fn recycle_frame_buf(&self, buf: Vec<u8>) {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.recycled_frame = Some(buf);
+        }
     }
 
     pub fn stop_nonblocking(&mut self) {
@@ -593,7 +611,17 @@ fn run_timeline_video_slot_loop(
                 }
                 last_tl_t = frame_timeline_t;
                 if let Ok(mut g) = shared.lock() {
-                    g.latest_frame = Some((w, h, buf.clone()));
+                    let next_buf = g
+                        .recycled_frame
+                        .take()
+                        .filter(|b| b.len() == frame_bytes)
+                        .unwrap_or_else(|| vec![0u8; frame_bytes]);
+                    let ready = std::mem::replace(&mut buf, next_buf);
+                    if let Some((_, _, old)) = g.latest_frame.replace((w, h, ready)) {
+                        if old.len() == frame_bytes {
+                            g.recycled_frame = Some(old);
+                        }
+                    }
                     g.prewarm_frame0 = None;
                     g.first_frame_ready = true;
                 }
