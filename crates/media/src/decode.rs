@@ -241,7 +241,11 @@ pub fn extract_shell_thumbnail(_path: &Path, _cache_only: bool) -> Option<RgbaFr
 
 
 pub fn decode_video_frame_fast(path: &Path, src_w: u32, src_h: u32) -> Option<RgbaFrame> {
-    let target = fit_even_dimensions(src_w, src_h, 1080);
+    // Media bin cards render at ~110×62 logical px (~220×124 at 2× HiDPI). Capping the thumbnail
+    // long edge at 480 px keeps cards >2× supersampled while shrinking per-video thumbnail GPU/CPU
+    // memory by ~5× and accelerating initial import decode (Player still decodes viewport-exact
+    // frames on demand via `SeekMode::Exact`).
+    let target = fit_even_dimensions(src_w, src_h, 480);
     for seek in [0.05_f64, 0.0_f64] {
         if let Some(img) = decode_video_frame_at(path, seek, target) {
             return Some(img);
