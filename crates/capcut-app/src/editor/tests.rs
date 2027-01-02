@@ -2116,6 +2116,8 @@ fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
     assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
     assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
     assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
+    assert_eq!(GENAI_CARD_IDLE_BG, Color32::from_rgb(0x30, 0x30, 0x30));
+    assert_eq!(GENAI_CARD_BORDER, Color32::from_rgb(0x3E, 0x3E, 0x42));
     assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
     assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
     assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
@@ -28537,6 +28539,11 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
         width: 1268,
         height: 650,
         fps: 30.0,
+        camera_path: None,
+        camera_rect_norm: None,
+        camera_is_circle: true,
+        has_camera: false,
+        has_audio: false,
     });
     // Action row sits above divider (`731 - 20 - 108 - 12 - 18 - 16 - 16 - 18 = ~523`).
     let edit_more_pt = Pos2::new(420.0, 523.0);
@@ -28564,14 +28571,14 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
     let out_action = run_review(&mut review, &mut ct, 3.1, click_at(edit_more_pt));
     assert!(out_action.close_modal, "Clicking Edit more must close review modal");
     let edit_act = out_action.edit_action.expect("Edit more must emit edit action");
-    assert!(!edit_act.open_text_to_speech);
+    assert_eq!(edit_act.recommended_tool, None);
 
     apply_screen_record_edit_action(&ctx, &mut st, &mut ui_st, edit_act, 3.2);
     assert_eq!(st.imported_media.len(), 2, "Recording must be added into Media bin");
     assert_eq!(st.timeline_clips.len(), 1, "Recording must be appended directly to Timeline");
     assert_eq!(st.active_media_tab, MediaMainTab::Media);
 
-    // 4. Clicking `Text to speech` recommended tool card imports & switches to `Text` tab!
+    // 4. Clicking `Text to speech` recommended tool card (screen-only bucket) imports & switches to `Text` tab!
     let tts_card_pt = Pos2::new(200.0, 660.0);
     let mut review2 = ReviewModalState::new(CompletedRecording {
         path: std::path::PathBuf::from("C:/Recordings/screen_tts_demo.mp4"),
@@ -28579,15 +28586,48 @@ fn screen_recorder_media_record_entry_points_and_review_modal_ui_parity() {
         width: 1268,
         height: 650,
         fps: 30.0,
+        camera_path: None,
+        camera_rect_norm: None,
+        camera_is_circle: true,
+        has_camera: false,
+        has_audio: false,
     });
     let _ = run_review(&mut review2, &mut ct, 4.0, vec![]);
     let tts_out = run_review(&mut review2, &mut ct, 4.1, click_at(tts_card_pt));
     assert!(tts_out.close_modal);
     let tts_act = tts_out.edit_action.expect("Text to speech card must emit edit action");
-    assert!(tts_act.open_text_to_speech);
+    assert_eq!(
+        tts_act.recommended_tool,
+        Some(::timeline::ScreenRecordRecommendedTool::TextToSpeech)
+    );
     apply_screen_record_edit_action(&ctx, &mut st, &mut ui_st, tts_act, 4.2);
     assert_eq!(st.active_media_tab, MediaMainTab::Text);
     assert_eq!(st.timeline_clips.len(), 2);
+
+    // 5. Dual-track SeparateTracks + `Retouch` recommended tool places camera on Track 1 & opens Retouch!
+    apply_screen_record_edit_action(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        crate::screen_recorder_ui::ScreenRecordEditAction {
+            path: std::path::PathBuf::from("C:/Recordings/screen_dual_demo.mp4"),
+            duration_secs: 5.0,
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            camera_path: Some(std::path::PathBuf::from("C:/Recordings/camera_dual_demo.mp4")),
+            camera_rect_norm: Some([0.01, 0.50, 0.24, 0.48]),
+            camera_is_circle: true,
+            recommended_tool: Some(::timeline::ScreenRecordRecommendedTool::Retouch),
+        },
+        5.0,
+    );
+    assert_eq!(st.video_inspector_tab, VideoInspectorTab::Video);
+    assert_eq!(st.video_sub_tab, VideoBasicSubTab::Retouch);
+    assert!(
+        st.timeline_clips.iter().any(|c| c.track_index == 1),
+        "SeparateTracks camera clip must be placed on overlay Track 1"
+    );
 }
 
 #[test]
@@ -28669,7 +28709,10 @@ fn screen_recorder_real_ffmpeg_gdigrab_pause_resume_filmstrip_trim_and_timeline_
             width: trim_w,
             height: trim_h,
             fps: completed.fps,
-            open_text_to_speech: false,
+            camera_path: None,
+            camera_rect_norm: None,
+            camera_is_circle: true,
+            recommended_tool: None,
         },
         1.0,
     );
@@ -28733,14 +28776,14 @@ fn screen_recorder_hover_window_cyan_snap_veboxframe_16x48_and_marquee_audit_par
     assert_eq!(sr.phase, ScreenRecorderPhase::HoverWindow);
     assert_eq!(sr.hovered_window_rect, alur_win);
     assert!(!sr.is_control_panel_visible());
-    let expected_cyan = Color32::from_rgba_unmultiplied(0x00, 0xCA, 0xE0, 145);
+    let expected_cyan = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 102);
     let has_cyan_border = hover_shapes.iter().any(|cs| {
         matches!(
             &cs.shape,
             egui::Shape::Rect(rs) if rs.stroke.color == expected_cyan
         )
     });
-    assert!(has_cyan_border, "HoverWindow must paint 1px cyan #00CAE0 border");
+    assert!(has_cyan_border, "HoverWindow must paint 1px cyan #00C1CD (0.4 opacity) border");
     let hover_corner_dots = hover_shapes
         .iter()
         .filter(|cs| matches!(&cs.shape, egui::Shape::Circle(c) if (c.radius - 8.0).abs() < 0.5))

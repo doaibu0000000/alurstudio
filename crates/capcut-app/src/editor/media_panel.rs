@@ -1803,7 +1803,10 @@ pub(super) const EMPTY_MEDIA_DIVIDER_TEXT_FG: Color32 = Color32::from_rgb(0x7A, 
 pub(super) const EMPTY_MEDIA_CUTLINE_COLOR: Color32 = Color32::from_rgb(0x37, 0x37, 0x37);
 /// `FusionUI.dll`: `LVColor.Fill_Button_Level3` `#4F4F4F` (`SubtitlesImportItem.qml:87` hover).
 pub(super) const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
-/// `GenAiButton.qml:67` hover fill (`#333337`) and `LVColor.Text_Secondary` (`#CCCCCC`).
+/// `GenAiButton.qml` idle fill (`LVColor.Fill_Background_Level4` `#303030`), border (`#3E3E42`),
+/// hover fill (`#333337`), and `LVColor.Text_Secondary` (`#CCCCCC`).
+pub(super) const GENAI_CARD_IDLE_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+pub(super) const GENAI_CARD_BORDER: Color32 = Color32::from_rgb(0x3E, 0x3E, 0x42);
 pub(super) const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
 pub(super) const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
 /// `LocalMediaImport2.qml:3443` `Record` `buttonTextTopMargin: 3`.
@@ -5142,13 +5145,13 @@ pub(super) fn show_media_panel(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             GENAI_CARD_HOVER_BG
         } else {
-            rgb(EditorPalette::PANEL_HEADER_BG)
+            GENAI_CARD_IDLE_BG
         };
         ui.painter().rect(
             crect,
             CornerRadius::same(8),
             cbg,
-            Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
+            Stroke::new(1.0, GENAI_CARD_BORDER),
             StrokeKind::Inside,
         );
         let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();

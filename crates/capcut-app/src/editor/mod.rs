@@ -7,9 +7,10 @@ use std::sync::{Arc, mpsc};
 
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorLayoutMode, EditorPalette, ImportedMediaAsset, MediaAssetKind,
-    MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectInspectorTab, TextTreeChild,
-    TextTreeGroup, TextTreeSelection, VideoInspectorTab, VideoTransform,
+    AudioInspectorTab, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, ImportedMediaAsset,
+    MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectInspectorTab,
+    TextTreeChild, TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+    VideoTransform,
 };
 use ::timeline::{
     AudioWaveformSize, EditorWorkspaceState, MainTrackLinkageSettings, TimelineClip,
@@ -4590,9 +4591,10 @@ fn wrap_text_lines(
     lines
 }
 
-/// Applies CapCut 10.0 `RecordPlaybackWindow`'s `Edit more` or `Text to speech` completion:
-/// imports the recorded MP4 into `Media > Import > Media`, appends it directly to the Timeline,
-/// kicks off background thumbnail/filmstrip/scrub-cache enrichment, and optionally opens `Text`.
+/// Applies CapCut 10.2 `RecordPlaybackWindow`'s `Edit more` or `Recommended tools` completion:
+/// imports the recorded screen MP4 (and optional `SeparateTracks` camera MP4 on overlay Track 1)
+/// into `Media > Import > Media`, appends directly to the Timeline, kicks off background
+/// thumbnail/filmstrip/atlas/waveform enrichment, and routes any clicked recommended tool deep-link.
 pub(crate) fn apply_screen_record_edit_action(
     ctx: &egui::Context,
     state: &mut EditorWorkspaceState,
@@ -4621,10 +4623,13 @@ pub(crate) fn apply_screen_record_edit_action(
         saved_hms.clone(),
     );
 
-    if state
-        .add_media_to_timeline(media_id, 0.0, 1.0, saved_hms)
-        .is_some()
-    {
+    let screen_clip_id = state.add_media_to_timeline(media_id, 0.0, 1.0, saved_hms.clone());
+    let screen_start_secs = screen_clip_id
+        .and_then(|cid| state.timeline_clips.iter().find(|c| c.id == cid))
+        .map(|c| c.start_secs)
+        .unwrap_or(0.0);
+
+    if screen_clip_id.is_some() {
         if was_empty {
             let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
             state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
@@ -4635,44 +4640,155 @@ pub(crate) fn apply_screen_record_edit_action(
     }
 
     // Background thumbnail & filmstrip decode into the existing realtime MediaImportEvent pipeline.
-    let job_id = 0x9000_0000_u64.wrapping_add(media_id);
-    ui_state.media_import_jobs.insert(job_id, media_id);
-    let tx = ui_state.media_import_sender();
-    let bg_ctx = ctx.clone();
-    let bg_path = action.path.clone();
-    let bg_dur = action.duration_secs.max(0.2);
-    let bg_w = action.width;
-    let bg_h = action.height;
-    std::thread::spawn(move || {
-        if let Some(frame) = media::decode_video_frame_fast(&bg_path, bg_w, bg_h) {
-            let img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
-            let _ = tx.send(MediaImportEvent::PreviewFrame { job_id, image: img });
-            bg_ctx.request_repaint();
-        }
-        if let Some(strip) = media::decode_video_filmstrip(&bg_path, bg_dur) {
-            let img = egui::ColorImage::from_rgba_unmultiplied(strip.dimensions(), &strip.rgba);
-            let _ = tx.send(MediaImportEvent::Filmstrip { job_id, image: img });
-            bg_ctx.request_repaint();
-        }
-        if let Some(atlas) = media::decode_video_timeline_atlas(&bg_path, bg_dur) {
-            let img = egui::ColorImage::from_rgba_unmultiplied(atlas.dimensions(), &atlas.rgba);
-            let _ = tx.send(MediaImportEvent::TimelineAtlas { job_id, image: img });
-            bg_ctx.request_repaint();
-        }
-        let peaks = audio::extract_audio_waveform_peaks(&bg_path);
-        if !peaks.is_empty() {
-            let _ = tx.send(MediaImportEvent::Waveform { job_id, peaks });
-            bg_ctx.request_repaint();
-        }
-    });
+    let spawn_enrichment = |ui_state: &mut EditorUiState,
+                            mid: u64,
+                            bg_path: std::path::PathBuf,
+                            bg_dur: f64,
+                            bg_w: u32,
+                            bg_h: u32| {
+        let job_id = 0x9000_0000_u64.wrapping_add(mid);
+        ui_state.media_import_jobs.insert(job_id, mid);
+        let tx = ui_state.media_import_sender();
+        let bg_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(frame) = media::decode_video_frame_fast(&bg_path, bg_w, bg_h) {
+                let img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+                let _ = tx.send(MediaImportEvent::PreviewFrame { job_id, image: img });
+                bg_ctx.request_repaint();
+            }
+            if let Some(strip) = media::decode_video_filmstrip(&bg_path, bg_dur) {
+                let img = egui::ColorImage::from_rgba_unmultiplied(strip.dimensions(), &strip.rgba);
+                let _ = tx.send(MediaImportEvent::Filmstrip { job_id, image: img });
+                bg_ctx.request_repaint();
+            }
+            if let Some(atlas) = media::decode_video_timeline_atlas(&bg_path, bg_dur) {
+                let img = egui::ColorImage::from_rgba_unmultiplied(atlas.dimensions(), &atlas.rgba);
+                let _ = tx.send(MediaImportEvent::TimelineAtlas { job_id, image: img });
+                bg_ctx.request_repaint();
+            }
+            let peaks = audio::extract_audio_waveform_peaks(&bg_path);
+            if !peaks.is_empty() {
+                let _ = tx.send(MediaImportEvent::Waveform { job_id, peaks });
+                bg_ctx.request_repaint();
+            }
+        });
+    };
 
-    if action.open_text_to_speech {
-        state.active_media_tab = MediaMainTab::Text;
-        ui_state.show_toast(format!("Added {file_name} — Text to speech ready"), now);
-    } else {
-        state.active_media_tab = MediaMainTab::Media;
-        state.selected_tree_child = MediaTreeChild::Media;
-        ui_state.show_toast(format!("Added {file_name} to timeline"), now);
+    spawn_enrichment(
+        ui_state,
+        media_id,
+        action.path.clone(),
+        action.duration_secs.max(0.2),
+        action.width,
+        action.height,
+    );
+
+    // CapCut 10.2 `SeparateTracks` mode: import camera MP4 onto overlay Track 1 aligned at
+    // `screen_start_secs` with `HeadFrameWindow`'s exact normalized placement!
+    let mut camera_clip_id = None;
+    if let Some(cam_path) = action.camera_path {
+        let cam_name = cam_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "camera_recording.mp4".to_string());
+        let cam_path_str = cam_path.to_string_lossy().replace('\\', "/");
+        let (cam_dur, cam_w, cam_h, cam_fps) = if cam_path.exists() {
+            media::probe_with_ffprobe(&cam_path)
+        } else {
+            (action.duration_secs.max(0.2), 480, 480, action.fps.max(1.0))
+        };
+        let cam_dur = if cam_dur > 0.1 {
+            cam_dur
+        } else {
+            action.duration_secs.max(0.2)
+        };
+        let cam_w = if cam_w > 0 { cam_w } else { 480 };
+        let cam_h = if cam_h > 0 { cam_h } else { 480 };
+        let cam_fps = if cam_fps > 0.5 {
+            cam_fps
+        } else {
+            action.fps.max(1.0)
+        };
+
+        let (cam_mid, _) = state.upsert_imported_media(
+            cam_path_str,
+            cam_name,
+            MediaAssetKind::Video,
+            cam_dur,
+            cam_w,
+            cam_h,
+            cam_fps,
+            saved_hms.clone(),
+        );
+        if let Some(cid) = state.add_media_to_timeline_on_track(
+            cam_mid,
+            0.0,
+            1.0,
+            1,
+            screen_start_secs,
+            false,
+            saved_hms,
+        ) {
+            camera_clip_id = Some(cid);
+            if let (Some([nx, ny, nw, nh]), Some(clip)) = (
+                action.camera_rect_norm,
+                state.timeline_clips.iter_mut().find(|c| c.id == cid),
+            ) {
+                let scale_pct = (nh.min(nw) * 100.0).clamp(15.0, 100.0);
+                clip.transform.scale_x = scale_pct;
+                clip.transform.scale_y = scale_pct;
+                clip.transform.uniform_scale = true;
+                let cx_norm = (nx + nw * 0.5) - 0.5;
+                let cy_norm = (ny + nh * 0.5) - 0.5;
+                clip.transform.pos_x = (cx_norm * action.width as f32).round();
+                clip.transform.pos_y = -(cy_norm * action.height as f32).round();
+                if action.camera_is_circle {
+                    state.mask_round_corners = 100.0;
+                }
+            }
+        }
+        spawn_enrichment(ui_state, cam_mid, cam_path, cam_dur, cam_w, cam_h);
+    }
+
+    match action.recommended_tool {
+        Some(::timeline::ScreenRecordRecommendedTool::AutoCaptions) => {
+            state.active_media_tab = MediaMainTab::Captions;
+            ui_state.show_toast(format!("Added {file_name} - Auto captions ready"), now);
+        }
+        Some(::timeline::ScreenRecordRecommendedTool::Retouch) => {
+            if let Some(cid) = camera_clip_id.or(screen_clip_id) {
+                state.select_single_timeline_clip(cid);
+            }
+            state.video_inspector_tab = VideoInspectorTab::Video;
+            state.video_sub_tab = VideoBasicSubTab::Retouch;
+            ui_state.show_toast(format!("Added {file_name} - Retouch ready"), now);
+        }
+        Some(::timeline::ScreenRecordRecommendedTool::EnhanceVoice) => {
+            if let Some(cid) = screen_clip_id {
+                state.select_single_timeline_clip(cid);
+            }
+            state.video_inspector_tab = VideoInspectorTab::Audio;
+            state.audio_inspector_tab = AudioInspectorTab::Basic;
+            ui_state.show_toast(format!("Added {file_name} - Enhance voice ready"), now);
+        }
+        Some(::timeline::ScreenRecordRecommendedTool::ChangeVoice) => {
+            if let Some(cid) = screen_clip_id {
+                state.select_single_timeline_clip(cid);
+            }
+            state.video_inspector_tab = VideoInspectorTab::Audio;
+            state.audio_inspector_tab = AudioInspectorTab::VoiceChanger;
+            ui_state.show_toast(format!("Added {file_name} - Change voice ready"), now);
+        }
+        Some(::timeline::ScreenRecordRecommendedTool::TextToSpeech) => {
+            state.active_media_tab = MediaMainTab::Text;
+            ui_state.show_toast(format!("Added {file_name} - Text to speech ready"), now);
+        }
+        None => {
+            state.active_media_tab = MediaMainTab::Media;
+            state.selected_tree_child = MediaTreeChild::Media;
+            ui_state.show_toast(format!("Added {file_name} to timeline"), now);
+        }
     }
     sync_track_live_audio(state, ui_state);
 }
