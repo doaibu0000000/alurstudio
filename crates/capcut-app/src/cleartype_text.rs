@@ -199,6 +199,16 @@ pub fn prewarm_directwrite() {
 }
 
 impl ClearTypeTextCache {
+    /// Drops all cached DirectWrite glyph textures (e.g. when returning from Editor to Home)
+    /// so Editor-only labels do not remain resident in GPU/driver RAM while idle on Home.
+    pub fn clear(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.entries.clear();
+            self.total_entries = 0;
+        }
+    }
+
     /// Paints a smooth Medium-weight (`500`) left-centered label at `pos`.
     pub fn paint_left_center(
         &mut self,

@@ -142,6 +142,8 @@ pub struct AlurStudioApp {
     editor_fonts_augmented: bool,
     home_frames_painted: u8,
     editor_prewarm: Option<std::thread::JoinHandle<EditorBackgroundPrewarm>>,
+    pending_memory_trim_at: Option<f64>,
+    pending_memory_trim_scheduled: bool,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
     /// Lazily uploaded on first Editor launch from background-prewarmed / SSD-cached Editor SVGs.
@@ -239,6 +241,8 @@ impl AlurStudioApp {
             editor_fonts_augmented: false,
             home_frames_painted: 0,
             editor_prewarm: None,
+            pending_memory_trim_at: None,
+            pending_memory_trim_scheduled: false,
             suite_textures,
             sidebar_icons,
             editor_icons: None,
@@ -313,6 +317,16 @@ impl AlurStudioApp {
         }
     }
 
+    fn schedule_memory_trim(&mut self, ctx: &egui::Context, delay_secs: f64) {
+        let now = ctx.input(|i| i.time);
+        let target = now + delay_secs.max(0.1);
+        self.pending_memory_trim_at = Some(match self.pending_memory_trim_at {
+            Some(existing) => existing.max(target),
+            None => target,
+        });
+        self.pending_memory_trim_scheduled = false;
+    }
+
     fn take_preserved_shortcuts(&mut self) -> crate::shortcuts_dialog::ShortcutsState {
         if self.editor_shortcuts_loaded {
             self.editor_ui.shortcuts_state.clone()
@@ -344,6 +358,7 @@ impl AlurStudioApp {
         self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
         self.project_autosave.reset_for_workspace(&self.editor_state);
         self.enter_editor_chrome(ui, is_maximized);
+        self.schedule_memory_trim(ui.ctx(), 2.2);
     }
 
     fn open_saved_editor_project(&mut self, draft_id: &str, ui: &egui::Ui, is_maximized: bool) {
@@ -359,6 +374,7 @@ impl AlurStudioApp {
                     .hydrate_reopened_project(&self.editor_state, ui.ctx());
                 self.project_autosave.reset_for_workspace(&self.editor_state);
                 self.enter_editor_chrome(ui, is_maximized);
+                self.schedule_memory_trim(ui.ctx(), 2.2);
             }
             Err(_) => {
                 self.home_state.refresh_projects(&projects_root);
@@ -381,6 +397,12 @@ impl AlurStudioApp {
         self.screen = AppScreen::Home;
         let preserved_shortcuts = self.editor_ui.shortcuts_state.clone();
         self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
+        self.cleartype_text.clear();
+        clear_project_temp_textures(ui.ctx());
+        trim_process_memory();
+        // Run a second one-shot compaction after `egui_glow` finishes `glDeleteTextures` for the
+        // dropped Editor texture handles on the next paint pass.
+        self.schedule_memory_trim(ui.ctx(), 0.6);
 
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = rgb(Palette::BG_WINDOW);
@@ -1173,6 +1195,7 @@ impl eframe::App for AlurStudioApp {
                                 self.editor_prewarm =
                                     EditorBackgroundPrewarm::spawn(ui.ctx().pixels_per_point());
                             }
+                            self.schedule_memory_trim(ui.ctx(), 1.6);
                         }
                     }
                 }
@@ -1256,6 +1279,29 @@ impl eframe::App for AlurStudioApp {
         let is_fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if !is_maximized && !is_fullscreen && !self.editor_ui.player_fullscreen_active {
             handle_window_resize_edges(ui, outer_rect);
+        }
+
+        // One-shot idle working-set & heap compaction after startup, project hydration, or
+        // returning to Home (strictly suppressed during active playback; fires once then disarms
+        // completely so steady-state idle CPU stays at 0.0%).
+        if let Some(trim_at) = self.pending_memory_trim_at {
+            let playing = self.screen == AppScreen::Editor && self.editor_state.is_playing;
+            if playing {
+                self.pending_memory_trim_at = None;
+                self.pending_memory_trim_scheduled = false;
+            } else {
+                let now = ui.input(|i| i.time);
+                if now >= trim_at {
+                    self.pending_memory_trim_at = None;
+                    self.pending_memory_trim_scheduled = false;
+                    trim_process_memory();
+                } else if !self.pending_memory_trim_scheduled {
+                    self.pending_memory_trim_scheduled = true;
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
+                        (trim_at - now).max(0.05),
+                    ));
+                }
+            }
         }
     }
 
@@ -1387,6 +1433,54 @@ fn handle_window_resize_edges(ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
+/// Drops project-scoped temporary `TextureHandle` entries cached inside `egui::Context`
+/// (e.g. `Select source frame` or AI reference previews) when returning to Home.
+fn clear_project_temp_textures(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        for key in [
+            "ed_proj_src_frame_tex",
+            "ed_proj_src_frame_local_tex",
+            "ed_gen_ai_img_ref_tex",
+            "ed_gen_ai_vid_ref_tex",
+        ] {
+            d.remove::<egui::TextureHandle>(egui::Id::NULL.with(key));
+        }
+        d.remove::<(u64, u64, usize)>(egui::Id::NULL.with("ed_proj_src_frame_tex_key"));
+    });
+}
+
+/// Reclaims freed heap segments and gently trims idle physical working-set pages back to Windows
+/// (`HeapCompact` + `SetProcessWorkingSetSizeEx(-1, -1, 0)`). Active pages stay in Windows'
+/// zero-I/O Standby List while dead startup/shader-compiler pages and freed temporary media
+/// buffers are released immediately.
+#[cfg(target_os = "windows")]
+pub(crate) fn trim_process_memory() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(h_heap: isize, dw_flags: u32) -> usize;
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSizeEx(
+            h_process: isize,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+            flags: u32,
+        ) -> i32;
+    }
+    // SAFETY: Standard Win32 process-self heap compaction and empty-working-set hint
+    // (`usize::MAX == (SIZE_T)-1`, documented by MSDN for `SetProcessWorkingSetSizeEx`).
+    unsafe {
+        let heap = GetProcessHeap();
+        if heap != 0 {
+            let _ = HeapCompact(heap, 0);
+        }
+        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn trim_process_memory() {}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
@@ -1399,5 +1493,11 @@ mod tests {
         // Floating modal (`HomePageSharedRecordX`): rounded corners + single 1px `#2F2F2F` edge
         assert_eq!(MODAL_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         assert_eq!(MODAL_WINDOW_BORDER_COLORREF, 0x002F_2F2F);
+    }
+
+    #[test]
+    fn trim_process_memory_runs_cleanly_and_idempotently() {
+        trim_process_memory();
+        trim_process_memory();
     }
 }
