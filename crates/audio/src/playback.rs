@@ -258,6 +258,7 @@ pub fn run_audio_playback_loop(
     let mut synced_initial = mark_eof; // Audio-only starts at 0; video+audio aligns to `started_at`.
     let initial_gain = f32::from_bits(audio_gain_bits.load(Ordering::Relaxed));
     let mut limiter = AudioMasterLimiter::new(SAMPLE_RATE, initial_gain);
+    let mut last_audio_repaint = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         let mut filled = source.read_chunk(&mut read_tmp, stop);
@@ -338,7 +339,12 @@ pub fn run_audio_playback_loop(
                 g.current_time_secs = start_secs + played_secs;
             }
         }
-        notify_repaint();
+        // In video+audio playback, video frames already drive 30 Hz UI repaints; throttle
+        // audio-triggered repaints so the Editor UI never double-repaints at 60-75 Hz.
+        if mark_eof || last_audio_repaint.elapsed() >= Duration::from_millis(50) {
+            last_audio_repaint = Instant::now();
+            notify_repaint();
+        }
         slot = (slot + 1) % RING_SLOTS;
     }
 
@@ -926,6 +932,7 @@ pub fn run_timeline_audio_mixer_loop(
     let mut out_pcm16 = [0u8; CHUNK_BYTES];
     let mut pull_tmp: Vec<(i16, i16)> = Vec::with_capacity(CHUNK_FRAMES);
     let mut limiter = AudioMasterLimiter::new(SAMPLE_RATE, 1.0);
+    let mut last_audio_repaint = Instant::now();
 
     while !stop.load(Ordering::Acquire) && bus_sample_pos < total_end_sample {
         spawn_upcoming(bus_sample_pos, &mut streams, &mut spawned_ids);
@@ -1012,7 +1019,12 @@ pub fn run_timeline_audio_mixer_loop(
         if let Ok(mut g) = shared.lock() {
             g.audio_levels = levels;
         }
-        notify_repaint();
+        // Hardware audio chunks fire every 23.2 ms (43 Hz); throttle audio-driven UI repaints to
+        // <= 22 Hz so video frames (30 Hz) govern redraw cadence instead of double-repainting at ~73 Hz.
+        if last_audio_repaint.elapsed() >= Duration::from_millis(45) {
+            last_audio_repaint = Instant::now();
+            notify_repaint();
+        }
         bus_sample_pos += rem_frames as i64;
         slot = (slot + 1) % RING_SLOTS;
     }

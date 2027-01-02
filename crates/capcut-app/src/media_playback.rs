@@ -214,6 +214,7 @@ impl VideoPlaybackEngine {
         let has_video = asset.kind == MediaAssetKind::Video;
         let shared = Arc::new(Mutex::new(PlaybackShared {
             latest_frame: None,
+            recycled_frame: None,
             current_time_secs: start_secs,
             start_secs,
             duration_secs,
@@ -306,9 +307,7 @@ impl VideoPlaybackEngine {
 
     pub fn poll(&self) -> PlaybackUpdate {
         let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let frame = guard.latest_frame.take().map(|(w, h, rgba)| {
-            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)
-        });
+        let raw_frame = guard.latest_frame.take();
         let (current_time_secs, using_bridge) =
             if guard.has_video && !guard.first_video_frame_ready && !guard.finished {
                 let bridge = guard
@@ -320,11 +319,22 @@ impl VideoPlaybackEngine {
             } else {
                 (guard.current_time_secs, false)
             };
+        let audio_levels = guard.audio_levels;
+        let finished = guard.finished;
+        drop(guard);
+
+        let frame = raw_frame.map(|(w, h, rgba)| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            if let Ok(mut g) = self.shared.lock() {
+                g.recycled_frame = Some(rgba);
+            }
+            img
+        });
         PlaybackUpdate {
             frame,
             current_time_secs,
-            audio_levels: guard.audio_levels,
-            finished: guard.finished,
+            audio_levels,
+            finished,
             using_bridge,
         }
     }
@@ -549,10 +559,18 @@ impl TimelinePlaybackEngine {
             .iter()
             .map(|slot| {
                 let (img, ready) = slot.poll_frame();
+                let frame = img.map(|rgba_frame| {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        rgba_frame.dimensions(),
+                        &rgba_frame.rgba,
+                    );
+                    slot.recycle_frame_buf(rgba_frame.rgba);
+                    ci
+                });
                 TimelineVideoFrameUpdate {
                     clip_id: slot.spec.clip_id,
                     asset_id: slot.spec.asset_id,
-                    frame: img.map(rgba_to_color_image),
+                    frame,
                     using_bridge: !ready,
                 }
             })
