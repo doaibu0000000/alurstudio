@@ -12,7 +12,10 @@ use eframe::egui::{
 };
 use timeline::{BubbleShapeKind, EditorWorkspaceState, TEXT_BUBBLE_PRESETS, TextBubbleSpec};
 
-use super::bubble_catalog_win::{capcut_bubble_catalog, with_bubble_texture_cache, CapCutBubbleEntry};
+use super::bubble_catalog_win::{
+    CapCutBubbleEntry, capcut_bubble_catalog, paint_catalog_loading_skeleton_grid,
+    try_capcut_bubble_catalog, with_bubble_texture_cache,
+};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
@@ -145,7 +148,17 @@ pub(super) fn show_text_bubble_subtab(
     let (card_sz, col_gap, row_gap) = bubble_grid_metrics(avail_grid_w);
     let row_pitch = card_sz + row_gap;
 
-    let live_catalog = capcut_bubble_catalog();
+    let live_opt = if cfg!(test) {
+        Some(capcut_bubble_catalog())
+    } else {
+        try_capcut_bubble_catalog(ui.ctx())
+    };
+    let Some(live_catalog) = live_opt else {
+        let skel_rect = Rect::from_min_max(Pos2::new(left_x, grid_rect.min.y), grid_rect.max);
+        paint_catalog_loading_skeleton_grid(ui, skel_rect, card_sz, card_sz, col_gap, row_gap, false);
+        ui.ctx().data_mut(|d| d.insert_temp(st_id, b_state));
+        return;
+    };
     let use_live_catalog = !live_catalog.is_empty();
 
     enum GridSlot {

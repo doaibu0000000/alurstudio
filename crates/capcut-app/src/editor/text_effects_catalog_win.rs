@@ -23,11 +23,13 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Vec
 use timeline::TextEffectCategory;
 
 use super::bubble_catalog_win::{
-    capcut_user_cache_root, extract_json_bool, extract_json_f32, extract_json_string,
-    find_matching_brace, md5_hex,
+    AsyncCatalog, capcut_user_cache_root, extract_json_bool, extract_json_f32,
+    extract_json_string, find_matching_brace, md5_hex, resolve_capcut_image_cached,
 };
 #[cfg(windows)]
-use super::bubble_catalog_win::{list_capcut_ressdk_dbs, query_capcut_http_cache_sqlite};
+use super::bubble_catalog_win::{
+    list_capcut_ressdk_dbs, query_capcut_http_cache_fast, query_capcut_http_cache_fast_sized,
+};
 use super::font_preview_wic::{decode_image_rgba_fitted, DecodedFontPreview};
 use super::text_effects_ui::{EffectPass, TextEffectRenderPlan};
 
@@ -57,12 +59,29 @@ pub struct CapCutTextEffectEntry {
     pub effect_dir: Option<PathBuf>,
 }
 
+static TEXT_EFFECTS_CATALOG: AsyncCatalog<Vec<CapCutTextEffectEntry>> = AsyncCatalog::new();
+
+/// Non-blocking UI accessor for CapCut `Text > Effects` catalog (`0.0ms` on UI thread).
+pub(super) fn try_capcut_text_effects_catalog(
+    ctx: &egui::Context,
+) -> Option<&'static [CapCutTextEffectEntry]> {
+    TEXT_EFFECTS_CATALOG
+        .try_get(ctx, "alur-txtefx-cat", load_capcut_text_effects_catalog)
+        .map(Vec::as_slice)
+}
+
+/// Proactively warms the `Text > Effects` catalog on the calling background worker thread.
+pub(super) fn prewarm_capcut_text_effects_catalog_on_bg(ctx: &egui::Context) {
+    TEXT_EFFECTS_CATALOG.ensure_loaded_on_bg_thread(ctx, load_capcut_text_effects_catalog);
+}
+
 /// Returns the cached CapCut Desktop 10.0 `Text > Effects` catalog (up to `1,016` real effects
 /// across the 6 Inspector categories when CapCut Desktop is installed; empty slice otherwise so
 /// callers fall back seamlessly to `TEXT_EFFECT_PRESETS`).
 pub fn capcut_text_effects_catalog() -> &'static [CapCutTextEffectEntry] {
-    static CATALOG: OnceLock<Vec<CapCutTextEffectEntry>> = OnceLock::new();
-    CATALOG.get_or_init(load_capcut_text_effects_catalog).as_slice()
+    TEXT_EFFECTS_CATALOG
+        .get_blocking(load_capcut_text_effects_catalog)
+        .as_slice()
 }
 
 /// Finds a live CapCut Text Effect entry by `effect_id`.
@@ -600,23 +619,23 @@ fn load_capcut_text_effects_catalog() -> Vec<CapCutTextEffectEntry> {
     let mut eff_by_id: HashMap<String, PathBuf> = HashMap::new();
 
     for db_path in db_paths {
-        let mut jsons = query_capcut_http_cache_sqlite(
+        let mut jsons = query_capcut_http_cache_fast(
             &db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '/artist/v1/panel/get_panel_info_AFCC6CC257BF879B8EEAFA93FD3D08FE%' \
-             ORDER BY length(response_body) DESC, timestamp DESC",
+            |url| url.starts_with("/artist/v1/panel/get_panel_info_AFCC6CC257BF879B8EEAFA93FD3D08FE"),
+            false,
             |text| text.contains("\"2037703816\"") && text.contains("\"effect_item_list\""),
         );
         if jsons.is_empty() {
-            jsons = query_capcut_http_cache_sqlite(
+            jsons = query_capcut_http_cache_fast_sized(
                 &db_path,
-                "SELECT response_body FROM http_cache \
-                 WHERE url LIKE '/artist/v1/panel/get_panel_info_%' \
-                 AND length(response_body) BETWEEN 1500000 AND 15000000 \
-                 ORDER BY length(response_body) DESC, timestamp DESC",
+                |url| url.starts_with("/artist/v1/panel/get_panel_info_"),
+                false,
+                1_500_000,
+                15_000_000,
                 |text| text.contains("\"2037703816\"") && text.contains("\"2037708993\""),
             );
         }
+        jsons.sort_by_key(|s| std::cmp::Reverse(s.len()));
 
         for json_body in jsons {
             let entries =
@@ -750,8 +769,7 @@ pub fn parse_capcut_text_effects_panel_json(
                 if u.is_empty() {
                     return None;
                 }
-                let p = dir.join(md5_hex(u.as_bytes()));
-                p.is_file().then_some(p)
+                resolve_capcut_image_cached(dir, &md5_hex(u.as_bytes()))
             };
             let thumb_path = resolve_img(&small_url);
             let static_thumb_path = resolve_img(&static_url);

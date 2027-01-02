@@ -18,14 +18,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, OnceLock};
+use std::sync::mpsc;
 
 use capcut_core::editor::{MediaAssetKind, MediaTreeChild};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 use super::bubble_catalog_win::{
-    capcut_user_cache_root, extract_json_bool, extract_json_f32, extract_json_string,
-    find_matching_brace, list_capcut_ressdk_dbs, md5_hex, query_capcut_http_cache_sqlite,
+    AsyncCatalog, capcut_user_cache_root, extract_json_bool, extract_json_f32, extract_json_string,
+    find_matching_brace, list_capcut_ressdk_dbs, md5_hex, query_capcut_http_cache_fast,
 };
 use super::font_preview_wic::decode_image_rgba_fitted;
 
@@ -143,10 +143,23 @@ impl CapCutLibraryCatalog {
     }
 }
 
+static LIBRARY_CATALOG: AsyncCatalog<CapCutLibraryCatalog> = AsyncCatalog::new();
+
+/// Non-blocking UI accessor for CapCut `Media > Library` catalog (`0.0ms` on UI thread).
+pub(super) fn try_capcut_library_catalog(
+    ctx: &egui::Context,
+) -> Option<&'static CapCutLibraryCatalog> {
+    LIBRARY_CATALOG.try_get(ctx, "alur-library-cat", load_capcut_library_catalog)
+}
+
+/// Proactively warms the `Media > Library` catalog on the calling background worker thread.
+pub(super) fn prewarm_capcut_library_catalog_on_bg(ctx: &egui::Context) {
+    LIBRARY_CATALOG.ensure_loaded_on_bg_thread(ctx, load_capcut_library_catalog);
+}
+
 /// Returns the process-wide cached CapCut Desktop 10.0 `Media > Library` catalog.
 pub fn capcut_library_catalog() -> &'static CapCutLibraryCatalog {
-    static CATALOG: OnceLock<CapCutLibraryCatalog> = OnceLock::new();
-    CATALOG.get_or_init(load_capcut_library_catalog)
+    LIBRARY_CATALOG.get_blocking(load_capcut_library_catalog)
 }
 
 // ============================================================================
@@ -478,11 +491,10 @@ fn load_library_from_single_db(
         HashMap::new();
 
     // 1. `Trending` page 1 from `get_panel_info_4317D60B...` (`category_resources["1306371"]`).
-    let panel_bodies = query_capcut_http_cache_sqlite(
+    let panel_bodies = query_capcut_http_cache_fast(
         db_path,
-        "SELECT response_body FROM http_cache \
-         WHERE url LIKE '/artist/v1/panel/get_panel_info_4317D60B284A81A8B4E3D4EF49ABBB12%' \
-         ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp DESC",
+        |url| url.starts_with("/artist/v1/panel/get_panel_info_4317D60B284A81A8B4E3D4EF49ABBB12"),
+        true,
         |text| text.contains("\"1306371\"") && text.contains("\"effect_item_list\""),
     );
     for body in panel_bodies {
@@ -498,14 +510,16 @@ fn load_library_from_single_db(
 
     // 2. All 9 categories (page 1 + page 2 + ...) from `get_resources_by_category_id_%`,
     //    ordered `timestamp DESC` so newest session wins every page bucket.
-    let cat_bodies = query_capcut_http_cache_sqlite(
+    let cat_bodies = query_capcut_http_cache_fast(
         db_path,
-        "SELECT response_body FROM http_cache \
-         WHERE url LIKE '/artist/v1/effect/get_resources_by_category_id_%_insert_%' \
-           AND length(response_body) > 4000 \
-         ORDER BY CASE WHEN url LIKE '%msstore%' THEN 0 ELSE 1 END, timestamp DESC",
+        |url| {
+            url.starts_with("/artist/v1/effect/get_resources_by_category_id_")
+                && url.contains("_insert_")
+        },
+        true,
         |text| {
-            text.contains("\"effect_item_list\"")
+            text.len() > 4000
+                && text.contains("\"effect_item_list\"")
                 && CAPCUT_LIBRARY_CATEGORIES
                     .iter()
                     .any(|(_, cid)| text.contains(cid))

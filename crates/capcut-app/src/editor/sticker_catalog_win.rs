@@ -17,17 +17,20 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use capcut_core::editor::{StickerTreeChild, StickerTreeGroup};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 #[cfg(windows)]
 use super::bubble_catalog_win::{
-    capcut_user_cache_root, list_capcut_ressdk_dbs, query_capcut_http_cache_sqlite,
+    append_by_category_tsv, capcut_ressdk_fingerprint, capcut_user_cache_root,
+    list_capcut_ressdk_dbs, parse_by_category_tsv_line, query_capcut_http_cache_fast,
+    read_catalog_cache_tsv, sanitize_tsv_field, write_catalog_cache_tsv,
 };
 use super::bubble_catalog_win::{
-    extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    AsyncCatalog, extract_json_bool, extract_json_string, find_matching_brace, md5_hex,
+    resolve_capcut_image_cached,
 };
 use super::font_preview_wic::{
     DecodedAnimFrame, DecodedFontPreview, decode_animated_image_frames_fitted,
@@ -111,11 +114,24 @@ impl CapCutStickerCatalog {
     }
 }
 
+static STICKER_CATALOG: AsyncCatalog<CapCutStickerCatalog> = AsyncCatalog::new();
+
+/// Non-blocking UI accessor for CapCut `10.2.0.4372` `Stickers` catalog (`0.0ms` on UI thread).
+pub(super) fn try_capcut_sticker_catalog(
+    ctx: &egui::Context,
+) -> Option<&'static CapCutStickerCatalog> {
+    STICKER_CATALOG.try_get(ctx, "alur-stickers-cat", load_capcut_sticker_catalog)
+}
+
+/// Proactively warms the `Stickers` catalog on the calling background worker thread.
+pub(super) fn prewarm_capcut_sticker_catalog_on_bg(ctx: &egui::Context) {
+    STICKER_CATALOG.ensure_loaded_on_bg_thread(ctx, load_capcut_sticker_catalog);
+}
+
 /// Returns the cached CapCut Desktop `10.2.0.4372` `Stickers` catalog (empty on hosts without
 /// local CapCut Desktop cache so callers gracefully fall back to built-in `STICKER_CATALOG`).
 pub fn capcut_sticker_catalog() -> &'static CapCutStickerCatalog {
-    static CATALOG: OnceLock<CapCutStickerCatalog> = OnceLock::new();
-    CATALOG.get_or_init(load_capcut_sticker_catalog)
+    STICKER_CATALOG.get_blocking(load_capcut_sticker_catalog)
 }
 
 /// Finds a live CapCut `10.2.0.4372` sticker entry by `effect_id`.
@@ -140,15 +156,13 @@ fn resolve_cached_url_path(image_cache_dir: &Path, url: &str) -> Option<PathBuf>
     if url.is_empty() {
         return None;
     }
-    if let Some(tail_hash) = uri_tail_md5_hex(url) {
-        let p = image_cache_dir.join(tail_hash);
-        if p.is_file() {
-            return Some(p);
-        }
+    if let Some(tail_hash) = uri_tail_md5_hex(url)
+        && let Some(p) = resolve_capcut_image_cached(image_cache_dir, &tail_hash)
+    {
+        return Some(p);
     }
     let full_hash = md5_hex(url.as_bytes());
-    let p = image_cache_dir.join(full_hash);
-    p.is_file().then_some(p)
+    resolve_capcut_image_cached(image_cache_dir, &full_hash)
 }
 
 fn is_animated_webp_file(path: &Path) -> bool {
@@ -850,6 +864,103 @@ fn infer_dominant_known_category(
 }
 
 #[cfg(windows)]
+fn serialize_stickers_tsv(cat: &CapCutStickerCatalog) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(cat.all.len() * 140);
+    for e in &cat.all {
+        let tname = e
+            .thumb_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let aname = e
+            .anim_path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}",
+            sanitize_tsv_field(&e.effect_id),
+            sanitize_tsv_field(&e.title),
+            u8::from(e.pro),
+            u8::from(e.commercial_free),
+            e.category_ids.join(","),
+            sanitize_tsv_field(&e.category_keywords),
+            sanitize_tsv_field(tname),
+            sanitize_tsv_field(aname),
+            e.default_duration_secs
+        );
+    }
+    append_by_category_tsv(&mut out, &cat.by_category);
+    out
+}
+
+#[cfg(windows)]
+fn parse_stickers_tsv(raw: &str, img_dir: &Path) -> CapCutStickerCatalog {
+    let mut catalog = CapCutStickerCatalog::default();
+    let mut saw_cat_section = false;
+    for line in raw.lines() {
+        if parse_by_category_tsv_line(line, catalog.all.len(), &mut catalog.by_category) {
+            saw_cat_section = true;
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let (
+            Some(id),
+            Some(title),
+            Some(pro_s),
+            Some(com_s),
+            Some(cats_s),
+            Some(kws),
+            Some(tname),
+            Some(aname),
+            Some(dur_s),
+        ) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            continue;
+        };
+        let category_ids: Vec<String> = cats_s
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let idx = catalog.all.len();
+        catalog.by_id.insert(id.to_owned(), idx);
+        catalog.all.push(CapCutStickerEntry {
+            effect_id: id.to_owned(),
+            title: title.to_owned(),
+            pro: pro_s == "1",
+            commercial_free: com_s == "1",
+            category_ids,
+            category_keywords: kws.to_owned(),
+            thumb_path: img_dir.join(tname),
+            anim_path: (!aname.is_empty()).then(|| img_dir.join(aname)),
+            default_duration_secs: dur_s.parse::<f64>().unwrap_or(3.0),
+        });
+    }
+    if !saw_cat_section {
+        for (idx, e) in catalog.all.iter().enumerate() {
+            for cid in &e.category_ids {
+                catalog.by_category.entry(cid.clone()).or_default().push(idx);
+            }
+        }
+    }
+    catalog
+}
+
+#[cfg(windows)]
 fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
     let Some(cache_root) = capcut_user_cache_root() else {
         return CapCutStickerCatalog::default();
@@ -863,6 +974,14 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
         return CapCutStickerCatalog::default();
     }
 
+    let fp = capcut_ressdk_fingerprint(&cache_root, &dbs);
+    if let Some(cached_tsv) = read_catalog_cache_tsv("stickers", &fp) {
+        let parsed = parse_stickers_tsv(&cached_tsv, &img_dir);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
     let known_cats = known_sticker_category_map();
     let mut catalog = CapCutStickerCatalog::default();
     let mut rid_to_cat: HashMap<String, String> = HashMap::new();
@@ -870,11 +989,10 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
     // 1. Primary Stickers panel (`4952857189624A7B67341B4DE51BAD3E`) carries Page 1 of Trending
     //    (`1212`, `next_offset = 50`) and its `request_id` used by paginated `Trending` pages.
     for db_path in &dbs {
-        let panel_jsons = query_capcut_http_cache_sqlite(
+        let panel_jsons = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%4952857189624A7B67341B4DE51BAD3E%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("4952857189624A7B67341B4DE51BAD3E"),
+            false,
             |text| text.contains("\"effect_item_list\""),
         );
         for body in panel_jsons {
@@ -895,12 +1013,10 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
     let mut raw_pages: Vec<(u64, usize, Option<String>, Option<String>, String)> = Vec::new();
     let mut seq = 0usize;
     for db_path in &dbs {
-        let cat_jsons = query_capcut_http_cache_sqlite(
+        let cat_jsons = query_capcut_http_cache_fast(
             db_path,
-            "SELECT response_body FROM http_cache \
-             WHERE url LIKE '%get_resources_by_category_id%' \
-             AND url LIKE '%_default_%' \
-             ORDER BY timestamp DESC",
+            |url| url.contains("get_resources_by_category_id") && url.contains("_default_"),
+            false,
             |text| {
                 text.contains("\"effect_item_list\"")
                     && (text.contains("\"effect_type\":2") || text.contains("\"effect_type\": 2"))
@@ -933,6 +1049,9 @@ fn load_capcut_sticker_catalog() -> CapCutStickerCatalog {
         push_entries_into_catalog(&mut catalog, entries, final_cid.as_deref(), &known_cats);
     }
 
+    if !catalog.is_empty() {
+        write_catalog_cache_tsv("stickers", &fp, &serialize_stickers_tsv(&catalog));
+    }
     catalog
 }
 

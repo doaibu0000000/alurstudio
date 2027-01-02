@@ -29,8 +29,10 @@ use super::text_yours_ui::{
     paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll,
     update_left_tree_scroll,
 };
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::transition_catalog_win::{
-    CapCutTransitionEntry, capcut_transitions_catalog, with_transition_texture_cache,
+    CapCutTransitionEntry, CapCutTransitionsCatalog, capcut_transitions_catalog,
+    try_capcut_transitions_catalog, with_transition_texture_cache,
 };
 use super::{EditorIconTextures, EditorUiState, paint_small_chevron};
 
@@ -457,8 +459,7 @@ pub(super) fn show_transitions_panel_content(
         .unwrap_or_default();
 
     let selection = state.selected_transition_nav;
-    let use_live = (!cfg!(test) || tr_ui.enable_live_capcut_in_test)
-        && !capcut_transitions_catalog().is_empty();
+    let catalog_src = resolve_transitions_catalog_source(ui.ctx(), &tr_ui);
     let body = content_rect.shrink2(Vec2::new(14.0, 12.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
@@ -467,7 +468,7 @@ pub(super) fn show_transitions_panel_content(
                 show_transitions_favorites_view(
                     ui,
                     body,
-                    use_live,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut tr_ui,
@@ -488,7 +489,7 @@ pub(super) fn show_transitions_panel_content(
                     body,
                     content_rect.max.y - 8.0,
                     child,
-                    use_live,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut tr_ui,
@@ -509,13 +510,40 @@ pub(super) fn show_transitions_panel_content(
     ui.ctx().data_mut(|d| d.insert_temp(id, tr_ui));
 }
 
+#[derive(Clone, Copy)]
+enum TransitionsCatalogSource {
+    Loading,
+    Live(&'static CapCutTransitionsCatalog),
+    Builtin,
+}
+
+fn resolve_transitions_catalog_source(
+    ctx: &egui::Context,
+    tr_ui: &TransitionsUiState,
+) -> TransitionsCatalogSource {
+    if cfg!(test) {
+        if tr_ui.enable_live_capcut_in_test {
+            let live = capcut_transitions_catalog();
+            if !live.is_empty() {
+                return TransitionsCatalogSource::Live(live);
+            }
+        }
+        return TransitionsCatalogSource::Builtin;
+    }
+    match try_capcut_transitions_catalog(ctx) {
+        None => TransitionsCatalogSource::Loading,
+        Some(live) if !live.is_empty() => TransitionsCatalogSource::Live(live),
+        Some(_) => TransitionsCatalogSource::Builtin,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_transitions_category_browser(
     ui: &mut egui::Ui,
     body: Rect,
     bottom_y: f32,
     child: TransitionTreeChild,
-    use_live: bool,
+    catalog_src: TransitionsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     tr_ui: &mut TransitionsUiState,
@@ -543,33 +571,36 @@ fn show_transitions_category_browser(
     let q = tr_ui.search_query.trim().to_owned();
     let searching = !q.is_empty();
     let mut entries: Vec<TransitionGridEntry<'_>> = Vec::new();
-    if use_live {
-        let live = capcut_transitions_catalog();
-        if searching {
-            for e in live.search(&q, tr_ui.cat_commercial_only) {
-                entries.push(TransitionGridEntry::Live(e));
-            }
-            if entries.is_empty() {
-                for s in filter_transitions_catalog(None, &q, tr_ui.cat_commercial_only) {
-                    entries.push(TransitionGridEntry::Builtin(s));
-                }
-            }
-        } else {
-            let live_cat_all = live.items_for_category(child, false);
-            if !live_cat_all.is_empty() {
-                for e in live.items_for_category(child, tr_ui.cat_commercial_only) {
+    match catalog_src {
+        TransitionsCatalogSource::Loading => {}
+        TransitionsCatalogSource::Live(live) => {
+            if searching {
+                for e in live.search(&q, tr_ui.cat_commercial_only) {
                     entries.push(TransitionGridEntry::Live(e));
                 }
+                if entries.is_empty() {
+                    for s in filter_transitions_catalog(None, &q, tr_ui.cat_commercial_only) {
+                        entries.push(TransitionGridEntry::Builtin(s));
+                    }
+                }
             } else {
-                for s in filter_transitions_catalog(Some(child), "", tr_ui.cat_commercial_only) {
-                    entries.push(TransitionGridEntry::Builtin(s));
+                let live_cat_all = live.items_for_category(child, false);
+                if !live_cat_all.is_empty() {
+                    for e in live.items_for_category(child, tr_ui.cat_commercial_only) {
+                        entries.push(TransitionGridEntry::Live(e));
+                    }
+                } else {
+                    for s in filter_transitions_catalog(Some(child), "", tr_ui.cat_commercial_only) {
+                        entries.push(TransitionGridEntry::Builtin(s));
+                    }
                 }
             }
         }
-    } else {
-        let category_filter = if searching { None } else { Some(child) };
-        for s in filter_transitions_catalog(category_filter, &q, tr_ui.cat_commercial_only) {
-            entries.push(TransitionGridEntry::Builtin(s));
+        TransitionsCatalogSource::Builtin => {
+            let category_filter = if searching { None } else { Some(child) };
+            for s in filter_transitions_catalog(category_filter, &q, tr_ui.cat_commercial_only) {
+                entries.push(TransitionGridEntry::Builtin(s));
+            }
         }
     }
 
@@ -577,6 +608,8 @@ fn show_transitions_category_browser(
     let heading_y = header_top + 12.0;
     let heading_txt = if !searching {
         child.label().to_owned()
+    } else if matches!(catalog_src, TransitionsCatalogSource::Loading) {
+        format!("Search \"{q}\"")
     } else {
         format!("Search \"{q}\" ({})", entries.len())
     };
@@ -614,6 +647,16 @@ fn show_transitions_category_browser(
         Pos2::new(body.max.x, bottom_y),
     );
     if !grid_r.is_positive() {
+        return None;
+    }
+
+    if matches!(catalog_src, TransitionsCatalogSource::Loading) {
+        let gap = TransitionPanelMetrics::CARD_GAP;
+        let card_w = (((grid_r.width() - gap * 2.0) / 3.0).floor()).clamp(
+            TransitionPanelMetrics::CARD_MIN_SIZE,
+            TransitionPanelMetrics::CARD_MAX_SIZE,
+        );
+        paint_catalog_loading_skeleton_grid(ui, grid_r, card_w, card_w, gap, 6.0, true);
         return None;
     }
 
@@ -661,7 +704,7 @@ fn show_transitions_category_browser(
 fn show_transitions_favorites_view(
     ui: &mut egui::Ui,
     body: Rect,
-    use_live: bool,
+    catalog_src: TransitionsCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     tr_ui: &mut TransitionsUiState,
@@ -692,8 +735,7 @@ fn show_transitions_favorites_view(
 
     let mut fav_entries: Vec<TransitionGridEntry<'_>> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    if use_live {
-        let live = capcut_transitions_catalog();
+    if let TransitionsCatalogSource::Live(live) = catalog_src {
         for e in &live.all {
             if state.is_transition_favorite(&e.effect_id)
                 && (!tr_ui.fav_commercial_only || e.commercial_free)
@@ -710,6 +752,22 @@ fn show_transitions_favorites_view(
         {
             fav_entries.push(TransitionGridEntry::Builtin(spec));
         }
+    }
+
+    if matches!(catalog_src, TransitionsCatalogSource::Loading)
+        && !state.favorite_transition_ids.is_empty()
+        && fav_entries.is_empty()
+    {
+        let list_r = Rect::from_min_max(Pos2::new(body.min.x, body.min.y + 30.0), body.max);
+        if list_r.is_positive() {
+            let gap = TransitionPanelMetrics::CARD_GAP;
+            let card_w = (((list_r.width() - gap * 2.0) / 3.0).floor()).clamp(
+                TransitionPanelMetrics::CARD_MIN_SIZE,
+                TransitionPanelMetrics::CARD_MAX_SIZE,
+            );
+            paint_catalog_loading_skeleton_grid(ui, list_r, card_w, card_w, gap, 6.0, true);
+        }
+        return;
     }
 
     if fav_entries.is_empty() {

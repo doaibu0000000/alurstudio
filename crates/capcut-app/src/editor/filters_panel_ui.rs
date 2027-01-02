@@ -19,8 +19,10 @@ use timeline::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::filter_catalog_win::{
-    CapCutFilterEntry, capcut_filters_catalog, with_filter_texture_cache,
+    CapCutFilterEntry, CapCutFiltersCatalog, capcut_filters_catalog, try_capcut_filters_catalog,
+    with_filter_texture_cache,
 };
 use super::filter_thumbs::paint_filter_raster_thumbnail;
 use super::media_import;
@@ -514,8 +516,7 @@ pub(super) fn show_filters_panel_content(
     }
 
     let selection = state.selected_filter_nav;
-    let use_live = (!cfg!(test) || flt_ui.enable_live_capcut_in_test)
-        && !capcut_filters_catalog().is_empty();
+    let catalog_src = resolve_filters_catalog_source(ui.ctx(), &flt_ui);
     let pad_x = 12.0_f32;
     let top_y = (content_rect.min.y + FilterPanelMetrics::PANEL_TOP_PADDING).round();
     let body = Rect::from_min_max(
@@ -532,7 +533,7 @@ pub(super) fn show_filters_panel_content(
                 show_filters_favorites_view(
                     ui,
                     body,
-                    use_live,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut flt_ui,
@@ -553,7 +554,7 @@ pub(super) fn show_filters_panel_content(
                     body,
                     content_rect.max.y - 8.0,
                     child,
-                    use_live,
+                    catalog_src,
                     state,
                     ui_state,
                     &mut flt_ui,
@@ -574,13 +575,40 @@ pub(super) fn show_filters_panel_content(
     ui.ctx().data_mut(|d| d.insert_temp(id, flt_ui));
 }
 
+#[derive(Clone, Copy)]
+enum FiltersCatalogSource {
+    Loading,
+    Live(&'static CapCutFiltersCatalog),
+    Builtin,
+}
+
+fn resolve_filters_catalog_source(
+    ctx: &egui::Context,
+    flt_ui: &FiltersUiState,
+) -> FiltersCatalogSource {
+    if cfg!(test) {
+        if flt_ui.enable_live_capcut_in_test {
+            let live = capcut_filters_catalog();
+            if !live.is_empty() {
+                return FiltersCatalogSource::Live(live);
+            }
+        }
+        return FiltersCatalogSource::Builtin;
+    }
+    match try_capcut_filters_catalog(ctx) {
+        None => FiltersCatalogSource::Loading,
+        Some(live) if !live.is_empty() => FiltersCatalogSource::Live(live),
+        Some(_) => FiltersCatalogSource::Builtin,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_filters_category_browser(
     ui: &mut egui::Ui,
     body: Rect,
     bottom_y: f32,
     child: FilterTreeChild,
-    use_live: bool,
+    catalog_src: FiltersCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     flt_ui: &mut FiltersUiState,
@@ -627,33 +655,36 @@ fn show_filters_category_browser(
     let q = flt_ui.search_query.trim().to_owned();
     let searching = !q.is_empty();
     let mut entries: Vec<FilterGridEntry<'_>> = Vec::new();
-    if use_live {
-        let live = capcut_filters_catalog();
-        if searching {
-            for e in live.search(&q, flt_ui.cat_commercial_only) {
-                entries.push(FilterGridEntry::Live(e));
-            }
-            if entries.is_empty() {
-                for s in filter_filters_catalog(None, &q, flt_ui.cat_commercial_only) {
-                    entries.push(FilterGridEntry::Builtin(s));
-                }
-            }
-        } else {
-            let live_cat_all = live.items_for_category(child, false);
-            if !live_cat_all.is_empty() {
-                for e in live.items_for_category(child, flt_ui.cat_commercial_only) {
+    match catalog_src {
+        FiltersCatalogSource::Loading => {}
+        FiltersCatalogSource::Live(live) => {
+            if searching {
+                for e in live.search(&q, flt_ui.cat_commercial_only) {
                     entries.push(FilterGridEntry::Live(e));
                 }
+                if entries.is_empty() {
+                    for s in filter_filters_catalog(None, &q, flt_ui.cat_commercial_only) {
+                        entries.push(FilterGridEntry::Builtin(s));
+                    }
+                }
             } else {
-                for s in filter_filters_catalog(Some(child), "", flt_ui.cat_commercial_only) {
-                    entries.push(FilterGridEntry::Builtin(s));
+                let live_cat_all = live.items_for_category(child, false);
+                if !live_cat_all.is_empty() {
+                    for e in live.items_for_category(child, flt_ui.cat_commercial_only) {
+                        entries.push(FilterGridEntry::Live(e));
+                    }
+                } else {
+                    for s in filter_filters_catalog(Some(child), "", flt_ui.cat_commercial_only) {
+                        entries.push(FilterGridEntry::Builtin(s));
+                    }
                 }
             }
         }
-    } else {
-        let category_filter = if searching { None } else { Some(child) };
-        for s in filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only) {
-            entries.push(FilterGridEntry::Builtin(s));
+        FiltersCatalogSource::Builtin => {
+            let category_filter = if searching { None } else { Some(child) };
+            for s in filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only) {
+                entries.push(FilterGridEntry::Builtin(s));
+            }
         }
     }
 
@@ -661,7 +692,11 @@ fn show_filters_category_browser(
         (search_r.max.y + FilterPanelMetrics::GRID_TOP_SPACING).round()
     } else {
         let heading_y = (search_r.max.y + 14.0).round();
-        let heading_txt = format!("Search \"{q}\" ({})", entries.len());
+        let heading_txt = if matches!(catalog_src, FiltersCatalogSource::Loading) {
+            format!("Search \"{q}\"")
+        } else {
+            format!("Search \"{q}\" ({})", entries.len())
+        };
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(body.min.x, heading_y),
@@ -679,6 +714,23 @@ fn show_filters_category_browser(
         Pos2::new(search_r.max.x.max(body.min.x + 80.0), bottom_y),
     );
     if !grid_r.is_positive() {
+        return None;
+    }
+
+    if matches!(catalog_src, FiltersCatalogSource::Loading) {
+        let gap = FilterPanelMetrics::GRID_ALIGNED_GAP;
+        let card_w = (((grid_r.width() - gap * 2.0) / 3.0).floor())
+            .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
+        let card_h = (card_w * FilterPanelMetrics::CARD_HEIGHT_RATIO).round();
+        paint_catalog_loading_skeleton_grid(
+            ui,
+            grid_r,
+            card_w,
+            card_h,
+            gap,
+            FilterPanelMetrics::CARD_ROW_SPACING,
+            true,
+        );
         return None;
     }
 
@@ -726,7 +778,7 @@ fn show_filters_category_browser(
 fn show_filters_favorites_view(
     ui: &mut egui::Ui,
     body: Rect,
-    use_live: bool,
+    catalog_src: FiltersCatalogSource,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     flt_ui: &mut FiltersUiState,
@@ -757,8 +809,7 @@ fn show_filters_favorites_view(
 
     let mut fav_entries: Vec<FilterGridEntry<'_>> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    if use_live {
-        let live = capcut_filters_catalog();
+    if let FiltersCatalogSource::Live(live) = catalog_src {
         for e in &live.all {
             if state.is_filter_favorite(&e.effect_id)
                 && (!flt_ui.fav_commercial_only || e.commercial_free)
@@ -775,6 +826,34 @@ fn show_filters_favorites_view(
         {
             fav_entries.push(FilterGridEntry::Builtin(spec));
         }
+    }
+
+    if matches!(catalog_src, FiltersCatalogSource::Loading)
+        && !state.favorite_filter_ids.is_empty()
+        && fav_entries.is_empty()
+    {
+        let list_max_x =
+            (body.max.x - FilterPanelMetrics::CARD_GRID_RIGHT_GAP).max(body.min.x + 80.0);
+        let list_r = Rect::from_min_max(
+            Pos2::new(body.min.x, body.min.y + 30.0),
+            Pos2::new(list_max_x, body.max.y),
+        );
+        if list_r.is_positive() {
+            let gap = FilterPanelMetrics::GRID_ALIGNED_GAP;
+            let card_w = (((list_r.width() - gap * 2.0) / 3.0).floor())
+                .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
+            let card_h = (card_w * FilterPanelMetrics::CARD_HEIGHT_RATIO).round();
+            paint_catalog_loading_skeleton_grid(
+                ui,
+                list_r,
+                card_w,
+                card_h,
+                gap,
+                FilterPanelMetrics::CARD_ROW_SPACING,
+                true,
+            );
+        }
+        return;
     }
 
     if fav_entries.is_empty() {

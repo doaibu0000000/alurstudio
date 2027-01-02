@@ -30,10 +30,11 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::media_import::{self, MediaImportEvent};
 
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::font_preview_wic::decode_image_rgba_fitted;
 use super::media_library_catalog_win::{
-    capcut_library_catalog, decode_library_thumbnail_rgba, with_library_thumb_cache,
-    CapCutLibraryEntry,
+    capcut_library_catalog, decode_library_thumbnail_rgba, try_capcut_library_catalog,
+    with_library_thumb_cache, CapCutLibraryEntry,
 };
 use super::media_panel::{
     compute_rounded_vline_y_inset, paint_rounded_corner_spandrel_mask, MEDIA_PREVIEW_AXIS_COLOR,
@@ -128,21 +129,11 @@ pub(super) fn show_media_library_panel(
         "Search results"
     };
 
-    let catalog = capcut_library_catalog();
-    let source_slice: &[CapCutLibraryEntry] = if q_trimmed.is_empty() {
-        catalog.entries_for(category)
+    let catalog_opt = if cfg!(test) {
+        Some(capcut_library_catalog())
     } else {
-        catalog.all_unique()
+        try_capcut_library_catalog(ui.ctx())
     };
-    let filtered: Vec<&CapCutLibraryEntry> = source_slice
-        .iter()
-        .filter(|e| !lst.commercial_only || e.commercial_free)
-        .filter(|e| {
-            q_trimmed.is_empty()
-                || e.title.to_ascii_lowercase().contains(&q_trimmed)
-                || e.category.label().to_ascii_lowercase().contains(&q_trimmed)
-        })
-        .collect();
 
     // 4. Scrollable viewport (`OnlineMediaPanelView.qml:319` `anchors.topMargin: 4`), extending
     //    flush to the right/bottom panel edges so CapCut's `6px` scrollbar sits at `rightMargin: 2`
@@ -151,7 +142,67 @@ pub(super) fn show_media_library_panel(
         Pos2::new(inner.min.x, (search_rect.max.y + 4.0).round()),
         Pos2::new(inner.max.x + 10.0, inner.max.y + 10.0),
     );
-    if filtered.is_empty() {
+    if let Some(catalog) = catalog_opt {
+        let source_slice: &[CapCutLibraryEntry] = if q_trimmed.is_empty() {
+            catalog.entries_for(category)
+        } else {
+            catalog.all_unique()
+        };
+        let filtered: Vec<&CapCutLibraryEntry> = source_slice
+            .iter()
+            .filter(|e| !lst.commercial_only || e.commercial_free)
+            .filter(|e| {
+                q_trimmed.is_empty()
+                    || e.title.to_ascii_lowercase().contains(&q_trimmed)
+                    || e.category.label().to_ascii_lowercase().contains(&q_trimmed)
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner.min.x.round(), (grid_rect.min.y + 14.0).round()),
+                heading_label,
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0xD4, 0xD4, 0xDA),
+                panel_bg,
+            );
+            let empty_msg = if !q_trimmed.is_empty() {
+                "No matching videos or photos"
+            } else if lst.commercial_only {
+                "No commercial items in this category"
+            } else {
+                "No items in this category yet"
+            };
+            cleartype_text.paint_center_w(
+                ui,
+                grid_rect.center().round(),
+                empty_msg,
+                11.5,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                panel_bg,
+            );
+        } else {
+            show_library_card_grid(
+                ui,
+                grid_rect,
+                Some(heading_label),
+                &filtered,
+                &mut lst.scroll_y,
+                lst.filter_popup_open,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+                "ed_lib_grid",
+            );
+        }
+    } else {
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(inner.min.x.round(), (grid_rect.min.y + 14.0).round()),
@@ -161,39 +212,12 @@ pub(super) fn show_media_library_panel(
             Color32::from_rgb(0xD4, 0xD4, 0xDA),
             panel_bg,
         );
-        let empty_msg = if !q_trimmed.is_empty() {
-            "No matching videos or photos"
-        } else if lst.commercial_only {
-            "No commercial items in this category"
-        } else {
-            "No items in this category yet"
-        };
-        cleartype_text.paint_center_w(
-            ui,
-            grid_rect.center().round(),
-            empty_msg,
-            11.5,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
-            panel_bg,
+        let (_, card_w, card_h, col_gap, row_gap) = compute_library_grid_metrics(grid_rect.width());
+        let skel_rect = Rect::from_min_max(
+            Pos2::new(grid_rect.min.x, (grid_rect.min.y + LIBRARY_HEADING_BLOCK_H).round()),
+            grid_rect.max,
         );
-    } else {
-        show_library_card_grid(
-            ui,
-            grid_rect,
-            Some(heading_label),
-            &filtered,
-            &mut lst.scroll_y,
-            lst.filter_popup_open,
-            state,
-            ui_state,
-            editor_icons,
-            cleartype_text,
-            panel_bg,
-            uv,
-            now,
-            "ed_lib_grid",
-        );
+        paint_catalog_loading_skeleton_grid(ui, skel_rect, card_w, card_h, col_gap, row_gap, false);
     }
 
     // 6. Funnel button + floating `All / Commercial` dropdown painted last so it sits above cards.
@@ -237,20 +261,38 @@ pub(super) fn show_media_favorites_panel(
         Vec2::new(32.0, 24.0),
     );
 
-    let catalog = capcut_library_catalog();
-    let fav_entries: Vec<&CapCutLibraryEntry> = catalog
-        .all_unique()
-        .iter()
-        .filter(|e| state.is_library_item_favorite(&e.effect_id))
-        .filter(|e| !ui_state.favorites_filter_commercial || e.commercial_free)
-        .collect();
-
     let grid_rect = Rect::from_min_max(
         Pos2::new(inner.min.x, (flt_rect.max.y + 8.0).round()),
         Pos2::new(inner.max.x + 10.0, inner.max.y + 10.0),
     );
 
-    if fav_entries.is_empty() {
+    let (fav_entries, fav_loading): (Vec<&CapCutLibraryEntry>, bool) =
+        if state.favorite_library_ids.is_empty() {
+            (Vec::new(), false)
+        } else {
+            let catalog_opt = if cfg!(test) {
+                Some(capcut_library_catalog())
+            } else {
+                try_capcut_library_catalog(ui.ctx())
+            };
+            match catalog_opt {
+                Some(catalog) => (
+                    catalog
+                        .all_unique()
+                        .iter()
+                        .filter(|e| state.is_library_item_favorite(&e.effect_id))
+                        .filter(|e| !ui_state.favorites_filter_commercial || e.commercial_free)
+                        .collect(),
+                    false,
+                ),
+                None => (Vec::new(), true),
+            }
+        };
+
+    if fav_loading {
+        let (_, card_w, card_h, col_gap, row_gap) = compute_library_grid_metrics(grid_rect.width());
+        paint_catalog_loading_skeleton_grid(ui, grid_rect, card_w, card_h, col_gap, row_gap, false);
+    } else if fav_entries.is_empty() {
         // Exact CapCut 10.0 `NewLoadTipPanel.qml:258-389`: `topMargin: 80` below `menuBar` (clamped
         // cleanly for short panels), `48×48` icon, `4px` gap to `SubtitleRegular11` grey + cyan link.
         let icon_top = (grid_rect.min.y + 64.0)

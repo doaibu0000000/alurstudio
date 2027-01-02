@@ -25,9 +25,10 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
+use super::bubble_catalog_win::paint_catalog_loading_skeleton_grid;
 use super::sticker_catalog_win::{
-    CapCutStickerEntry, capcut_sticker_catalog, ensure_capcut_sticker_png,
-    with_sticker_anim_cache, with_sticker_texture_cache,
+    CapCutStickerCatalog, CapCutStickerEntry, capcut_sticker_catalog, ensure_capcut_sticker_png,
+    try_capcut_sticker_catalog, with_sticker_anim_cache, with_sticker_texture_cache,
 };
 use super::sticker_raster::{
     ensure_sticker_png, insert_shape_to_overlay_track, insert_sticker_png_to_overlay_track,
@@ -205,8 +206,30 @@ pub(super) struct StickersUiState {
     pub enable_live_capcut_in_test: bool,
 }
 
-fn use_live_capcut_stickers(sst: &StickersUiState) -> bool {
-    (!cfg!(test) || sst.enable_live_capcut_in_test) && !capcut_sticker_catalog().is_empty()
+enum StickerCatalogSource {
+    Loading,
+    Live(&'static CapCutStickerCatalog),
+    Builtin,
+}
+
+fn resolve_sticker_catalog_source(
+    ctx: &egui::Context,
+    sst: &StickersUiState,
+) -> StickerCatalogSource {
+    if cfg!(test) {
+        if sst.enable_live_capcut_in_test {
+            let live = capcut_sticker_catalog();
+            if !live.is_empty() {
+                return StickerCatalogSource::Live(live);
+            }
+        }
+        return StickerCatalogSource::Builtin;
+    }
+    match try_capcut_sticker_catalog(ctx) {
+        None => StickerCatalogSource::Loading,
+        Some(live) if !live.is_empty() => StickerCatalogSource::Live(live),
+        Some(_) => StickerCatalogSource::Builtin,
+    }
 }
 
 /// Temp storage ID for `StickersUiState` (used by editor & deterministic UI tests).
@@ -899,8 +922,7 @@ fn show_stickers_yours_favorites_panel(
 
     let q = sst.fav_search.trim().to_ascii_lowercase();
     let mut fav_entries: Vec<StickerGridEntry<'_>> = Vec::new();
-    if use_live_capcut_stickers(sst) {
-        let live = capcut_sticker_catalog();
+    if let StickerCatalogSource::Live(live) = resolve_sticker_catalog_source(ui.ctx(), sst) {
         for fid in &state.favorite_sticker_ids {
             if let Some(entry) = live.find_by_id(fid) {
                 let com_ok = !sst.commercial_only || entry.commercial_free;
@@ -1135,48 +1157,53 @@ fn show_stickers_category_panel(
     };
 
     let mut entries: Vec<StickerGridEntry<'_>> = Vec::new();
-    if use_live_capcut_stickers(sst) {
-        let live = capcut_sticker_catalog();
-        if searching {
-            for e in live.search(&sst.cat_search, sst.cat_commercial_only) {
-                entries.push(StickerGridEntry::Live(e));
-            }
-            if entries.is_empty() {
-                for s in filter_sticker_catalog(
-                    StickerCatalogKind::Sticker,
-                    Some(child),
-                    &sst.cat_search,
-                    sst.cat_commercial_only,
-                ) {
-                    entries.push(StickerGridEntry::Builtin(s));
-                }
-            }
-        } else {
-            let live_cat_all = live.items_for_category(child, false);
-            if !live_cat_all.is_empty() {
-                for e in live.items_for_category(child, sst.cat_commercial_only) {
+    let catalog_src = resolve_sticker_catalog_source(ui.ctx(), sst);
+    let loading_live = matches!(catalog_src, StickerCatalogSource::Loading);
+    match catalog_src {
+        StickerCatalogSource::Loading => {}
+        StickerCatalogSource::Live(live) => {
+            if searching {
+                for e in live.search(&sst.cat_search, sst.cat_commercial_only) {
                     entries.push(StickerGridEntry::Live(e));
                 }
+                if entries.is_empty() {
+                    for s in filter_sticker_catalog(
+                        StickerCatalogKind::Sticker,
+                        Some(child),
+                        &sst.cat_search,
+                        sst.cat_commercial_only,
+                    ) {
+                        entries.push(StickerGridEntry::Builtin(s));
+                    }
+                }
             } else {
-                // Gracefully fall back to built-in stickers for categories not yet cached in rp.db.
-                for s in filter_sticker_catalog(
-                    StickerCatalogKind::Sticker,
-                    Some(child),
-                    "",
-                    sst.cat_commercial_only,
-                ) {
-                    entries.push(StickerGridEntry::Builtin(s));
+                let live_cat_all = live.items_for_category(child, false);
+                if !live_cat_all.is_empty() {
+                    for e in live.items_for_category(child, sst.cat_commercial_only) {
+                        entries.push(StickerGridEntry::Live(e));
+                    }
+                } else {
+                    // Gracefully fall back to built-in stickers for categories not yet cached in rp.db.
+                    for s in filter_sticker_catalog(
+                        StickerCatalogKind::Sticker,
+                        Some(child),
+                        "",
+                        sst.cat_commercial_only,
+                    ) {
+                        entries.push(StickerGridEntry::Builtin(s));
+                    }
                 }
             }
         }
-    } else {
-        for s in filter_sticker_catalog(
-            StickerCatalogKind::Sticker,
-            Some(child),
-            &sst.cat_search,
-            sst.cat_commercial_only,
-        ) {
-            entries.push(StickerGridEntry::Builtin(s));
+        StickerCatalogSource::Builtin => {
+            for s in filter_sticker_catalog(
+                StickerCatalogKind::Sticker,
+                Some(child),
+                &sst.cat_search,
+                sst.cat_commercial_only,
+            ) {
+                entries.push(StickerGridEntry::Builtin(s));
+            }
         }
     }
 
@@ -1188,7 +1215,13 @@ fn show_stickers_category_panel(
         Pos2::new(left_x, (top_y + 30.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
     );
-    if entries.is_empty() {
+    if loading_live {
+        let skel_r = Rect::from_min_max(
+            Pos2::new(body_r.min.x, (body_r.min.y + 22.0).round()),
+            body_r.max,
+        );
+        paint_catalog_loading_skeleton_grid(ui, skel_r, 82.0, 82.0, 8.0, 8.0, false);
+    } else if entries.is_empty() {
         if paint_empty_search_reset_cta_with_caption(
             ui,
             body_r,
