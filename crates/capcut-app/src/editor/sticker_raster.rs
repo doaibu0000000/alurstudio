@@ -245,11 +245,12 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
                     }
                 }
                 StickerShapeKind::AnchorBox => {
-                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg` folded polygon + corner anchors.
-                    let tl = (s * 0.27, s * 0.26);
-                    let tr = (s * 0.73, s * 0.26);
-                    let mr = (s * 0.73, s * 0.45);
-                    let bl = (s * 0.27, s * 0.72);
+                    // Exact CapCut 10.2 `multi_point_fundamental_shape.svg`: folded 4-vertex polygon
+                    // + 4 corner anchors + diagonal fountain-pen nib in the bottom-right notch.
+                    let tl = (s * 0.25, s * 0.25);
+                    let tr = (s * 0.75, s * 0.25);
+                    let mr = (s * 0.75, s * 0.46);
+                    let bl = (s * 0.25, s * 0.74);
                     c.draw_segment(tl.0, tl.1, tr.0, tr.1, sw, col);
                     c.draw_segment(tr.0, tr.1, mr.0, mr.1, sw, col);
                     c.draw_segment(mr.0, mr.1, bl.0, bl.1, sw, col);
@@ -257,6 +258,19 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
                     for pt in [tl, tr, mr, bl] {
                         c.fill_circle(pt.0, pt.1, s * 0.036, col);
                     }
+                    let tip = (s * 0.52, s * 0.52);
+                    let nr = (s * 0.74, s * 0.62);
+                    let ne = (s * 0.72, s * 0.72);
+                    let nl = (s * 0.62, s * 0.74);
+                    let eye = (s * 0.63, s * 0.63);
+                    let nib_sw = (sw * 0.85).max(1.2);
+                    c.draw_segment(tip.0, tip.1, nr.0, nr.1, nib_sw, col);
+                    c.draw_segment(nr.0, nr.1, ne.0, ne.1, nib_sw, col);
+                    c.draw_segment(ne.0, ne.1, nl.0, nl.1, nib_sw, col);
+                    c.draw_segment(nl.0, nl.1, tip.0, tip.1, nib_sw, col);
+                    c.draw_segment(tip.0, tip.1, eye.0, eye.1, nib_sw * 0.8, col);
+                    c.fill_circle(eye.0, eye.1, s * 0.028, col);
+                    c.draw_segment(s * 0.68, s * 0.77, s * 0.77, s * 0.68, sw, col);
                 }
             }
         }

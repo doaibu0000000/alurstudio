@@ -2136,12 +2136,20 @@ fn paint_sticker_entry_grid<'a>(
                 .as_ref()
                 .filter(|p| p.id == eid)
                 .map(|p| (now - p.started_at).max(0.0));
+            let is_custom_shape_card = matches!(
+                entry,
+                StickerGridEntry::Builtin(spec)
+                    if matches!(
+                        spec.motif,
+                        StickerVisualMotif::ShapeOutline(::timeline::StickerShapeKind::AnchorBox)
+                    )
+            );
             let card_anim_elapsed = if let Some(frac) = hover_scrub_frac {
                 let dur = match entry {
                     StickerGridEntry::Live(e) => e.default_duration_secs.max(1.0),
                     StickerGridEntry::Builtin(s) => s.default_duration_secs.max(1.0),
                 };
-                if state.timeline.preview_axis {
+                if state.timeline.preview_axis && !is_custom_shape_card {
                     let scrub_t = f64::from(frac) * dur;
                     let mut hp = entry.to_preview_state(now);
                     hp.scrub_secs = Some(scrub_t);

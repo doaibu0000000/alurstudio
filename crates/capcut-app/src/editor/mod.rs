@@ -47,6 +47,7 @@ pub(crate) mod auto_removal_engine;
 pub(crate) mod custom_removal_engine;
 mod caption_inspector_ui;
 mod color_picker_ui;
+pub(crate) mod custom_shape_pen;
 mod crop_modal;
 mod text_glow_shader;
 mod captions_panel_ui;
@@ -1472,6 +1473,8 @@ pub struct EditorUiState {
     /// Active CapCut 10.0 `EditControl.qml` interactive transform drag (move / corner scale / rotate)
     /// and live cyan alignment snap guides (`EditPanel.qml:570-712`).
     player_edit_drag: Option<PlayerEditDragState>,
+    /// Active CapCut `10.2.0.4372` `Stickers > Shapes > Custom` interactive Bezier Pen session.
+    pub(super) custom_shape_pen: Option<custom_shape_pen::CustomShapePenState>,
     /// Active CapCut 10.0 `EditControl.qml` interactive Player caption drag (move / corner scale /
     /// left-right vertical pill wrap-width resize / rotate) with cyan alignment snap guides.
     player_caption_edit_drag: Option<PlayerCaptionEditDragState>,

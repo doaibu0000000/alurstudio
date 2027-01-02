@@ -2,9 +2,9 @@
 //! Fundamental Shapes (`FundamentalShapeEditSubView.qml` + `Player.qml` + FFmpeg Export).
 //!
 //! Renders all 8 CapCut shapes (`Rectangle`, `Circle`, `Triangle`, `Parallelogram`, `Trapezoid`,
-//! `Line`, `Arrow`, `Custom` polygon) with live Solid/Gradient Fill, Solid/Dashed/Dotted Stroke,
-//! Line/Arrow Start & End Caps (`None`/`Arrow`/`Round`), uniform or 4-corner independent
-//! Corner Radius, soft Drop Shadow, and Overall Opacity — shared 1:1 by Player & Export.
+//! `Line`, `Arrow`, `Custom` open/closed cubic Bezier) with live Solid/Gradient Fill,
+//! Solid/Dashed/Dotted Stroke, Start & End Caps (`None`/`Arrow`/`Round`), uniform or 4-corner
+//! independent Corner Radius, soft Drop Shadow, and Overall Opacity, shared 1:1 by Player & Export.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -174,8 +174,14 @@ pub(crate) fn rasterize_parametric_shape_with_dims(
     spec: &ClipShapeSpec,
     max_dim: u32,
 ) -> (u32, u32, [f32; 2], Vec<u8>) {
+    if spec.is_awaiting_custom_draw() {
+        return (32, 32, [32.0, 32.0], vec![0u8; 32 * 32 * 4]);
+    }
     if spec.is_line_shape() {
         return rasterize_two_point_line_rgba(spec, max_dim);
+    }
+    if spec.is_custom_open_path() {
+        return rasterize_custom_open_bezier_rgba(spec, max_dim);
     }
     let (eff_w, eff_h) = spec.effective_dimensions();
     let max_d = max_dim.clamp(64, 1024) as f32;
@@ -188,7 +194,13 @@ pub(crate) fn rasterize_parametric_shape_with_dims(
     let min_inner = inner_w_f.min(inner_h_f);
 
     let stroke_px = if spec.stroke_enabled {
-        (spec.stroke_weight.clamp(1.0, 100.0) / 100.0 * (min_inner * 0.16)).max(2.4)
+        if spec.is_custom_closed_bezier() {
+            let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
+            let canvas_to_tex = inner_w_f / eff_w.max(1.0);
+            (stroke_canvas * canvas_to_tex).clamp(2.2, min_inner * 0.22)
+        } else {
+            (spec.stroke_weight.clamp(1.0, 100.0) / 100.0 * (min_inner * 0.16)).max(2.4)
+        }
     } else {
         0.0
     };
@@ -247,27 +259,43 @@ pub(crate) fn rasterize_parametric_shape_with_dims(
             | StickerShapeKind::Trapezoid
             | StickerShapeKind::AnchorBox
     ) {
-        let (r_max, fillet_verts) = spec.polygon_fillet_geometry(bx, by);
-        let r_target = if spec.radius_enabled && spec.supports_corner_radius() {
-            (spec.corner_radius.clamp(0.0, 100.0) / 100.0) * r_max
-        } else {
-            0.0
-        };
-        if r_target > 0.25 && !fillet_verts.is_empty() {
-            fillet_r_px = r_target;
-            poly_verts = fillet_verts
-                .iter()
-                .map(|&(v, bis, sin_ht)| {
-                    let shift = r_target / sin_ht.max(0.05);
-                    (v[0] + bis[0] * shift, v[1] + bis[1] * shift)
-                })
-                .collect();
-        } else {
-            poly_verts = spec
-                .polygon_vertices_local(bx, by)
+        if spec.is_custom_closed_bezier() {
+            let mut sampled: Vec<(f32, f32)> = spec
+                .sample_custom_bezier_local(bx, by, 18)
                 .into_iter()
                 .map(|v| (v[0], v[1]))
                 .collect();
+            if sampled.len() > 3 {
+                let first = sampled[0];
+                let last = *sampled.last().unwrap();
+                if (last.0 - first.0).hypot(last.1 - first.1) <= 1e-3 {
+                    sampled.pop();
+                }
+            }
+            poly_verts = sampled;
+        } else {
+            let (r_max, fillet_verts) = spec.polygon_fillet_geometry(bx, by);
+            let r_target = if spec.radius_enabled && spec.supports_corner_radius() {
+                (spec.corner_radius.clamp(0.0, 100.0) / 100.0) * r_max
+            } else {
+                0.0
+            };
+            if r_target > 0.25 && !fillet_verts.is_empty() {
+                fillet_r_px = r_target;
+                poly_verts = fillet_verts
+                    .iter()
+                    .map(|&(v, bis, sin_ht)| {
+                        let shift = r_target / sin_ht.max(0.05);
+                        (v[0] + bis[0] * shift, v[1] + bis[1] * shift)
+                    })
+                    .collect();
+            } else {
+                poly_verts = spec
+                    .polygon_vertices_local(bx, by)
+                    .into_iter()
+                    .map(|v| (v[0], v[1]))
+                    .collect();
+            }
         }
         if !poly_verts.is_empty() {
             let mut acc = 0.0_f32;
@@ -595,6 +623,246 @@ fn rasterize_two_point_line_rgba(
                     dist_to_segment(x, y, shaft_p0.0, shaft_p0.1, shaft_p1.0, shaft_p1.1);
                 let d_shaft = d_seg - half_stroke;
                 let dm = dash_mask(t_seg * shaft_len, stroke_px, spec.stroke_style);
+                let shaft_cov = (0.5 - d_shaft).clamp(0.0, 1.0) * dm;
+                let cap_cov = (0.5 - eval_caps(x, y)).clamp(0.0, 1.0);
+                let final_cov = shaft_cov.max(cap_cov);
+                if final_cov > 1e-4 {
+                    over_blend(&mut acc, stroke_c, final_cov * stroke_alpha);
+                }
+            }
+
+            let out_a = (acc[3] * overall_alpha).clamp(0.0, 1.0);
+            let idx = ((py as usize) * (tex_w as usize) + (px as usize)) * 4;
+            if out_a > 1e-4 && acc[3] > 1e-5 {
+                let inv_a = 1.0 / acc[3];
+                out[idx] = ((acc[0] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 1] = ((acc[1] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 2] = ((acc[2] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 3] = (out_a * 255.0).round() as u8;
+            }
+        }
+    }
+
+    (tex_w, tex_h, canvas_draw_dims, out)
+}
+
+/// Pure-Rust anti-aliased cubic Bezier SDF rasterizer for CapCut `10.2.0.4372` open `Custom`
+/// pen paths (`!custom_closed`, `>= 2` nodes). Preserves exact alignment with `width_px`/`height_px`
+/// even for degenerate horizontal/vertical open paths (`W == 0` or `H == 0`, matching `frame_011`).
+fn rasterize_custom_open_bezier_rgba(
+    spec: &ClipShapeSpec,
+    max_dim: u32,
+) -> (u32, u32, [f32; 2], Vec<u8>) {
+    let log_w = spec.width_px.clamp(0.0, 9999.0);
+    let log_h = spec.height_px.clamp(0.0, 9999.0);
+    let raw_pts_c = spec.sample_custom_bezier_local(log_w * 0.5, log_h * 0.5, 20);
+    if raw_pts_c.len() < 2 {
+        return (32, 32, [32.0, 32.0], vec![0u8; 32 * 32 * 4]);
+    }
+
+    let mut total_len_c = 0.0_f32;
+    for w in raw_pts_c.windows(2) {
+        total_len_c += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    }
+    let total_len_c = total_len_c.max(1.0);
+    let max_d = max_dim.clamp(64, 1024) as f32;
+
+    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
+    let has_arrow = spec.stroke_start_cap == ShapeEndpointCap::Arrow
+        || spec.stroke_end_cap == ShapeEndpointCap::Arrow;
+    let has_round = spec.stroke_start_cap == ShapeEndpointCap::Round
+        || spec.stroke_end_cap == ShapeEndpointCap::Round;
+    let cap_len_max_c = (total_len_c * 0.45).max(4.0);
+    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(12.0), cap_len_max_c);
+    let cap_half_h_c = (cap_len_c * 0.5).max(stroke_canvas * 0.85);
+    let r_dot_c = (stroke_canvas * 1.4).max(6.0);
+    let cap_pad_c = if has_arrow {
+        (cap_half_h_c + 8.0).max(24.0)
+    } else if has_round {
+        (r_dot_c + 8.0).max(16.0)
+    } else {
+        (stroke_canvas * 0.8 + 6.0).max(14.0)
+    };
+    let shadow_dist_c = if spec.shadow_enabled {
+        spec.shadow_distance.clamp(0.0, 100.0) * 1.2
+    } else {
+        0.0
+    };
+    let shadow_blur_c = if spec.shadow_enabled { 18.0 } else { 0.0 };
+    let pad_c = (cap_pad_c + shadow_dist_c + shadow_blur_c + 6.0).max(14.0);
+
+    let box_w_c = log_w + 2.0 * pad_c;
+    let box_h_c = log_h + 2.0 * pad_c;
+    let scale = max_d / box_w_c.max(box_h_c).max(1.0);
+
+    let tex_w = (((box_w_c * scale).round() as u32).max(32) + 1) & !1;
+    let tex_h = (((box_h_c * scale).round() as u32).max(32) + 1) & !1;
+    let canvas_draw_dims = [(tex_w as f32) / scale, (tex_h as f32) / scale];
+
+    let cx = (tex_w as f32) * 0.5;
+    let cy = (tex_h as f32) * 0.5;
+
+    let pts_px: Vec<(f32, f32)> = raw_pts_c
+        .iter()
+        .map(|p| (p[0] * scale, p[1] * scale))
+        .collect();
+    let mut segs: Vec<((f32, f32), (f32, f32), f32, f32, f32, f32, f32, f32)> =
+        Vec::with_capacity(pts_px.len().saturating_sub(1));
+    let mut acc_s = 0.0_f32;
+    let mut p_min_x = f32::INFINITY;
+    let mut p_min_y = f32::INFINITY;
+    let mut p_max_x = f32::NEG_INFINITY;
+    let mut p_max_y = f32::NEG_INFINITY;
+    for w in pts_px.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let seg_len = (b.0 - a.0).hypot(b.1 - a.1);
+        p_min_x = p_min_x.min(a.0).min(b.0);
+        p_min_y = p_min_y.min(a.1).min(b.1);
+        p_max_x = p_max_x.max(a.0).max(b.0);
+        p_max_y = p_max_y.max(a.1).max(b.1);
+        if seg_len > 1e-4 {
+            segs.push((
+                a,
+                b,
+                acc_s,
+                seg_len,
+                a.0.min(b.0),
+                a.1.min(b.1),
+                a.0.max(b.0),
+                a.1.max(b.1),
+            ));
+            acc_s += seg_len;
+        }
+    }
+    if segs.is_empty() {
+        let p = pts_px[0];
+        segs.push((p, (p.0 + 0.5, p.1), 0.0, 0.5, p.0, p.1, p.0 + 0.5, p.1));
+    }
+
+    let stroke_px = (stroke_canvas * scale).max(2.2);
+    let half_stroke = stroke_px * 0.5;
+    let cap_len = (cap_len_c * scale).max(4.0);
+    let cap_half_h = (cap_half_h_c * scale).max(3.5);
+    let r_dot = (r_dot_c * scale).max(3.0);
+
+    let first_seg = segs.first().unwrap();
+    let last_seg = segs.last().unwrap();
+    let p0 = first_seg.0;
+    let p1 = last_seg.1;
+    let (stx, sty) = {
+        let d = (first_seg.1.0 - first_seg.0.0).hypot(first_seg.1.1 - first_seg.0.1).max(1e-4);
+        ((first_seg.1.0 - first_seg.0.0) / d, (first_seg.1.1 - first_seg.0.1) / d)
+    };
+    let (etx, ety) = {
+        let d = (last_seg.1.0 - last_seg.0.0).hypot(last_seg.1.1 - last_seg.0.1).max(1e-4);
+        ((last_seg.1.0 - last_seg.0.0) / d, (last_seg.1.1 - last_seg.0.1) / d)
+    };
+    let (snx, sny) = (-sty, stx);
+    let (enx, eny) = (-ety, etx);
+
+    let start_tri = (
+        p0,
+        (p0.0 + stx * cap_len + snx * cap_half_h, p0.1 + sty * cap_len + sny * cap_half_h),
+        (p0.0 + stx * cap_len - snx * cap_half_h, p0.1 + sty * cap_len - sny * cap_half_h),
+    );
+    let end_tri = (
+        p1,
+        (p1.0 - etx * cap_len + enx * cap_half_h, p1.1 - ety * cap_len + eny * cap_half_h),
+        (p1.0 - etx * cap_len - enx * cap_half_h, p1.1 - ety * cap_len - eny * cap_half_h),
+    );
+
+    let shadow_rad = spec.shadow_angle_deg.to_radians();
+    let sh_dx = shadow_rad.cos() * (shadow_dist_c * scale);
+    let sh_dy = shadow_rad.sin() * (shadow_dist_c * scale);
+    let shadow_blur_px = (shadow_blur_c * scale).clamp(2.0, 18.0);
+
+    let stroke_c = [
+        f32::from(spec.stroke_color_rgb[0]) / 255.0,
+        f32::from(spec.stroke_color_rgb[1]) / 255.0,
+        f32::from(spec.stroke_color_rgb[2]) / 255.0,
+    ];
+    let shadow_c = [
+        f32::from(spec.shadow_color_rgb[0]) / 255.0,
+        f32::from(spec.shadow_color_rgb[1]) / 255.0,
+        f32::from(spec.shadow_color_rgb[2]) / 255.0,
+    ];
+    let overall_alpha = (spec.opacity_pct / 100.0).clamp(0.0, 1.0);
+    let stroke_alpha = (spec.stroke_opacity_pct / 100.0).clamp(0.0, 1.0);
+    let shadow_alpha = (spec.shadow_opacity_pct / 100.0).clamp(0.0, 1.0);
+
+    let eval_caps = |x: f32, y: f32| -> f32 {
+        let mut cap_d = f32::INFINITY;
+        match spec.stroke_start_cap {
+            ShapeEndpointCap::Arrow => {
+                cap_d = cap_d.min(sd_triangle(x, y, start_tri.0, start_tri.1, start_tri.2));
+            }
+            ShapeEndpointCap::Round => {
+                cap_d = cap_d.min((x - p0.0).hypot(y - p0.1) - r_dot);
+            }
+            ShapeEndpointCap::None => {}
+        }
+        match spec.stroke_end_cap {
+            ShapeEndpointCap::Arrow => {
+                cap_d = cap_d.min(sd_triangle(x, y, end_tri.0, end_tri.1, end_tri.2));
+            }
+            ShapeEndpointCap::Round => {
+                cap_d = cap_d.min((x - p1.0).hypot(y - p1.1) - r_dot);
+            }
+            ShapeEndpointCap::None => {}
+        }
+        cap_d
+    };
+
+    let eval_polyline_dist = |x: f32, y: f32, cutoff: f32| -> (f32, f32) {
+        if x < p_min_x - cutoff
+            || x > p_max_x + cutoff
+            || y < p_min_y - cutoff
+            || y > p_max_y + cutoff
+        {
+            return (cutoff + 10.0, 0.0);
+        }
+        let mut min_d = cutoff + 10.0;
+        let mut best_s = 0.0_f32;
+        for &(a, b, s0, slen, sx0, sy0, sx1, sy1) in &segs {
+            if x < sx0 - min_d || x > sx1 + min_d || y < sy0 - min_d || y > sy1 + min_d {
+                continue;
+            }
+            let (d, t) = dist_to_segment(x, y, a.0, a.1, b.0, b.1);
+            if d < min_d {
+                min_d = d;
+                best_s = s0 + t * slen;
+            }
+        }
+        (min_d, best_s)
+    };
+
+    let stroke_cutoff = half_stroke + 2.0;
+    let shadow_cutoff = half_stroke + shadow_blur_px * 1.6 + 2.0;
+
+    let mut out = vec![0u8; (tex_w as usize) * (tex_h as usize) * 4];
+    for py in 0..tex_h {
+        let y = (py as f32) + 0.5 - cy;
+        for px in 0..tex_w {
+            let x = (px as f32) + 0.5 - cx;
+            let mut acc = [0.0_f32; 4];
+
+            if spec.shadow_enabled && shadow_alpha > 1e-4 {
+                let sx = x - sh_dx;
+                let sy = y - sh_dy;
+                let (d_poly, _) = eval_polyline_dist(sx, sy, shadow_cutoff);
+                let sd_sh = (d_poly - half_stroke).min(eval_caps(sx, sy));
+                if sd_sh < shadow_blur_px * 1.5 {
+                    let t = ((shadow_blur_px - sd_sh) / (shadow_blur_px * 2.0)).clamp(0.0, 1.0);
+                    let smooth = t * t * (3.0 - 2.0 * t);
+                    over_blend(&mut acc, shadow_c, smooth * shadow_alpha);
+                }
+            }
+
+            if spec.stroke_enabled && stroke_alpha > 1e-4 {
+                let (d_poly, s_poly) = eval_polyline_dist(x, y, stroke_cutoff);
+                let d_shaft = d_poly - half_stroke;
+                let dm = dash_mask(s_poly, stroke_px, spec.stroke_style);
                 let shaft_cov = (0.5 - d_shaft).clamp(0.0, 1.0) * dm;
                 let cap_cov = (0.5 - eval_caps(x, y)).clamp(0.0, 1.0);
                 let final_cov = shaft_cov.max(cap_cov);

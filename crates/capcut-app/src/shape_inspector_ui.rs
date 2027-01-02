@@ -88,7 +88,7 @@ pub fn render_shape_inspector_basic_tab(
     // Estimate full scrollable content height cleanly for wheel & scrollbar clamping.
     let tf_h = estimate_transform_section_height(state.transform_expanded, summary.uniform_state)
         + 76.0; // Size W/H + Opacity rows
-    let fill_h = if shape.is_line_shape() {
+    let fill_h = if !shape.supports_fill() {
         0.0
     } else if shape.fill_enabled {
         if shape.fill_mode == ShapeFillMode::Gradient { 176.0 } else { 112.0 }
@@ -141,10 +141,12 @@ pub fn render_shape_inspector_basic_tab(
         let mut reset_shape_tf = |state: &mut EditorWorkspaceState| {
             let def = ClipShapeSpec::default_for(shape.kind);
             mutate_selected_shapes(state, true, |s| {
-                s.width_px = def.width_px;
-                s.height_px = def.height_px;
-                s.line_dx = def.line_dx;
-                s.line_dy = def.line_dy;
+                if !(s.is_custom_shape() && !s.is_awaiting_custom_draw()) {
+                    s.width_px = def.width_px;
+                    s.height_px = def.height_px;
+                    s.line_dx = def.line_dx;
+                    s.line_dy = def.line_dy;
+                }
                 s.lock_aspect = def.lock_aspect;
                 s.opacity_pct = 100.0;
             });
@@ -187,8 +189,8 @@ pub fn render_shape_inspector_basic_tab(
             }
         }
 
-        // 2. `Fill` section (`pc_shape_property_fill`, hidden for Line / Arrow).
-        if !shape.is_line_shape() {
+        // 2. `Fill` section (`pc_shape_property_fill`, hidden for Line / Arrow / open Custom Bezier).
+        if shape.supports_fill() {
             paint_section_divider(ui, left_x, right_x, &mut y);
             let (toggled, reset) = render_shape_group_header(
                 ui,
@@ -815,7 +817,11 @@ fn render_shape_size_row(
         None
     };
 
-    let dim_min = if shape.is_line_shape() { 0.0 } else { 1.0 };
+    let dim_min = if shape.is_line_shape() || shape.is_custom_open_path() {
+        0.0
+    } else {
+        1.0
+    };
     if let Some((nv, started)) =
         paint_dim_drag(ui, w_r, "ed_shp_sz_w", "W", shape.width_px, dim_min, cleartype_text)
     {
@@ -825,7 +831,7 @@ fn render_shape_size_row(
             let ratio = if shape.width_px > 1.0 { shape.height_px / shape.width_px } else { 1.0 };
             mutate_selected_shapes(state, false, |s| {
                 s.width_px = nv;
-                if s.lock_aspect && !s.is_line_shape() {
+                if s.lock_aspect && !s.is_line_shape() && !s.is_custom_open_path() {
                     s.height_px = (nv * ratio).round().clamp(1.0, 9999.0);
                 }
                 s.sync_line_vector_from_size();
@@ -847,7 +853,7 @@ fn render_shape_size_row(
             let ratio = if shape.height_px > 1.0 { shape.width_px / shape.height_px } else { 1.0 };
             mutate_selected_shapes(state, false, |s| {
                 s.height_px = nv;
-                if s.lock_aspect && !s.is_line_shape() {
+                if s.lock_aspect && !s.is_line_shape() && !s.is_custom_open_path() {
                     s.width_px = (nv * ratio).round().clamp(1.0, 9999.0);
                 }
                 s.sync_line_vector_from_size();

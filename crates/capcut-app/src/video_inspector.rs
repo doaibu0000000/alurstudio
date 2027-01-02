@@ -164,6 +164,24 @@ pub fn show_video_inspector_panel(
             tx += tw + tab_gap;
         }
 
+        let is_awaiting_custom_draw = is_shape_selection
+            && state
+                .selected_timeline_clip()
+                .and_then(|c| c.shape_spec())
+                .is_some_and(|s| s.is_awaiting_custom_draw());
+        if is_awaiting_custom_draw {
+            // Exact CapCut `10.2.0.4372` `ShapeEditSettingSubView.qml:4273` `overLayBackground`:
+            // while Custom shape has `< 2` vertices (`Shape to draw`), all 3 tabs (`Vector image`,
+            // `Animation`, `Tracking`) show the centered pen-nib drawing guidance placeholder.
+            crate::editor::custom_shape_pen::paint_is_drawing_inspector_overlay(
+                ui,
+                body_rect,
+                panel_bg,
+                cleartype_text,
+            );
+            return feedback;
+        }
+
         match state.sticker_inspector_tab {
             StickerInspectorTab::Stickers => {
                 let scroll_rect = Rect::from_min_max(
