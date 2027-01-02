@@ -762,19 +762,23 @@ pub(crate) fn update_custom_shape_pen_interaction(
     true
 }
 
-/// Paints a 45°-rotated CapCut Bezier tangent diamond handle (`◆`) matching `frame_017..023`.
-fn paint_bezier_diamond(painter: &egui::Painter, center: Pos2, half_diag: f32) {
+/// Paints a 45°-rotated CapCut Bezier tangent diamond handle (`◆`) matching shipped
+/// `contour_control_normal.svg` (`5.16×5.16` -> `half_diag = 3.65`, white fill + `#00C1CD` border)
+/// and `contour_control_select.svg` (`4.46×4.46` -> `half_diag = 3.4`, `#00C1CD` fill + white border).
+fn paint_bezier_diamond(painter: &egui::Painter, center: Pos2, active: bool) {
+    let half_diag = if active { 3.4 } else { 3.65 };
     let pts = vec![
         Pos2::new(center.x, center.y - half_diag),
         Pos2::new(center.x + half_diag, center.y),
         Pos2::new(center.x, center.y + half_diag),
         Pos2::new(center.x - half_diag, center.y),
     ];
-    painter.add(egui::Shape::convex_polygon(
-        pts,
-        Color32::WHITE,
-        Stroke::new(1.5, PEN_CYAN),
-    ));
+    let (fill, stroke) = if active {
+        (PEN_CYAN, Stroke::new(1.2, Color32::WHITE))
+    } else {
+        (Color32::WHITE, Stroke::new(0.9, PEN_CYAN))
+    };
+    painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
 }
 
 /// Paints CapCut `10.2.0.4372`'s live Custom Vector Bezier Pen overlay on the Player stage:
@@ -826,9 +830,10 @@ pub(crate) fn paint_custom_shape_pen_overlay(
         );
     }
 
-    // 2. Crisp vector Bezier highlight line across placed segments (`>= 2` nodes).
+    // 2. Exact CapCut `VECreator.dll` `0x187ec04db` `ContourPath::m_pathPen`: razor-sharp `1.0px`
+    //    pure white vector centerline (NEVER a fat cyan ribbon) over the live `#CCCCCC` SDF stroke.
     if pen.canvas_nodes.len() >= 2 {
-        let sampled = ClipShapeSpec::sample_bezier_nodes(&pen.canvas_nodes, shape.custom_closed, 20);
+        let sampled = ClipShapeSpec::sample_bezier_nodes(&pen.canvas_nodes, shape.custom_closed, 24);
         let screen_pts: Vec<Pos2> = sampled
             .iter()
             .map(|&pt| canvas_to_screen(pt, base_rect, canvas_w, canvas_h))
@@ -836,12 +841,15 @@ pub(crate) fn paint_custom_shape_pen_overlay(
         if screen_pts.len() >= 2 {
             painter.add(egui::Shape::line(
                 screen_pts,
-                Stroke::new(1.1, Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 210)),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 200)),
             ));
         }
     }
 
-    // 3. Active node's cubic Bezier tangent lines + 45°-rotated diamonds (`◆`, `frame_017..023`).
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+
+    // 3. Active node's cubic Bezier tangent lines (`VECreator.dll` `0x187ec0560`: `1.0px #FFFFFF`)
+    //    + 45°-rotated diamonds (`contour_control_normal.svg` / `contour_control_select.svg`).
     let mut active_handle_screens: Option<(Pos2, Pos2)> = None;
     if let Some(ai) = pen.active_node
         && let Some(node) = pen.canvas_nodes.get(ai)
@@ -866,15 +874,20 @@ pub(crate) fn paint_custom_shape_pen_overlay(
             canvas_w,
             canvas_h,
         );
-        let tangent_st = Stroke::new(1.1, Color32::WHITE);
+        let tangent_st = Stroke::new(1.0, Color32::WHITE);
         painter.line_segment([in_scr, a_scr], tangent_st);
         painter.line_segment([a_scr, out_scr], tangent_st);
-        paint_bezier_diamond(&painter, in_scr, 4.8);
-        paint_bezier_diamond(&painter, out_scr, 4.8);
+        let in_active = matches!(pen.drag, Some(CustomPenDragMode::MoveHandleIn { .. }))
+            || hover_pos.is_some_and(|hp| hp.distance(in_scr) <= HANDLE_HIT_RADIUS_PX);
+        let out_active = matches!(
+            pen.drag,
+            Some(CustomPenDragMode::MoveHandleOut { .. } | CustomPenDragMode::PullNewNodeHandle { .. })
+        ) || hover_pos.is_some_and(|hp| hp.distance(out_scr) <= HANDLE_HIT_RADIUS_PX);
+        paint_bezier_diamond(&painter, in_scr, in_active);
+        paint_bezier_diamond(&painter, out_scr, out_active);
         active_handle_screens = Some((in_scr, out_scr));
     }
 
-    let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let mut hover_handle = false;
     let mut hover_anchor = false;
     let mut hover_close_loop = false;
@@ -905,16 +918,17 @@ pub(crate) fn paint_custom_shape_pen_overlay(
         }
     }
 
-    // 4. Anchor vertex dots (`frame_010..023`): active = cyan fill + white border, inactive = white fill + cyan border.
+    // 4. Anchor vertex dots (`contour_point_select.svg` `r=3.4` + `1.2px white`;
+    //    `contour_point_normal.svg` `r=2.6` + `1.1px #00C1CD`, 1:1 with CapCut `10.2.0.4372`).
     for (i, n) in pen.canvas_nodes.iter().enumerate() {
         let sp = canvas_to_screen(n.anchor, base_rect, canvas_w, canvas_h);
         if i == 0 && hover_close_loop {
-            painter.circle_stroke(sp, 7.2, Stroke::new(1.5, PEN_CYAN));
+            painter.circle_stroke(sp, 6.2, Stroke::new(1.3, PEN_CYAN));
         }
         if Some(i) == pen.active_node {
-            painter.circle(sp, 4.0, PEN_CYAN, Stroke::new(1.5, Color32::WHITE));
+            painter.circle(sp, 3.4, PEN_CYAN, Stroke::new(1.2, Color32::WHITE));
         } else {
-            painter.circle(sp, 3.5, Color32::WHITE, Stroke::new(1.5, PEN_CYAN));
+            painter.circle(sp, 2.6, Color32::WHITE, Stroke::new(1.1, PEN_CYAN));
         }
     }
 

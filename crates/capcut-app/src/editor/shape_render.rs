@@ -169,19 +169,33 @@ fn over_blend(dst: &mut [f32; 4], src_rgb: [f32; 3], src_a: f32) {
 /// `canvas_draw_dims = [draw_w_px, draw_h_px]` is the exact project-canvas-pixel footprint of the
 /// texture so both Player & Export keep closed shapes flush (`0px` gap) with the white gizmo AND
 /// align 2D `Line`/`Arrow` endpoints (`P0`, `P1`) subpixel-identically at any angle or `H == 0`.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn rasterize_parametric_shape_with_dims(
     spec: &ClipShapeSpec,
     max_dim: u32,
 ) -> (u32, u32, [f32; 2], Vec<u8>) {
+    rasterize_parametric_shape_with_dims_for_canvas(spec, max_dim, 1920.0)
+}
+
+/// Exact CapCut `10.2.0.4372` canvas-aware parametric shape rasterizer (`VECreator.dll`
+/// `0x182613423`: `border_width` is normalized in `720`-wide logical coordinates across `canvas_w`
+/// so default `Weight = 4` renders a crisp `~2.0px` stroke on EVERY resolution: `736×736`,
+/// `1080×1920`, `1920×1080`, and `3840×2160`).
+#[must_use]
+pub(crate) fn rasterize_parametric_shape_with_dims_for_canvas(
+    spec: &ClipShapeSpec,
+    max_dim: u32,
+    canvas_w: f32,
+) -> (u32, u32, [f32; 2], Vec<u8>) {
     if spec.is_awaiting_custom_draw() {
         return (32, 32, [32.0, 32.0], vec![0u8; 32 * 32 * 4]);
     }
     if spec.is_line_shape() {
-        return rasterize_two_point_line_rgba(spec, max_dim);
+        return rasterize_two_point_line_rgba(spec, max_dim, canvas_w);
     }
     if spec.is_custom_open_path() {
-        return rasterize_custom_open_bezier_rgba(spec, max_dim);
+        return rasterize_custom_open_bezier_rgba(spec, max_dim, canvas_w);
     }
     let (eff_w, eff_h) = spec.effective_dimensions();
     let max_d = max_dim.clamp(64, 1024) as f32;
@@ -195,9 +209,10 @@ pub(crate) fn rasterize_parametric_shape_with_dims(
 
     let stroke_px = if spec.stroke_enabled {
         if spec.is_custom_closed_bezier() {
-            let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
+            let ref_scale = canvas_w.clamp(64.0, 16384.0) / 720.0;
+            let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * ref_scale;
             let canvas_to_tex = inner_w_f / eff_w.max(1.0);
-            (stroke_canvas * canvas_to_tex).clamp(2.2, min_inner * 0.22)
+            (stroke_canvas * canvas_to_tex).clamp(1.15, min_inner * 0.22)
         } else {
             (spec.stroke_weight.clamp(1.0, 100.0) / 100.0 * (min_inner * 0.16)).max(2.4)
         }
@@ -473,40 +488,40 @@ pub(crate) fn rasterize_parametric_shape_with_dims(
 fn rasterize_two_point_line_rgba(
     spec: &ClipShapeSpec,
     max_dim: u32,
+    canvas_w: f32,
 ) -> (u32, u32, [f32; 2], Vec<u8>) {
     let (dx, dy) = spec.line_vector_px();
     let log_w = dx.abs();
     let log_h = dy.abs();
     let seg_len_c = dx.hypot(dy).max(1.0);
     let max_d = max_dim.clamp(64, 1024) as f32;
-    // Exact CapCut `10.2.0.4372` `border_width` scaling (`720p -> 1920p` = `2.6667x`):
-    // default `border_width = 4.0` renders `10.67` canvas px (`2.0px` on a `357px` preview canvas)
-    // and `Arrow` cap renders a sleek `1:1` base-to-length triangle (`53.3 × 53.3` canvas px =
-    // `10px × 10px` on preview) whose tip meets `P1` while remaining clearly visible outside the
-    // `9px` white endpoint handle (`VECreator.dll` `0x182ee694e` + `frame_007.png` pixel scan).
-    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
+    // Exact CapCut `10.2.0.4372` `border_width` scaling (`VECreator.dll` `0x182613423` +
+    // `0x182ee694e`): `REF_W = 720.0` across `canvas_w` so default `border_width = 4.0` renders a
+    // crisp `~2.0px` stroke regardless of whether the project is `736×736`, `1080×1920`, or `1920×1080`.
+    let ref_scale = canvas_w.clamp(64.0, 16384.0) / 720.0;
+    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * ref_scale;
     let has_arrow = spec.stroke_start_cap == ShapeEndpointCap::Arrow
         || spec.stroke_end_cap == ShapeEndpointCap::Arrow;
     let has_round = spec.stroke_start_cap == ShapeEndpointCap::Round
         || spec.stroke_end_cap == ShapeEndpointCap::Round;
     let cap_len_max_c = (seg_len_c * 0.48).max(4.0);
-    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(12.0), cap_len_max_c);
+    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(6.0 * ref_scale), cap_len_max_c);
     let cap_half_h_c = (cap_len_c * 0.5).max(stroke_canvas * 0.85);
-    let r_dot_c = (stroke_canvas * 1.4).max(6.0);
+    let r_dot_c = (stroke_canvas * 1.4).max(2.5 * ref_scale);
     let cap_pad_c = if has_arrow {
-        (cap_half_h_c + 8.0).max(24.0)
+        (cap_half_h_c + 3.0 * ref_scale).max(9.0 * ref_scale)
     } else if has_round {
-        (r_dot_c + 8.0).max(16.0)
+        (r_dot_c + 3.0 * ref_scale).max(6.0 * ref_scale)
     } else {
-        (stroke_canvas * 0.8 + 6.0).max(14.0)
+        (stroke_canvas * 0.8 + 2.5 * ref_scale).max(5.5 * ref_scale)
     };
     let shadow_dist_c = if spec.shadow_enabled {
-        spec.shadow_distance.clamp(0.0, 100.0) * 1.2
+        spec.shadow_distance.clamp(0.0, 100.0) * 0.45 * ref_scale
     } else {
         0.0
     };
-    let shadow_blur_c = if spec.shadow_enabled { 18.0 } else { 0.0 };
-    let pad_c = (cap_pad_c + shadow_dist_c + shadow_blur_c + 6.0).max(14.0);
+    let shadow_blur_c = if spec.shadow_enabled { 6.8 * ref_scale } else { 0.0 };
+    let pad_c = (cap_pad_c + shadow_dist_c + shadow_blur_c + 2.5 * ref_scale).max(5.5 * ref_scale);
 
     let box_w_c = log_w + 2.0 * pad_c;
     let box_h_c = log_h + 2.0 * pad_c;
@@ -526,7 +541,7 @@ fn rasterize_two_point_line_rgba(
     let nx = -ty;
     let ny = tx;
 
-    let stroke_px = (stroke_canvas * scale).max(2.2);
+    let stroke_px = (stroke_canvas * scale).max(1.15);
     let half_stroke = stroke_px * 0.5;
     let cap_len = (cap_len_c * scale).max(4.0);
     let cap_half_h = (cap_half_h_c * scale).max(3.5);
@@ -652,10 +667,11 @@ fn rasterize_two_point_line_rgba(
 fn rasterize_custom_open_bezier_rgba(
     spec: &ClipShapeSpec,
     max_dim: u32,
+    canvas_w: f32,
 ) -> (u32, u32, [f32; 2], Vec<u8>) {
     let log_w = spec.width_px.clamp(0.0, 9999.0);
     let log_h = spec.height_px.clamp(0.0, 9999.0);
-    let raw_pts_c = spec.sample_custom_bezier_local(log_w * 0.5, log_h * 0.5, 20);
+    let raw_pts_c = spec.sample_custom_bezier_local(log_w * 0.5, log_h * 0.5, 24);
     if raw_pts_c.len() < 2 {
         return (32, 32, [32.0, 32.0], vec![0u8; 32 * 32 * 4]);
     }
@@ -667,29 +683,33 @@ fn rasterize_custom_open_bezier_rgba(
     let total_len_c = total_len_c.max(1.0);
     let max_d = max_dim.clamp(64, 1024) as f32;
 
-    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * (1920.0 / 720.0);
+    // Exact CapCut `10.2.0.4372` `REF_W = 720.0` normalization (`VECreator.dll` `0x182613423`):
+    // `border_width = 4.0` yields `4.0 / 720.0` of `canvas_w` (`~2.0px` sleek stroke on preview
+    // across `736×736`, `1080×1920`, `1920×1080`, and `4K`).
+    let ref_scale = canvas_w.clamp(64.0, 16384.0) / 720.0;
+    let stroke_canvas = spec.stroke_weight.clamp(1.0, 100.0) * ref_scale;
     let has_arrow = spec.stroke_start_cap == ShapeEndpointCap::Arrow
         || spec.stroke_end_cap == ShapeEndpointCap::Arrow;
     let has_round = spec.stroke_start_cap == ShapeEndpointCap::Round
         || spec.stroke_end_cap == ShapeEndpointCap::Round;
     let cap_len_max_c = (total_len_c * 0.45).max(4.0);
-    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(12.0), cap_len_max_c);
+    let cap_len_c = (stroke_canvas * 5.0).clamp(cap_len_max_c.min(6.0 * ref_scale), cap_len_max_c);
     let cap_half_h_c = (cap_len_c * 0.5).max(stroke_canvas * 0.85);
-    let r_dot_c = (stroke_canvas * 1.4).max(6.0);
+    let r_dot_c = (stroke_canvas * 1.4).max(2.5 * ref_scale);
     let cap_pad_c = if has_arrow {
-        (cap_half_h_c + 8.0).max(24.0)
+        (cap_half_h_c + 3.0 * ref_scale).max(9.0 * ref_scale)
     } else if has_round {
-        (r_dot_c + 8.0).max(16.0)
+        (r_dot_c + 3.0 * ref_scale).max(6.0 * ref_scale)
     } else {
-        (stroke_canvas * 0.8 + 6.0).max(14.0)
+        (stroke_canvas * 0.8 + 2.5 * ref_scale).max(5.5 * ref_scale)
     };
     let shadow_dist_c = if spec.shadow_enabled {
-        spec.shadow_distance.clamp(0.0, 100.0) * 1.2
+        spec.shadow_distance.clamp(0.0, 100.0) * 0.45 * ref_scale
     } else {
         0.0
     };
-    let shadow_blur_c = if spec.shadow_enabled { 18.0 } else { 0.0 };
-    let pad_c = (cap_pad_c + shadow_dist_c + shadow_blur_c + 6.0).max(14.0);
+    let shadow_blur_c = if spec.shadow_enabled { 6.8 * ref_scale } else { 0.0 };
+    let pad_c = (cap_pad_c + shadow_dist_c + shadow_blur_c + 2.5 * ref_scale).max(5.5 * ref_scale);
 
     let box_w_c = log_w + 2.0 * pad_c;
     let box_h_c = log_h + 2.0 * pad_c;
@@ -740,7 +760,7 @@ fn rasterize_custom_open_bezier_rgba(
         segs.push((p, (p.0 + 0.5, p.1), 0.0, 0.5, p.0, p.1, p.0 + 0.5, p.1));
     }
 
-    let stroke_px = (stroke_canvas * scale).max(2.2);
+    let stroke_px = (stroke_canvas * scale).max(1.15);
     let half_stroke = stroke_px * 0.5;
     let cap_len = (cap_len_c * scale).max(4.0);
     let cap_half_h = (cap_half_h_c * scale).max(3.5);
@@ -899,21 +919,23 @@ pub(crate) fn rasterize_parametric_shape_rgba(
 
 #[derive(Default)]
 struct ShapeTextureCache {
-    entries: HashMap<(u64, u64), (TextureHandle, [u32; 2], [f32; 2])>,
-    lru: VecDeque<(u64, u64)>,
+    entries: HashMap<(u64, u64, u32), (TextureHandle, [u32; 2], [f32; 2])>,
+    lru: VecDeque<(u64, u64, u32)>,
 }
 
 const SHAPE_TEX_LRU_MAX: usize = 32;
 
 /// Resolves or rasterizes the live GPU texture for a parametric Shape clip on the Player canvas,
-/// cached cleanly by `(clip_id, spec.content_hash())`. Returns `(tex, [w, h], canvas_draw_dims)`.
+/// cached cleanly by `(clip_id, spec.content_hash(), canvas_w_u32)`. Returns `(tex, [w, h], canvas_draw_dims)`.
 pub(crate) fn resolve_shape_texture(
     ctx: &egui::Context,
     clip_id: u64,
     spec: &ClipShapeSpec,
+    canvas_w: f32,
 ) -> (TextureHandle, [u32; 2], [f32; 2]) {
     let hash = spec.content_hash();
-    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v4");
+    let cw_u32 = canvas_w.round().clamp(64.0, 16384.0) as u32;
+    let id = egui::Id::NULL.with("ed_shape_gpu_cache_v5");
     let cell = ctx.data_mut(|d| {
         d.get_temp_mut_or_insert_with::<Arc<Mutex<ShapeTextureCache>>>(id, || {
             Arc::new(Mutex::new(ShapeTextureCache::default()))
@@ -921,19 +943,20 @@ pub(crate) fn resolve_shape_texture(
         .clone()
     });
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
-    let key = (clip_id, hash);
+    let key = (clip_id, hash, cw_u32);
     if let Some((tex, sz, dims)) = guard.entries.get(&key) {
         return (tex.clone(), *sz, *dims);
     }
 
     // Drop stale hashes for the same clip_id so dragging sliders never leaks GPU memory.
-    guard.entries.retain(|&(cid, _), _| cid != clip_id);
-    guard.lru.retain(|&(cid, _)| cid != clip_id);
+    guard.entries.retain(|&(cid, _, _), _| cid != clip_id);
+    guard.lru.retain(|&(cid, _, _)| cid != clip_id);
 
-    let (w, h, canvas_draw_dims, rgba) = rasterize_parametric_shape_with_dims(spec, 512);
+    let (w, h, canvas_draw_dims, rgba) =
+        rasterize_parametric_shape_with_dims_for_canvas(spec, 512, canvas_w);
     let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
     let tex = ctx.load_texture(
-        format!("ed_shape_{clip_id}_{hash:016x}"),
+        format!("ed_shape_{clip_id}_{hash:016x}_{cw_u32}"),
         img,
         TextureOptions::LINEAR,
     );
@@ -954,11 +977,22 @@ pub(crate) fn ensure_shape_export_png(
     spec: &ClipShapeSpec,
     max_dim: u32,
 ) -> Option<(PathBuf, u32, u32, [f32; 2])> {
+    ensure_shape_export_png_for_canvas(spec, max_dim, 1920.0)
+}
+
+#[must_use]
+pub(crate) fn ensure_shape_export_png_for_canvas(
+    spec: &ClipShapeSpec,
+    max_dim: u32,
+    canvas_w: f32,
+) -> Option<(PathBuf, u32, u32, [f32; 2])> {
     let hash = spec.content_hash();
-    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v4");
+    let cw_u32 = canvas_w.round().clamp(64.0, 16384.0) as u32;
+    let dir = std::env::temp_dir().join("alurstudio_shape_export_cache_v5");
     let _ = std::fs::create_dir_all(&dir);
-    let (rw, rh, canvas_draw_dims, rgba) = rasterize_parametric_shape_with_dims(spec, max_dim);
-    let path = dir.join(format!("shape_{hash:016x}_{rw}x{rh}.png"));
+    let (rw, rh, canvas_draw_dims, rgba) =
+        rasterize_parametric_shape_with_dims_for_canvas(spec, max_dim, canvas_w);
+    let path = dir.join(format!("shape_{hash:016x}_w{cw_u32}_{rw}x{rh}.png"));
     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 64) {
         return Some((path, rw, rh, canvas_draw_dims));
     }
